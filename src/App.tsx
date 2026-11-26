@@ -1,11 +1,15 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
 import {
+  AffectState,
+  ApprovalDecisionResponse,
   AutonomousEventType,
   CameraFraming,
   CharacterPose,
   ChatMessage,
   Emotion,
+  PendingToolApproval,
   PersonaProfile,
+  ToolExecutionEvent,
   VoiceSettings,
   CallSession,
   MemoryItem,
@@ -48,6 +52,7 @@ import { AppSidebar } from './components/AppSidebar';
 import { ChatFeedStream } from './components/ChatFeedStream';
 import { CompanionPanel } from './components/CompanionPanel';
 import { PromptBar } from './components/PromptBar';
+import { ToolApprovalCard } from './components/ToolApprovalCard';
 import { Phone, MicOff, X, Sparkles } from 'lucide-react';
 import { getBcp47Lang, getUiText, normalizeAppLang } from './i18n';
 
@@ -141,6 +146,9 @@ export const App: React.FC = () => {
   const [recalledMemoryIds, setRecalledMemoryIds] = useState<string[]>([]);
   const [learnedNotification, setLearnedNotification] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [affectState, setAffectState] = useState<AffectState | null>(null);
+  const [activeToolStatus, setActiveToolStatus] = useState<ToolExecutionEvent | null>(null);
+  const [sessionPendingApprovals, setSessionPendingApprovals] = useState<PendingToolApproval[]>([]);
 
   // Active Session & History
   const [sessionId, setSessionId] = useState<string>(() => MemoryService.getActiveSession().sessionId);
@@ -244,6 +252,15 @@ export const App: React.FC = () => {
     setPersona(MemoryService.getPersona('kurisu'));
   };
 
+  const hydrateCognitiveState = async (langCode: string = 'pt') => {
+    const [aff, pending] = await Promise.all([
+      BackendService.getAffectState(langCode),
+      BackendService.listToolApprovals('pending'),
+    ]);
+    if (aff) setAffectState(aff);
+    setSessionPendingApprovals(pending);
+  };
+
   // Check Python backend health on mount & preload baseline sprites early
   useEffect(() => {
     preloadPrimarySprites('closeup');
@@ -251,6 +268,7 @@ export const App: React.FC = () => {
       setBackendHealth(health);
       if (health) {
         refreshPersonaMemories();
+        void hydrateCognitiveState(normalizeAppLang(localStorage.getItem('amadeus_ui_lang') || 'pt'));
         BackendService.listSessions().then((remoteSessions) => {
           if (remoteSessions && remoteSessions.length > 0) {
             const localLogs = MemoryService.getSessionLogs();
@@ -481,6 +499,39 @@ export const App: React.FC = () => {
     SpeechService.speak(spokenText, opts);
   };
 
+  const mergeUpdatedApproval = (updated: PendingToolApproval) => {
+    setSessionPendingApprovals((prev) => {
+      const exists = prev.some((item) => item.id === updated.id);
+      return exists
+        ? prev.map((item) => (item.id === updated.id ? updated : item))
+        : [...prev, updated];
+    });
+    setHistory((prev) =>
+      prev.map((msg) =>
+        msg.pendingApprovals && msg.pendingApprovals.some((a) => a.id === updated.id)
+          ? {
+              ...msg,
+              pendingApprovals: msg.pendingApprovals.map((a) =>
+                a.id === updated.id ? updated : a
+              ),
+            }
+          : msg
+      )
+    );
+  };
+
+  const handleApproveTool = async (approvalId: string): Promise<ApprovalDecisionResponse> => {
+    const res = await BackendService.approveToolApproval(approvalId);
+    mergeUpdatedApproval(res.approval);
+    return res;
+  };
+
+  const handleRejectTool = async (approvalId: string): Promise<ApprovalDecisionResponse> => {
+    const res = await BackendService.rejectToolApproval(approvalId);
+    mergeUpdatedApproval(res.approval);
+    return res;
+  };
+
   // Process user input
   const handleSendMessage = async (text: string) => {
     if (!text.trim() || isProcessing) return;
@@ -509,6 +560,7 @@ export const App: React.FC = () => {
     MemoryService.saveActiveSession(sessionId, nextHistory);
     setSessions(MemoryService.getSessionLogs());
     setErrorNotice(null);
+    setActiveToolStatus(null);
     setIsProcessing(true);
     const preReaction = AIService.inferListeningReaction(text);
     setCurrentEmotion(preReaction.emotion);
@@ -555,6 +607,14 @@ export const App: React.FC = () => {
           ...llmSettings,
           ...langOpts,
           stream: {
+            onToolStatus: (ev) => {
+              setActiveToolStatus(ev);
+            },
+            onToolApprovalRequired: (appr) => {
+              setSessionPendingApprovals((prev) =>
+                prev.some((p) => p.id === appr.id) ? prev : [...prev, appr]
+              );
+            },
             onMeta: (m) => {
               currentMeta = { ...currentMeta, emotion: m.emotion, pose: m.pose, camera: m.camera };
               speakOpts.emotion = m.emotion;
@@ -653,6 +713,14 @@ export const App: React.FC = () => {
       const finalRecalledIds = result.recalledMemories ?? matched.map((m: MemoryItem) => m.id);
       setRecalledMemoryIds(finalRecalledIds);
       if (finalRecalledIds.length > 0) setMemoryPulse((p) => p + 1);
+      if (result.affectState) setAffectState(result.affectState);
+      if (result.pendingApprovals && result.pendingApprovals.length > 0) {
+        setSessionPendingApprovals((prev) => {
+          const map = new Map(prev.map((a) => [a.id, a]));
+          result.pendingApprovals!.forEach((a) => map.set(a.id, a));
+          return Array.from(map.values());
+        });
+      }
 
       setAiStatus(result.status);
       if (!streamedAny) setCurrentSubtitle(result.response);
@@ -682,6 +750,7 @@ export const App: React.FC = () => {
           setCurrentEmotion(result.emotion);
           setCurrentPose(finalPose);
           setCurrentCamera(result.camera);
+          if (result.affectState) setAffectState(result.affectState);
         }
       }
 
@@ -742,6 +811,8 @@ export const App: React.FC = () => {
               camera: result.camera,
               recalledMemories: finalRecalledIds,
               ttsResponse: fullStreamTts || undefined,
+              toolEvents: result.toolEvents && result.toolEvents.length > 0 ? result.toolEvents : undefined,
+              pendingApprovals: result.pendingApprovals && result.pendingApprovals.length > 0 ? result.pendingApprovals : undefined,
             },
           ];
           setHistory(syncedHistory);
@@ -761,6 +832,8 @@ export const App: React.FC = () => {
           camera: result.camera,
           recalledMemories: finalRecalledIds,
           ttsResponse: result.ttsResponse,
+          toolEvents: result.toolEvents && result.toolEvents.length > 0 ? result.toolEvents : undefined,
+          pendingApprovals: result.pendingApprovals && result.pendingApprovals.length > 0 ? result.pendingApprovals : undefined,
         };
         const updatedHistory = [...nextHistory, aiMessage];
         setHistory(updatedHistory);
@@ -777,6 +850,7 @@ export const App: React.FC = () => {
       setCurrentEmotion('worried');
       setCurrentPose('default');
     } finally {
+      setActiveToolStatus(null);
       setIsProcessing(false);
     }
   };
@@ -849,6 +923,7 @@ export const App: React.FC = () => {
           ttsResponse: result.ttsResponse,
         };
         setAiStatus(result.status);
+        if (result.affectState) setAffectState(result.affectState);
         setHistory((prev) => (prev.length <= 1 ? [liveMsg] : prev));
         setCurrentSubtitle(result.response);
         setCurrentEmotion(result.emotion);
@@ -885,6 +960,7 @@ export const App: React.FC = () => {
     }
     const newSessionId = MemoryService.archiveAndStartNewSession(history);
     setSessionId(newSessionId);
+    if (backendHealth) void hydrateCognitiveState(uiLang);
     void triggerCallGreeting(newSessionId, false);
   };
 
@@ -912,6 +988,7 @@ export const App: React.FC = () => {
       setSessionId(selectedId);
       setHistory(loaded);
       setSessions(MemoryService.getSessionLogs());
+      if (backendHealth) void hydrateCognitiveState(uiLang);
       const lastAi = [...loaded].reverse().find((m) => m.sender === 'amadeus');
       if (lastAi) {
         setCurrentSubtitle(lastAi.content);
@@ -1082,6 +1159,7 @@ export const App: React.FC = () => {
           setCurrentEmotion(result.emotion);
           setCurrentPose(finalPose);
           setCurrentCamera(result.camera);
+          if (result.affectState) setAffectState(result.affectState);
 
           const idleMsg: ChatMessage = {
             id: newId(),
@@ -1286,6 +1364,10 @@ export const App: React.FC = () => {
                 lang={uiLang}
                 messages={history}
                 isProcessing={isProcessing}
+                activeToolStatus={activeToolStatus}
+                pendingApprovals={sessionPendingApprovals}
+                onApproveTool={handleApproveTool}
+                onRejectTool={handleRejectTool}
                 errorNotice={errorNotice}
                 onDismissError={() => setErrorNotice(null)}
                 modelNotice={modelNotice}
@@ -1335,6 +1417,7 @@ export const App: React.FC = () => {
               isListening={isListening}
               scanlines={scanlines}
               personaName={persona.name}
+              affectState={affectState}
             />
           </>
         ) : (
@@ -1367,6 +1450,24 @@ export const App: React.FC = () => {
                   className="h-12 w-full"
                 />
               </div>
+
+              {/* Compact HITL Tool Approval Banner in Call Mode */}
+              {sessionPendingApprovals.some((a) => a.status === 'pending') && (
+                <div className="w-full max-w-5xl mx-auto space-y-2">
+                  {sessionPendingApprovals
+                    .filter((a) => a.status === 'pending')
+                    .map((appr) => (
+                      <ToolApprovalCard
+                        key={appr.id}
+                        approval={appr}
+                        onApprove={handleApproveTool}
+                        onReject={handleRejectTool}
+                        lang={uiLang}
+                        compact
+                      />
+                    ))}
+                </div>
+              )}
 
               {/* Widescreen Brushed Steel Deck Subtitle Box */}
               <SubtitleBox
@@ -1442,6 +1543,8 @@ export const App: React.FC = () => {
             onSaveDefaultCamera={handleSaveDefaultCamera}
             lastTurnTelemetry={lastTurnTelemetry}
             turnTelemetryHistory={turnTelemetryHistory}
+            affectState={affectState}
+            onAffectReset={setAffectState}
           />
         )}
 

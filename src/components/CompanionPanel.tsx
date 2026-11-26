@@ -1,5 +1,5 @@
 ﻿import React from 'react';
-import { CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
+import { AffectState, CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
 import { AmadeusSpriteView } from './AmadeusSpriteView';
 import { AudioOscilloscope } from './AudioOscilloscope';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
@@ -14,6 +14,7 @@ interface CompanionPanelProps {
   memoryPulse?: number;
   scanlines?: boolean;
   personaName: string;
+  affectState?: AffectState | null;
   lang?: string;
 }
 
@@ -27,9 +28,11 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   memoryPulse = 0,
   scanlines = false,
   personaName,
+  affectState,
   lang,
 }) => {
   const t = getUiText(lang).companion;
+  const fmtAxis = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
   return (
     <div className="hidden lg:flex w-80 xl:w-96 border-l border-orange-500/30 chalkboard-grid bg-[#0a090b]/95 flex-col items-center justify-between p-4 relative shrink-0 select-none font-mono">
       {/* Subtle Top Radial Spotlight */}
@@ -95,6 +98,40 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
               {t.poses[pose] || pose}
             </span>
           </div>
+
+          {affectState && (
+            <div className="pt-1.5 mt-1 border-t border-amber-900/35 space-y-1.5">
+              <div className="flex items-baseline text-[10px]">
+                <span className="engraved-serif text-[9px] text-zinc-400 font-bold tracking-wider">
+                  {t.rapportLabel}
+                </span>
+                <div className="dotted-leader" />
+                <span className="text-emerald-300 font-bold uppercase tracking-wider">
+                  {affectState.stageLabel} ({Math.round(affectState.rapport * 100)}%)
+                </span>
+              </div>
+              <progress
+                className="amadeus-progress"
+                data-tone="emerald"
+                value={Math.max(0, Math.min(1, affectState.rapport))}
+                max={1}
+                aria-label={`${t.rapportLabel}: ${affectState.stageLabel} ${Math.round(affectState.rapport * 100)}%`}
+              />
+              <div className="flex items-center justify-between gap-2 text-[9px] text-zinc-400">
+                <span>
+                  {t.padLabel}:{' '}
+                  <strong className="text-amber-200">P {fmtAxis(affectState.pleasure)}</strong>{' '}
+                  <strong className="text-orange-300">A {fmtAxis(affectState.arousal)}</strong>{' '}
+                  <strong className="text-sky-300">D {fmtAxis(affectState.dominance)}</strong>
+                </span>
+                {affectState.tsundereActive && (
+                  <span className="px-1.5 py-0.2 border border-amber-500/60 bg-amber-950/60 text-amber-300 font-bold tracking-wider">
+                    {t.tsundereBadge}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

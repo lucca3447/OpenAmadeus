@@ -18,6 +18,7 @@ import {
   Shield,
 } from 'lucide-react';
 import {
+  AffectState,
   VoiceSettings,
   QwenWorkerStatus,
   SettingsSectionId,
@@ -26,6 +27,7 @@ import {
   AppLanguage,
   ClientTurnTelemetry,
   BackendMetricsSnapshot,
+  McpToolsSnapshot,
   VoiceEngineStatus,
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
@@ -53,6 +55,8 @@ interface SettingsModalProps {
   lastTurnTelemetry?: ClientTurnTelemetry | null;
   turnTelemetryHistory?: ClientTurnTelemetry[];
   serverLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  affectState?: AffectState | null;
+  onAffectReset?: (next: AffectState) => void;
 }
 
 const CAPSULE_SECTIONS: { id: SettingsSectionId; label: string; icon: React.FC<{ className?: string }> }[] = [
@@ -144,6 +148,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   lastTurnTelemetry,
   turnTelemetryHistory = [],
   serverLlmProvider = 'offline',
+  affectState,
+  onAffectReset,
 }) => {
   const ui = getUiText(uiLang || lang);
   const t = ui.settingsModal;
@@ -167,23 +173,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [diagHealth, setDiagHealth] = useState<BackendHealth | null>(null);
   const effectiveServerProvider = diagHealth?.activeLlmProvider || serverLlmProvider;
   const [diagVoice, setDiagVoice] = useState<VoiceEngineStatus | null>(null);
+  const [diagTools, setDiagTools] = useState<McpToolsSnapshot | null>(null);
+  const [localAffect, setLocalAffect] = useState<AffectState | null>(affectState ?? null);
+  const [isResettingAffect, setIsResettingAffect] = useState(false);
+  const [affectResetNotice, setAffectResetNotice] = useState<string | null>(null);
   const [isRunningDiag, setIsRunningDiag] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    if (affectState) setLocalAffect(affectState);
+  }, [affectState]);
+
   const handleRunDiagnostics = async () => {
     setIsRunningDiag(true);
     const remoteUrl = voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl;
-    const [m, h, v] = await Promise.all([
+    const [m, h, v, tools, aff] = await Promise.all([
       BackendService.getMetrics(),
       BackendService.checkHealth(),
       BackendService.getVoiceStatus(remoteUrl),
+      BackendService.listTools(),
+      BackendService.getAffectState(currentUiLang),
     ]);
     setBackendMetrics(m);
     setDiagHealth(h);
     setDiagVoice(v);
+    setDiagTools(tools);
+    if (aff) setLocalAffect(aff);
     setIsRunningDiag(false);
+  };
+
+  const handleResetAffectPad = async () => {
+    setIsResettingAffect(true);
+    setAffectResetNotice(null);
+    const next = await BackendService.resetAffectState(false, currentUiLang);
+    if (next) {
+      setLocalAffect(next);
+      onAffectReset?.(next);
+      setAffectResetNotice(t.systemSec.affectResetDone);
+    }
+    setIsResettingAffect(false);
   };
 
   const handleResetMetrics = async () => {
@@ -1715,6 +1745,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* Cognitive Core, MCP Tools & PAD Affect Telemetry (v0.4.0) */}
+                  {(backendMetrics?.cognitive || backendMetrics?.tools || localAffect) && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-amber-900/30 text-[10px] font-mono">
+                      {backendMetrics?.cognitive && (
+                        <div className="p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="engraved-serif text-[10px] font-bold text-amber-200">
+                              {t.systemSec.cognitiveTitle}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 text-[9px] border ${
+                                backendMetrics.cognitive.circuit_open
+                                  ? 'border-rose-500/60 bg-rose-950/50 text-rose-300'
+                                  : backendMetrics.cognitive.worker_running
+                                    ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
+                                    : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                              }`}
+                            >
+                              {backendMetrics.cognitive.circuit_open
+                                ? t.systemSec.cognitiveCircuitOpen
+                                : backendMetrics.cognitive.worker_running
+                                  ? t.systemSec.cognitiveWorkerOnline
+                                  : t.systemSec.cognitiveWorkerIdle}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-zinc-300">
+                            <span>{t.systemSec.cognitiveQueueLabel}: <strong className="text-amber-300">{backendMetrics.cognitive.queue_depth}</strong></span>
+                            <span>{t.systemSec.cognitiveJobsLabel}: <strong className="text-emerald-300">{backendMetrics.cognitive.jobs_completed}</strong>/<strong className="text-rose-300">{backendMetrics.cognitive.jobs_failed}</strong></span>
+                            <span>{t.systemSec.cognitiveCoreBlocksLabel}: <strong className="text-orange-300">{backendMetrics.cognitive.core_memory_blocks}/4</strong></span>
+                          </div>
+                        </div>
+                      )}
+
+                      {backendMetrics?.tools && (
+                        <div className="p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-1.5">
+                          <div className="engraved-serif text-[10px] font-bold text-amber-200">
+                            {t.systemSec.mcpTitle}
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-zinc-300">
+                            <span>{t.systemSec.mcpServersLabel}: <strong className="text-emerald-300">{backendMetrics.tools.active_servers}</strong></span>
+                            <span>{t.systemSec.mcpToolsLabel}: <strong className="text-amber-300">{backendMetrics.tools.registered_tools}</strong></span>
+                            <span>{t.systemSec.mcpApprovalsLabel}: <strong className={backendMetrics.tools.pending_approvals > 0 ? 'text-orange-400' : 'text-zinc-400'}>{backendMetrics.tools.pending_approvals}</strong></span>
+                          </div>
+                          <details className="amadeus-details pt-0.5">
+                            <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
+                              <span>{t.systemSec.mcpToolsSummary} ({diagTools?.tools.length ?? backendMetrics.tools.registered_tools})</span>
+                            </summary>
+                            <div className="mt-1.5 space-y-1 max-h-28 overflow-y-auto pr-1">
+                              {!diagTools || diagTools.tools.length === 0 ? (
+                                <div className="text-zinc-500">{t.systemSec.mcpNoTools}</div>
+                              ) : (
+                                diagTools.tools.map((tool) => (
+                                  <div key={tool.full_name} className="flex items-center justify-between gap-2 text-[10px] bg-black/70 border border-zinc-800 px-2 py-1">
+                                    <code className="text-amber-100 truncate">{tool.full_name}</code>
+                                    <span
+                                      className={`px-1 py-0.2 border text-[9px] shrink-0 ${
+                                        tool.risk_level === 'read_only'
+                                          ? 'border-emerald-500/40 text-emerald-300'
+                                          : tool.risk_level === 'blocked'
+                                            ? 'border-rose-500/50 text-rose-300'
+                                            : 'border-amber-500/50 text-amber-300'
+                                      }`}
+                                    >
+                                      {tool.risk_level}
+                                    </span>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </details>
+                        </div>
+                      )}
+
+                      {localAffect && (
+                        <div className="md:col-span-2 p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="engraved-serif text-[10px] font-bold text-amber-200">
+                                {t.systemSec.affectTitle}
+                              </div>
+                              <div className="text-zinc-300">
+                                P <strong className="text-amber-200">{localAffect.pleasure.toFixed(2)}</strong> • A <strong className="text-orange-300">{localAffect.arousal.toFixed(2)}</strong> • D <strong className="text-sky-300">{localAffect.dominance.toFixed(2)}</strong> • Rapport: <strong className="text-emerald-300">{localAffect.stageLabel} ({Math.round(localAffect.rapport * 100)}%)</strong>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleResetAffectPad}
+                              disabled={isResettingAffect}
+                              className="min-h-[30px] px-2.5 py-1 border border-amber-700/60 bg-black/80 hover:border-orange-400 text-amber-200 hover:text-white text-[10px] font-bold disabled:opacity-50"
+                            >
+                              {isResettingAffect ? t.systemSec.affectResettingBtn : t.systemSec.affectResetBtn}
+                            </button>
+                          </div>
+                          {affectResetNotice && (
+                            <div role="status" aria-live="polite" className="text-emerald-300 text-[10px]">
+                              {affectResetNotice}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Active Runtime Architecture Spec Ledger */}
@@ -1803,7 +1936,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                         <div className="flex items-center gap-3 text-[10px] font-mono">
                           <span className="px-2 py-0.5 border border-amber-900/50 bg-zinc-950 text-amber-200">
-                            {diagHealth?.system || 'AMADEUS OS v0.3.3'}
+                            {diagHealth?.system || 'AMADEUS OS v0.4.0'}
                           </span>
                           <a
                             href="https://github.com/lucca3447/OpenAmadeus"
