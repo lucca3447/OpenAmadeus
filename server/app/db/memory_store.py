@@ -32,6 +32,11 @@ from app.core.config import (
     FTS_STANDALONE_BM25_MAX,
     BELIEF_HALF_LIFE_DAYS,
 )
+from app.services.affect_engine import (
+    compute_mood_congruence_boost,
+    decay_affect,
+    default_affect_state,
+)
 
 
 def _sanitize_field(value: Optional[str], max_len: int) -> str:
@@ -164,6 +169,8 @@ class MemoryStore:
         self._embed_cache: OrderedDict[str, List[float]] = OrderedDict()
         self._core_memory_lock = threading.Lock()
         self._core_memory_cache: Dict[str, Dict[str, Any]] = {}
+        self._affect_lock = threading.Lock()
+        self._affect_cache: Dict[str, Dict[str, Any]] = {}
         self._init_sqlite()
         self._init_chroma()
 
@@ -352,6 +359,18 @@ class MemoryStore:
                     error TEXT
                 )
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS affect_state (
+                    persona_id TEXT PRIMARY KEY,
+                    pleasure REAL NOT NULL,
+                    arousal REAL NOT NULL,
+                    dominance REAL NOT NULL,
+                    rapport REAL NOT NULL,
+                    last_emotion TEXT DEFAULT 'neutral',
+                    tsundere_active INTEGER DEFAULT 0,
+                    updated_at REAL NOT NULL
+                )
+            """)
             active_count = int(
                 cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL").fetchone()[0]
             )
@@ -360,6 +379,7 @@ class MemoryStore:
                 self._rebuild_fts(conn)
             conn.commit()
             self._hydrate_core_memory_cache(conn)
+            self._hydrate_affect_cache(conn)
 
     @staticmethod
     def _sync_fts_row(
@@ -763,6 +783,7 @@ class MemoryStore:
         group_limit: int,
         meta_by_id: Dict[str, Dict[str, Any]],
         now: float,
+        affect_state: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         if group_limit <= 0:
             return []
@@ -805,6 +826,8 @@ class MemoryStore:
             if f_entry is not None:
                 rrf += 1.0 / (RRF_K + f_entry[0])
             rrf += _compute_actr_boost(conf, v_from, acc, now)
+            if affect_state is not None:
+                rrf += compute_mood_congruence_boost(affect_state, base.get("emotionalWeight"))
 
             if v_entry is not None and f_entry is not None:
                 ret_src = "hybrid"
@@ -892,6 +915,7 @@ class MemoryStore:
         max_distance: float = MEMORY_MAX_DISTANCE,
         n_results: Optional[int] = None,
         as_of: Optional[float] = None,
+        affect_state: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Performs stratified Hybrid RRF search combining ChromaDB vector similarity,
@@ -928,8 +952,8 @@ class MemoryStore:
         else:
             kurisu_fts, learned_fts, meta_by_id = [], [], {}
 
-        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_fts, max_kurisu, meta_by_id, now)
-        learned_fused = self._fuse_hybrid_group(learned_vec, learned_fts, max_learned, meta_by_id, now)
+        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_fts, max_kurisu, meta_by_id, now, affect_state=affect_state)
+        learned_fused = self._fuse_hybrid_group(learned_vec, learned_fts, max_learned, meta_by_id, now, affect_state=affect_state)
 
         combined = kurisu_fused + learned_fused
         combined.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
@@ -991,6 +1015,7 @@ class MemoryStore:
             "validTo": row["valid_to"],
             "supersededBy": row["superseded_by"],
             "accessCount": int(row["access_count"] or 0),
+            "lastAccessedAt": row["last_accessed_at"],
         }
 
     def add_memory(
@@ -1508,6 +1533,134 @@ class MemoryStore:
             self._hydrate_core_memory_cache(conn)
 
         return self.get_core_memory_snapshot()
+
+    def delete_core_memory_block(self, block_key: str) -> Dict[str, Dict[str, Any]]:
+        """Deletes a single Core Memory block by key and refreshes the RAM cache."""
+        if block_key not in CORE_MEMORY_BLOCK_KEYS:
+            raise ValueError(f"Invalid core memory block key '{block_key}'")
+        with self._conn() as conn:
+            conn.execute("DELETE FROM core_memory WHERE block_key = ?", (block_key,))
+            conn.commit()
+            self._hydrate_core_memory_cache(conn)
+        return self.get_core_memory_snapshot()
+
+    def touch_recalled_memories(self, memory_ids: List[str]) -> int:
+        """Reconsolidation on recall: increments access_count and last_accessed_at for active recalled memories."""
+        clean_ids = [mid for mid in dict.fromkeys(memory_ids or []) if isinstance(mid, str) and mid.strip()][:24]
+        if not clean_ids:
+            return 0
+        now = time.time()
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._conn() as conn:
+            cur = conn.execute(
+                f"UPDATE memories SET access_count = COALESCE(access_count, 0) + 1, last_accessed_at = ? "
+                f"WHERE valid_to IS NULL AND id IN ({placeholders})",
+                (now, *clean_ids),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    # --- RAM-Resident 3D PAD + Rapport Affective State ---
+    def _hydrate_affect_cache(self, conn: sqlite3.Connection) -> None:
+        rows = conn.execute(
+            "SELECT persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at "
+            "FROM affect_state"
+        ).fetchall()
+        learned_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND valid_to IS NULL"
+            ).fetchone()[0]
+        )
+        loaded: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            pid = str(row[0] or "kurisu")
+            loaded[pid] = {
+                "personaId": pid,
+                "pleasure": float(row[1]),
+                "arousal": float(row[2]),
+                "dominance": float(row[3]),
+                "rapport": float(row[4]),
+                "lastEmotion": str(row[5] or "neutral"),
+                "tsundereActive": bool(row[6]),
+                "updatedAt": float(row[7] or time.time()),
+            }
+        if "kurisu" not in loaded:
+            loaded["kurisu"] = default_affect_state(learned_count=learned_count, persona_id="kurisu")
+        with self._affect_lock:
+            self._affect_cache = loaded
+
+    def get_affect_state(
+        self,
+        persona_id: str = "kurisu",
+        now: Optional[float] = None,
+        lang: str = "pt",
+    ) -> Dict[str, Any]:
+        """Reads PAD + Rapport strictly from RAM (0 ms SQLite I/O) and applies homeostatic decay."""
+        pid = persona_id or "kurisu"
+        with self._affect_lock:
+            raw = self._affect_cache.get(pid)
+            snapshot = dict(raw) if raw is not None else default_affect_state(persona_id=pid, now=now, lang=lang)
+        return decay_affect(snapshot, now=now, lang=lang)
+
+    def save_affect_state(self, state: Dict[str, Any], persona_id: str = "kurisu") -> Dict[str, Any]:
+        """Persists updated PAD + Rapport to SQLite (reusing connection_scope) and refreshes RAM cache."""
+        pid = persona_id or str(state.get("personaId") or "kurisu")
+        now = float(state.get("updatedAt") or time.time())
+        record = {
+            "personaId": pid,
+            "pleasure": float(state.get("pleasure", 0.10)),
+            "arousal": float(state.get("arousal", -0.05)),
+            "dominance": float(state.get("dominance", 0.30)),
+            "rapport": float(state.get("rapport", 0.15)),
+            "lastEmotion": str(state.get("lastEmotion") or "neutral"),
+            "tsundereActive": bool(state.get("tsundereActive", False)),
+            "updatedAt": now,
+        }
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO affect_state (
+                    persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(persona_id) DO UPDATE SET
+                    pleasure = excluded.pleasure,
+                    arousal = excluded.arousal,
+                    dominance = excluded.dominance,
+                    rapport = excluded.rapport,
+                    last_emotion = excluded.last_emotion,
+                    tsundere_active = excluded.tsundere_active,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    pid,
+                    record["pleasure"],
+                    record["arousal"],
+                    record["dominance"],
+                    record["rapport"],
+                    record["lastEmotion"],
+                    1 if record["tsundereActive"] else 0,
+                    record["updatedAt"],
+                ),
+            )
+            conn.commit()
+        with self._affect_lock:
+            self._affect_cache[pid] = record
+        return decay_affect(record, now=now)
+
+    def reset_affect_state(
+        self,
+        persona_id: str = "kurisu",
+        reset_rapport: bool = False,
+        lang: str = "pt",
+    ) -> Dict[str, Any]:
+        """Resets PAD coordinates to Kurisu's baseline while optionally preserving cumulative rapport."""
+        pid = persona_id or "kurisu"
+        current = self.get_affect_state(pid, lang=lang)
+        fresh = default_affect_state(learned_count=0, persona_id=pid, lang=lang)
+        if not reset_rapport:
+            fresh["rapport"] = float(current.get("rapport", fresh["rapport"]))
+        saved = self.save_affect_state(fresh, persona_id=pid)
+        return decay_affect(saved, now=saved["updatedAt"], lang=lang)
 
     def get_session_consolidation_state(self, session_id: str) -> Dict[str, Any]:
         """Reads session messages and consolidation markers inside the caller's connection scope."""

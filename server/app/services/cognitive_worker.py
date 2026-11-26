@@ -13,6 +13,7 @@ from app.core.config import (
 )
 from app.db.memory_store import memory_store
 from app.schemas.cognitive import SleepTimeConsolidation
+from app.services.affect_engine import apply_consolidation_rapport
 from app.services.llm.background import complete_background
 from app.services.metrics import metrics_registry
 
@@ -259,6 +260,10 @@ class CognitiveWorker:
                     latest_msg_id,
                     summary=consolidation.session_summary or None,
                 )
+                if saved > 0 and hasattr(self._store, "get_affect_state") and hasattr(self._store, "save_affect_state"):
+                    cur_affect = self._store.get_affect_state("kurisu")
+                    updated_affect = apply_consolidation_rapport(cur_affect, saved)
+                    self._store.save_affect_state(updated_affect, "kurisu")
                 return saved
 
         saved_count = await asyncio.to_thread(_persist_consolidation)

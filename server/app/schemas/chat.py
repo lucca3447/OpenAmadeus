@@ -38,5 +38,6 @@ class ChatResponse(BaseModel):
     learnedMemory: Optional[LearnedMemoryInfo] = None
     error: Optional[str] = None
     metrics: Optional[Dict[str, Any]] = None
+    affectState: Optional[Dict[str, Any]] = None
     toolEvents: List[Dict[str, Any]] = Field(default_factory=list)
     pendingApprovals: List[Dict[str, Any]] = Field(default_factory=list)

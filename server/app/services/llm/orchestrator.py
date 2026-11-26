@@ -14,6 +14,11 @@ from app.core.config import MAX_HISTORY_MESSAGES, MCP_MAX_TOOL_STEPS, OPENROUTER
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona
+from app.services.affect_engine import (
+    format_affect_prompt,
+    pad_distance_from_baseline,
+    update_affect,
+)
 from app.services.emotion_service import strip_thinking_tags, is_scratchpad_or_reasoning, parse_tags, sanitize_repetitive_openers, infer_pose_and_camera, infer_lead_expression, infer_sentence_shift
 from app.services.offline_simulator import offline_simulator
 from app.services.metrics import metrics_registry
@@ -162,11 +167,13 @@ def _build_call_telemetry(
     gap_seconds: Optional[float] = None,
     last_session_topic: str = "",
     lang: str = "pt",
+    affect_state: Optional[Dict[str, Any]] = None,
 ) -> str:
     now = datetime.now()
     h = now.hour
     lc = (lang or "pt").strip().lower()[:2]
     hiatus_str = _format_hiatus(gap_seconds, turn_count, lc)
+    affect_line = format_affect_prompt(affect_state, lc) if affect_state else ""
 
     if lc == "en":
         period = "Late night — subtly tease about sleep deprivation or black coffee/Dr Pepper" if h < 6 else ("Morning" if h < 12 else ("Afternoon" if h < 18 else "Night"))
@@ -179,6 +186,8 @@ def _build_call_telemetry(
         telemetry = f"[AMADEUS CALL TELEMETRY]: Local time: {now.strftime('%H:%M')} ({period}) | Turn #{turn_count} | Hiatus: {hiatus_str} | Rapport: {rapport}"
         if last_session_topic and turn_count <= 2:
             telemetry += f"\n[PREVIOUS CALL TOPIC]: {last_session_topic}"
+        if affect_line:
+            telemetry += f"\n{affect_line}"
         return telemetry
 
     if lc == "ja":
@@ -192,6 +201,8 @@ def _build_call_telemetry(
         telemetry = f"[AMADEUS通話テレメトリ]: 時刻: {now.strftime('%H:%M')} ({period}) | ターン#{turn_count} | 間隔: {hiatus_str} | 関係性: {rapport}"
         if last_session_topic and turn_count <= 2:
             telemetry += f"\n[前回の通話トピック]: {last_session_topic}"
+        if affect_line:
+            telemetry += f"\n{affect_line}"
         return telemetry
 
     if h < 6:
@@ -216,6 +227,8 @@ def _build_call_telemetry(
     )
     if last_session_topic and turn_count <= 2:
         telemetry += f"\n[MEMÓRIA DA ÚLTIMA LIGAÇÃO ANTERIOR]: {last_session_topic}"
+    if affect_line:
+        telemetry += f"\n{affect_line}"
     return telemetry
 
 
@@ -485,11 +498,16 @@ class LLMOrchestrator:
         system_event = (req.systemEvent or "").strip()
         is_system_event = system_event in ("call_greeting", "idle_stage_1", "idle_stage_2")
 
-        # 1. Semantic Memory Retrieval using ChromaDB + Deterministic Lorebook
+        # 1. Semantic Memory Retrieval using ChromaDB + Deterministic Lorebook (+ Mood-Congruent Tie-Breaker)
+        persona_id = getattr(req, "personaId", None) or "kurisu"
+        req_lang_code = (req.lang or "pt").strip().lower()[:2]
+        affect_state = memory_store.get_affect_state(persona_id=persona_id, lang=req_lang_code)
         search_query = req.message
         if is_system_event and history_turns:
             search_query = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), req.message)
-        semantic_matches = match_lorebook(search_query) + memory_store.search_memories(search_query, max_kurisu=2, max_learned=2)
+        semantic_matches = match_lorebook(search_query) + memory_store.search_memories(
+            search_query, max_kurisu=2, max_learned=2, affect_state=affect_state
+        )
         recalled_ids = [m["id"] for m in semantic_matches]
 
         # Save user message to SQLite ONLY for genuine user messages (never for autonomous system events)
@@ -537,7 +555,11 @@ class LLMOrchestrator:
         emotion: str,
         recalled_ids: List[str],
         learned: Optional[Any],
-    ) -> None:
+        persona_id: str = "kurisu",
+        user_message: Optional[str] = None,
+        is_system_event: bool = False,
+        lang: str = "pt",
+    ) -> Dict[str, Any]:
         with memory_store.connection_scope():
             if learned:
                 print(f"[OpenAmadeus Core] Auto-consolidating memory: {learned.title}")
@@ -550,6 +572,21 @@ class LLMOrchestrator:
                 )
                 learned.id = saved["id"]
 
+            if recalled_ids:
+                memory_store.touch_recalled_memories(recalled_ids)
+
+            current_affect = memory_store.get_affect_state(persona_id=persona_id, lang=lang)
+            updated_affect = update_affect(
+                current_affect,
+                user_message=user_message or "",
+                reply_emotion=emotion,
+                is_system_event=is_system_event,
+                lang=lang,
+            )
+            persisted_affect = memory_store.save_affect_state(updated_affect, persona_id=persona_id)
+            persisted_affect["stage"] = updated_affect["stage"]
+            persisted_affect["stageLabel"] = updated_affect["stageLabel"]
+
             memory_store.save_message(
                 session_id,
                 sender="amadeus",
@@ -558,6 +595,7 @@ class LLMOrchestrator:
                 recalled=recalled_ids,
             )
             cognitive_worker.touch_session(session_id)
+            return persisted_affect
 
     def _build_system_prompt(self, req, persona, semantic_matches, search_query, history_turns,
                              context_summary, gap_seconds, last_session_topic) -> str:
@@ -633,7 +671,17 @@ class LLMOrchestrator:
 
         turn_count = (len(history_turns) // 2) + 1
         rapport_signal_count = max(len(user_memories), len(core_memory_snapshot))
-        dynamic_blocks.append(_build_call_telemetry(turn_count, rapport_signal_count, gap_seconds, last_session_topic, lang_code))
+        affect_state = memory_store.get_affect_state(getattr(req, "personaId", None) or "kurisu", lang=lang_code)
+        dynamic_blocks.append(
+            _build_call_telemetry(
+                turn_count,
+                rapport_signal_count,
+                gap_seconds,
+                last_session_topic,
+                lang_code,
+                affect_state=affect_state,
+            )
+        )
 
         memory_ctx_blocks = static_blocks + dynamic_blocks
         memory_ctx = ("\n\n" + "\n\n".join(memory_ctx_blocks)) if memory_ctx_blocks else ""
@@ -645,20 +693,34 @@ class LLMOrchestrator:
         """Parses tags, infers pose/camera, persists the turn and returns the ChatResponse."""
         # Parse tags with user message context for action intent mapping
         user_ctx_for_tags = None if is_system_event else req.message
+        persona_id = getattr(req, "personaId", None) or "kurisu"
+        lang_code = (req.lang or "pt").strip().lower()[:2]
         tts_resp = extract_ja_tts(raw_reply) if getattr(req, "canonicalVoice", False) else None
         clean_text, emotion, learned = parse_tags(raw_reply, user_message=user_ctx_for_tags)
         if is_system_event:
             learned = None
+
+        # Gentle PAD tie-breaker ONLY when LLM omitted an explicit emotion tag and settled on bare neutral
+        has_explicit_tag = bool(re.search(r"<!--[^>]*\bemotion\s*:", raw_reply or "", re.IGNORECASE))
+        if emotion == "neutral" and not has_explicit_tag:
+            cur_affect = memory_store.get_affect_state(persona_id=persona_id, lang=lang_code)
+            if pad_distance_from_baseline(cur_affect["pleasure"], cur_affect["arousal"], cur_affect["dominance"]) >= 0.45:
+                emotion = str(cur_affect.get("dominantEmotion") or "neutral")
+
         pose, camera = infer_pose_and_camera(raw_reply, emotion, user_message=user_ctx_for_tags)
         lead_emotion, lead_pose = infer_lead_expression(raw_reply, clean_text, emotion, pose, user_message=user_ctx_for_tags)
 
-        await asyncio.to_thread(
+        affect_snapshot = await asyncio.to_thread(
             self._persist_turn_result,
             session_id,
             clean_text,
             emotion,
             recalled_ids,
             learned,
+            persona_id,
+            user_ctx_for_tags,
+            is_system_event,
+            lang_code,
         )
 
         return ChatResponse(
@@ -672,7 +734,8 @@ class LLMOrchestrator:
             recalledMemories=recalled_ids,
             sessionId=session_id,
             model=used_model,
-            learnedMemory=learned
+            learnedMemory=learned,
+            affectState=affect_snapshot,
         )
 
     async def handle_chat(self, req: ChatRequest) -> ChatResponse:
@@ -728,10 +791,20 @@ class LLMOrchestrator:
                             tts_resp, _, _ = offline_simulator(req.message, persona, semantic_matches, lang="ja")
                     pose, camera = infer_pose_and_camera(clean_text, emotion, None if is_system_event else req.message)
                     lead_emotion, lead_pose = infer_lead_expression(clean_text, clean_text, emotion, pose, None if is_system_event else req.message)
-                    self._persist_turn_result(session_id, clean_text, emotion, recalled_ids, learned)
-                    return clean_text, tts_resp, emotion, pose, camera, lead_emotion, lead_pose, learned
+                    affect_snapshot = self._persist_turn_result(
+                        session_id,
+                        clean_text,
+                        emotion,
+                        recalled_ids,
+                        learned,
+                        persona_id=req.personaId or "kurisu",
+                        user_message=None if is_system_event else req.message,
+                        is_system_event=is_system_event,
+                        lang=lang_code,
+                    )
+                    return clean_text, tts_resp, emotion, pose, camera, lead_emotion, lead_pose, learned, affect_snapshot
 
-            clean_text, tts_resp, emotion, pose, camera, lead_emotion, lead_pose, learned = await asyncio.to_thread(_run_offline)
+            clean_text, tts_resp, emotion, pose, camera, lead_emotion, lead_pose, learned, affect_snapshot = await asyncio.to_thread(_run_offline)
             total_ms = (time.perf_counter() - t_start) * 1000.0
             recorded = metrics_registry.record_chat({
                 "status": "ok", "provider": "offline", "model": "Simulador Local (ChromaDB + SQLite)",
@@ -753,6 +826,7 @@ class LLMOrchestrator:
                 learnedMemory=learned,
                 model="Simulador Local (ChromaDB + SQLite)",
                 metrics=recorded,
+                affectState=affect_snapshot,
             )
 
         active_keys = api_keys if allow_model_fallback else api_keys[:1]
