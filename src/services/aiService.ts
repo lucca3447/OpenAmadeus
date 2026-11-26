@@ -1,4 +1,4 @@
-import { AutonomousEventType, CameraFraming, CharacterPose, ChatMessage, ChatTurnMetrics, Emotion, MemoryItem, PersonaProfile } from '../types/amadeus';
+import { AffectState, AutonomousEventType, CameraFraming, CharacterPose, ChatMessage, ChatTurnMetrics, Emotion, MemoryItem, PendingToolApproval, PersonaProfile, ToolExecutionEvent } from '../types/amadeus';
 import { KURISU_PERSONA } from '../data/personas/kurisu';
 import { BackendService, type ChatStreamHandlers } from './backendService';
 import { MemoryService } from './memoryService';
@@ -215,6 +215,9 @@ export interface AIResult {
   /** stream cancelled before any sentence (barge-in / newer message) */
   aborted?: boolean;
   metrics?: ChatTurnMetrics;
+  affectState?: AffectState | null;
+  toolEvents?: ToolExecutionEvent[];
+  pendingApprovals?: PendingToolApproval[];
 }
 
 /** Error from the Gemini/Groq/OpenRouter API, carrying the HTTP status (0 = network / empty response). */
@@ -1065,6 +1068,9 @@ export class AIService {
           learnedMemory: backendRes.learnedMemory,
           sessionId: backendRes.sessionId,
           metrics: backendRes.metrics,
+          affectState: backendRes.affectState,
+          toolEvents: backendRes.toolEvents,
+          pendingApprovals: backendRes.pendingApprovals,
         };
       } catch (err) {
         console.warn('[OpenAmadeus] Local Python Backend failed, falling back to browser-mode:', err);

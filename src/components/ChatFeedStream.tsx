@@ -8,14 +8,25 @@ import {
   AlertTriangle,
   X,
   Terminal,
+  Wrench,
 } from 'lucide-react';
-import { ChatMessage } from '../types/amadeus';
+import {
+  ApprovalDecisionResponse,
+  ChatMessage,
+  PendingToolApproval,
+  ToolExecutionEvent,
+} from '../types/amadeus';
 import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
+import { ToolApprovalCard } from './ToolApprovalCard';
 
 interface ChatFeedStreamProps {
   messages: ChatMessage[];
   isProcessing: boolean;
+  activeToolStatus?: ToolExecutionEvent | null;
+  pendingApprovals?: PendingToolApproval[];
+  onApproveTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onRejectTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   errorNotice?: string | null;
   onDismissError?: () => void;
   modelNotice?: string | null;
@@ -29,6 +40,10 @@ interface ChatFeedStreamProps {
 export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   messages,
   isProcessing,
+  activeToolStatus,
+  pendingApprovals = [],
+  onApproveTool,
+  onRejectTool,
   errorNotice,
   onDismissError,
   modelNotice,
@@ -330,6 +345,52 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
                   {renderFormattedContent(msg.content, msg.id)}
                 </div>
 
+                {/* Inline MCP Tool Telemetry Chips */}
+                {!isUser && msg.toolEvents && msg.toolEvents.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {msg.toolEvents.map((ev, idx) => (
+                      <span
+                        key={`${msg.id}_tool_${idx}`}
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-mono border ${
+                          ev.status === 'executed'
+                            ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
+                            : ev.status === 'approval_required'
+                              ? 'border-orange-500/50 bg-orange-950/40 text-amber-200'
+                              : 'border-rose-500/45 bg-rose-950/35 text-rose-300'
+                        }`}
+                      >
+                        <Wrench className="w-3 h-3 shrink-0" />
+                        <span>{ev.mcp_name || ev.tool_name}</span>
+                        {typeof ev.latency_ms === 'number' && (
+                          <span className="text-zinc-400">{Math.round(ev.latency_ms)}ms</span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Per-Message HITL Tool Approval Cards */}
+                {!isUser &&
+                  msg.pendingApprovals &&
+                  msg.pendingApprovals.length > 0 &&
+                  onApproveTool &&
+                  onRejectTool && (
+                    <div className="space-y-2 pt-1">
+                      {msg.pendingApprovals.map((appr) => {
+                        const live = pendingApprovals.find((p) => p.id === appr.id) || appr;
+                        return (
+                          <ToolApprovalCard
+                            key={live.id}
+                            approval={live}
+                            onApprove={onApproveTool}
+                            onReject={onRejectTool}
+                            lang={lang}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+
                 {/* Action Toolbar for AI message */}
                 {!isUser && (
                   <div className="flex items-center gap-3 text-[11px] font-mono text-zinc-400 pt-0.5 select-none">
@@ -378,6 +439,33 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
         })
       )}
 
+      {/* Orphan Session-Level Pending HITL Approvals (e.g. hydrated after reload) */}
+      {onApproveTool &&
+        onRejectTool &&
+        (() => {
+          const renderedIds = new Set<string>();
+          for (const m of messages) {
+            for (const a of m.pendingApprovals || []) renderedIds.add(a.id);
+          }
+          const orphanApprovals = pendingApprovals.filter(
+            (a) => a.status === 'pending' && !renderedIds.has(a.id)
+          );
+          if (orphanApprovals.length === 0) return null;
+          return (
+            <div className="max-w-3xl mr-auto space-y-2">
+              {orphanApprovals.map((appr) => (
+                <ToolApprovalCard
+                  key={appr.id}
+                  approval={appr}
+                  onApprove={onApproveTool}
+                  onReject={onRejectTool}
+                  lang={lang}
+                />
+              ))}
+            </div>
+          );
+        })()}
+
       {/* Processing / Generating Indicator */}
       {isProcessing && (
         <div className="flex gap-3 max-w-3xl mr-auto items-center">
@@ -386,7 +474,11 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
           </div>
           <div className="widescreen-steel-deck px-4 py-3 text-xs font-mono text-amber-200 flex items-center gap-2.5">
             <span className="w-2 h-2 rounded-full bg-orange-400 animate-ping" />
-            <span>{t.processingBadge}</span>
+            <span>
+              {activeToolStatus
+                ? `${t.toolRunningPrefix}: ${activeToolStatus.mcp_name || activeToolStatus.tool_name}`
+                : t.processingBadge}
+            </span>
           </div>
         </div>
       )}

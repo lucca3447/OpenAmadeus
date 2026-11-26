@@ -1,4 +1,22 @@
-import { AutonomousEventType, BackendMetricsSnapshot, CameraFraming, CharacterPose, ChatMessage, ChatTurnMetrics, Emotion, MemoryItem, CallSession, QwenWorkerStatus, VoiceEngineStatus } from '../types/amadeus';
+import {
+  AffectState,
+  ApprovalDecisionResponse,
+  AutonomousEventType,
+  BackendMetricsSnapshot,
+  CameraFraming,
+  CharacterPose,
+  ChatMessage,
+  ChatTurnMetrics,
+  CoreMemorySnapshot,
+  Emotion,
+  McpToolsSnapshot,
+  MemoryItem,
+  CallSession,
+  PendingToolApproval,
+  QwenWorkerStatus,
+  ToolExecutionEvent,
+  VoiceEngineStatus,
+} from '../types/amadeus';
 
 export const BACKEND_URL =
   ((import.meta as any).env?.VITE_API_URL as string) || 'http://localhost:8000';
@@ -39,6 +57,9 @@ export interface BackendChatResponse {
   };
   error?: string;
   metrics?: ChatTurnMetrics;
+  affectState?: AffectState | null;
+  toolEvents?: ToolExecutionEvent[];
+  pendingApprovals?: PendingToolApproval[];
   /** true when the stream was cancelled (barge-in / new message) before any sentence arrived */
   aborted?: boolean;
 }
@@ -51,6 +72,8 @@ export interface ChatStreamHandlers {
     visual?: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming },
     ttsText?: string
   ) => void;
+  onToolStatus?: (ev: ToolExecutionEvent) => void;
+  onToolApprovalRequired?: (approval: PendingToolApproval) => void;
 }
 
 export class BackendService {
@@ -188,6 +211,8 @@ export class BackendService {
     this.chatStreamCtrl = ctrl;
 
     const spoken: string[] = [];
+    const streamedToolEvents: ToolExecutionEvent[] = [];
+    const streamedApprovals: PendingToolApproval[] = [];
     let lastMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null = null;
     let finalResponse: BackendChatResponse | null = null;
 
@@ -227,6 +252,24 @@ export class BackendService {
               : lastMeta ?? undefined;
             if (visual) lastMeta = visual;
             handlers.onSentence?.(ev.text, ev.index, visual, typeof ev.ttsText === 'string' ? ev.ttsText : undefined);
+          } else if (ev.event === 'tool_status') {
+            const toolEv: ToolExecutionEvent = {
+              tool_name: String(ev.tool_name || ''),
+              server_id: String(ev.server_id || ''),
+              mcp_name: String(ev.mcp_name || ''),
+              risk_level: ev.risk_level || 'mutating',
+              status: ev.status || 'executed',
+              latency_ms: ev.latency_ms ?? null,
+              approval_id: ev.approval_id ?? null,
+              preview: ev.preview ?? null,
+              error: ev.error ?? null,
+            };
+            streamedToolEvents.push(toolEv);
+            handlers.onToolStatus?.(toolEv);
+          } else if (ev.event === 'tool_approval_required' && ev.approval) {
+            const appr = ev.approval as PendingToolApproval;
+            streamedApprovals.push(appr);
+            handlers.onToolApprovalRequired?.(appr);
           } else if (ev.event === 'done') {
             finalResponse = ev.response as BackendChatResponse;
           } else if (ev.event === 'error') {
@@ -252,20 +295,179 @@ export class BackendService {
       pose: lastMeta?.pose,
       camera: lastMeta?.camera,
       recalledMemories: [],
+      toolEvents: streamedToolEvents,
+      pendingApprovals: streamedApprovals,
     };
   }
 
   /**
-   * Retrieves all memories from ChromaDB + SQLite
+   * Retrieves memories from ChromaDB + SQLite (with optional bitemporal history)
    */
-  static async getMemories(): Promise<MemoryItem[]> {
-    const res = await fetch(`${BACKEND_URL}/api/memories`);
+  static async getMemories(opts?: { includeHistory?: boolean; asOf?: number }): Promise<MemoryItem[]> {
+    const params = new URLSearchParams();
+    if (opts?.includeHistory) params.set('include_history', 'true');
+    if (opts?.asOf != null) params.set('as_of', String(opts.asOf));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`${BACKEND_URL}/api/memories${qs}`);
     if (!res.ok) throw new Error('Falha ao buscar memórias do servidor');
     const data = await res.json();
     return (Array.isArray(data) ? data : []).map((m: any) => ({
       ...m,
       triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
     }));
+  }
+
+  /**
+   * Retrieves the chronological bitemporal version chain for a single memory ID
+   */
+  static async getMemoryHistory(memoryId: string): Promise<MemoryItem[]> {
+    const res = await fetch(`${BACKEND_URL}/api/memories/${encodeURIComponent(memoryId)}/history`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = Array.isArray(data?.history) ? data.history : [];
+    return list.map((m: any) => ({
+      ...m,
+      triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
+    }));
+  }
+
+  /**
+   * Reads RAM-resident Core Memory blocks
+   */
+  static async getCoreMemory(): Promise<CoreMemorySnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/core-memory`);
+      if (res.ok) return (await res.json()) as CoreMemorySnapshot;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Updates one or more Core Memory blocks in SQLite + RAM
+   */
+  static async updateCoreMemory(patch: Record<string, string>): Promise<CoreMemorySnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/core-memory`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => 'Falha ao atualizar Core Memory');
+      throw new Error(text);
+    }
+    return (await res.json()) as CoreMemorySnapshot;
+  }
+
+  /**
+   * Deletes a single Core Memory block by key
+   */
+  static async deleteCoreMemoryBlock(blockKey: string): Promise<CoreMemorySnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/core-memory/${encodeURIComponent(blockKey)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => 'Falha ao remover bloco do Core Memory');
+      throw new Error(text);
+    }
+    return (await res.json()) as CoreMemorySnapshot;
+  }
+
+  /**
+   * Reads continuous 3D PAD + Rapport affective state
+   */
+  static async getAffectState(lang: string = 'pt'): Promise<AffectState | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/affect?lang=${encodeURIComponent(lang)}`);
+      if (res.ok) return (await res.json()) as AffectState;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Resets Kurisu's PAD coordinates to baseline (preserving rapport by default)
+   */
+  static async resetAffectState(resetRapport: boolean = false, lang: string = 'pt'): Promise<AffectState | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/affect/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetRapport, lang }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return (data?.affect || null) as AffectState | null;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Lists connected MCP servers and registered tools
+   */
+  static async listTools(): Promise<McpToolsSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/tools`);
+      if (res.ok) return (await res.json()) as McpToolsSnapshot;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Lists HITL tool approval records (filterable by status)
+   */
+  static async listToolApprovals(status?: string, limit: number = 30): Promise<PendingToolApproval[]> {
+    try {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (status) params.set('status', status);
+      const res = await fetch(`${BACKEND_URL}/api/tools/approvals?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        return Array.isArray(data?.approvals) ? (data.approvals as PendingToolApproval[]) : [];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  /**
+   * Atomically approves and executes a pending mutating MCP tool call
+   */
+  static async approveToolApproval(approvalId: string): Promise<ApprovalDecisionResponse> {
+    const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/approve`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      const err = new Error(data?.detail || `HTTP ${res.status}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return (await res.json()) as ApprovalDecisionResponse;
+  }
+
+  /**
+   * Atomically rejects a pending mutating MCP tool call
+   */
+  static async rejectToolApproval(approvalId: string): Promise<ApprovalDecisionResponse> {
+    const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/reject`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      const err = new Error(data?.detail || `HTTP ${res.status}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return (await res.json()) as ApprovalDecisionResponse;
   }
 
   /**

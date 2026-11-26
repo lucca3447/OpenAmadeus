@@ -1,0 +1,229 @@
+import React, { useState } from 'react';
+import {
+  ShieldAlert,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Loader2,
+  Terminal,
+  AlertTriangle,
+} from 'lucide-react';
+import { ApprovalDecisionResponse, PendingToolApproval } from '../types/amadeus';
+import { getUiText } from '../i18n';
+
+interface ToolApprovalCardProps {
+  approval: PendingToolApproval;
+  onApprove: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onReject: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  lang?: string;
+  compact?: boolean;
+}
+
+export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
+  approval,
+  onApprove,
+  onReject,
+  lang,
+  compact = false,
+}) => {
+  const t = getUiText(lang).toolApproval;
+  const [busyAction, setBusyAction] = useState<'approve' | 'reject' | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localLatencyMs, setLocalLatencyMs] = useState<number | null>(null);
+  const [localOutput, setLocalOutput] = useState<string | null>(null);
+
+  const isPending = approval.status === 'pending';
+  const isResolved = !isPending;
+
+  const formatClock = (epochSec?: number | null) => {
+    if (!epochSec) return '';
+    const d = new Date(epochSec * 1000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
+  const handleDecision = async (action: 'approve' | 'reject') => {
+    if (busyAction || !isPending) return;
+    setBusyAction(action);
+    setLocalError(null);
+    try {
+      const res =
+        action === 'approve'
+          ? await onApprove(approval.id)
+          : await onReject(approval.id);
+      if (typeof res.latency_ms === 'number') {
+        setLocalLatencyMs(Math.round(res.latency_ms));
+      }
+      if (res.output) {
+        setLocalOutput(res.output);
+      }
+    } catch (err: any) {
+      const status = err?.status;
+      if (status === 410) {
+        setLocalError(t.statusExpired);
+      } else if (status === 409) {
+        setLocalError(t.statusConflict);
+      } else {
+        setLocalError(err?.message || t.statusFailed);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const riskBadgeClass =
+    approval.risk_level === 'blocked'
+      ? 'border-rose-500/60 bg-rose-950/60 text-rose-300'
+      : approval.risk_level === 'read_only'
+        ? 'border-emerald-500/50 bg-emerald-950/50 text-emerald-300'
+        : 'border-amber-500/60 bg-amber-950/60 text-amber-200';
+
+  const riskLabel =
+    approval.risk_level === 'blocked'
+      ? t.riskBlocked
+      : approval.risk_level === 'read_only'
+        ? t.riskReadOnly
+        : t.riskMutating;
+
+  const statusText = (() => {
+    if (localError) return localError;
+    if (approval.status === 'executed') return t.statusExecuted;
+    if (approval.status === 'failed') return approval.error || t.statusFailed;
+    if (approval.status === 'rejected') return t.statusRejected;
+    if (approval.status === 'expired') return t.statusExpired;
+    return null;
+  })();
+
+  const previewText = localOutput || approval.result_preview || approval.error || null;
+
+  return (
+    <div
+      className={`border ${
+        approval.status === 'executed'
+          ? 'border-emerald-500/50 bg-[#0b100e]/95'
+          : approval.status === 'rejected' || approval.status === 'failed' || approval.status === 'expired'
+            ? 'border-zinc-700/80 bg-[#100e0f]/95'
+            : 'border-orange-500/65 bg-[#0f0c0a]/95 shadow-[0_0_18px_rgba(249,115,22,0.18)]'
+      } ${compact ? 'p-2.5' : 'p-3.5'} space-y-2.5 font-mono text-xs`}
+    >
+      {/* Top Interlock Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <ShieldAlert
+            className={`w-4 h-4 shrink-0 ${
+              approval.status === 'executed'
+                ? 'text-emerald-400'
+                : isPending
+                  ? 'text-orange-400'
+                  : 'text-zinc-400'
+            }`}
+          />
+          <span className="engraved-serif text-[10px] font-bold tracking-widest text-amber-200/90">
+            {t.badgeTitle}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-[10px]">
+          <span className={`px-1.5 py-0.5 border font-bold tracking-wider ${riskBadgeClass}`}>
+            {riskLabel}
+          </span>
+          {isPending && approval.expires_at > 0 && (
+            <span className="text-zinc-400 inline-flex items-center gap-1">
+              <Clock className="w-3 h-3 text-amber-400/80" />
+              <span>
+                {t.expiresLabel} {formatClock(approval.expires_at)}
+              </span>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Tool Identity */}
+      <div className="flex flex-wrap items-center gap-2 text-[11px] bg-black/60 border border-amber-900/40 px-2.5 py-1.5">
+        <Terminal className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+        <code className="text-amber-100 font-bold break-all">{approval.tool_name}</code>
+        <span className="text-zinc-500">({approval.server_id})</span>
+      </div>
+
+      {/* Arguments Inspector (Native <details>, no heading inside <summary>) */}
+      <details className="amadeus-details border border-amber-900/35 bg-black/50 px-2.5 py-1">
+        <summary className="text-[11px] text-amber-200/90 hover:text-amber-100 select-none">
+          <span>{t.argsSummary}</span>
+        </summary>
+        <pre className="mt-1.5 mb-1 p-2 bg-black/85 border border-zinc-800 text-[11px] text-amber-100/90 overflow-x-auto leading-relaxed">
+          <code>{JSON.stringify(approval.arguments || {}, null, 2)}</code>
+        </pre>
+      </details>
+
+      {/* Action Buttons (Pending only) */}
+      {isPending && (
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => handleDecision('approve')}
+            aria-label={`${t.approveBtn} — ${approval.tool_name}`}
+            className="min-h-[32px] px-3.5 py-1.5 bg-emerald-950/70 hover:bg-emerald-900/70 border border-emerald-500/60 hover:border-emerald-400 text-emerald-200 hover:text-white font-bold text-[11px] tracking-wider inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+          >
+            {busyAction === 'approve' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5" />
+            )}
+            <span>{busyAction === 'approve' ? t.approvingBtn : t.approveBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => handleDecision('reject')}
+            aria-label={`${t.rejectBtn} — ${approval.tool_name}`}
+            className="min-h-[32px] px-3.5 py-1.5 bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/50 hover:border-rose-400 text-rose-200 hover:text-white font-bold text-[11px] tracking-wider inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+          >
+            {busyAction === 'reject' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <XCircle className="w-3.5 h-3.5" />
+            )}
+            <span>{busyAction === 'reject' ? t.rejectingBtn : t.rejectBtn}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Accessible Status & Inline Execution Output */}
+      {(statusText || previewText) && (
+        <div role="status" aria-live="polite" className="space-y-1.5 pt-1 border-t border-amber-900/30">
+          {statusText && (
+            <div
+              className={`flex items-center gap-1.5 text-[11px] font-bold ${
+                approval.status === 'executed' && !localError
+                  ? 'text-emerald-300'
+                  : approval.status === 'rejected'
+                    ? 'text-zinc-300'
+                    : 'text-amber-300'
+              }`}
+            >
+              {approval.status === 'executed' && !localError ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : isResolved && approval.status === 'rejected' ? (
+                <XCircle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              )}
+              <span>{statusText}</span>
+              {localLatencyMs !== null && (
+                <span className="text-[10px] text-zinc-400 font-normal">({localLatencyMs} ms)</span>
+              )}
+            </div>
+          )}
+
+          {previewText && (
+            <div className="p-2 bg-black/80 border border-zinc-800 text-[11px] text-zinc-200 font-mono whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
+              <span className="text-orange-400 uppercase text-[10px] mr-1.5">{t.outputLabel}:</span>
+              {previewText}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
