@@ -215,6 +215,7 @@ export interface VoiceSettings {
   allowTtsFallback?: boolean;
   allowedTtsFallbacks?: TtsFallbackEngine[];
   defaultCameraMode?: CameraMode;
+  prosodyFromAffect?: boolean;
 }
 
 export interface QwenWorkerStatus {

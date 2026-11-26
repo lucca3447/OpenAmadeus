@@ -1,11 +1,51 @@
 import { BackendService, BACKEND_URL } from './backendService';
 import type { MicVAD } from '@ricky0123/vad-web';
 import { isVoiced } from './vadGate';
-import type { AudioTurnMetrics, MouthState } from '../types/amadeus';
+import type { AffectState, AudioTurnMetrics, MouthState } from '../types/amadeus';
 
 export type SpeechCallback = (text: string) => void;
 export type SpeechStateCallback = (isListening: boolean) => void;
 export type LipSyncCallback = (isOpen: boolean, amplitude: number, mouthState?: MouthState) => void;
+
+/**
+ * Pure opt-in bounded PAD cadence modulation (default OFF).
+ * Never alters Qwen3 instruct or RVC pitch/protect; forces pitchDelta=0 when useRvc is true.
+ */
+export function applyAffectProsody(
+  baseRate: number,
+  basePitch: number,
+  affectState: Pick<AffectState, 'pleasure' | 'arousal'> | null | undefined,
+  opts?: { enabled?: boolean; useRvc?: boolean }
+): { rate: number; pitch: number } {
+  const safeRate = Number.isFinite(baseRate) ? baseRate : 1.05;
+  const safePitch = Number.isFinite(basePitch) ? basePitch : 1.15;
+  if (!opts?.enabled || !affectState) {
+    return { rate: safeRate, pitch: safePitch };
+  }
+  const arousal = Number.isFinite(affectState.arousal) ? affectState.arousal : 0;
+  const pleasure = Number.isFinite(affectState.pleasure) ? affectState.pleasure : 0;
+  const rateDelta = Math.max(-0.05, Math.min(0.05, arousal * 0.05));
+  const rate = Math.max(0.88, Math.min(1.16, Number((safeRate + rateDelta).toFixed(3))));
+  const pitchDelta = opts.useRvc
+    ? 0
+    : Math.max(-0.05, Math.min(0.05, pleasure * 0.02 + arousal * 0.03));
+  const pitch = Math.max(0.8, Math.min(1.6, Number((safePitch + pitchDelta).toFixed(3))));
+  return { rate, pitch };
+}
+
+/** Integer-safe signed percentage formatter required by edge-tts (e.g. '+4%', '-3%'). */
+export function formatEdgeRatePercent(rate?: number): string {
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return '+4%';
+  const pct = Math.max(-25, Math.min(25, Math.round((rate - 1) * 100)));
+  return `${pct >= 0 ? '+' : ''}${pct}%`;
+}
+
+/** Integer-safe signed Hz formatter required by edge-tts (e.g. '+10Hz', '-2Hz'). */
+export function formatEdgePitchHz(pitch?: number): string {
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch)) return '+10Hz';
+  const hz = Math.max(-25, Math.min(25, Math.round((pitch - 1) * 20)));
+  return `${hz >= 0 ? '+' : ''}${hz}Hz`;
+}
 
 /**
  * Classifies vowel openness from Web Audio FFT bins using F1/F2 formant band ratios:
@@ -997,8 +1037,8 @@ export class SpeechService {
   /** Fires the /tts request; resolves null when aborted. */
   private static async requestNeural(cleanText: string, options: SpeakOptions, signal: AbortSignal): Promise<Response | null> {
     const voice = options.neuralVoice || 'pt-BR-FranciscaNeural';
-    const rate = options.rate ? `${Math.round((options.rate - 1) * 100)}%` : '+4%';
-    const pitch = options.pitch ? `${Math.round((options.pitch - 1) * 20)}Hz` : '+10Hz';
+    const rate = formatEdgeRatePercent(options.rate);
+    const pitch = formatEdgePitchHz(options.pitch);
     const tReq0 = performance.now();
 
     let res: Response;
@@ -1017,8 +1057,8 @@ export class SpeechService {
           instruct: options.instruct,
           stream: options.stream ?? false,
           voice,
-          rate: rate.startsWith('-') || rate.startsWith('+') ? rate : `+${rate}`,
-          pitch: pitch.startsWith('-') || pitch.startsWith('+') ? pitch : `+${pitch}`,
+          rate,
+          pitch,
           useRvc: Boolean(options.useRvc),
           rvcModel: options.rvcModel || 'KurisuRVCv147',
           rvcPitch: options.rvcPitch ?? 0,

@@ -1340,6 +1340,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
+                {/* Opt-in PAD Prosody Modulation Toggle (default OFF) */}
+                <div className="space-y-1.5 pt-2 border-t border-amber-900/30">
+                  <div className="flex items-baseline">
+                    <span className="engraved-label">{t.voiceSec.prosodyFromAffectLabel}</span>
+                    <div className="dotted-leader" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={Boolean(voiceSettings.prosodyFromAffect)}
+                        onClick={() =>
+                          onSaveVoiceSettings({ ...voiceSettings, prosodyFromAffect: true })
+                        }
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={!voiceSettings.prosodyFromAffect}
+                        onClick={() =>
+                          onSaveVoiceSettings({ ...voiceSettings, prosodyFromAffect: false })
+                        }
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 font-sans">
+                    {t.voiceSec.prosodyFromAffectDesc}
+                  </p>
+                </div>
+
                 {/* Prosody Plasma Meters: Rate & Pitch */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-2">
                   <PlasmaMeter

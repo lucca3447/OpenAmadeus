@@ -30,7 +30,7 @@ import {
   getModelOptionsForProvider,
 } from './services/aiService';
 import { BackendService, BackendHealth } from './services/backendService';
-import { SpeechService, type SentenceSpeaker, type SpeakOptions } from './services/speechService';
+import { SpeechService, applyAffectProsody, type SentenceSpeaker, type SpeakOptions } from './services/speechService';
 import { CallHeader } from './components/CallHeader';
 import { AmadeusSpriteView } from './components/AmadeusSpriteView';
 import { preloadPrimarySprites, preloadEmotionSprites } from './services/spriteCatalog';
@@ -214,6 +214,7 @@ export const App: React.FC = () => {
       vadSensitivity: 1.0,
       allowTtsFallback: true,
       allowedTtsFallbacks: ['qwen_local', 'kokoro', 'edge_rvc', 'web_speech'],
+      prosodyFromAffect: false,
     };
   });
 
@@ -437,11 +438,16 @@ export const App: React.FC = () => {
   const canonicalJp = Boolean(voiceSettings.canonicalJpVoice) && convLang !== 'ja';
   const langOpts = { lang: convLang, canonicalVoice: canonicalJp };
 
-  const buildSpeakOptions = (emotion?: string): SpeakOptions => ({
+  const buildSpeakOptions = (emotion?: string): SpeakOptions => {
+    const prosody = applyAffectProsody(voiceSettings.rate, voiceSettings.pitch, affectState, {
+      enabled: Boolean(voiceSettings.prosodyFromAffect),
+      useRvc: Boolean(voiceSettings.useRvc),
+    });
+    return {
       lang: canonicalJp ? 'ja-JP' : getBcp47Lang(convLang),
       voiceURI: voiceSettings.voiceURI,
-      rate: voiceSettings.rate,
-      pitch: voiceSettings.pitch,
+      rate: prosody.rate,
+      pitch: prosody.pitch,
       volume: voiceSettings.volume,
       engine: voiceSettings.engine || 'qwen3',
       qwenMode: voiceSettings.qwenMode || 'remote',
@@ -470,7 +476,8 @@ export const App: React.FC = () => {
         setIsSpeaking(false);
         setErrorNotice(msg);
       },
-  });
+    };
+  };
 
   const getConvSpeakFallback = (): Partial<SpeakOptions> => {
     const defaultNeural = convLang === 'en' ? 'en-US-JennyNeural' : (convLang === 'ja' ? 'ja-JP-NanamiNeural' : 'pt-BR-FranciscaNeural');

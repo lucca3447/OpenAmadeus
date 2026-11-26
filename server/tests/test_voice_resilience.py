@@ -10,7 +10,7 @@ sys.path.insert(0, str(SERVER_DIR))
 
 from app.services.qwen_tts.qwen_manager import QwenTTSManager
 from app.services.rvc.rvc_manager import RVCManager
-from app.services.voice_service import synthesize_speech
+from app.services.voice_service import _rate_to_kokoro_speed, synthesize_speech
 
 
 class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
@@ -168,6 +168,44 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
                 chunks = [c async for c in gen]
                 self.assertEqual(b"".join(chunks), b"RIFFrvcwav")
             mock_kokoro.assert_not_called()
+
+    def test_rate_to_kokoro_speed_bounds_and_malformed_inputs(self):
+        self.assertEqual(_rate_to_kokoro_speed("+4%"), 1.04)
+        self.assertEqual(_rate_to_kokoro_speed("-5%"), 0.95)
+        self.assertEqual(_rate_to_kokoro_speed("+50%"), 1.12)
+        self.assertEqual(_rate_to_kokoro_speed("-80%"), 0.95)
+        self.assertEqual(_rate_to_kokoro_speed(None), 1.05)
+        self.assertEqual(_rate_to_kokoro_speed(""), 1.05)
+        self.assertEqual(_rate_to_kokoro_speed("NaN%"), 1.05)
+        self.assertEqual(_rate_to_kokoro_speed("fast"), 1.05)
+
+    async def test_kokoro_forwards_clamped_speed_without_mutating_rvc_params(self):
+        mock_wav = b"RIFFmockkokorowav"
+        with patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock, return_value=mock_wav) as mock_kokoro, \
+             patch("app.services.voice_service.RVCManager.convert", new_callable=AsyncMock, return_value=mock_wav) as mock_rvc:
+            ct, gen = await synthesize_speech(
+                text="Teste de velocidade controlada.",
+                engine="kokoro",
+                rate="+8%",
+                use_rvc=True,
+                rvc_pitch=0,
+                rvc_protect=0.33,
+            )
+            self.assertEqual(ct, "audio/wav")
+            _ = [c async for c in gen]
+            self.assertEqual(mock_kokoro.call_args.kwargs["speed"], 1.08)
+            self.assertEqual(mock_rvc.call_args.kwargs["pitch_shift"], 0)
+            self.assertEqual(mock_rvc.call_args.kwargs["protect"], 0.33)
+
+            ct2, gen2 = await synthesize_speech(
+                text="Teste de limite máximo.",
+                engine="kokoro",
+                rate="+90%",
+                use_rvc=False,
+            )
+            self.assertEqual(ct2, "audio/wav")
+            _ = [c async for c in gen2]
+            self.assertEqual(mock_kokoro.call_args.kwargs["speed"], 1.12)
 
 
 
