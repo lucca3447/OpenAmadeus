@@ -47,6 +47,8 @@ interface SettingsModalProps {
   onSaveLlmSettings?: (settings: LLMFallbackSettings) => void;
   scanlines: boolean;
   onToggleScanlines: (enabled: boolean) => void;
+  showEmotionHud?: boolean;
+  onToggleEmotionHud?: (enabled: boolean) => void;
   defaultCamera?: 'auto' | 'closeup' | 'medium' | 'full';
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
   lang?: string;
@@ -140,6 +142,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveLlmSettings,
   scanlines,
   onToggleScanlines,
+  showEmotionHud = true,
+  onToggleEmotionHud,
   defaultCamera = 'auto',
   onSaveDefaultCamera,
   lang,
@@ -1602,6 +1606,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Emotion HUD Telemetry Toggle */}
+                {onToggleEmotionHud && (
+                  <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
+                    <div className="flex items-baseline">
+                      <span className="engraved-label">{t.displaySec.emotionHudLabel}</span>
+                      <div className="dotted-leader" />
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          className="engraved-toggle"
+                          data-active={showEmotionHud}
+                          onClick={() => onToggleEmotionHud(true)}
+                        >
+                          ON
+                        </button>
+                        <span className="text-zinc-600 font-serif">/</span>
+                        <button
+                          type="button"
+                          className="engraved-toggle"
+                          data-active={!showEmotionHud}
+                          onClick={() => onToggleEmotionHud(false)}
+                        >
+                          OFF
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 font-sans">
+                      {t.displaySec.emotionHudDesc}
+                    </p>
+                  </div>
+                )}
 
                 {/* Default Camera Framing */}
                 {onSaveDefaultCamera && (

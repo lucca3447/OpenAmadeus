@@ -26,6 +26,7 @@ interface ChatFeedStreamProps {
   activeToolStatus?: ToolExecutionEvent | null;
   pendingApprovals?: PendingToolApproval[];
   activeSessionId?: string;
+  showEmotionHud?: boolean;
   onApproveTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onRejectTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onDismissApproval?: (approvalId: string) => void;
@@ -45,6 +46,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   activeToolStatus,
   pendingApprovals = [],
   activeSessionId,
+  showEmotionHud = true,
   onApproveTool,
   onRejectTool,
   onDismissApproval,
@@ -331,7 +333,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
                   {msg.timestamp && (
                     <span className="text-[10px] text-zinc-500">{formatTime(msg.timestamp)}</span>
                   )}
-                  {msg.emotion && !isUser && (
+                  {showEmotionHud && msg.emotion && !isUser && (
                     <span className="text-[9px] px-2 py-0.2 bg-black/80 border border-amber-900/60 text-amber-300 uppercase tracking-wider">
                       {EMOTION_LABELS[normalizeAppLang(lang)][msg.emotion] || msg.emotion}
                     </span>

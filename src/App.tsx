@@ -182,6 +182,19 @@ export const App: React.FC = () => {
     return val !== null ? val === 'true' : false;
   });
 
+  const [showEmotionHud, setShowEmotionHud] = useState<boolean>(() => {
+    const val = localStorage.getItem('amadeus_show_emotion_hud');
+    return val !== null ? val === 'true' : true;
+  });
+
+  const handleToggleEmotionHud = (forced?: boolean) => {
+    setShowEmotionHud((prev) => {
+      const next = typeof forced === 'boolean' ? forced : !prev;
+      localStorage.setItem('amadeus_show_emotion_hud', String(next));
+      return next;
+    });
+  };
+
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => {
     const val = localStorage.getItem('amadeus_voice_settings');
     if (val) {
@@ -1497,6 +1510,7 @@ export const App: React.FC = () => {
                 activeToolStatus={activeToolStatus}
                 pendingApprovals={sessionPendingApprovals}
                 activeSessionId={sessionId}
+                showEmotionHud={showEmotionHud}
                 onApproveTool={handleApproveTool}
                 onRejectTool={handleRejectTool}
                 onDismissApproval={handleDismissApproval}
@@ -1550,6 +1564,8 @@ export const App: React.FC = () => {
               scanlines={scanlines}
               personaName={persona.name}
               affectState={affectState}
+              showEmotionHud={showEmotionHud}
+              onToggleEmotionHud={() => handleToggleEmotionHud()}
             />
           </>
         ) : (
@@ -1610,6 +1626,7 @@ export const App: React.FC = () => {
                 emotion={currentEmotion}
                 isProcessing={isProcessing}
                 onTopicClick={handleSendMessage}
+                showEmotionHud={showEmotionHud}
               />
 
               {/* Clockwork Astrolabe & Metallic Pill Call Control Bar */}
@@ -1672,6 +1689,8 @@ export const App: React.FC = () => {
             onSaveLlmSettings={handleSaveLlmSettings}
             scanlines={scanlines}
             onToggleScanlines={handleToggleScanlines}
+            showEmotionHud={showEmotionHud}
+            onToggleEmotionHud={(val) => handleToggleEmotionHud(val)}
             defaultCamera={defaultCamera}
             onSaveDefaultCamera={handleSaveDefaultCamera}
             lastTurnTelemetry={lastTurnTelemetry}

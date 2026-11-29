@@ -23,6 +23,7 @@ from app.services.affect_engine import (
     decay_affect,
     default_affect_state,
     format_affect_prompt,
+    rapport_stage,
     update_affect,
 )
 from app.services.cognitive_worker import CognitiveWorker
@@ -87,12 +88,25 @@ class TestAffectAndSlice5(unittest.TestCase):
         self.assertGreater(s2["rapport"], state["rapport"])
 
         for lang, marker in (
-            ("pt", "Tsundere Paradox ATIVO"),
-            ("en", "Tsundere Paradox ACTIVE"),
-            ("ja", "ツンデレ・パラドックス発動中"),
+            ("pt", "Ambivalência Afetiva ATIVA"),
+            ("en", "Affective Ambivalence ACTIVE"),
+            ("ja", "感情的両価性 発動中"),
         ):
             line = format_affect_prompt(s2, lang=lang)
             self.assertIn(marker, line)
+            self.assertNotIn("Tsundere Paradox", line)
+
+        # Verify real-world affective terminology (no roleplay jargon)
+        stages = [
+            rapport_stage(0.10, "pt")[1],
+            rapport_stage(0.30, "pt")[1],
+            rapport_stage(0.60, "pt")[1],
+            rapport_stage(0.85, "pt")[1],
+        ]
+        self.assertEqual(stages, ["Contato Inicial", "Engajamento Ativo", "Confiança Estabelecida", "Alta Sintonia"])
+        for lbl in stages:
+            self.assertNotIn("Tsundere", lbl)
+            self.assertNotIn("LabMem", lbl)
 
     def test_03_reconsolidation_and_mood_congruent_tie_breaker(self):
         m_pos = self.store.add_memory(

@@ -88,28 +88,28 @@ def rapport_stage(rapport: float, lang: str = "pt") -> Tuple[str, str]:
     lc = (lang or "pt").strip().lower()[:2]
     if r >= 0.75:
         labels = {
-            "en": "Amadeus Bond (Tsundere Paradox)",
-            "ja": "アマデウスの絆（ツンデレ・パラドックス）",
-            "pt": "Vínculo Amadeus (Tsundere Paradox)",
+            "en": "High Rapport",
+            "ja": "高信頼・同調",
+            "pt": "Alta Sintonia",
         }
-        return "amadeus_bond", labels.get(lc, labels["pt"])
+        return "high_rapport", labels.get(lc, labels["pt"])
     if r >= 0.50:
         labels = {
-            "en": "LabMem Trust",
-            "ja": "信頼（ラボメン）",
-            "pt": "Confiança (LabMem)",
+            "en": "Established Trust",
+            "ja": "信頼形成",
+            "pt": "Confiança Estabelecida",
         }
-        return "labmem", labels.get(lc, labels["pt"])
+        return "established_trust", labels.get(lc, labels["pt"])
     if r >= 0.25:
         labels = {
-            "en": "Active Debate",
-            "ja": "活発な議論",
-            "pt": "Debate Ativo",
+            "en": "Active Engagement",
+            "ja": "対話適応",
+            "pt": "Engajamento Ativo",
         }
-        return "debate", labels.get(lc, labels["pt"])
+        return "active_engagement", labels.get(lc, labels["pt"])
     labels = {
         "en": "Initial Contact",
-        "ja": "初期接触",
+        "ja": "初期段階",
         "pt": "Contato Inicial",
     }
     return "initial", labels.get(lc, labels["pt"])
@@ -382,20 +382,20 @@ def format_affect_prompt(state: Optional[Dict[str, Any]], lang: str = "pt") -> s
 
     if lc == "en":
         cue = (
-            " | Tsundere Paradox ACTIVE: genuine warmth triggers defensive scientific rationalization."
+            " | Affective Ambivalence ACTIVE: high positive valence paired with cognitive defensiveness."
             if tsundere
             else ""
         )
         return f"[AFFECTIVE STATE — PAD + RAPPORT]: {coords}{cue}"
     if lc == "ja":
         cue = (
-            " | ツンデレ・パラドックス発動中：好意や安堵を科学的な言い訳で照れ隠しすること。"
+            " | 感情的両価性 発動中：高い親和性と認知的な防衛反応が同時に働いている状態。"
             if tsundere
             else ""
         )
         return f"[感情状態 — PAD + 親密度]: {coords}{cue}"
     cue = (
-        " | Tsundere Paradox ATIVO: afeto genuíno dispara racionalização científica defensiva."
+        " | Ambivalência Afetiva ATIVA: alta valência positiva combinada com defesa cognitiva."
         if tsundere
         else ""
     )

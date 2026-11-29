@@ -205,7 +205,10 @@ export const UI_TEXT = {
       poseLabel: 'POSTURA CORPORAL',
       rapportLabel: 'RAPPORT',
       padLabel: 'PAD',
-      tsundereBadge: 'TSUNDERE PARADOX',
+      tsundereBadge: 'AMBIVALÊNCIA AFETIVA',
+      hideEmotionTitle: 'Ocultar telemetria e badges emocionais',
+      showEmotionTitle: 'Mostrar telemetria e badges emocionais',
+      showEmotionLabel: 'MOSTRAR TELEMETRIA EMOCIONAL',
       poses: {
         default: 'Frontal Padrão',
         crossed_arms: 'Braços Cruzados',
@@ -535,6 +538,8 @@ export const UI_TEXT = {
       },
       displaySec: {
         scanlinesLabel: 'Linhas de Varredura de Tubo (CRT Scanlines)',
+        emotionHudLabel: 'Telemetria & Badges de Estado Emocional',
+        emotionHudDesc: 'Quando OFF, oculta o painel inferior de humor/PAD/Rapport e as etiquetas de emoção nas mensagens e legendas.',
         defaultFramingLabel: 'Enquadramento Óptico Padrão',
         framingOptions: {
           auto: 'DINÂMICO (IA)',
@@ -712,7 +717,10 @@ export const UI_TEXT = {
       poseLabel: 'BODY POSTURE',
       rapportLabel: 'RAPPORT',
       padLabel: 'PAD',
-      tsundereBadge: 'TSUNDERE PARADOX',
+      tsundereBadge: 'AFFECTIVE AMBIVALENCE',
+      hideEmotionTitle: 'Hide emotional telemetry & badges',
+      showEmotionTitle: 'Show emotional telemetry & badges',
+      showEmotionLabel: 'SHOW EMOTIONAL TELEMETRY',
       poses: {
         default: 'Standard Front',
         crossed_arms: 'Crossed Arms',
@@ -1042,6 +1050,8 @@ export const UI_TEXT = {
       },
       displaySec: {
         scanlinesLabel: 'CRT Tube Scanlines Filter',
+        emotionHudLabel: 'Emotional Telemetry & Mood Badges',
+        emotionHudDesc: 'When OFF, hides the lower mood/PAD/Rapport deck and emotion badges in chat messages and subtitles.',
         defaultFramingLabel: 'Default Optical Framing',
         framingOptions: {
           auto: 'DYNAMIC (AI)',
@@ -1219,7 +1229,10 @@ export const UI_TEXT = {
       poseLabel: '立ち絵ポーズ',
       rapportLabel: '信頼度',
       padLabel: 'PAD',
-      tsundereBadge: 'ツンデレ・パラドックス',
+      tsundereBadge: '感情的両価性',
+      hideEmotionTitle: '感情テレメトリとバッジを非表示にする',
+      showEmotionTitle: '感情テレメトリとバッジを表示する',
+      showEmotionLabel: '感情テレメトリを表示',
       poses: {
         default: '通常フロント',
         crossed_arms: '腕組み',
@@ -1549,6 +1562,8 @@ export const UI_TEXT = {
       },
       displaySec: {
         scanlinesLabel: 'CRT ブラウン管スキャンライン',
+        emotionHudLabel: '感情テレメトリ＆ムードバッジ表示',
+        emotionHudDesc: 'OFFにすると、右パネル下部の感情/PAD/信頼度表示とメッセージ・字幕の感情バッジを非表示にします。',
         defaultFramingLabel: '既定のカメラフレーミング',
         framingOptions: {
           auto: '自動 (AI)',

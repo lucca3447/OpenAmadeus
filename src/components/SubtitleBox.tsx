@@ -9,6 +9,7 @@ interface SubtitleBoxProps {
   emotion: Emotion;
   isProcessing: boolean;
   onTopicClick?: (topic: string) => void;
+  showEmotionHud?: boolean;
   lang?: string;
 }
 
@@ -46,6 +47,7 @@ export const SubtitleBox: React.FC<SubtitleBoxProps> = ({
   emotion,
   isProcessing,
   onTopicClick,
+  showEmotionHud = true,
   lang,
 }) => {
   const t = getUiText(lang).subtitle;
@@ -114,15 +116,19 @@ export const SubtitleBox: React.FC<SubtitleBoxProps> = ({
           <span className="engraved-serif text-xs font-bold text-amber-200 tracking-widest">
             {speakerName.toUpperCase()}
           </span>
-          <span className="text-[10px] font-mono text-orange-400/80 border-l border-orange-500/30 pl-2">
-            {emotion.toUpperCase()}
-          </span>
+          {showEmotionHud && (
+            <span className="text-[10px] font-mono text-orange-400/80 border-l border-orange-500/30 pl-2">
+              {emotion.toUpperCase()}
+            </span>
+          )}
         </div>
 
         {/* Top-Right Mood Status Tag */}
-        <div className={`absolute -top-3 right-5 text-[10px] font-mono px-2.5 py-0.5 rounded-sm border bg-[#0e0c0a] ${emotionColor}`}>
-          {emotionDisplay}
-        </div>
+        {showEmotionHud && (
+          <div className={`absolute -top-3 right-5 text-[10px] font-mono px-2.5 py-0.5 rounded-sm border bg-[#0e0c0a] ${emotionColor}`}>
+            {emotionDisplay}
+          </div>
+        )}
 
         {/* Main Dialogue Area + 3D Spinning Gold Gimbal Ring */}
         <div className="flex items-center justify-between gap-4 pt-1">
