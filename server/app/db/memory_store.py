@@ -1815,9 +1815,17 @@ class MemoryStore:
         return self._approval_row_to_dict(row)
 
     def get_tool_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        now = time.time()
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
+            if row and row["status"] == "pending" and float(row["expires_at"]) <= now:
+                conn.execute(
+                    "UPDATE tool_approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'",
+                    (now, approval_id),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
         return self._approval_row_to_dict(row) if row else None
 
     def claim_tool_approval(self, approval_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
@@ -1906,19 +1914,36 @@ class MemoryStore:
             row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
         return self._approval_row_to_dict(row) if row else None
 
-    def list_tool_approvals(self, status: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
+    def list_tool_approvals(
+        self,
+        status: Optional[str] = None,
+        limit: int = 30,
+        session_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        now = time.time()
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(int(limit))
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
-            if status:
-                rows = conn.execute(
-                    "SELECT * FROM tool_approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?",
-                    (status, int(limit)),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM tool_approvals ORDER BY created_at DESC LIMIT ?",
-                    (int(limit),),
-                ).fetchall()
+            cur = conn.execute(
+                "UPDATE tool_approvals SET status = 'expired', decided_at = ? "
+                "WHERE status = 'pending' AND expires_at <= ?",
+                (now, now),
+            )
+            if cur.rowcount:
+                conn.commit()
+            rows = conn.execute(
+                f"SELECT * FROM tool_approvals {where_sql}ORDER BY created_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
         return [self._approval_row_to_dict(r) for r in rows]
 
     def count_pending_tool_approvals(self) -> int:

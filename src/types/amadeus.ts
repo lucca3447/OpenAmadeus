@@ -133,6 +133,9 @@ export interface ApprovalDecisionResponse {
   approval: PendingToolApproval;
   output?: string | null;
   latency_ms?: number | null;
+  confirmation_message?: string | null;
+  confirmation_ja?: string | null;
+  confirmation_emotion?: Emotion | null;
 }
 
 export interface McpToolSpec {

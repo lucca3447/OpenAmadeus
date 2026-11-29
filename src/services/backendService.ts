@@ -421,12 +421,17 @@ export class BackendService {
   }
 
   /**
-   * Lists HITL tool approval records (filterable by status)
+   * Lists HITL tool approval records (filterable by status and sessionId)
    */
-  static async listToolApprovals(status?: string, limit: number = 30): Promise<PendingToolApproval[]> {
+  static async listToolApprovals(
+    status?: string,
+    limit: number = 30,
+    sessionId?: string
+  ): Promise<PendingToolApproval[]> {
     try {
       const params = new URLSearchParams({ limit: String(limit) });
       if (status) params.set('status', status);
+      if (sessionId) params.set('session_id', sessionId);
       const res = await fetch(`${BACKEND_URL}/api/tools/approvals?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
@@ -439,10 +444,24 @@ export class BackendService {
   }
 
   /**
+   * Fetches the live backend state of a single HITL approval token
+   */
+  static async getToolApproval(approvalId: string): Promise<PendingToolApproval | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}`);
+      if (res.ok) return (await res.json()) as PendingToolApproval;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
    * Atomically approves and executes a pending mutating MCP tool call
    */
-  static async approveToolApproval(approvalId: string): Promise<ApprovalDecisionResponse> {
-    const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/approve`, {
+  static async approveToolApproval(approvalId: string, lang: string = 'pt'): Promise<ApprovalDecisionResponse> {
+    const q = lang ? `?lang=${encodeURIComponent(lang)}` : '';
+    const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/approve${q}`, {
       method: 'POST',
     });
     if (!res.ok) {
@@ -457,8 +476,9 @@ export class BackendService {
   /**
    * Atomically rejects a pending mutating MCP tool call
    */
-  static async rejectToolApproval(approvalId: string): Promise<ApprovalDecisionResponse> {
-    const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/reject`, {
+  static async rejectToolApproval(approvalId: string, lang: string = 'pt'): Promise<ApprovalDecisionResponse> {
+    const q = lang ? `?lang=${encodeURIComponent(lang)}` : '';
+    const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/reject${q}`, {
       method: 'POST',
     });
     if (!res.ok) {

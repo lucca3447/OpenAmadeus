@@ -253,13 +253,58 @@ export const App: React.FC = () => {
     setPersona(MemoryService.getPersona('kurisu'));
   };
 
-  const hydrateCognitiveState = async (langCode: string = 'pt') => {
+  const hydrateCognitiveState = async (
+    langCode: string = 'pt',
+    targetSessionId: string = sessionId
+  ) => {
     const [aff, pending] = await Promise.all([
       BackendService.getAffectState(langCode),
-      BackendService.listToolApprovals('pending'),
+      BackendService.listToolApprovals('pending', 30, targetSessionId),
     ]);
     if (aff) setAffectState(aff);
     setSessionPendingApprovals(pending);
+
+    // Reconcile any stale pendingApprovals persisted inside localStorage messages
+    const activeSnap = MemoryService.loadSession(targetSessionId) || MemoryService.getActiveSession().messages;
+    const livePendingIds = new Set(pending.map((p) => p.id));
+    const staleIds = new Set<string>();
+    for (const msg of activeSnap) {
+      for (const a of msg.pendingApprovals || []) {
+        if (a.status === 'pending' && !livePendingIds.has(a.id)) {
+          staleIds.add(a.id);
+        }
+      }
+    }
+    if (staleIds.size === 0) return;
+
+    const resolvedMap = new Map<string, PendingToolApproval>();
+    await Promise.all(
+      Array.from(staleIds).map(async (id) => {
+        const remote = await BackendService.getToolApproval(id);
+        if (remote) {
+          resolvedMap.set(id, remote);
+        }
+      })
+    );
+
+    setHistory((prev) => {
+      let changed = false;
+      const next = prev.map((msg) => {
+        if (!msg.pendingApprovals?.some((a) => staleIds.has(a.id))) return msg;
+        changed = true;
+        return {
+          ...msg,
+          pendingApprovals: msg.pendingApprovals.map((a) => {
+            if (!staleIds.has(a.id)) return a;
+            return resolvedMap.get(a.id) || { ...a, status: 'expired' };
+          }),
+        };
+      });
+      if (changed) {
+        MemoryService.saveActiveSession(targetSessionId, next, false);
+      }
+      return changed ? next : prev;
+    });
   };
 
   // Check Python backend health on mount & preload baseline sprites early
@@ -269,7 +314,10 @@ export const App: React.FC = () => {
       setBackendHealth(health);
       if (health) {
         refreshPersonaMemories();
-        void hydrateCognitiveState(normalizeAppLang(localStorage.getItem('amadeus_ui_lang') || 'pt'));
+        void hydrateCognitiveState(
+          normalizeAppLang(localStorage.getItem('amadeus_ui_lang') || 'pt'),
+          sessionId
+        );
         BackendService.listSessions().then((remoteSessions) => {
           if (remoteSessions && remoteSessions.length > 0) {
             const localLogs = MemoryService.getSessionLogs();
@@ -506,15 +554,17 @@ export const App: React.FC = () => {
     SpeechService.speak(spokenText, opts);
   };
 
-  const mergeUpdatedApproval = (updated: PendingToolApproval) => {
+  const mergeUpdatedApproval = (updated: PendingToolApproval, targetSessionId: string = sessionId) => {
     setSessionPendingApprovals((prev) => {
       const exists = prev.some((item) => item.id === updated.id);
       return exists
         ? prev.map((item) => (item.id === updated.id ? updated : item))
         : [...prev, updated];
     });
-    setHistory((prev) =>
-      prev.map((msg) =>
+    setHistory((prev) => {
+      const hasTarget = prev.some((msg) => msg.pendingApprovals?.some((a) => a.id === updated.id));
+      if (!hasTarget) return prev;
+      const next = prev.map((msg) =>
         msg.pendingApprovals && msg.pendingApprovals.some((a) => a.id === updated.id)
           ? {
               ...msg,
@@ -523,20 +573,93 @@ export const App: React.FC = () => {
               ),
             }
           : msg
-      )
-    );
+      );
+      MemoryService.saveActiveSession(targetSessionId, next, false);
+      return next;
+    });
+  };
+
+  const handleDismissApproval = (approvalId: string) => {
+    setSessionPendingApprovals((prev) => prev.filter((item) => item.id !== approvalId));
+    setHistory((prev) => {
+      const hasTarget = prev.some((msg) => msg.pendingApprovals?.some((a) => a.id === approvalId));
+      if (!hasTarget) return prev;
+      const next = prev.map((msg) => {
+        if (!msg.pendingApprovals?.some((a) => a.id === approvalId)) return msg;
+        const remaining = msg.pendingApprovals.filter((a) => a.id !== approvalId);
+        return {
+          ...msg,
+          pendingApprovals: remaining.length > 0 ? remaining : undefined,
+        };
+      });
+      MemoryService.saveActiveSession(sessionId, next, false);
+      return next;
+    });
+  };
+
+  const appendApprovalConfirmation = (res: ApprovalDecisionResponse) => {
+    const msgText = res.confirmation_message?.trim();
+    if (!msgText) return;
+    const emo: Emotion = res.confirmation_emotion || (res.ok ? 'smile' : 'worried');
+    const confMsg: ChatMessage = {
+      id: newId(),
+      sender: 'amadeus',
+      content: msgText,
+      timestamp: Date.now(),
+      emotion: emo,
+      pose: 'default',
+      ttsResponse: res.confirmation_ja || undefined,
+    };
+    setCurrentSubtitle(msgText);
+    setCurrentEmotion(emo);
+    setCurrentPose('default');
+    setHistory((prev) => {
+      const next = [...prev, confMsg];
+      MemoryService.saveActiveSession(sessionId, next);
+      return next;
+    });
+    setSessions(MemoryService.getSessionLogs());
+    speak(msgText, emo, res.confirmation_ja || undefined);
+  };
+
+  const reconcileFailedApproval = async (approvalId: string): Promise<ApprovalDecisionResponse | null> => {
+    const remote = await BackendService.getToolApproval(approvalId);
+    const fallback = sessionPendingApprovals.find((a) => a.id === approvalId) ||
+      history.flatMap((m) => m.pendingApprovals || []).find((a) => a.id === approvalId);
+    const reconciled: PendingToolApproval | null = remote || (fallback ? { ...fallback, status: 'expired' } : null);
+    if (!reconciled) return null;
+    mergeUpdatedApproval(reconciled);
+    return { ok: false, approval: reconciled };
   };
 
   const handleApproveTool = async (approvalId: string): Promise<ApprovalDecisionResponse> => {
-    const res = await BackendService.approveToolApproval(approvalId);
-    mergeUpdatedApproval(res.approval);
-    return res;
+    try {
+      const res = await BackendService.approveToolApproval(approvalId, convLang);
+      mergeUpdatedApproval(res.approval);
+      appendApprovalConfirmation(res);
+      return res;
+    } catch (err: any) {
+      if (err?.status === 409 || err?.status === 410 || err?.status === 404) {
+        const reconciled = await reconcileFailedApproval(approvalId);
+        if (reconciled) return reconciled;
+      }
+      throw err;
+    }
   };
 
   const handleRejectTool = async (approvalId: string): Promise<ApprovalDecisionResponse> => {
-    const res = await BackendService.rejectToolApproval(approvalId);
-    mergeUpdatedApproval(res.approval);
-    return res;
+    try {
+      const res = await BackendService.rejectToolApproval(approvalId, convLang);
+      mergeUpdatedApproval(res.approval);
+      appendApprovalConfirmation(res);
+      return res;
+    } catch (err: any) {
+      if (err?.status === 409 || err?.status === 410 || err?.status === 404) {
+        const reconciled = await reconcileFailedApproval(approvalId);
+        if (reconciled) return reconciled;
+      }
+      throw err;
+    }
   };
 
   // Process user input
@@ -967,7 +1090,7 @@ export const App: React.FC = () => {
     }
     const newSessionId = MemoryService.archiveAndStartNewSession(history);
     setSessionId(newSessionId);
-    if (backendHealth) void hydrateCognitiveState(uiLang);
+    if (backendHealth) void hydrateCognitiveState(uiLang, newSessionId);
     void triggerCallGreeting(newSessionId, false);
   };
 
@@ -995,7 +1118,7 @@ export const App: React.FC = () => {
       setSessionId(selectedId);
       setHistory(loaded);
       setSessions(MemoryService.getSessionLogs());
-      if (backendHealth) void hydrateCognitiveState(uiLang);
+      if (backendHealth) void hydrateCognitiveState(uiLang, selectedId);
       const lastAi = [...loaded].reverse().find((m) => m.sender === 'amadeus');
       if (lastAi) {
         setCurrentSubtitle(lastAi.content);
@@ -1373,8 +1496,10 @@ export const App: React.FC = () => {
                 isProcessing={isProcessing}
                 activeToolStatus={activeToolStatus}
                 pendingApprovals={sessionPendingApprovals}
+                activeSessionId={sessionId}
                 onApproveTool={handleApproveTool}
                 onRejectTool={handleRejectTool}
+                onDismissApproval={handleDismissApproval}
                 errorNotice={errorNotice}
                 onDismissError={() => setErrorNotice(null)}
                 modelNotice={modelNotice}
@@ -1469,6 +1594,7 @@ export const App: React.FC = () => {
                         approval={appr}
                         onApprove={handleApproveTool}
                         onReject={handleRejectTool}
+                        onDismiss={handleDismissApproval}
                         lang={uiLang}
                         compact
                       />

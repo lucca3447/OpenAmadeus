@@ -35,6 +35,24 @@ def _tools_metrics_state() -> Dict[str, int]:
 metrics_registry.set_tools_state_provider(_tools_metrics_state)
 
 
+def _describe_approval_action(record: Dict[str, Any], lang: str = "pt") -> str:
+    lc = (lang or "pt").strip().lower()[:2]
+    mcp_name = str(record.get("mcp_name") or record.get("tool_name") or "").split("__")[-1].strip()
+    args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
+    filename = args.get("filename")
+    if mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip():
+        clean_fn = filename.strip()
+        if lc == "en":
+            return f'the note "{clean_fn}"'
+        if lc == "ja":
+            return f'ノート「{clean_fn}」'
+        return f'a nota "{clean_fn}"'
+    human = mcp_name.replace("_", " ").strip()
+    if human:
+        return human
+    return {"en": "this action", "ja": "この操作"}.get(lc, "esta ação")
+
+
 def build_approval_prompt_reply(
     pending_approvals: List[Dict[str, Any]],
     lang: str = "pt",
@@ -42,26 +60,116 @@ def build_approval_prompt_reply(
     with_tag: bool = True,
 ) -> str:
     lc = (lang or "pt").strip().lower()[:2]
-    names = ", ".join(a.get("tool_name", "tool") for a in pending_approvals)
-    ids = ", ".join(a.get("id", "") for a in pending_approvals if a.get("id"))
-    if lc == "en":
-        text = (
-            f"Hold on — executing `{names}` modifies external state, so I won't proceed blindly. "
-            f"Confirm approval ({ids}) via the tools panel or `/api/tools/approvals/{pending_approvals[0]['id']}/approve`."
-        )
-    elif lc == "ja":
-        text = (
-            f"ちょっと待って。`{names}` の実行は外部状態を変更するから、無断では進めないわ。"
-            f"承認ID（{ids}）を許可してから続けましょう。"
-        )
+    if len(pending_approvals) == 1:
+        appr = pending_approvals[0]
+        mcp_name = str(appr.get("mcp_name") or appr.get("tool_name") or "").split("__")[-1].strip()
+        args = appr.get("arguments") if isinstance(appr.get("arguments"), dict) else {}
+        filename = args.get("filename")
+        if mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip():
+            clean_fn = filename.strip()
+            if lc == "en":
+                text = f'I have the note "{clean_fn}" ready to save — please confirm below before I write it.'
+            elif lc == "ja":
+                text = f'ノート「{clean_fn}」を保存する準備ができたわ。書き込む前に下のボタンで確認してちょうだい。'
+            else:
+                text = f'Preparei a nota "{clean_fn}" para gravação, mas preciso da sua confirmação aqui embaixo antes de salvar.'
+        else:
+            desc = _describe_approval_action(appr, lc)
+            if lc == "en":
+                text = f"I need your confirmation below before I run {desc}."
+            elif lc == "ja":
+                text = f"「{desc}」を実行する前に、下のボタンで確認をお願いね。"
+            else:
+                text = f"Preciso da sua confirmação aqui embaixo antes de executar {desc}."
     else:
-        text = (
-            f"Espera aí — executar `{names}` altera estado externo, então não vou rodar isso no escuro. "
-            f"Confirme a aprovação ({ids}) antes que eu execute."
-        )
+        descs = ", ".join(_describe_approval_action(a, lc) for a in pending_approvals)
+        if lc == "en":
+            text = f"I prepared these actions ({descs}), and I need your confirmation below before running them."
+        elif lc == "ja":
+            text = f"いくつかの操作（{descs}）を準備したわ。実行する前に下のボタンで確認してね。"
+        else:
+            text = f"Separei essas ações ({descs}) e preciso da sua confirmação aqui embaixo antes de executar."
     if with_tag:
         return f"<!--emotion:serious,pose:crossed_arms,camera:medium--> {text}"
     return text
+
+
+def build_approval_resolution_reply(
+    record: Dict[str, Any],
+    *,
+    action: str,
+    ok: bool = True,
+    lang: str = "pt",
+) -> Dict[str, str]:
+    lc = (lang or "pt").strip().lower()[:2]
+    mcp_name = str(record.get("mcp_name") or record.get("tool_name") or "").split("__")[-1].strip()
+    args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
+    filename = args.get("filename")
+    is_note = mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip()
+    clean_fn = filename.strip() if is_note else ""
+
+    if action == "reject":
+        ja_msg = (
+            f"了解、ノート「{clean_fn}」の保存はキャンセルしたわ。何も変更していないから安心して。"
+            if is_note
+            else "了解、操作はキャンセルしたわ。何も変更していないから安心して。"
+        )
+        if lc == "en":
+            msg = (
+                f'Understood — I cancelled saving the note "{clean_fn}". Nothing was modified.'
+                if is_note
+                else "Understood — I cancelled the operation and didn't change anything."
+            )
+        elif lc == "ja":
+            msg = ja_msg
+        else:
+            msg = (
+                f'Certo, cancelei a gravação da nota "{clean_fn}" — nada foi alterado.'
+                if is_note
+                else "Certo, cancelei a operação — nada foi alterado."
+            )
+        return {"message": msg, "tts_ja": ja_msg, "emotion": "neutral"}
+
+    if ok:
+        desc_ja = _describe_approval_action(record, "ja")
+        ja_msg = (
+            f"完了よ。ノート「{clean_fn}」をしっかり保存しておいたわ。"
+            if is_note
+            else f"{desc_ja}の実行が完了したわ。"
+        )
+        if lc == "en":
+            desc_en = _describe_approval_action(record, "en")
+            msg = f'Done — I saved the note "{clean_fn}" for you.' if is_note else f"Done — {desc_en} completed successfully."
+        elif lc == "ja":
+            msg = ja_msg
+        else:
+            desc_pt = _describe_approval_action(record, "pt")
+            msg = f'Pronto, já deixei a nota "{clean_fn}" salva nos registros.' if is_note else f"Pronto, concluí a execução de {desc_pt} sem erros."
+        return {"message": msg, "tts_ja": ja_msg, "emotion": "smile"}
+
+    desc_ja = _describe_approval_action(record, "ja")
+    ja_msg = (
+        f"ノート「{clean_fn}」を保存しようとしたけれど、エラーが発生したわ。"
+        if is_note
+        else f"{desc_ja}の実行中にエラーが発生したわ。"
+    )
+    if lc == "en":
+        desc_en = _describe_approval_action(record, "en")
+        msg = (
+            f'I tried to save "{clean_fn}", but the execution failed.'
+            if is_note
+            else f"I tried to run {desc_en}, but an error occurred."
+        )
+    elif lc == "ja":
+        msg = ja_msg
+    else:
+        desc_pt = _describe_approval_action(record, "pt")
+        msg = (
+            f'Tentei gravar a nota "{clean_fn}", mas ocorreu um erro na execução.'
+            if is_note
+            else f"Tentei executar {desc_pt}, mas ocorreu um erro."
+        )
+    return {"message": msg, "tts_ja": ja_msg, "emotion": "worried"}
 
 
 def _normalize_tool_call(raw: Any, fallback_idx: int) -> ToolCallRequest:

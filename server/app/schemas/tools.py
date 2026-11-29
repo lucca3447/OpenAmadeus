@@ -111,3 +111,6 @@ class ApprovalDecisionResponse(BaseModel):
     approval: PendingToolApproval
     output: Optional[str] = None
     latency_ms: Optional[float] = None
+    confirmation_message: Optional[str] = None
+    confirmation_ja: Optional[str] = None
+    confirmation_emotion: Optional[str] = None

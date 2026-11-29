@@ -25,8 +25,10 @@ interface ChatFeedStreamProps {
   isProcessing: boolean;
   activeToolStatus?: ToolExecutionEvent | null;
   pendingApprovals?: PendingToolApproval[];
+  activeSessionId?: string;
   onApproveTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onRejectTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onDismissApproval?: (approvalId: string) => void;
   errorNotice?: string | null;
   onDismissError?: () => void;
   modelNotice?: string | null;
@@ -42,8 +44,10 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   isProcessing,
   activeToolStatus,
   pendingApprovals = [],
+  activeSessionId,
   onApproveTool,
   onRejectTool,
+  onDismissApproval,
   errorNotice,
   onDismissError,
   modelNotice,
@@ -384,6 +388,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
                             approval={live}
                             onApprove={onApproveTool}
                             onReject={onRejectTool}
+                            onDismiss={onDismissApproval}
                             lang={lang}
                           />
                         );
@@ -448,7 +453,10 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
             for (const a of m.pendingApprovals || []) renderedIds.add(a.id);
           }
           const orphanApprovals = pendingApprovals.filter(
-            (a) => a.status === 'pending' && !renderedIds.has(a.id)
+            (a) =>
+              a.status === 'pending' &&
+              (!a.session_id || !activeSessionId || a.session_id === activeSessionId) &&
+              !renderedIds.has(a.id)
           );
           if (orphanApprovals.length === 0) return null;
           return (
@@ -459,6 +467,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
                   approval={appr}
                   onApprove={onApproveTool}
                   onReject={onRejectTool}
+                  onDismiss={onDismissApproval}
                   lang={lang}
                 />
               ))}

@@ -192,6 +192,8 @@ export const UI_TEXT = {
       statusConflict: 'Ação já decidida anteriormente',
       expiresLabel: 'Expira às',
       outputLabel: 'Retorno',
+      dismissBtn: 'Dispensar',
+      dismissTitle: 'Ocultar este cartão do feed',
     },
     companion: {
       liveLinkBadge: 'LINK VISUAL ATIVO',
@@ -697,6 +699,8 @@ export const UI_TEXT = {
       statusConflict: 'Action was already decided',
       expiresLabel: 'Expires at',
       outputLabel: 'Output',
+      dismissBtn: 'Dismiss',
+      dismissTitle: 'Dismiss this card from feed',
     },
     companion: {
       liveLinkBadge: 'VISUAL LINK ACTIVE',
@@ -1202,6 +1206,8 @@ export const UI_TEXT = {
       statusConflict: 'この操作はすでに処理済みです',
       expiresLabel: '有効期限',
       outputLabel: '出力',
+      dismissBtn: '閉じる',
+      dismissTitle: 'このカードを閉じる',
     },
     companion: {
       liveLinkBadge: 'ビジュアルリンク有効',

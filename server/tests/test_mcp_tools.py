@@ -415,25 +415,50 @@ class TestAgentLoopAndHITLApprovals(unittest.TestCase):
                 self.assertTrue(any(e.get("event") == "tool_approval_required" for e in ev_write))
                 done_write = next(e for e in ev_write if e.get("event") == "done")["response"]
                 self.assertEqual(len(done_write["pendingApprovals"]), 1)
+                self.assertIn("blip_prep.md", done_write["response"])
+                self.assertNotIn("lab_notes__write_lab_note", done_write["response"])
+                self.assertNotIn("appr_", done_write["response"])
+                self.assertNotIn("/api/tools/", done_write["response"])
                 approval_id = done_write["pendingApprovals"][0]["id"]
 
-                # 4. List pending approvals
-                list_res = client.get("/api/tools/approvals", params={"status": "pending"})
+                # 4. List pending approvals (filtered by session_id) + direct GET lookup
+                other_sid = memory_store.create_session()
+                self.assertEqual(
+                    client.get("/api/tools/approvals", params={"status": "pending", "session_id": other_sid}).json()["approvals"],
+                    [],
+                )
+                list_res = client.get("/api/tools/approvals", params={"status": "pending", "session_id": sid})
                 self.assertEqual(list_res.status_code, 200)
                 self.assertTrue(any(a["id"] == approval_id for a in list_res.json()["approvals"]))
 
-                # 5. Approve once -> writes file; second approve -> 409 Conflict (atomic single-use)
-                appr_res = client.post(f"/api/tools/approvals/{approval_id}/approve")
+                get_before = client.get(f"/api/tools/approvals/{approval_id}")
+                self.assertEqual(get_before.status_code, 200)
+                self.assertEqual(get_before.json()["status"], "pending")
+                self.assertEqual(client.get("/api/tools/approvals/appr_missing").status_code, 404)
+
+                # 5. Approve once -> writes file & returns natural confirmation; second approve -> 409 Conflict
+                appr_res = client.post(f"/api/tools/approvals/{approval_id}/approve", params={"lang": "pt"})
                 self.assertEqual(appr_res.status_code, 200)
-                self.assertTrue(appr_res.json()["ok"])
-                self.assertEqual(appr_res.json()["approval"]["status"], "executed")
+                appr_body = appr_res.json()
+                self.assertTrue(appr_body["ok"])
+                self.assertEqual(appr_body["approval"]["status"], "executed")
+                self.assertIn("blip_prep.md", appr_body.get("confirmation_message") or "")
+                self.assertTrue(bool(appr_body.get("confirmation_ja")))
+                self.assertEqual(appr_body.get("confirmation_emotion"), "smile")
                 self.assertTrue(target_file.exists())
                 self.assertEqual(target_file.read_text(encoding="utf-8"), "MCP + HITL")
+
+                get_after = client.get(f"/api/tools/approvals/{approval_id}")
+                self.assertEqual(get_after.status_code, 200)
+                self.assertEqual(get_after.json()["status"], "executed")
+
+                sess_msgs = client.get(f"/api/sessions/{sid}/messages").json()
+                self.assertTrue(any(m["sender"] == "amadeus" and "blip_prep.md" in m["content"] for m in sess_msgs))
 
                 dup_res = client.post(f"/api/tools/approvals/{approval_id}/approve")
                 self.assertEqual(dup_res.status_code, 409)
 
-                # 6. Rejection path never touches disk; expired returns 410; missing returns 404
+                # 6. Rejection returns natural cancellation, auto-expires overdue rows in list, missing returns 404
                 rej_appr = memory_store.create_tool_approval(
                     session_id=sid,
                     server_id="lab_notes",
@@ -441,9 +466,11 @@ class TestAgentLoopAndHITLApprovals(unittest.TestCase):
                     mcp_name="write_lab_note",
                     arguments={"filename": "never_created.md", "content": "nope"},
                 )
-                rej_res = client.post(f"/api/tools/approvals/{rej_appr['id']}/reject")
+                rej_res = client.post(f"/api/tools/approvals/{rej_appr['id']}/reject", params={"lang": "pt"})
                 self.assertEqual(rej_res.status_code, 200)
                 self.assertEqual(rej_res.json()["approval"]["status"], "rejected")
+                self.assertIn("cancelei", (rej_res.json().get("confirmation_message") or "").lower())
+                self.assertEqual(rej_res.json().get("confirmation_emotion"), "neutral")
                 self.assertFalse((self.notes_dir / "never_created.md").exists())
 
                 exp_appr = memory_store.create_tool_approval(
@@ -457,8 +484,14 @@ class TestAgentLoopAndHITLApprovals(unittest.TestCase):
                 with memory_store._conn() as conn:
                     conn.execute("UPDATE tool_approvals SET expires_at = ? WHERE id = ?", (time.time() - 10.0, exp_appr["id"]))
                     conn.commit()
+                # list_tool_approvals auto-expires overdue pending rows before returning
+                live_pending = client.get("/api/tools/approvals", params={"status": "pending", "session_id": sid}).json()["approvals"]
+                self.assertFalse(any(a["id"] == exp_appr["id"] for a in live_pending))
+                exp_get = client.get(f"/api/tools/approvals/{exp_appr['id']}")
+                self.assertEqual(exp_get.status_code, 200)
+                self.assertEqual(exp_get.json()["status"], "expired")
                 exp_res = client.post(f"/api/tools/approvals/{exp_appr['id']}/approve")
-                self.assertEqual(exp_res.status_code, 410)
+                self.assertEqual(exp_res.status_code, 409)  # already auto-expired above
                 self.assertEqual(client.post("/api/tools/approvals/appr_missing/approve").status_code, 404)
 
                 # 7. Metrics expose tools counters & latency

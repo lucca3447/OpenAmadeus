@@ -7,6 +7,7 @@ import {
   Loader2,
   Terminal,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 import { ApprovalDecisionResponse, PendingToolApproval } from '../types/amadeus';
 import { getUiText } from '../i18n';
@@ -15,6 +16,7 @@ interface ToolApprovalCardProps {
   approval: PendingToolApproval;
   onApprove: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onReject: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onDismiss?: (approvalId: string) => void;
   lang?: string;
   compact?: boolean;
 }
@@ -23,6 +25,7 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
   approval,
   onApprove,
   onReject,
+  onDismiss,
   lang,
   compact = false,
 }) => {
@@ -94,29 +97,83 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
   })();
 
   const previewText = localOutput || approval.result_preview || approval.error || null;
+  const displayToolLabel = approval.mcp_name || approval.tool_name;
+
+  // Compact single-line summary once resolved (executed, rejected, expired, failed)
+  if (isResolved) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className={`border ${
+          approval.status === 'executed'
+            ? 'border-emerald-500/45 bg-[#0b100e]/90'
+            : 'border-zinc-700/80 bg-[#100e0f]/90'
+        } px-3 py-2 space-y-1.5 font-mono text-[11px]`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            {approval.status === 'executed' ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : approval.status === 'rejected' ? (
+              <XCircle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            )}
+            <span className="text-amber-100 font-bold truncate">{displayToolLabel}</span>
+            <span
+              className={
+                approval.status === 'executed'
+                  ? 'text-emerald-300'
+                  : approval.status === 'rejected'
+                    ? 'text-zinc-300'
+                    : 'text-amber-300'
+              }
+            >
+              • {statusText}
+            </span>
+            {localLatencyMs !== null && (
+              <span className="text-[10px] text-zinc-400">({localLatencyMs} ms)</span>
+            )}
+          </div>
+
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={() => onDismiss(approval.id)}
+              title={t.dismissTitle}
+              aria-label={`${t.dismissBtn} — ${displayToolLabel}`}
+              className="min-w-[28px] min-h-[28px] flex items-center justify-center text-zinc-400 hover:text-white border border-transparent hover:border-zinc-700 transition-colors shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {previewText && (
+          <details className="amadeus-details bg-black/50 border border-zinc-800 px-2 py-0.5">
+            <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
+              <span>{t.outputLabel}</span>
+            </summary>
+            <div className="mt-1 mb-1 text-[11px] text-zinc-300 whitespace-pre-wrap break-words max-h-28 overflow-y-auto">
+              {previewText}
+            </div>
+          </details>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
-      className={`border ${
-        approval.status === 'executed'
-          ? 'border-emerald-500/50 bg-[#0b100e]/95'
-          : approval.status === 'rejected' || approval.status === 'failed' || approval.status === 'expired'
-            ? 'border-zinc-700/80 bg-[#100e0f]/95'
-            : 'border-orange-500/65 bg-[#0f0c0a]/95 shadow-[0_0_18px_rgba(249,115,22,0.18)]'
-      } ${compact ? 'p-2.5' : 'p-3.5'} space-y-2.5 font-mono text-xs`}
+      className={`border border-orange-500/65 bg-[#0f0c0a]/95 shadow-[0_0_18px_rgba(249,115,22,0.18)] ${
+        compact ? 'p-2.5' : 'p-3.5'
+      } space-y-2.5 font-mono text-xs`}
     >
       {/* Top Interlock Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <ShieldAlert
-            className={`w-4 h-4 shrink-0 ${
-              approval.status === 'executed'
-                ? 'text-emerald-400'
-                : isPending
-                  ? 'text-orange-400'
-                  : 'text-zinc-400'
-            }`}
-          />
+          <ShieldAlert className="w-4 h-4 shrink-0 text-orange-400" />
           <span className="engraved-serif text-[10px] font-bold tracking-widest text-amber-200/90">
             {t.badgeTitle}
           </span>
@@ -126,13 +183,24 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
           <span className={`px-1.5 py-0.5 border font-bold tracking-wider ${riskBadgeClass}`}>
             {riskLabel}
           </span>
-          {isPending && approval.expires_at > 0 && (
+          {approval.expires_at > 0 && (
             <span className="text-zinc-400 inline-flex items-center gap-1">
               <Clock className="w-3 h-3 text-amber-400/80" />
               <span>
                 {t.expiresLabel} {formatClock(approval.expires_at)}
               </span>
             </span>
+          )}
+          {onDismiss && localError && (
+            <button
+              type="button"
+              onClick={() => onDismiss(approval.id)}
+              title={t.dismissTitle}
+              aria-label={`${t.dismissBtn} — ${displayToolLabel}`}
+              className="min-w-[28px] min-h-[28px] flex items-center justify-center text-zinc-400 hover:text-white border border-transparent hover:border-zinc-700 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
       </div>
