@@ -220,6 +220,7 @@ export interface VoiceSettings {
   defaultCameraMode?: CameraMode;
   prosodyFromAffect?: boolean;
   smartTurnEnabled?: boolean;
+  microFillersEnabled?: boolean;
 }
 
 export interface QwenWorkerStatus {

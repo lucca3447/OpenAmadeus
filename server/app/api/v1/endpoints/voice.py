@@ -1,6 +1,7 @@
 import asyncio
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query, Request
+from urllib.parse import quote
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from app.schemas.voice import (
     TTSRequest,
@@ -8,7 +9,9 @@ from app.schemas.voice import (
     QwenWorkerStatus,
     VoiceEngineStatus,
     TurnCheckResponse,
+    FillerWarmRequest,
 )
+from app.services.filler_service import get_cached_filler, warm_filler_cache
 from app.services.voice_service import synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
@@ -153,6 +156,67 @@ async def check_turn_endpoint(
         threshold=prediction.threshold,
         duration_ms=duration_ms,
     )
+
+
+@router.get("/voice/filler")
+@router.get("/filler")
+async def get_cached_filler_endpoint(
+    engine: str = "qwen3",
+    qwen_mode: str = "remote",
+    use_rvc: bool = False,
+    rvc_model: str = "KurisuRVCv147",
+    voice: str = "pt-BR-FranciscaNeural",
+    lang: str = "pt",
+    variant: int = 0,
+):
+    """Returns a disk-cached vocal micro-filler strictly matching the active timbre, or 204 on miss."""
+    hit = get_cached_filler(
+        engine=engine,
+        qwen_mode=qwen_mode,
+        use_rvc=use_rvc,
+        rvc_model=rvc_model,
+        voice=voice,
+        lang=lang,
+        variant=variant,
+    )
+    if hit is None:
+        return Response(status_code=204)
+
+    audio_bytes, meta = hit
+    return Response(
+        content=audio_bytes,
+        media_type=meta.get("content_type") or "audio/wav",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Filler-Key": str(meta.get("key") or ""),
+            "X-Filler-Text": quote(str(meta.get("text") or ""), safe=" "),
+        },
+    )
+
+
+@router.post("/voice/filler/warm")
+@router.post("/filler/warm")
+async def warm_filler_endpoint(req: FillerWarmRequest):
+    """Generates and caches one micro-filler clip in the active timbre without cross-engine fallback."""
+    try:
+        return await warm_filler_cache(
+            engine=req.engine or "qwen3",
+            qwen_mode=req.qwen_mode or "remote",
+            qwen_remote_url=req.qwen_remote_url,
+            use_rvc=bool(req.use_rvc),
+            rvc_model=req.rvc_model or "KurisuRVCv147",
+            rvc_pitch=req.rvc_pitch or 0,
+            rvc_index_rate=req.rvc_index_rate if req.rvc_index_rate is not None else 0.75,
+            rvc_protect=req.rvc_protect if req.rvc_protect is not None else 0.33,
+            voice=req.voice or "pt-BR-FranciscaNeural",
+            rate=req.rate or "+5%",
+            pitch=req.pitch or "+15Hz",
+            lang=req.lang or "pt",
+            allow_fallback=False,
+            variant=req.variant,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Filler warm unavailable: {exc}")
 
 
 @router.get("/voice/models")

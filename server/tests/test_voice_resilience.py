@@ -1,13 +1,17 @@
 import sys
+import tempfile
 import unittest
 import asyncio
 from pathlib import Path
 from unittest.mock import patch, AsyncMock, MagicMock
 import httpx
+from fastapi.testclient import TestClient
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SERVER_DIR))
 
+from main import app
+from app.services import filler_service
 from app.services.qwen_tts.qwen_manager import QwenTTSManager
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.voice_service import _rate_to_kokoro_speed, synthesize_speech
@@ -207,6 +211,39 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
             _ = [c async for c in gen2]
             self.assertEqual(mock_kokoro.call_args.kwargs["speed"], 1.12)
 
+    async def test_filler_cache_miss_warm_and_timbre_isolation(self):
+        """Micro-filler endpoint returns 204 on miss, caches on warm, and isolates different voices/engines."""
+        client = TestClient(app)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = Path(tmpdir)
+            with patch.object(filler_service, "FILLER_CACHE_DIR", cache_dir):
+                res_miss = client.get("/api/voice/filler?engine=kokoro&use_rvc=true&rvc_model=KurisuRVCv147&lang=pt")
+                self.assertEqual(res_miss.status_code, 204)
+
+                async def fake_synth(**kwargs):
+                    async def _gen():
+                        yield b"RIFF_KURISU_KOKORO_WAV"
+                    if kwargs.get("metrics_out") is not None:
+                        kwargs["metrics_out"].update({"engine_used": "kokoro", "fallback_used": False})
+                    return "audio/wav", _gen()
+
+                with patch("app.services.filler_service.synthesize_speech", side_effect=fake_synth):
+                    res_warm = client.post(
+                        "/api/voice/filler/warm",
+                        json={"engine": "kokoro", "use_rvc": True, "rvc_model": "KurisuRVCv147", "lang": "pt"},
+                    )
+                    self.assertEqual(res_warm.status_code, 200)
+                    self.assertTrue(res_warm.json()["ok"])
+
+                res_hit = client.get("/api/voice/filler?engine=kokoro&use_rvc=true&rvc_model=KurisuRVCv147&lang=pt")
+                self.assertEqual(res_hit.status_code, 200)
+                self.assertEqual(res_hit.content, b"RIFF_KURISU_KOKORO_WAV")
+
+                # Different engine or RVC toggle must NOT receive another voice's cached audio
+                res_other = client.get("/api/voice/filler?engine=qwen3&use_rvc=false&lang=pt")
+                self.assertEqual(res_other.status_code, 204)
+                res_no_rvc = client.get("/api/voice/filler?engine=kokoro&use_rvc=false&lang=pt")
+                self.assertEqual(res_no_rvc.status_code, 204)
 
 
 if __name__ == "__main__":

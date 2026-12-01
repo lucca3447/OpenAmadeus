@@ -102,6 +102,8 @@ export interface PcmTimeline {
 export interface SentenceSpeaker {
   /** Prefetches /tts in queue order and plays after the previous sentence; onAudible runs when this sentence starts sounding. */
   enqueue(text: string, onAudible?: () => void, emotion?: string, overrideOpts?: Partial<SpeakOptions>): void;
+  /** Plays a pre-fetched/cached Response (such as a micro-filler) onto the shared timeline without interrupting anything. */
+  enqueueCachedResponse(res: Response, onAudible?: () => void): void;
   /** No more sentences: resolves options.onEnd after the last audio finishes. */
   end(): void;
   cancel(): void;
@@ -1529,6 +1531,27 @@ export class SpeechService {
           }
         });
       },
+      enqueueCachedResponse: (res, onAudible) => {
+        if (!res || signal.aborted) return;
+        chain = chain.then(async () => {
+          if (signal.aborted) return;
+          let revealed = false;
+          const reveal = () => {
+            if (revealed || signal.aborted) return;
+            revealed = true;
+            if (!started) {
+              started = true;
+              options.onStart?.();
+            }
+            onAudible?.();
+          };
+          try {
+            await this.playNeuralResponse(res, { ...options, onStart: reveal, onEnd: undefined }, signal, timeline);
+          } catch {
+            // Cached micro-fillers never emit blocking voice errors
+          }
+        });
+      },
       end: () => {
         chain = chain.then(async () => {
           await this.waitUntilAudioTime(timeline.next, signal);
@@ -1543,6 +1566,79 @@ export class SpeechService {
         else ctrl.abort();
       },
     };
+  }
+
+  /**
+   * Fetches a disk-cached vocal micro-filler strictly matching the active voice profile (returns null on 204 cache miss).
+   */
+  static async fetchCachedFiller(
+    options: SpeakOptions,
+    variant = 0,
+    signal?: AbortSignal
+  ): Promise<Response | null> {
+    const engine = options.engine || 'qwen3';
+    const qwenMode = options.qwenMode || 'remote';
+    const useRvc = options.useRvc ?? true;
+    const rvcModel = options.rvcModel || 'KurisuRVCv147';
+    const voice = options.neuralVoice || 'pt-BR-FranciscaNeural';
+    const lang = (options.lang || 'pt').toLowerCase();
+
+    const params = new URLSearchParams({
+      engine,
+      qwen_mode: qwenMode,
+      use_rvc: String(Boolean(useRvc)),
+      rvc_model: rvcModel,
+      voice,
+      lang,
+      variant: String(variant),
+    });
+
+    const timeoutCtrl = new AbortController();
+    const timer = window.setTimeout(() => timeoutCtrl.abort(), 300);
+    const onExternalAbort = () => timeoutCtrl.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/voice/filler?${params.toString()}`, {
+        signal: timeoutCtrl.signal,
+      });
+      if (res.status === 200) return res;
+    } catch {
+      // ignore timeout or offline backend
+    } finally {
+      window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
+    return null;
+  }
+
+  /**
+   * Lazily generates and caches a micro-filler clip in the active timbre during idle time.
+   */
+  static async warmFillerCache(options: SpeakOptions, variant = 0): Promise<void> {
+    try {
+      await fetch(`${BACKEND_URL}/api/voice/filler/warm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engine: options.engine || 'qwen3',
+          qwen_mode: options.qwenMode || 'remote',
+          qwen_remote_url: options.qwenRemoteUrl,
+          use_rvc: options.useRvc ?? true,
+          rvc_model: options.rvcModel || 'KurisuRVCv147',
+          rvc_pitch: options.rvcPitch ?? 0,
+          rvc_index_rate: options.rvcIndexRate ?? 0.75,
+          rvc_protect: options.rvcProtect ?? 0.33,
+          voice: options.neuralVoice || 'pt-BR-FranciscaNeural',
+          rate: formatEdgeRatePercent(options.rate),
+          pitch: formatEdgePitchHz(options.pitch),
+          lang: (options.lang || 'pt').toLowerCase(),
+          variant,
+        }),
+      });
+    } catch {
+      // silent background warm failure
+    }
   }
 
   /**

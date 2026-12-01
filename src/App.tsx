@@ -229,6 +229,7 @@ export const App: React.FC = () => {
       allowedTtsFallbacks: ['qwen_local', 'kokoro', 'edge_rvc', 'web_speech'],
       prosodyFromAffect: false,
       smartTurnEnabled: true,
+      microFillersEnabled: false,
     };
   });
 
@@ -738,6 +739,38 @@ export const App: React.FC = () => {
       camera: 'closeup',
     };
 
+    // Opt-in cached micro-fillers (default OFF): only trigger after 1200ms wait (or 650ms once a tool runs).
+    let fillerTimer: number | null = null;
+    let fillerTriggered = false;
+    let fillerCancelled = false;
+    const fillerCtrl = new AbortController();
+    const fillerVariant = Math.floor(Math.random() * 3);
+    const cancelPendingFiller = () => {
+      fillerCancelled = true;
+      if (fillerTimer !== null) {
+        window.clearTimeout(fillerTimer);
+        fillerTimer = null;
+      }
+      fillerCtrl.abort();
+    };
+    const scheduleFiller = (delayMs: number) => {
+      if (!speaker || !voiceSettings.microFillersEnabled || fillerTriggered || fillerCancelled || streamedAny) return;
+      if (fillerTimer !== null) window.clearTimeout(fillerTimer);
+      fillerTimer = window.setTimeout(() => {
+        fillerTimer = null;
+        if (fillerTriggered || fillerCancelled || streamedAny) return;
+        fillerTriggered = true;
+        SpeechService.fetchCachedFiller(speakOpts, fillerVariant, fillerCtrl.signal)
+          .then((res) => {
+            if (res && !fillerCancelled && !streamedAny) {
+              speaker.enqueueCachedResponse(res);
+            }
+          })
+          .catch(() => {});
+      }, delayMs);
+    };
+    scheduleFiller(1200);
+
     try {
       const result = await AIService.queryAmadeus(
         text,
@@ -753,6 +786,7 @@ export const App: React.FC = () => {
           stream: {
             onToolStatus: (ev) => {
               setActiveToolStatus(ev);
+              scheduleFiller(650);
             },
             onToolApprovalRequired: (appr) => {
               setSessionPendingApprovals((prev) =>
@@ -769,6 +803,7 @@ export const App: React.FC = () => {
             },
             onSentence: (sentence, _index, visual, ttsText) => {
               if (!sentence && !ttsText) return;
+              cancelPendingFiller();
               streamedAny = true;
               if (ttsText) {
                 accumulatedTtsText = accumulatedTtsText ? `${accumulatedTtsText} ${ttsText}` : ttsText;
@@ -907,11 +942,16 @@ export const App: React.FC = () => {
       }
 
       if (result.isError) {
+        cancelPendingFiller();
         speaker?.cancel();
         setErrorNotice(result.response);
         setCurrentEmotion('worried');
         setCurrentPose('default');
         return;
+      }
+
+      if (voiceSettings.microFillersEnabled) {
+        void SpeechService.warmFillerCache(speakOpts, fillerVariant);
       }
 
       if (result.learnedMemory) {
@@ -994,6 +1034,7 @@ export const App: React.FC = () => {
       setCurrentEmotion('worried');
       setCurrentPose('default');
     } finally {
+      cancelPendingFiller();
       setActiveToolStatus(null);
       setIsProcessing(false);
     }
