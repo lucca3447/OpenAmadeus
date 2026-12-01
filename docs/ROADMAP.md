@@ -121,7 +121,7 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 
 ---
 
-### 🔨 `v0.4.0`: Amadeus Cognitive Core, MCP Agentic Tooling & Automated Evals (In Progress — `feat/v040-cognitive-core`)
+### 🟢 `v0.4.0`: Amadeus Cognitive Core, MCP Agentic Tooling & Automated Evals (Completed — `feat/v040-cognitive-core`)
 *Focus: Asynchronous sleep-time memory consolidation, safe agentic MCP tool execution with Human-in-the-Loop approvals, quantitative evaluation gates, and bitemporal + emotional continuity.*
 1. ✅ **Cognitive Core Infra, RAM Core Memory & Sleep-Time Compute (Slice 1 — Completed)**:
    - Implemented `complete_background()` structured-output runner (`background.py`) with Gemini schema sanitization, `/models` 404 fallback discovery, and Gemini ↔ Groq failover.
@@ -134,12 +134,12 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 3. ✅ **Automated Evals, Optional LLM-as-a-Judge & Baseline Regression Diff (Slice 3 — Completed)**:
    - Added versioned `server/evals/golden_dataset.json`, CLI `server/scripts/run_evals.py` (`--offline`, `--live`, `--judge`, `--compare`), and CI-integrated `server/tests/test_evals.py` (`114/114` backend tests passing).
    - Established deterministic 5-suite offline gates (RAG baseline `R@1=0.83`, `R@K=0.92`, `MRR=0.88`, `FP_Rej=1.00`, Lorebook `6/6`, Hygiene `8/8`, MCP Safety `7/7`, Cognitive `5/5`) plus live structured `EvalJudgeVerdict` scoring via `complete_background()` (`6/6` turns, `4.79/5.0` avg).
-4. ⏳ **Bitemporal SQLite Memory, FTS5 Hybrid RRF & Beliefs (Slice 4 — Next)**:
-   - Local 0-infra bitemporal history (`valid_from`/`valid_to`, non-destructive superseding), SQLite FTS5 + ChromaDB Reciprocal Rank Fusion (benchmarked against Slice 3's baseline via `--compare`), ACT-R/Ebbinghaus confidence-weighted Beliefs, and optional pluggable Graphiti (FalkorDB / Neo4j) adapter interface.
-5. ⏳ **Continuous PAD + Rapport Engine & Cognitive/HITL React UI (Slice 5 — Planned)**:
-   - 3D continuous emotional state (**PAD + Rapport**, *Tsundere Paradox* mapped to the 22 emotions), Core Memory/Beliefs tabs in `MemoryInspectorModal.tsx`, interactive HITL approval cards in chat, and cognitive/tool metrics in `Setup → SYSTEM`.
-6. ⏳ **Semantic End-of-Turn & Local Micro-Fillers (Slice 6 — Planned)**:
-   - CPU ONNX turn-taking (`pipecat-ai/smart-turn`, ~8 MB) and zero-latency local vocal micro-fillers during tool/LLM waits.
+4. ✅ **Bitemporal SQLite Memory, FTS5 Hybrid RRF & Beliefs (Slice 4 — Completed)**:
+   - Added local bitemporal history (`valid_from`/`valid_to`, non-destructive superseding), SQLite FTS5 + ChromaDB Reciprocal Rank Fusion, ACT-R/Ebbinghaus confidence-weighted Beliefs, and a pluggable Graphiti/external-graph adapter interface.
+5. ✅ **Continuous PAD + Rapport Engine & Cognitive/HITL React UI (Slice 5 — Completed)**:
+   - Added 3D continuous emotional state (**PAD + Rapport** / *Vínculo Amadeus* mapped across the 22 expressions, plus an opt-in hide toggle), Core Memory & Beliefs inspector tabs in `MemoryInspectorModal.tsx`, interactive single-use HITL approval cards in chat with natural spoken confirmations, and Cognitive/MCP/PAD telemetry in `Setup → SYSTEM`.
+6. ✅ **Semantic End-of-Turn & Local Micro-Fillers (Slice 6 — Completed)**:
+   - Added pure-NumPy Whisper log-mel + CPU ONNX `SmartTurnDetector` (`pipecat-ai/smart-turn-v3`, `POST /api/voice/turn-check`) wired into Hands-Free VAD (holding incomplete pauses up to 2s with a Setup toggle) alongside opt-in disk-cached micro-fillers strictly keyed by active voice timbre (default OFF).
 
 ---
 
