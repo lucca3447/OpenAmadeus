@@ -68,6 +68,7 @@ class MetricsRegistry:
         self._tts: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
         self._cognitive: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
         self._tools: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
+        self._turns: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
         self._seen_llm_keys: set[str] = set()
         self.counters: Dict[str, int] = {
             "chat_total": 0,
@@ -99,6 +100,13 @@ class MetricsRegistry:
             "approvals_approved": 0,
             "approvals_rejected": 0,
             "loop_max_steps_hit": 0,
+        }
+        self.turn_counters: Dict[str, int] = {
+            "checks_total": 0,
+            "complete_count": 0,
+            "held_count": 0,
+            "onnx_count": 0,
+            "fallback_count": 0,
         }
 
     def mark_llm_cold_start(self, provider_key: str) -> bool:
@@ -242,11 +250,33 @@ class MetricsRegistry:
     def record_tool_loop_limit(self) -> None:
         self.tool_counters["loop_max_steps_hit"] += 1
 
+    def record_turn_check(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        clean = {
+            "ts": round(time.time(), 3),
+            "complete": bool(event.get("complete", False)),
+            "probability": round(float(event.get("probability") or 0.0), 4),
+            "backend": event.get("backend") or "heuristic_fallback",
+            "latency_ms": _round_opt(event.get("latency_ms")),
+            "duration_ms": _round_opt(event.get("duration_ms")),
+        }
+        self._turns.append(clean)
+        self.turn_counters["checks_total"] += 1
+        if clean["complete"]:
+            self.turn_counters["complete_count"] += 1
+        else:
+            self.turn_counters["held_count"] += 1
+        if clean["backend"] == "smart_turn_onnx":
+            self.turn_counters["onnx_count"] += 1
+        else:
+            self.turn_counters["fallback_count"] += 1
+        return clean
+
     def snapshot(self) -> Dict[str, Any]:
         chat_list = list(self._chat)
         tts_list = list(self._tts)
         cog_list = list(self._cognitive)
         tools_list = list(self._tools)
+        turns_list = list(self._turns)
         chat_ok = [e for e in chat_list if e["status"] == "ok"]
         tts_ok = [e for e in tts_list if e["status"] == "ok" and not e["aborted"]]
         cog_ok = [e for e in cog_list if e["status"] == "ok"]
@@ -330,6 +360,11 @@ class MetricsRegistry:
                 "pending_approvals": int(tools_state.get("pending_approvals") or 0),
                 "last": tools_list[-1] if tools_list else None,
                 "tool_latency_ms": _summarize_series(tools_ok, "latency_ms"),
+            },
+            "turn_taking": {
+                **self.turn_counters,
+                "last": turns_list[-1] if turns_list else None,
+                "latency_ms": _summarize_series(turns_list, "latency_ms"),
             },
             "recent": {
                 "chat": chat_list[-10:],

@@ -49,3 +49,13 @@ class VoiceEngineStatus(BaseModel):
     rvc_available: bool
     rvc_models: List[str]
     active_engine: str
+    smart_turn_available: bool = False
+
+
+class TurnCheckResponse(BaseModel):
+    complete: bool
+    probability: float
+    backend: str
+    latency_ms: float
+    threshold: float
+    duration_ms: float = 0.0

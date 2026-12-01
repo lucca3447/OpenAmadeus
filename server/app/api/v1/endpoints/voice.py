@@ -1,12 +1,25 @@
 import asyncio
 from typing import Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from app.schemas.voice import TTSRequest, QwenPingRequest, QwenWorkerStatus, VoiceEngineStatus
+from app.schemas.voice import (
+    TTSRequest,
+    QwenPingRequest,
+    QwenWorkerStatus,
+    VoiceEngineStatus,
+    TurnCheckResponse,
+)
 from app.services.voice_service import synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
 from app.services.rvc.rvc_manager import RVCManager
+from app.services.turn_detector import (
+    MAX_PCM_BYTES,
+    SAMPLE_RATE as TURN_SAMPLE_RATE,
+    pcm16le_bytes_to_float32,
+    smart_turn_detector,
+)
+from app.services.metrics import metrics_registry
 
 router = APIRouter()
 
@@ -98,6 +111,47 @@ async def get_voice_status(remote_url: Optional[str] = None):
         rvc_available=rvc_ok,
         rvc_models=rvc_models,
         active_engine=active,
+        smart_turn_available=smart_turn_detector.is_model_ready(),
+    )
+
+
+@router.post("/voice/turn-check", response_model=TurnCheckResponse)
+@router.post("/turn-check", response_model=TurnCheckResponse)
+async def check_turn_endpoint(
+    request: Request,
+    threshold: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+):
+    """Classifies trailing 16 kHz PCM16 mono audio for semantic end-of-turn completion."""
+    raw_pcm = await request.body()
+    if len(raw_pcm) < 2:
+        raise HTTPException(status_code=400, detail="Audio PCM16LE vazio.")
+    if len(raw_pcm) > MAX_PCM_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Payload excede janela maxima de 8s ({MAX_PCM_BYTES} bytes).",
+        )
+
+    audio = pcm16le_bytes_to_float32(raw_pcm)
+    duration_ms = round((audio.size / TURN_SAMPLE_RATE) * 1000.0, 1)
+    prediction = await asyncio.to_thread(smart_turn_detector.predict, audio, threshold)
+
+    metrics_registry.record_turn_check(
+        {
+            "complete": prediction.complete,
+            "probability": prediction.probability,
+            "backend": prediction.backend,
+            "latency_ms": prediction.latency_ms,
+            "duration_ms": duration_ms,
+        }
+    )
+
+    return TurnCheckResponse(
+        complete=prediction.complete,
+        probability=prediction.probability,
+        backend=prediction.backend,
+        latency_ms=prediction.latency_ms,
+        threshold=prediction.threshold,
+        duration_ms=duration_ms,
     )
 
 
