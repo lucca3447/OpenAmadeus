@@ -228,6 +228,7 @@ export const App: React.FC = () => {
       allowTtsFallback: true,
       allowedTtsFallbacks: ['qwen_local', 'kokoro', 'edge_rvc', 'web_speech'],
       prosodyFromAffect: false,
+      smartTurnEnabled: true,
     };
   });
 
@@ -1163,6 +1164,7 @@ export const App: React.FC = () => {
       separateGroqSttKey: voiceSettings.separateGroqSttKey || localStorage.getItem('amadeus_groq_stt_key') || '',
       allowSttWebSpeechFallback: voiceSettings.allowSttWebSpeechFallback !== false,
       vadSensitivity: voiceSettings.vadSensitivity ?? 1.0,
+      smartTurnEnabled: voiceSettings.smartTurnEnabled !== false,
       lang: getBcp47Lang(convLang),
     });
   }, [
@@ -1172,6 +1174,7 @@ export const App: React.FC = () => {
     voiceSettings.separateGroqSttKey,
     voiceSettings.allowSttWebSpeechFallback,
     voiceSettings.vadSensitivity,
+    voiceSettings.smartTurnEnabled,
     apiKey,
   ]);
 

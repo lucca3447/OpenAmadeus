@@ -15,6 +15,7 @@ import {
   PendingToolApproval,
   QwenWorkerStatus,
   ToolExecutionEvent,
+  TurnCheckResult,
   VoiceEngineStatus,
 } from '../types/amadeus';
 
@@ -606,6 +607,31 @@ export class BackendService {
       mode: remoteUrl ? 'remote' : 'local',
       error: 'Backend proxy unreachable',
     };
+  }
+
+  /**
+   * Classifies trailing 16 kHz PCM16LE mono audio for semantic end-of-turn completion.
+   */
+  static async checkTurnEnd(pcm16leBuffer: ArrayBuffer, timeoutMs = 350): Promise<TurnCheckResult | null> {
+    if (!pcm16leBuffer || pcm16leBuffer.byteLength < 2) return null;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/voice/turn-check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: pcm16leBuffer,
+        signal: ctrl.signal,
+      });
+      if (res.ok) {
+        return (await res.json()) as TurnCheckResult;
+      }
+    } catch {
+      // ignore timeout or offline backend; caller falls back to committing the turn
+    } finally {
+      window.clearTimeout(timer);
+    }
+    return null;
   }
 
   /**

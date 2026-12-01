@@ -219,6 +219,7 @@ export interface VoiceSettings {
   allowedTtsFallbacks?: TtsFallbackEngine[];
   defaultCameraMode?: CameraMode;
   prosodyFromAffect?: boolean;
+  smartTurnEnabled?: boolean;
 }
 
 export interface QwenWorkerStatus {
@@ -238,6 +239,16 @@ export interface VoiceEngineStatus {
   rvc_available: boolean;
   rvc_models: string[];
   active_engine: string;
+  smart_turn_available?: boolean;
+}
+
+export interface TurnCheckResult {
+  complete: boolean;
+  probability: number;
+  backend: string;
+  latency_ms: number;
+  threshold: number;
+  duration_ms: number;
 }
 
 export interface ChatTurnMetrics {
@@ -357,6 +368,15 @@ export interface BackendMetricsSnapshot {
     pending_approvals: number;
     last: Record<string, any> | null;
     tool_latency_ms: MetricSeriesSummary;
+  };
+  turn_taking?: {
+    checks_total: number;
+    complete_count: number;
+    held_count: number;
+    onnx_count: number;
+    fallback_count: number;
+    last: Record<string, any> | null;
+    latency_ms: MetricSeriesSummary;
   };
   recent: {
     chat: ChatTurnMetrics[];

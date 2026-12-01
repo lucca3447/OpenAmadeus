@@ -1576,6 +1576,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {t.whisperSec.webSpeechFallbackDesc}
                   </p>
                 </div>
+
+                {/* Smart Turn v3 Semantic End-of-Turn Toggle */}
+                <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
+                  <div className="flex items-baseline">
+                    <span className="engraved-label">{t.whisperSec.smartTurnLabel}</span>
+                    <div className="dotted-leader" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={voiceSettings.smartTurnEnabled !== false}
+                        onClick={() =>
+                          onSaveVoiceSettings({
+                            ...voiceSettings,
+                            smartTurnEnabled: true,
+                          })
+                        }
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={voiceSettings.smartTurnEnabled === false}
+                        onClick={() =>
+                          onSaveVoiceSettings({
+                            ...voiceSettings,
+                            smartTurnEnabled: false,
+                          })
+                        }
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 font-sans">
+                    {t.whisperSec.smartTurnDesc}
+                  </p>
+                </div>
               </div>
             )}
 
@@ -1810,7 +1850,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {diagVoice.qwen_remote.ping_ms != null ? ` (${diagVoice.qwen_remote.ping_ms}ms` : ''}
                           {diagVoice.qwen_remote.vram_allocated_mb != null ? `, ${diagVoice.qwen_remote.vram_allocated_mb}MB VRAM)` : diagVoice.qwen_remote.ping_ms != null ? ')' : ''}
                           {' '}• {t.systemSec.qwenLocalLabel}: <span className={diagVoice.qwen_local.status === 'ready' ? 'text-emerald-400' : 'text-zinc-500'}>{diagVoice.qwen_local.status}</span>
-                          {' '}• Kokoro: {diagVoice.kokoro_available ? 'OK' : 'OFF'} • RVC: {diagVoice.rvc_available ? diagVoice.rvc_models.join(', ') : 'OFF'}
+                          {' '}• Kokoro: {diagVoice.kokoro_available ? 'OK' : 'OFF'} • RVC: {diagVoice.rvc_available ? diagVoice.rvc_models.join(', ') : 'OFF'} • Smart Turn: <span className={diagVoice.smart_turn_available ? 'text-emerald-400' : 'text-amber-300'}>{diagVoice.smart_turn_available ? 'ONNX' : 'HEURISTIC'}</span>
                         </div>
                       )}
                     </div>
@@ -1886,6 +1926,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               )}
                             </div>
                           </details>
+                        </div>
+                      )}
+
+                      {backendMetrics?.turn_taking && (
+                        <div className="md:col-span-2 px-2.5 py-1.5 bg-zinc-950/90 border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                          <span className="text-zinc-400">
+                            {t.systemSec.turnTakingLabel}:{' '}
+                            <strong className="text-amber-200">{backendMetrics.turn_taking.checks_total}</strong>
+                            {' / '}
+                            <strong className="text-emerald-300">{backendMetrics.turn_taking.held_count} held</strong>
+                          </span>
+                          <span className="text-zinc-400">
+                            ONNX: <strong className="text-zinc-200">{backendMetrics.turn_taking.onnx_count}</strong> • Heuristic: <strong className="text-zinc-200">{backendMetrics.turn_taking.fallback_count}</strong> • p50: <strong className="text-sky-300">{backendMetrics.turn_taking.latency_ms.p50 ?? '-'}ms</strong>
+                          </span>
                         </div>
                       )}
 

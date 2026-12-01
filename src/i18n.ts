@@ -535,6 +535,8 @@ export const UI_TEXT = {
         vadSensitivityLabel: 'Sensibilidade do Gate Acústico (VAD)',
         webSpeechFallbackLabel: 'Permitir Fallback p/ Web Speech do Navegador',
         webSpeechFallbackDesc: 'Quando OFF, opera exclusivamente via Groq Whisper Large-v3 e exibe alerta imediato se a chave Groq estiver ausente.',
+        smartTurnLabel: 'Smart Turn v3 (Detecção Semântica de Fim de Turno)',
+        smartTurnDesc: 'No modo Hands-Free, distingue pausas naturais de frases finalizadas (~8 MB ONNX CPU) antes de enviar o áudio.',
       },
       displaySec: {
         scanlinesLabel: 'Linhas de Varredura de Tubo (CRT Scanlines)',
@@ -592,6 +594,7 @@ export const UI_TEXT = {
         affectResetBtn: 'RECALIBRAR PAD',
         affectResettingBtn: 'RECALIBRANDO...',
         affectResetDone: 'Coordenadas PAD recalibradas (rapport preservado).',
+        turnTakingLabel: 'Smart Turn v3 (Turnos/Retidos)',
       },
       footer: {
         busPersistence: 'Persistência Imediata no Barramento Local',
@@ -1047,6 +1050,8 @@ export const UI_TEXT = {
         vadSensitivityLabel: 'Acoustic Gate Sensitivity (VAD)',
         webSpeechFallbackLabel: 'Allow Browser Web Speech Fallback',
         webSpeechFallbackDesc: 'When OFF, operates exclusively via Groq Whisper Large-v3 and alerts immediately if the Groq key is missing.',
+        smartTurnLabel: 'Smart Turn v3 (Semantic End-of-Turn)',
+        smartTurnDesc: 'In Hands-Free mode, holds brief mid-sentence pauses (~8 MB CPU ONNX) before cutting off your turn.',
       },
       displaySec: {
         scanlinesLabel: 'CRT Tube Scanlines Filter',
@@ -1104,6 +1109,7 @@ export const UI_TEXT = {
         affectResetBtn: 'RECALIBRATE PAD',
         affectResettingBtn: 'RECALIBRATING...',
         affectResetDone: 'PAD coordinates recalibrated (rapport preserved).',
+        turnTakingLabel: 'Smart Turn v3 (Checks/Held)',
       },
       footer: {
         busPersistence: 'Immediate Bus Persistence',
@@ -1559,6 +1565,8 @@ export const UI_TEXT = {
         vadSensitivityLabel: '音声検出ゲート感度 (VAD)',
         webSpeechFallbackLabel: 'ブラウザ Web Speech への退行を許可',
         webSpeechFallbackDesc: 'OFFの場合、Groq Whisper Large-v3のみで動作し、キーがない場合は直ちにアラートを表示します。',
+        smartTurnLabel: 'Smart Turn v3（意味的発話終了判定）',
+        smartTurnDesc: 'ハンズフリー時に文中の自然な間を保持し、発話完了をCPU ONNX (~8 MB) で判定します。',
       },
       displaySec: {
         scanlinesLabel: 'CRT ブラウン管スキャンライン',
@@ -1616,6 +1624,7 @@ export const UI_TEXT = {
         affectResetBtn: 'PADを再較正',
         affectResettingBtn: '再較正中...',
         affectResetDone: 'PAD座標を基準値へ再較正しました（信頼度は保持）。',
+        turnTakingLabel: 'Smart Turn v3（判定/保留）',
       },
       footer: {
         busPersistence: 'ローカルバス即時永続化',

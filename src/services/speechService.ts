@@ -250,6 +250,12 @@ export class SpeechService {
   private static silero: MicVAD | null = null;
   private static sileroLoading = false;
   private static sileroProb: number | null = null;
+  private static smartTurnEnabled = true;
+  private static sileroPcmChunks: Int16Array[] = [];
+  private static sileroPcmSamples = 0;
+  private static turnHoldUntil = 0;
+  private static turnCheckInFlight = false;
+  private static turnCheckSeq = 0;
 
   // Callbacks stored from initRecognition
   private static onResultCb: SpeechCallback | null = null;
@@ -305,6 +311,7 @@ export class SpeechService {
     separateGroqSttKey?: string;
     allowSttWebSpeechFallback?: boolean;
     vadSensitivity?: number;
+    smartTurnEnabled?: boolean;
     lang?: string;
   }): void {
     const prevMode = this.micMode;
@@ -338,6 +345,9 @@ export class SpeechService {
     }
     if (typeof config.vadSensitivity === 'number' && !Number.isNaN(config.vadSensitivity)) {
       this.vadSensitivity = Math.max(0.5, Math.min(2.0, config.vadSensitivity));
+    }
+    if (config.smartTurnEnabled !== undefined) {
+      this.smartTurnEnabled = Boolean(config.smartTurnEnabled);
     }
     if (config.apiKey !== undefined) {
       const trimmed = config.apiKey.trim();
@@ -514,6 +524,7 @@ export class SpeechService {
       this.hasVocalActivity = false;
       this.shouldTranscribeOnStop = false;
       this.recordCycleStart = Date.now();
+      this.resetTurnBuffer();
 
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
@@ -593,6 +604,69 @@ export class SpeechService {
     }
   }
 
+  private static resetTurnBuffer(): void {
+    this.sileroPcmChunks = [];
+    this.sileroPcmSamples = 0;
+    this.turnHoldUntil = 0;
+    this.turnCheckInFlight = false;
+    this.turnCheckSeq += 1;
+  }
+
+  private static appendSileroFrame(frame?: Float32Array): void {
+    if (!frame || frame.length === 0 || !this.isListening) return;
+    const pcm = new Int16Array(frame.length);
+    for (let i = 0; i < frame.length; i++) {
+      const clamped = Math.max(-1, Math.min(1, frame[i]));
+      pcm[i] = Math.round(clamped * 32767);
+    }
+    this.sileroPcmChunks.push(pcm);
+    this.sileroPcmSamples += pcm.length;
+
+    // Cap rolling turn buffer at 8 seconds @ 16 kHz (128,000 samples)
+    while (this.sileroPcmSamples > 128000 && this.sileroPcmChunks.length > 1) {
+      const dropped = this.sileroPcmChunks.shift();
+      if (dropped) this.sileroPcmSamples -= dropped.length;
+    }
+  }
+
+  private static snapshotSileroPcmBuffer(): ArrayBuffer | null {
+    if (this.sileroPcmSamples < 3200 || this.sileroPcmChunks.length === 0) return null;
+    const total = Math.min(this.sileroPcmSamples, 128000);
+    const out = new Int16Array(total);
+    let offset = 0;
+    let toSkip = Math.max(0, this.sileroPcmSamples - total);
+    for (const chunk of this.sileroPcmChunks) {
+      if (toSkip >= chunk.length) {
+        toSkip -= chunk.length;
+        continue;
+      }
+      const slice = toSkip > 0 ? chunk.subarray(toSkip) : chunk;
+      toSkip = 0;
+      const take = Math.min(slice.length, total - offset);
+      out.set(slice.subarray(0, take), offset);
+      offset += take;
+      if (offset >= total) break;
+    }
+    return out.buffer;
+  }
+
+  private static commitHandsFreeUtterance(): void {
+    this.hasVocalActivity = false;
+    this.lastVoiceTime = 0;
+    this.resetTurnBuffer();
+
+    if (this.usingGroqRecorder && this.micMode === 'hands_free' && this.mediaRecorder?.state === 'recording') {
+      this.shouldTranscribeOnStop = true;
+      try {
+        this.mediaRecorder.stop();
+      } catch {}
+    } else if (!this.usingGroqRecorder && this.micMode === 'hands_free' && this.pendingWebSpeechInterim) {
+      try {
+        this.recognition?.stop();
+      } catch {}
+    }
+  }
+
   private static startVadLoop(): void {
     if (this.vadAnimFrame) cancelAnimationFrame(this.vadAnimFrame);
     const timeData = new Uint8Array(this.micAnalyser?.fftSize || 256);
@@ -634,6 +708,10 @@ export class SpeechService {
       if (isVoiced({ prob: this.sileroProb, rms, rmsThreshold: threshold, sensitivity: this.vadSensitivity, speaking: this.isSpeakingAudio, active: this.hasVocalActivity })) {
         if (!this.voiceStartTime) this.voiceStartTime = now;
         this.lastVoiceTime = now;
+        if (this.turnHoldUntil > 0) {
+          this.turnHoldUntil = 0;
+          this.turnCheckSeq += 1;
+        }
 
         const minHoldMs = this.isSpeakingAudio ? 180 : 85;
         if (now - this.voiceStartTime >= minHoldMs) {
@@ -651,24 +729,48 @@ export class SpeechService {
       } else {
         this.voiceStartTime = 0;
 
-        if (this.hasVocalActivity && this.lastVoiceTime > 0 && now - this.lastVoiceTime > 650) {
-          // 650ms of silence after speech: reset flags synchronously and commit utterance
-          if (this.micMode === 'ptt' && !this.isHoldingPtt) {
-            this.stopListening(false);
-            return;
-          }
-          this.hasVocalActivity = false;
-          this.lastVoiceTime = 0;
-
-          if (this.usingGroqRecorder && this.micMode === 'hands_free' && this.mediaRecorder?.state === 'recording') {
-            this.shouldTranscribeOnStop = true;
-            try {
-              this.mediaRecorder.stop();
-            } catch {}
-          } else if (!this.usingGroqRecorder && this.micMode === 'hands_free' && this.pendingWebSpeechInterim) {
-            try {
-              this.recognition?.stop();
-            } catch {}
+        if (this.hasVocalActivity && this.lastVoiceTime > 0) {
+          const silenceMs = now - this.lastVoiceTime;
+          if (this.micMode === 'ptt') {
+            if (silenceMs > 650 && !this.isHoldingPtt) {
+              this.stopListening(false);
+              return;
+            }
+          } else {
+            const canSemanticCheck = this.smartTurnEnabled && this.sileroPcmSamples >= 3200;
+            if (!canSemanticCheck) {
+              if (silenceMs > 650) {
+                this.commitHandsFreeUtterance();
+              }
+            } else if (silenceMs >= 2000) {
+              this.commitHandsFreeUtterance();
+            } else if (this.turnHoldUntil > 0 && now < this.turnHoldUntil) {
+              // Holding turn briefly while awaiting continuation
+            } else if (silenceMs >= 550 && !this.turnCheckInFlight) {
+              const pcmBuf = this.snapshotSileroPcmBuffer();
+              if (!pcmBuf) {
+                if (silenceMs > 650) this.commitHandsFreeUtterance();
+              } else {
+                const reqSeq = ++this.turnCheckSeq;
+                this.turnCheckInFlight = true;
+                BackendService.checkTurnEnd(pcmBuf, 350)
+                  .then((res) => {
+                    this.turnCheckInFlight = false;
+                    if (reqSeq !== this.turnCheckSeq || !this.hasVocalActivity || !this.isListening) return;
+                    if (!res || res.complete) {
+                      this.commitHandsFreeUtterance();
+                    } else {
+                      this.turnHoldUntil = Date.now() + 900;
+                    }
+                  })
+                  .catch(() => {
+                    this.turnCheckInFlight = false;
+                    if (reqSeq === this.turnCheckSeq && this.hasVocalActivity && this.isListening) {
+                      this.commitHandsFreeUtterance();
+                    }
+                  });
+              }
+            }
           }
         } else if (
           !this.hasVocalActivity &&
@@ -705,8 +807,9 @@ export class SpeechService {
           audioContext: this.ensureAudioContext().ctx,
           getStream: async () => stream,
           pauseStream: async () => {}, // the stream is owned by stopListening
-          onFrameProcessed: (p) => {
+          onFrameProcessed: (p, frame) => {
             this.sileroProb = p.isSpeech;
+            this.appendSileroFrame(frame);
           },
         })
       )
@@ -787,6 +890,7 @@ export class SpeechService {
     this.silero = null;
     this.sileroLoading = false;
     this.sileroProb = null;
+    this.resetTurnBuffer();
 
     if (this.vadAnimFrame) {
       cancelAnimationFrame(this.vadAnimFrame);
