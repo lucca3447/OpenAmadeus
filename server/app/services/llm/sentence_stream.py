@@ -7,10 +7,11 @@ Feeds on raw token deltas and yields ("directive", raw_tag) once (the leading
 import re
 from typing import List, Tuple
 
-_COMMENT = re.compile(r"(?is)<!--[^>]*?>")
-_JA_TAG = re.compile(r"(?is)<!--\s*ja\s*:\s*(.*?)\s*-->")
+_COMMENT = re.compile(r"(?is)<!--[\s\S]*?-->")
+_JA_TAG = re.compile(r"(?is)<!--\s*ja\s*:\s*([\s\S]*?)\s*-->")
 _JA_OR_EMO_COMMENT = re.compile(r"(?is)<!--\s*(?:ja|emotion)\s*:")
 _THINK = re.compile(r"(?is)<(think|thought|reasoning|reflection|internal|scratchpad)>.*?</\1>")
+_THINK_OPENER = re.compile(r"(?is)<(?:think|thought|reasoning|reflection|internal|scratchpad)\b")
 _OPENERS = ("<!--", "<think", "<thought", "<reasoning", "<reflection", "<internal", "<scratchpad")
 _BOUNDARY = re.compile(r"[.!?…]+[\"')\]]*(?=\s)|[。！？]+[\"')\]」』]*|\n")
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9faf]")
@@ -37,17 +38,20 @@ def split_ja_sentences(text: str) -> List[str]:
 
 
 def _hold_from(buf: str) -> int:
-    """Index where an unfinished opener (or a partial prefix of one) starts, else len(buf)."""
+    """Index where the earliest unfinished opener (or partial prefix of one) starts, else len(buf)."""
     low = buf.lower()
+    earliest = len(buf)
     for op in _OPENERS:
         i = low.rfind(op[0])
         while i != -1:
             tail = low[i:]
-            closed_comment = op == "<!--" and ">" in tail
+            closed_comment = op == "<!--" and "-->" in tail
             if not closed_comment and (tail.startswith(op) or op.startswith(tail)):
-                return i
+                if i < earliest:
+                    earliest = i
+                break
             i = low.rfind(op[0], 0, i)
-    return len(buf)
+    return earliest
 
 
 class SentenceStream:
@@ -67,8 +71,10 @@ class SentenceStream:
         self._buf = _THINK.sub("", self._buf)
         # Emit the opening directive as soon as it closes (before sentence 1 finishes streaming)
         if not self.directive and not self._pending.strip():
+            think_m = _THINK_OPENER.search(self._buf)
+            think_pos = think_m.start() if think_m else len(self._buf)
             for m in list(_COMMENT.finditer(self._buf)):
-                if re.search(r"emotion\s*:", m.group(0), re.I):
+                if m.start() < think_pos and not self._buf[: m.start()].strip() and re.search(r"emotion\s*:", m.group(0), re.I):
                     self.directive = m.group(0)
                     out.append(("directive", self.directive))
                     self._buf = self._buf[: m.start()] + self._buf[m.end() :]
@@ -101,6 +107,7 @@ class SentenceStream:
                     break
                 piece = self._pending[: nxt_tag.start()].strip()
                 self._pending = self._pending[nxt_tag.start() :]
+                self._ja_mode = False
             else:
                 # Find next sentence boundary outside any inline <!-- ... --> comments
                 comment_spans = [cm.span() for cm in _COMMENT.finditer(self._pending)]
@@ -165,6 +172,7 @@ class SentenceStream:
     @staticmethod
     def _clean(text: str) -> str:
         text = _COMMENT.sub("", text)
+        text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
         text = re.sub(r"\*[^*]+\*", "", text)
         return re.sub(r"\s+", " ", text).strip()
 

@@ -1900,7 +1900,7 @@ export class AIService {
         else if (/desd[ée]m|t[ée]dio|disdain|sigh|呆/.test(aLow)) emotion = 'disdain';
       }
     }
-    cleanText = cleanText.replace(/\*[^*]+\*/g, '');
+    cleanText = cleanText.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '');
 
     // 5. Context-aware inference from user intent (PT / EN / JA)
     const uLow = (userMessage || '').toLowerCase();

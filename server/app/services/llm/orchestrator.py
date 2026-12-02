@@ -1337,7 +1337,8 @@ class LLMOrchestrator:
                         llm_first_sentence_ms = (time.perf_counter() - t_start) * 1000.0
                     sent_payload: Dict[str, Any] = {"event": "sentence", "text": val, "index": len(spoken) - 1, **cur_meta}
                     if pending_ja_queue:
-                        sent_payload["ttsText"] = pending_ja_queue.pop(0)
+                        sent_payload["ttsText"] = " ".join(pending_ja_queue)
+                        pending_ja_queue.clear()
                         ja_tags_count += 1
                     print(f'[{_ts()}] [StreamChat] sentence[{sent_payload["index"]}] has_ja={"ttsText" in sent_payload} | text="{val}"')
                     out.append(sent_payload)

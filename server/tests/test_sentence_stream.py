@@ -208,6 +208,35 @@ class TestSentenceStream(unittest.TestCase):
         worker_src = (root / "server" / "app" / "services" / "qwen_tts" / "qwen_worker.py").read_text(encoding="utf-8")
         self.assertIn("lucca3447/Makise_Kurisu_Qwen3_TTS_PTBR_added", worker_src)
 
+    def test_think_nested_comment_bold_gt_comment_and_ja_mode_reset(self):
+        from app.services.emotion_service import parse_tags
+        from app.services.voice_service import clean_speech_text
+
+        # 1. <think> containing <!-- split across chunks must never leak into speech
+        ev_think, _ = run(["<think>I will plan <!--emotion:annoyed--> inside", "</think>Olá mundo real aqui!"])
+        self.assertEqual(sentences(ev_think), ["Olá mundo real aqui!"])
+        self.assertFalse(any(k == "directive" for k, _ in ev_think))
+
+        # 2. Literal '>' inside <!--ja:...--> must not break comment boundary
+        ev_gt, _ = run(["<!--ja:A > Bよ。--> Isso significa que A é maior que B."])
+        self.assertEqual([v for k, v in ev_gt if k == "ja"], ["A > Bよ。"])
+        self.assertEqual(sentences(ev_gt), ["Isso significa que A é maior que B."])
+
+        # 3. **bold** text preserved in SentenceStream, clean_speech_text, and parse_tags
+        ev_bold, _ = run(["Isso é **muito importante** para a teoria."])
+        self.assertEqual(sentences(ev_bold), ["Isso é muito importante para a teoria."])
+        self.assertEqual(clean_speech_text("Isso é **muito importante**!"), "Isso é muito importante!")
+        parsed_text, _, _ = parse_tags("<!--emotion:neutral--> Isso é **muito importante** *sorri*.")
+        self.assertEqual(parsed_text, "Isso é **muito importante** .")
+
+        # 4. _ja_mode resets on emotion-only directive so later sentences stream immediately
+        s = SentenceStream()
+        ev1 = s.feed("<!--ja:最初。--> Primeira parte longa o suficiente. <!--emotion:happy--> Segunda frase completa aqui! ")
+        self.assertEqual([t for k, t in ev1 if k == "sentence"], [
+            "Primeira parte longa o suficiente.",
+            "Segunda frase completa aqui!",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

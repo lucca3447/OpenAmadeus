@@ -165,8 +165,8 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
             elif any(w in act_lower for w in ["triste", "chora", "lágrima"]):
                 emotion = "sad"
 
-    # Strip asterisks stage directions from dialogue
-    clean = re.sub(r"\*[^*]+\*", "", clean)
+    # Strip single-asterisk stage directions while preserving markdown **bold**
+    clean = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", "", clean)
 
     # 4. Context-aware inference from user intent & physical command triggers (PT / EN / JA for v0.3 readiness)
     if user_message and (not emotion_match or emotion in ("neutral", "serious")):

@@ -148,7 +148,8 @@ export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): str
   // 1. Remove emotion, remember, ja and pose tags
   text = text.replace(/<!--[\s\S]*?(?:-->|-+>|>+|$)/gi, '');
 
-  // 2. Remove stage directions / asterisk actions (*sorri*, *olha para o lado*)
+  // 2. Preserve **bold** text and remove stage directions / single-asterisk actions (*sorri*, *olha para o lado*)
+  text = text.replace(/\*\*([^*]+)\*\*/g, '$1');
   text = text.replace(/\*[^*]+\*/g, '');
 
   // 3. Remove emoticons (:), :-(, :-D, xD, etc.)
