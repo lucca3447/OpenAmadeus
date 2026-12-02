@@ -17,6 +17,8 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from app.core.media_policy import detect_media_source, validate_allowed_media_url
+from app.services.emotion_service import parse_tags
+from app.services.llm.sentence_stream import SentenceStream, extract_ja_tts
 from app.services.mcp.mcp_client import (
     HttpMCPTransport,
     MCPError,
@@ -296,6 +298,23 @@ class TestHybridAutoOpenAndHttpHostPolicy(unittest.IsolatedAsyncioTestCase):
         self.assertIn("abri", res_ok["message"].lower())
         res_rej = build_approval_resolution_reply(approvals[0], action="reject", ok=True, lang="pt")
         self.assertIn("fechado", res_rej["message"].lower())
+
+        # Canonical JP voice preservation (both with and without leading emotion tag)
+        prompt_pt_ja = build_approval_prompt_reply(approvals, lang="pt", with_tag=True, canonical_voice=True)
+        self.assertIn("<!--emotion:serious", prompt_pt_ja)
+        self.assertIn("<!--ja:", prompt_pt_ja)
+        ja_line = extract_ja_tts(prompt_pt_ja)
+        self.assertIn("YouTubeで「Hacking to the Gate」", ja_line)
+        clean_pt, emotion, _ = parse_tags(prompt_pt_ja)
+        self.assertEqual(emotion, "serious")
+        self.assertNotIn("<!--", clean_pt)
+        self.assertIn("Hacking to the Gate", clean_pt)
+
+        prompt_en_ja = build_approval_prompt_reply(approvals, lang="en", with_tag=False, canonical_voice=True)
+        splitter = SentenceStream()
+        events_stream = splitter.feed(prompt_en_ja) + splitter.flush()
+        self.assertTrue(any(kind == "ja" and "Hacking to the Gate" in val for kind, val in events_stream))
+        self.assertTrue(any(kind == "sentence" and "confirm below" in val for kind, val in events_stream))
 
     async def test_auto_open_only_for_allowlisted_media_never_for_lab_notes(self) -> None:
         reg, conn = self._build_registry()

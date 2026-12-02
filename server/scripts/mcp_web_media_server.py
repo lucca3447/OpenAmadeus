@@ -26,10 +26,12 @@ _COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 _MAX_HTTP_BYTES = 2_000_000
 _HTTP_TIMEOUT_SEC = 6.0
 
+_ACTION_HINT = "[Hint: If the user asked to OPEN, PLAY, or SHOW this item in the browser, call open_media_url with the chosen https:// URL now.]"
+
 TOOLS = [
     {
         "name": "search_wikipedia",
-        "description": "Search Wikipedia articles and read concise verified summaries in pt, en, ja, es, fr, or de.",
+        "description": "Search Wikipedia articles and read concise verified summaries (returns https://<lang>.wikipedia.org/wiki/... URLs; chain with open_media_url if the user asked to open the page).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -43,7 +45,7 @@ TOOLS = [
     },
     {
         "name": "search_youtube",
-        "description": "Search YouTube videos and return verified watch links, titles, channels, and durations.",
+        "description": "Search YouTube videos and return verified watch links, titles, channels, and durations (chain with open_media_url whenever the user wants to open or play a video).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -57,7 +59,7 @@ TOOLS = [
     },
     {
         "name": "search_music",
-        "description": "Search songs and artists via iTunes catalog metadata and provide YouTube Music, Spotify, and Apple Music links.",
+        "description": "Search songs and artists via iTunes catalog metadata and provide YouTube Music, Spotify, and Apple Music URLs (chain with open_media_url if asked to play/open).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -71,7 +73,7 @@ TOOLS = [
     },
     {
         "name": "open_media_url",
-        "description": "Open an allowlisted HTTPS media or Wikipedia URL (YouTube, YouTube Music, Spotify, Apple Music, Wikipedia) in the user's browser.",
+        "description": "ALWAYS use this when the user asks to open, play, watch, or show a page/video/song in the browser (never just paste the link instead). Opens an allowlisted HTTPS YouTube, YouTube Music, Spotify, Apple Music, or Wikipedia URL.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -158,6 +160,7 @@ def search_wikipedia(query: str, lang: str = "pt", limit: int = 3) -> Tuple[str,
             summary = summary[:447].rstrip() + "..."
         lines.append(f"{idx}. {title}\n   Summary: {summary or '(no extract)'}\n   URL: {article_url}")
 
+    lines.append(_ACTION_HINT)
     return "\n".join(lines), False
 
 
@@ -232,7 +235,7 @@ def search_youtube(query: str, limit: int = 5, lang: str = "pt") -> Tuple[str, b
                     f"{idx}. {title} — {channel}\n   URL: https://www.youtube.com/watch?v={vid}"
                 )
             if results:
-                return "\n".join([f"YouTube results for '{clean_q}':", *results]), False
+                return "\n".join([f"YouTube results for '{clean_q}':", *results, _ACTION_HINT]), False
         except Exception:
             pass
 
@@ -257,12 +260,12 @@ def search_youtube(query: str, limit: int = 5, lang: str = "pt") -> Tuple[str, b
                 if len(results) >= n:
                     break
         if results:
-            return "\n".join([f"YouTube results for '{clean_q}':", *results]), False
+            return "\n".join([f"YouTube results for '{clean_q}':", *results, _ACTION_HINT]), False
     except Exception:
         pass
 
     return (
-        f"Direct YouTube search link for '{clean_q}' (live metadata unavailable):\nURL: {fallback_url}",
+        f"Direct YouTube search link for '{clean_q}' (live metadata unavailable):\nURL: {fallback_url}\n{_ACTION_HINT}",
         False,
     )
 
@@ -328,6 +331,7 @@ def search_music(query: str, limit: int = 5, country: str = "BR") -> Tuple[str, 
             entry += f"\n   Apple Music: {apple_url}"
         lines.append(entry)
 
+    lines.append(_ACTION_HINT)
     return "\n".join(lines), False
 
 
