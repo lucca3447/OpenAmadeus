@@ -600,6 +600,27 @@ class TestCognitiveCoreAndWorker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ev_ok["status"], "ok")
         self.assertFalse(self.metrics.snapshot()["cognitive"]["circuit_open"])
 
+    async def test_05_worker_loop_records_backoff_on_unexpected_exception(self):
+        worker = CognitiveWorker(
+            store=self.store,
+            metrics=self.metrics,
+            session_backoff_base_sec=5.0,
+            circuit_failure_threshold=2,
+        )
+        worker.start()
+        try:
+            with patch.object(worker, "process_session", side_effect=RuntimeError("db boom")):
+                worker.enqueue_session("s_boom_1", reason="idle")
+                worker.enqueue_session("s_boom_2", reason="idle")
+                await asyncio.wait_for(worker._queue.join(), timeout=2.0)
+        finally:
+            await worker.stop()
+
+        self.assertIn("s_boom_1", worker._session_backoff)
+        self.assertTrue(worker._is_circuit_open())
+        idle_ev = await worker.process_session("s_boom_1", reason="idle")
+        self.assertEqual(idle_ev["provider"], "circuit_open")
+
 
 class TestPromptOrderingAndEndpoints(unittest.TestCase):
     def test_01_kv_prefix_cache_core_memory_order_and_fallback(self):

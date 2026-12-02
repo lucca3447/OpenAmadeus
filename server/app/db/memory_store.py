@@ -1462,7 +1462,7 @@ class MemoryStore:
         return {"gapSeconds": gap_seconds, "lastSessionTopic": last_topic}
 
     # --- RAM-Resident Core Memory & Sleep-Time Consolidation State ---
-    def _hydrate_core_memory_cache(self, conn: sqlite3.Connection) -> None:
+    def _hydrate_core_memory_cache_locked(self, conn: sqlite3.Connection) -> None:
         rows = conn.execute(
             "SELECT block_key, content, updated_at, version FROM core_memory"
         ).fetchall()
@@ -1476,8 +1476,11 @@ class MemoryStore:
                     "updatedAt": float(row[2] or 0.0),
                     "version": int(row[3] or 1),
                 }
+        self._core_memory_cache = loaded
+
+    def _hydrate_core_memory_cache(self, conn: sqlite3.Connection) -> None:
         with self._core_memory_lock:
-            self._core_memory_cache = loaded
+            self._hydrate_core_memory_cache_locked(conn)
 
     def get_core_memory_snapshot(self) -> Dict[str, Dict[str, Any]]:
         """Reads Core Memory strictly from RAM (0 ms, zero SQLite I/O on hot path)."""
@@ -1517,33 +1520,34 @@ class MemoryStore:
             return self.get_core_memory_snapshot()
 
         now = time.time()
-        with self._conn() as conn:
-            for key, clean in sanitized.items():
-                conn.execute(
-                    """
-                    INSERT INTO core_memory (block_key, content, updated_at, version)
-                    VALUES (?, ?, ?, 1)
-                    ON CONFLICT(block_key) DO UPDATE SET
-                        content = excluded.content,
-                        updated_at = excluded.updated_at,
-                        version = core_memory.version + 1
-                    """,
-                    (key, clean, now),
-                )
-            conn.commit()
-            self._hydrate_core_memory_cache(conn)
-
-        return self.get_core_memory_snapshot()
+        with self._core_memory_lock:
+            with self._conn() as conn:
+                for key, clean in sanitized.items():
+                    conn.execute(
+                        """
+                        INSERT INTO core_memory (block_key, content, updated_at, version)
+                        VALUES (?, ?, ?, 1)
+                        ON CONFLICT(block_key) DO UPDATE SET
+                            content = excluded.content,
+                            updated_at = excluded.updated_at,
+                            version = core_memory.version + 1
+                        """,
+                        (key, clean, now),
+                    )
+                conn.commit()
+                self._hydrate_core_memory_cache_locked(conn)
+            return {k: dict(v) for k, v in self._core_memory_cache.items()}
 
     def delete_core_memory_block(self, block_key: str) -> Dict[str, Dict[str, Any]]:
         """Deletes a single Core Memory block by key and refreshes the RAM cache."""
         if block_key not in CORE_MEMORY_BLOCK_KEYS:
             raise ValueError(f"Invalid core memory block key '{block_key}'")
-        with self._conn() as conn:
-            conn.execute("DELETE FROM core_memory WHERE block_key = ?", (block_key,))
-            conn.commit()
-            self._hydrate_core_memory_cache(conn)
-        return self.get_core_memory_snapshot()
+        with self._core_memory_lock:
+            with self._conn() as conn:
+                conn.execute("DELETE FROM core_memory WHERE block_key = ?", (block_key,))
+                conn.commit()
+                self._hydrate_core_memory_cache_locked(conn)
+            return {k: dict(v) for k, v in self._core_memory_cache.items()}
 
     def touch_recalled_memories(self, memory_ids: List[str]) -> int:
         """Reconsolidation on recall: increments access_count and last_accessed_at for active recalled memories."""
@@ -1603,9 +1607,7 @@ class MemoryStore:
             snapshot = dict(raw) if raw is not None else default_affect_state(persona_id=pid, now=now, lang=lang)
         return decay_affect(snapshot, now=now, lang=lang)
 
-    def save_affect_state(self, state: Dict[str, Any], persona_id: str = "kurisu") -> Dict[str, Any]:
-        """Persists updated PAD + Rapport to SQLite (reusing connection_scope) and refreshes RAM cache."""
-        pid = persona_id or str(state.get("personaId") or "kurisu")
+    def _persist_affect_locked(self, pid: str, state: Dict[str, Any], lang: str = "pt") -> Dict[str, Any]:
         now = float(state.get("updatedAt") or time.time())
         record = {
             "personaId": pid,
@@ -1644,9 +1646,36 @@ class MemoryStore:
                 ),
             )
             conn.commit()
+        self._affect_cache[pid] = record
+        return decay_affect(record, now=now, lang=lang)
+
+    def save_affect_state(
+        self,
+        state: Dict[str, Any],
+        persona_id: str = "kurisu",
+        lang: str = "pt",
+    ) -> Dict[str, Any]:
+        """Persists updated PAD + Rapport to SQLite and refreshes RAM cache under lock."""
+        pid = persona_id or str(state.get("personaId") or "kurisu")
         with self._affect_lock:
-            self._affect_cache[pid] = record
-        return decay_affect(record, now=now)
+            return self._persist_affect_locked(pid, state, lang=lang)
+
+    def update_affect_state(
+        self,
+        persona_id: str,
+        updater_fn,
+        *,
+        now: Optional[float] = None,
+        lang: str = "pt",
+    ) -> Dict[str, Any]:
+        """Atomically reads, transforms, persists, and caches PAD + Rapport under _affect_lock."""
+        pid = persona_id or "kurisu"
+        with self._affect_lock:
+            raw = self._affect_cache.get(pid)
+            snapshot = dict(raw) if raw is not None else default_affect_state(persona_id=pid, now=now, lang=lang)
+            decayed = decay_affect(snapshot, now=now, lang=lang)
+            updated = updater_fn(decayed)
+            return self._persist_affect_locked(pid, updated, lang=lang)
 
     def reset_affect_state(
         self,
@@ -1655,13 +1684,13 @@ class MemoryStore:
         lang: str = "pt",
     ) -> Dict[str, Any]:
         """Resets PAD coordinates to Kurisu's baseline while optionally preserving cumulative rapport."""
-        pid = persona_id or "kurisu"
-        current = self.get_affect_state(pid, lang=lang)
-        fresh = default_affect_state(learned_count=0, persona_id=pid, lang=lang)
-        if not reset_rapport:
-            fresh["rapport"] = float(current.get("rapport", fresh["rapport"]))
-        saved = self.save_affect_state(fresh, persona_id=pid)
-        return decay_affect(saved, now=saved["updatedAt"], lang=lang)
+        def _reset(current: Dict[str, Any]) -> Dict[str, Any]:
+            fresh = default_affect_state(learned_count=0, persona_id=persona_id or "kurisu", lang=lang)
+            if not reset_rapport:
+                fresh["rapport"] = float(current.get("rapport", fresh["rapport"]))
+            return fresh
+
+        return self.update_affect_state(persona_id, _reset, lang=lang)
 
     def get_session_consolidation_state(self, session_id: str) -> Dict[str, Any]:
         """Reads session messages and consolidation markers inside the caller's connection scope."""

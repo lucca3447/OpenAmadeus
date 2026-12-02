@@ -575,17 +575,17 @@ class LLMOrchestrator:
             if recalled_ids:
                 memory_store.touch_recalled_memories(recalled_ids)
 
-            current_affect = memory_store.get_affect_state(persona_id=persona_id, lang=lang)
-            updated_affect = update_affect(
-                current_affect,
-                user_message=user_message or "",
-                reply_emotion=emotion,
-                is_system_event=is_system_event,
+            persisted_affect = memory_store.update_affect_state(
+                persona_id,
+                lambda cur: update_affect(
+                    cur,
+                    user_message=user_message or "",
+                    reply_emotion=emotion,
+                    is_system_event=is_system_event,
+                    lang=lang,
+                ),
                 lang=lang,
             )
-            persisted_affect = memory_store.save_affect_state(updated_affect, persona_id=persona_id)
-            persisted_affect["stage"] = updated_affect["stage"]
-            persisted_affect["stageLabel"] = updated_affect["stageLabel"]
 
             memory_store.save_message(
                 session_id,
