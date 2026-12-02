@@ -729,7 +729,7 @@ class LLMOrchestrator:
         # Gentle PAD tie-breaker ONLY when LLM omitted an explicit emotion tag and settled on bare neutral
         has_explicit_tag = bool(re.search(r"<!--[^>]*\bemotion\s*:", raw_reply or "", re.IGNORECASE))
         if emotion == "neutral" and not has_explicit_tag:
-            cur_affect = memory_store.get_affect_state(persona_id=persona_id, lang=lang_code)
+            cur_affect = await asyncio.to_thread(memory_store.get_affect_state, persona_id=persona_id, lang=lang_code)
             if pad_distance_from_baseline(cur_affect["pleasure"], cur_affect["arousal"], cur_affect["dominance"]) >= 0.45:
                 emotion = str(cur_affect.get("dominantEmotion") or "neutral")
 

@@ -49,6 +49,8 @@ class RVCManager:
     @classmethod
     def start_worker_process(cls) -> bool:
         global _worker_process
+        if _worker_process is not None and _worker_process.poll() is None:
+            return True
         py_exe = cls.get_python_executable()
         if not py_exe or not os.path.exists(WORKER_SCRIPT):
             print(f"[RVC Manager] Cannot start worker: python or script missing ({py_exe})")
@@ -88,6 +90,7 @@ class RVCManager:
             except Exception:
                 try:
                     _worker_process.kill()
+                    _worker_process.wait(timeout=2.0)
                 except Exception:
                     pass
         _worker_process = None

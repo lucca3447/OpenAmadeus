@@ -294,6 +294,46 @@ class TestMetrics(unittest.TestCase):
         self.assertLess(en_prompt.index("MEMÓRIAS DIGITALIZADAS"), en_prompt.index("[AMADEUS CALL TELEMETRY]"))
         self.assertIn("below", en_prompt.split("[LANGUAGE ANCHOR]")[1].split("\n\n")[0])
 
+    def test_04_metrics_registry_thread_safety_and_sqlite_indexes(self):
+        import threading
+
+        reg = MetricsRegistry(maxlen=30)
+        errors = []
+
+        def writer():
+            try:
+                for i in range(60):
+                    reg.record_chat({"status": "ok", "total_ms": float(i)})
+                    reg.record_tts({"status": "ok", "total_ms": float(i)})
+                    reg.record_turn_check({"complete": True, "probability": 0.9, "backend": "smart_turn_onnx"})
+            except Exception as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                for _ in range(40):
+                    snap = reg.snapshot()
+                    self.assertIn("counters", snap)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer), threading.Thread(target=writer), threading.Thread(target=reader)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory(prefix="amadeus_idx_", ignore_cleanup_errors=True) as tmp_dir:
+            s = MemoryStore(sqlite_path=Path(tmp_dir) / "idx.db", chroma_dir=Path(tmp_dir) / "chroma")
+            with s._conn() as conn:
+                idx_names = {
+                    row[1]
+                    for row in conn.execute("SELECT type, name FROM sqlite_master WHERE type='index'").fetchall()
+                }
+            self.assertIn("idx_messages_session_ts", idx_names)
+            self.assertIn("idx_memories_superseded", idx_names)
+
 
 if __name__ == "__main__":
     unittest.main()

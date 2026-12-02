@@ -108,6 +108,7 @@ class _PersistentDefaultEF(DefaultEmbeddingFunction):
         super().__init__()
         self._onnx = ONNXMiniLM_L6_V2() if ONNXMiniLM_L6_V2 is not None else None
         self._init_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
         self._ready = False
         self._single_tokenizer: Optional[Any] = None
 
@@ -138,20 +139,22 @@ class _PersistentDefaultEF(DefaultEmbeddingFunction):
             return super().__call__(input)
         self._ensure_ready()
         if len(input) == 1 and self._single_tokenizer is not None:
-            enc = self._single_tokenizer.encode(input[0])
-            if enc.ids:
-                input_ids = np.array([enc.ids], dtype=np.int64)
-                attention_mask = np.array([enc.attention_mask], dtype=np.int64)
-                onnx_input = {
-                    "input_ids": input_ids,
-                    "attention_mask": attention_mask,
-                    "token_type_ids": np.zeros_like(input_ids),
-                }
-                last_hidden = self._onnx.model.run(None, onnx_input)[0]
-                mask_exp = np.broadcast_to(np.expand_dims(attention_mask, -1), last_hidden.shape)
-                pooled = np.sum(last_hidden * mask_exp, 1) / np.clip(mask_exp.sum(1), a_min=1e-9, a_max=None)
-                return self._onnx._normalize(pooled).astype(np.float32)
-        return self._onnx(input)
+            with self._infer_lock:
+                enc = self._single_tokenizer.encode(input[0])
+                if enc.ids:
+                    input_ids = np.array([enc.ids], dtype=np.int64)
+                    attention_mask = np.array([enc.attention_mask], dtype=np.int64)
+                    onnx_input = {
+                        "input_ids": input_ids,
+                        "attention_mask": attention_mask,
+                        "token_type_ids": np.zeros_like(input_ids),
+                    }
+                    last_hidden = self._onnx.model.run(None, onnx_input)[0]
+                    mask_exp = np.broadcast_to(np.expand_dims(attention_mask, -1), last_hidden.shape)
+                    pooled = np.sum(last_hidden * mask_exp, 1) / np.clip(mask_exp.sum(1), a_min=1e-9, a_max=None)
+                    return self._onnx._normalize(pooled).astype(np.float32)
+        with self._infer_lock:
+            return self._onnx(input)
 
 
 class MemoryStore:
@@ -187,7 +190,7 @@ class MemoryStore:
                 return cached
         try:
             raw = self.embedding_fn([key])
-            if not raw:
+            if raw is None or len(raw) == 0:
                 return None
             vec = raw[0]
             vec_list = vec.tolist() if hasattr(vec, "tolist") else list(vec)
@@ -211,14 +214,13 @@ class MemoryStore:
         """Reuses a single SQLite connection on the current thread across a turn (reentrant)."""
         existing = getattr(self._local, "conn", None)
         created_here = existing is None
+        conn = sqlite3.connect(self.sqlite_path) if created_here else existing
         if created_here:
-            conn = sqlite3.connect(self.sqlite_path)
-            conn.execute("PRAGMA busy_timeout=5000;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
             self._local.conn = conn
-        else:
-            conn = existing
         try:
+            if created_here:
+                conn.execute("PRAGMA busy_timeout=5000;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
             yield conn
         finally:
             if created_here:
@@ -238,8 +240,9 @@ class MemoryStore:
             return
 
         conn = sqlite3.connect(self.sqlite_path)
-        conn.execute("PRAGMA busy_timeout=5000;")
         try:
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
             with conn:
                 yield conn
         finally:
@@ -331,6 +334,9 @@ class MemoryStore:
                 """
             )
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(source, valid_to)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_superseded ON memories(superseded_by)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_ts ON messages(session_id, timestamp)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_sender_ts ON messages(sender, timestamp)")
             cursor.execute(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -1051,6 +1057,26 @@ class MemoryStore:
         superseded_id: Optional[str] = None
         reinforced = False
 
+        semantic_cand_id: Optional[str] = None
+        if clean_source == "learned":
+            try:
+                q_kwargs: Dict[str, Any] = {"n_results": 1, "where": {"source": "learned"}}
+                if doc_vec is not None:
+                    q_kwargs["query_embeddings"] = [doc_vec]
+                else:
+                    q_kwargs["query_texts"] = [doc_text]
+                q = self.collection.query(**q_kwargs)
+                if (
+                    q
+                    and q.get("ids")
+                    and q["ids"][0]
+                    and q.get("distances")
+                    and q["distances"][0][0] <= UPSERT_MAX_DISTANCE
+                ):
+                    semantic_cand_id = q["ids"][0][0]
+            except Exception:
+                semantic_cand_id = None
+
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -1061,28 +1087,12 @@ class MemoryStore:
                     (clean_title.lower(),),
                 )
                 colliding = cursor.fetchone()
-                if colliding is None:
-                    cursor.execute("SELECT 1 FROM memories WHERE source = 'learned' AND valid_to IS NULL LIMIT 1")
-                    if cursor.fetchone() is not None:
-                        q_kwargs: Dict[str, Any] = {"n_results": 1, "where": {"source": "learned"}}
-                        if doc_vec is not None:
-                            q_kwargs["query_embeddings"] = [doc_vec]
-                        else:
-                            q_kwargs["query_texts"] = [doc_text]
-                        q = self.collection.query(**q_kwargs)
-                        if (
-                            q
-                            and q.get("ids")
-                            and q["ids"][0]
-                            and q.get("distances")
-                            and q["distances"][0][0] <= UPSERT_MAX_DISTANCE
-                        ):
-                            cand_id = q["ids"][0][0]
-                            colliding = cursor.execute(
-                                "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
-                                "FROM memories WHERE id = ? AND valid_to IS NULL LIMIT 1",
-                                (cand_id,),
-                            ).fetchone()
+                if colliding is None and semantic_cand_id:
+                    colliding = cursor.execute(
+                        "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
+                        "FROM memories WHERE id = ? AND valid_to IS NULL LIMIT 1",
+                        (semantic_cand_id,),
+                    ).fetchone()
 
             if colliding is not None:
                 old_id = colliding["id"]
@@ -1386,7 +1396,7 @@ class MemoryStore:
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC", (session_id,))
+            cursor.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC, rowid ASC", (session_id,))
             rows = cursor.fetchall()
             return [
                 {

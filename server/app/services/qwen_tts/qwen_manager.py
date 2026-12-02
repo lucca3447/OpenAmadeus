@@ -54,19 +54,23 @@ def is_port_in_use(port: Optional[int] = None) -> bool:
 
 
 def kill_process_on_port(port: Optional[int] = None):
-    """Kills any stale/orphaned process binding the target port to prevent EADDRINUSE collisions."""
+    """Kills any stale/orphaned process binding the exact target port to prevent EADDRINUSE collisions."""
     target_port = port if port is not None else WORKER_PORT
     if sys.platform != "win32":
         return
     try:
-        cmd = f'netstat -ano | findstr :{target_port}'
-        out = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
-        for line in out.strip().splitlines():
-            if "LISTENING" in line:
-                parts = line.strip().split()
-                pid = parts[-1]
-                if pid and pid != "0":
-                    subprocess.run(f'taskkill /F /PID {pid}', shell=True, capture_output=True)
+        res = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0:
+            return
+        port_suffix = f":{target_port}"
+        killed_pids = set()
+        for line in res.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[3] == "LISTENING" and parts[1].endswith(port_suffix):
+                pid = parts[4]
+                if pid.isdigit() and pid != "0" and pid not in killed_pids:
+                    killed_pids.add(pid)
+                    subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True, timeout=5)
                     print(f"[Qwen3 Manager] Terminated stale process on port {target_port} (PID {pid}).")
     except Exception:
         pass
@@ -271,12 +275,14 @@ class QwenTTSManager:
                 pass
         _client = None
         if _worker_process is not None and _worker_process.poll() is None:
+            proc = _worker_process
             try:
-                _worker_process.terminate()
-                _worker_process.wait(timeout=3.0)
+                proc.terminate()
+                await asyncio.to_thread(proc.wait, 3.0)
             except Exception:
                 try:
-                    _worker_process.kill()
+                    proc.kill()
+                    await asyncio.to_thread(proc.wait, 2.0)
                 except Exception:
                     pass
         _worker_process = None
@@ -310,13 +316,13 @@ class QwenTTSManager:
                 return True
 
             status = None
-            if is_port_in_use(WORKER_PORT):
+            if await asyncio.to_thread(is_port_in_use, WORKER_PORT):
                 status = await cls.get_worker_status(url)
                 if status == "ready":
                     return True
                 if status != "initializing":
                     print(f"[Qwen3 Manager] Port {WORKER_PORT} occupied by unresponsive process. Clearing stale port...")
-                    kill_process_on_port(WORKER_PORT)
+                    await asyncio.to_thread(kill_process_on_port, WORKER_PORT)
                     await asyncio.sleep(0.5)
 
             if status != "initializing" and not cls.start_worker_process():
