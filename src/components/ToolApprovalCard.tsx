@@ -7,6 +7,7 @@ import {
   Loader2,
   Terminal,
   AlertTriangle,
+  ExternalLink,
   X,
 } from 'lucide-react';
 import { ApprovalDecisionResponse, PendingToolApproval } from '../types/amadeus';
@@ -211,6 +212,19 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
         <code className="text-amber-100 font-bold break-all">{approval.tool_name}</code>
         <span className="text-zinc-500">({approval.server_id})</span>
       </div>
+
+      {/* Friendly Destination Preview for open_media_url */}
+      {approval.mcp_name === 'open_media_url' && typeof approval.arguments?.url === 'string' && (
+        <div className="flex items-start gap-2 text-[11px] bg-black/55 border border-orange-500/35 px-2.5 py-2">
+          <ExternalLink className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
+          <div className="min-w-0 space-y-0.5">
+            {typeof approval.arguments?.title === 'string' && approval.arguments.title.trim() && (
+              <div className="text-amber-100 font-bold truncate">{approval.arguments.title.trim()}</div>
+            )}
+            <div className="text-orange-300/90 break-all">{approval.arguments.url}</div>
+          </div>
+        </div>
+      )}
 
       {/* Arguments Inspector (Native <details>, no heading inside <summary>) */}
       <details className="amadeus-details border border-amber-900/35 bg-black/50 px-2.5 py-1">

@@ -1960,6 +1960,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               )}
                             </div>
                           </details>
+
+                          {llmSettings && onSaveLlmSettings && (
+                            <div className="pt-2 mt-1 border-t border-zinc-800/80 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] text-amber-200/90 font-bold">
+                                  {t.systemSec.mcpAutoOpenLabel}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    className="engraved-toggle"
+                                    data-active={Boolean(llmSettings.allowAutoOpenMedia)}
+                                    onClick={() =>
+                                      onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: true })
+                                    }
+                                  >
+                                    ON
+                                  </button>
+                                  <span className="text-zinc-600 font-serif">/</span>
+                                  <button
+                                    type="button"
+                                    className="engraved-toggle"
+                                    data-active={!llmSettings.allowAutoOpenMedia}
+                                    onClick={() =>
+                                      onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: false })
+                                    }
+                                  >
+                                    OFF
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+                                {t.systemSec.mcpAutoOpenDesc}
+                              </p>
+                            </div>
+                          )}
                         </div>
                       )}
 

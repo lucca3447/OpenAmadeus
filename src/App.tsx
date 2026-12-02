@@ -93,6 +93,7 @@ export const App: React.FC = () => {
       allowModelFallback: true,
       allowOfflineSimulatorFallback: true,
       idleInitiativeMode: 'voice',
+      allowAutoOpenMedia: false,
     };
   });
 

@@ -1004,6 +1004,7 @@ export class AIService {
     llmOptions?: {
       allowModelFallback?: boolean;
       allowOfflineSimulatorFallback?: boolean;
+      allowAutoOpenMedia?: boolean;
       systemEvent?: AutonomousEventType;
       lang?: string;
       canonicalVoice?: boolean;
@@ -1014,6 +1015,7 @@ export class AIService {
     const key = apiKey?.trim();
     const allowModelFallback = llmOptions?.allowModelFallback !== false;
     const allowOfflineFallback = llmOptions?.allowOfflineSimulatorFallback !== false;
+    const allowAutoOpenMedia = Boolean(llmOptions?.allowAutoOpenMedia);
     const systemEvent = llmOptions?.systemEvent;
     const lang = llmOptions?.lang || 'pt';
     const canonicalVoice = Boolean(llmOptions?.canonicalVoice);
@@ -1039,17 +1041,17 @@ export class AIService {
         const backendRes = streamHandlers
           ? await BackendService.queryChatStream(
               userMessage, sessionId, key || '', history, selectedModel,
-              allowModelFallback, allowOfflineFallback, systemEvent, streamHandlers, lang, canonicalVoice
+              allowModelFallback, allowOfflineFallback, systemEvent, streamHandlers, lang, canonicalVoice, allowAutoOpenMedia
             ).catch((streamErr) => {
               console.warn('[OpenAmadeus] /chat/stream failed before the first sentence, using /chat:', streamErr);
               return BackendService.queryChat(
                 userMessage, sessionId, key || '', history, selectedModel,
-                allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice
+                allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia
               );
             })
           : await BackendService.queryChat(
               userMessage, sessionId, key || '', history, selectedModel,
-              allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice
+              allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia
             );
         return {
           aborted: backendRes.aborted,

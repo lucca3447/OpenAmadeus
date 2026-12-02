@@ -86,6 +86,20 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
     return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
   };
 
+  const renderBoldText = (chunk: string, keyPrefix: string): React.ReactNode => {
+    const boldParts = chunk.split(/(\*\*[^*]+\*\*)/g);
+    return boldParts.map((bPart, bIdx) => {
+      if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
+        return (
+          <strong key={`${keyPrefix}_b_${bIdx}`} className="font-bold text-amber-200">
+            {bPart.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={`${keyPrefix}_t_${bIdx}`}>{bPart}</React.Fragment>;
+    });
+  };
+
   const renderInlineFormatted = (text: string): React.ReactNode => {
     const parts = text.split(/(`[^`]+`)/g);
 
@@ -101,21 +115,38 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
         );
       }
 
-      const boldParts = part.split(/(\*\*[^*]+\*\*)/g);
-      return (
-        <span key={pIdx}>
-          {boldParts.map((bPart, bIdx) => {
-            if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
-              return (
-                <strong key={bIdx} className="font-bold text-amber-200">
-                  {bPart.slice(2, -2)}
-                </strong>
-              );
-            }
-            return bPart;
-          })}
-        </span>
-      );
+      const linkRe = /\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g;
+      const segments: React.ReactNode[] = [];
+      let lastIdx = 0;
+      let match: RegExpExecArray | null;
+      let linkIdx = 0;
+
+      while ((match = linkRe.exec(part)) !== null) {
+        if (match.index > lastIdx) {
+          segments.push(renderBoldText(part.slice(lastIdx, match.index), `${pIdx}_pre_${linkIdx}`));
+        }
+        const label = match[1];
+        const href = match[2];
+        segments.push(
+          <a
+            key={`${pIdx}_a_${linkIdx}`}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-orange-300 hover:text-amber-200 underline decoration-orange-500/60 underline-offset-2 break-words"
+          >
+            {renderBoldText(label, `${pIdx}_lbl_${linkIdx}`)}
+          </a>
+        );
+        lastIdx = match.index + match[0].length;
+        linkIdx += 1;
+      }
+
+      if (lastIdx < part.length) {
+        segments.push(renderBoldText(part.slice(lastIdx), `${pIdx}_post`));
+      }
+
+      return <span key={pIdx}>{segments}</span>;
     });
   };
 

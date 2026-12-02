@@ -133,7 +133,8 @@ export class BackendService {
     allowOfflineSimulatorFallback: boolean,
     systemEvent?: AutonomousEventType,
     lang?: string,
-    canonicalVoice?: boolean
+    canonicalVoice?: boolean,
+    allowAutoOpenMedia: boolean = false
   ): string {
     const formattedHistory = history.slice(-20).map((msg) => ({
       role: msg.sender === 'user' ? 'user' : 'model',
@@ -155,6 +156,7 @@ export class BackendService {
       selectedModel: selectedModel || null,
       allowModelFallback,
       allowOfflineSimulatorFallback,
+      allowAutoOpenMedia: Boolean(allowAutoOpenMedia),
     });
   }
 
@@ -168,12 +170,13 @@ export class BackendService {
     allowOfflineSimulatorFallback: boolean = true,
     systemEvent?: AutonomousEventType,
     lang?: string,
-    canonicalVoice?: boolean
+    canonicalVoice?: boolean,
+    allowAutoOpenMedia: boolean = false
   ): Promise<BackendChatResponse> {
     const res = await fetch(`${BACKEND_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice),
+      body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia),
     });
 
     if (!res.ok) {
@@ -205,7 +208,8 @@ export class BackendService {
     systemEvent: AutonomousEventType | undefined,
     handlers: ChatStreamHandlers,
     lang?: string,
-    canonicalVoice?: boolean
+    canonicalVoice?: boolean,
+    allowAutoOpenMedia: boolean = false
   ): Promise<BackendChatResponse> {
     this.cancelChatStream();
     const ctrl = new AbortController();
@@ -222,7 +226,7 @@ export class BackendService {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: ctrl.signal,
-        body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice),
+        body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia),
       });
       if (!res.ok || !res.body) {
         const errorText = await res.text().catch(() => 'Erro no servidor Python');

@@ -163,6 +163,7 @@ export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): str
   text = text.replace(/`.*?`/g, '');
   text = text.replace(/[*_~#]/g, '');
   text = text.replace(/\[(.*?)\]\(.*?\)/g, '$1');
+  text = text.replace(/https?:\/\/\S+/gi, '');
 
   const normLang = (lang || 'pt-BR').toLowerCase();
   if (normLang.startsWith('ja')) {

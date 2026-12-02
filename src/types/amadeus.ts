@@ -44,6 +44,7 @@ export interface LLMFallbackSettings {
   allowModelFallback: boolean;
   allowOfflineSimulatorFallback: boolean;
   idleInitiativeMode?: IdleInitiativeMode;
+  allowAutoOpenMedia?: boolean;
 }
 
 export interface SpriteExpressionFrames {
