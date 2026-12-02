@@ -245,6 +245,49 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
                 res_no_rvc = client.get("/api/voice/filler?engine=kokoro&use_rvc=false&lang=pt")
                 self.assertEqual(res_no_rvc.status_code, 204)
 
+    async def test_filler_warm_succeeds_for_kokoro_rvc_and_edge_no_rvc_concurrently(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = Path(tmpdir)
+            edge_calls = 0
+
+            async def fake_edge_stream(*_args, **_kwargs):
+                nonlocal edge_calls
+                edge_calls += 1
+                await asyncio.sleep(0.02)
+                yield b"ID3_EDGE_MP3"
+
+            with patch.object(filler_service, "FILLER_CACHE_DIR", cache_dir), \
+                 patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock, return_value=b"RIFF_KOKORO"), \
+                 patch("app.services.voice_service.RVCManager.convert", new_callable=AsyncMock, return_value=b"RIFF_KOKORO_RVC"), \
+                 patch("app.services.voice_service.generate_edge_tts_stream", side_effect=fake_edge_stream):
+                res_krvc = await filler_service.warm_filler_cache(
+                    engine="kokoro", qwen_mode="remote", qwen_remote_url=None,
+                    use_rvc=True, rvc_model="KurisuRVCv147", rvc_pitch=0, rvc_index_rate=0.75, rvc_protect=0.33,
+                    voice="pt-BR-FranciscaNeural", rate="+5%", pitch="+15Hz", lang="pt",
+                    cache_dir=cache_dir,
+                )
+                self.assertTrue(res_krvc["ok"])
+                self.assertFalse(res_krvc["cached"])
+
+                # Concurrent warm on edge_rvc without RVC (engine_used='edge') must succeed & synthesize only once
+                r1, r2 = await asyncio.gather(
+                    filler_service.warm_filler_cache(
+                        engine="edge_rvc", qwen_mode="remote", qwen_remote_url=None,
+                        use_rvc=False, rvc_model="KurisuRVCv147", rvc_pitch=0, rvc_index_rate=0.75, rvc_protect=0.33,
+                        voice="pt-BR-FranciscaNeural", rate="+5%", pitch="+15Hz", lang="pt",
+                        cache_dir=cache_dir,
+                    ),
+                    filler_service.warm_filler_cache(
+                        engine="edge_rvc", qwen_mode="remote", qwen_remote_url=None,
+                        use_rvc=False, rvc_model="KurisuRVCv147", rvc_pitch=0, rvc_index_rate=0.75, rvc_protect=0.33,
+                        voice="pt-BR-FranciscaNeural", rate="+5%", pitch="+15Hz", lang="pt",
+                        cache_dir=cache_dir,
+                    ),
+                )
+                self.assertTrue(r1["ok"] and r2["ok"])
+                self.assertEqual(edge_calls, 1)
+                self.assertTrue(r1["cached"] != r2["cached"])
+
 
 if __name__ == "__main__":
     unittest.main()

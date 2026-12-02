@@ -294,7 +294,7 @@ async def synthesize_speech(
         is_stream: bool,
     ) -> Tuple[str, AsyncGenerator[bytes, None]]:
         handshake_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        fallback_used = bool(fallback_chain) or (engine_used != requested_engine)
+        fallback_used = bool(fallback_chain)
         meta: Dict[str, Any] = {
             "requested_engine": requested_engine,
             "engine_used": engine_used,

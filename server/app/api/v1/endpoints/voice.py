@@ -165,16 +165,19 @@ async def get_cached_filler_endpoint(
     qwen_mode: str = "remote",
     use_rvc: bool = False,
     rvc_model: str = "KurisuRVCv147",
+    rvc_pitch: int = 0,
     voice: str = "pt-BR-FranciscaNeural",
     lang: str = "pt",
     variant: int = 0,
 ):
     """Returns a disk-cached vocal micro-filler strictly matching the active timbre, or 204 on miss."""
-    hit = get_cached_filler(
+    hit = await asyncio.to_thread(
+        get_cached_filler,
         engine=engine,
         qwen_mode=qwen_mode,
         use_rvc=use_rvc,
         rvc_model=rvc_model,
+        rvc_pitch=rvc_pitch,
         voice=voice,
         lang=lang,
         variant=variant,
