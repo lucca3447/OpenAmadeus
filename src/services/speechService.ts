@@ -309,6 +309,7 @@ export class SpeechService {
   private static turnHoldUsed = false;
   private static turnCheckInFlight = false;
   private static turnCheckSeq = 0;
+  private static turnCheckAbortCtrl: AbortController | null = null;
 
   // Callbacks stored from initRecognition
   private static onResultCb: SpeechCallback | null = null;
@@ -668,6 +669,8 @@ export class SpeechService {
     this.turnHoldUsed = false;
     this.turnCheckInFlight = false;
     this.turnCheckSeq += 1;
+    this.turnCheckAbortCtrl?.abort();
+    this.turnCheckAbortCtrl = null;
   }
 
   private static foldAbandonedOnsetToPreRoll(): void {
@@ -807,10 +810,13 @@ export class SpeechService {
       if (isVoiced({ prob: this.sileroProb, rms, rmsThreshold: threshold, sensitivity: this.vadSensitivity, speaking: this.isSpeakingAudio, active: this.hasVocalActivity })) {
         if (!this.voiceStartTime) this.voiceStartTime = now;
         this.lastVoiceTime = now;
-        if (this.turnHoldUntil > 0) {
+        if (this.turnHoldUntil > 0 || this.turnCheckInFlight) {
           this.turnHoldUntil = 0;
           this.turnHoldUsed = false;
           this.turnCheckSeq += 1;
+          this.turnCheckInFlight = false;
+          this.turnCheckAbortCtrl?.abort();
+          this.turnCheckAbortCtrl = null;
         }
 
         const minHoldMs = this.isSpeakingAudio ? 180 : 65;
@@ -857,11 +863,16 @@ export class SpeechService {
                 this.commitHandsFreeUtterance();
               } else {
                 const reqSeq = ++this.turnCheckSeq;
+                this.turnCheckAbortCtrl?.abort();
+                const abortCtrl = new AbortController();
+                this.turnCheckAbortCtrl = abortCtrl;
                 this.turnCheckInFlight = true;
-                BackendService.checkTurnEnd(pcmBuf, 260)
+                BackendService.checkTurnEnd(pcmBuf, 260, abortCtrl.signal)
                   .then((res) => {
+                    if (reqSeq !== this.turnCheckSeq) return;
                     this.turnCheckInFlight = false;
-                    if (reqSeq !== this.turnCheckSeq || !this.hasVocalActivity || !this.isListening) return;
+                    if (this.turnCheckAbortCtrl === abortCtrl) this.turnCheckAbortCtrl = null;
+                    if (!this.hasVocalActivity || !this.isListening) return;
                     if (res && res.backend === 'smart_turn_onnx' && !res.complete) {
                       this.turnHoldUsed = true;
                       this.turnHoldUntil = Date.now() + 600;
@@ -870,8 +881,10 @@ export class SpeechService {
                     }
                   })
                   .catch(() => {
+                    if (reqSeq !== this.turnCheckSeq) return;
                     this.turnCheckInFlight = false;
-                    if (reqSeq === this.turnCheckSeq && this.hasVocalActivity && this.isListening) {
+                    if (this.turnCheckAbortCtrl === abortCtrl) this.turnCheckAbortCtrl = null;
+                    if (this.hasVocalActivity && this.isListening) {
                       this.commitHandsFreeUtterance();
                     }
                   });

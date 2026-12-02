@@ -623,10 +623,16 @@ export class BackendService {
   /**
    * Classifies trailing 16 kHz PCM16LE mono audio for semantic end-of-turn completion.
    */
-  static async checkTurnEnd(pcm16leBuffer: ArrayBuffer, timeoutMs = 350): Promise<TurnCheckResult | null> {
-    if (!pcm16leBuffer || pcm16leBuffer.byteLength < 2) return null;
+  static async checkTurnEnd(
+    pcm16leBuffer: ArrayBuffer,
+    timeoutMs = 350,
+    externalSignal?: AbortSignal,
+  ): Promise<TurnCheckResult | null> {
+    if (!pcm16leBuffer || pcm16leBuffer.byteLength < 2 || externalSignal?.aborted) return null;
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    const onExternalAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     try {
       const res = await fetch(`${BACKEND_URL}/api/voice/turn-check`, {
         method: 'POST',
@@ -638,9 +644,10 @@ export class BackendService {
         return (await res.json()) as TurnCheckResult;
       }
     } catch {
-      // ignore timeout or offline backend; caller falls back to committing the turn
+      // ignore timeout, cancellation, or offline backend; caller falls back to committing the turn
     } finally {
       window.clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
     return null;
   }
