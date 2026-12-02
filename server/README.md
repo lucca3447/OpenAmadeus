@@ -1,6 +1,6 @@
-# 🧠 OpenAmadeus Backend Core (`v0.3.0`)
+# 🧠 OpenAmadeus Backend Core (`v0.4.0`)
 
-High-performance Python backend server for the **Amadeus System**, orchestrating continuous episodic memory (RAG), psychological persona simulation, multi-provider LLM routing, and a 4-stage neural voice cascade with CUDA Graphs acceleration.
+High-performance Python backend server for the **Amadeus System**, orchestrating a **Cognitive Core** (RAM Core Memory, Sleep-Time Consolidation, Bitemporal SQLite + FTS5/ChromaDB Hybrid RRF recall, ACT-R Beliefs, and continuous 3D PAD + Rapport affect), **fail-closed First-Party MCP agentic tools** (`lab_notes` + HTTPS-allowlisted `web_media`), **Smart Turn v3** CPU ONNX turn detection, multi-provider LLM routing, and a 4-stage neural voice cascade with CUDA Graphs acceleration.
 
 ---
 
@@ -36,9 +36,11 @@ The backend operates as a decoupled, fault-tolerant multi-service pipeline:
 
 ### Key Subsystems:
 1. **FastAPI Core Gateway (`:8000`)**:
-   - **Hybrid RAG Memory Engine**: Persistent **ChromaDB** (`server/data/memory_db`) storing semantic embeddings and **154 curated PT-BR/EN/JA ChatML dialogue exemplars** (`server/training/kurisu_finetuning_dataset_enhanced.jsonl`), coupled with **SQLite** (`server/data/amadeus.db`) for multi-turn session persistence, End-of-Call session summarization, and a deterministic trilingual *Steins;Gate* Lorebook.
-   - **Multi-Provider LLM Orchestrator**: Dynamic routing across **Google Gemini** (`gemini-2.5-flash`), **Groq Cloud LPU** (`llama-3.3-70b-versatile`, `qwen/qwen3.8-27b`), **OpenRouter Free Tier** (`google/gemma-4-31b-it:free`, `nvidia/nemotron-3.5-lightning:free`), and a local deterministic **Heuristic Offline Simulator** (`offline_simulator.py`).
-   - **Voice Service (`voice_service.py`)**: 4-stage automated fallback cascade with health diagnostics, round-trip pinging, and text sanitization (`clean_text_for_tts`).
+   - **Cognitive Core & Bitemporal Hybrid RAG (`memory_store.py`, `cognitive/`)**: Persistent **SQLite (WAL + FTS5)** + **ChromaDB** fused with Reciprocal Rank Fusion (`R@1=1.00`), non-destructive bitemporal history (`valid_from`/`valid_to`), ACT-R/Ebbinghaus confidence-weighted Beliefs, RAM-resident 4-block Core Memory (`0 ms` KV-prefix injection), Sleep-Time Consolidation (`CognitiveWorker`), optional Graphiti HTTP bridge, 154 trilingual ChatML exemplars, and a deterministic *Steins;Gate* Lorebook.
+   - **3D Continuous Affect Engine (`affect_engine.py`)**: Persistent Pleasure / Arousal / Dominance + Rapport state mapped across 22 canonical expressions with optional bounded prosody modulation.
+   - **Fail-Closed MCP Client & First-Party Servers (`services/mcp/`, `core/media_policy.py`)**: Zero-dependency JSON-RPC 2.0 `stdio` & SSRF-guarded HTTP client (with optional `allowed_http_hosts`), bounded `max_steps=3` tool loop, atomic single-use SQLite HITL approvals, local `lab_notes`, and HTTPS-allowlisted `web_media` (`search_wikipedia`, `search_youtube`, `search_music`, `open_media_url` with hybrid HITL/auto-open policy).
+   - **Multi-Provider LLM Orchestrator (`services/llm/`)**: Dynamic routing & `.env` failover across **Google Gemini** (`gemini-2.5-flash`, Gemini 3 `thoughtSignature` support), **Groq Cloud LPU**, **OpenRouter Free Tier**, and a local deterministic **Heuristic Offline Simulator**.
+   - **Voice, Smart Turn v3 & Micro-Fillers (`voice_service.py`, `turn_detector.py`, `filler_service.py`)**: 4-stage voice fallback cascade, pure-NumPy Whisper log-mel + CPU ONNX `SmartTurnDetector`, and opt-in timbre-isolated disk-cached micro-fillers.
 
 ---
 
@@ -129,25 +131,36 @@ python -m app.services.qwen_tts.qwen_worker
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/api/health` | `GET` | Core gateway health, uptime, ChromaDB vector count, and active subsystem status |
-| `/api/metrics` | `GET` | Rolling (`p50`/`p95`) chat/RAG/LLM/TTS latency telemetry, cold vs. warm comparison, and counters |
+| `/api/health` | `GET` | Core gateway health, uptime, ChromaDB vector count, `.env` provider detection, and subsystem status |
+| `/api/metrics` | `GET` | Rolling (`p50`/`p95`) chat/RAG/LLM/TTS/Cognitive/MCP/Smart-Turn latency telemetry and counters |
 | `/api/metrics/reset` | `POST` | Resets in-memory runtime metrics counters and rolling buffers |
-| `/api/chat` | `POST` | Turn execution with RAG exemplars, emotion parsing, LLM fallback, and per-turn `metrics` |
-| `/api/chat/stream` | `POST` | Sentence-level SSE streaming (`meta` -> `sentence*` -> `done`) with per-stage timing breakdown |
+| `/api/chat` | `POST` | Turn execution with Hybrid RAG, PAD affect, bounded MCP tool loop, and per-turn `metrics` |
+| `/api/chat/stream` | `POST` | Sentence-level SSE streaming (`meta` -> `tool_status` / `tool_approval_required` -> `sentence*` -> `done`) |
 | `/api/tts` | `POST` | Universal speech synthesis (`audio/L16;rate=24000` PCM stream, `audio/wav`, or `audio/mpeg`) emitting `X-TTS-*` headers |
-| `/api/voice/status` | `GET` | Real-time diagnostics across Remote Qwen3, Local Qwen3 (`:8005`), Kokoro, and RVC v2 |
+| `/api/voice/turn-check` | `POST` | Smart Turn v3 CPU ONNX semantic end-of-turn check on trailing 16 kHz PCM16 audio (`<= 8 s`) |
+| `/api/voice/filler` | `GET` / `POST /warm` | Timbre-isolated disk-cached vocal micro-fillers (`204` on miss) |
+| `/api/voice/status` | `GET` | Real-time diagnostics across Remote Qwen3, Local Qwen3 (`:8005`), Kokoro, RVC v2, and Smart Turn v3 |
 | `/api/voice/ping` | `POST` | Probes Qwen3-TTS worker `/health` and measures round-trip latency + VRAM |
 | `/api/voice/models` | `GET` | Lists discovered RVC checkpoints, Kokoro voices, and Edge-TTS voices |
-| `/api/memories` | `GET` / `POST` / `DELETE` | Semantic episodic memory inspection and management |
+| `/api/core-memory` | `GET` / `PUT` / `DELETE` | RAM-resident 4-block Core Memory inspection and editing |
+| `/api/affect` | `GET` / `POST /reset` | 3D PAD + Rapport affective state readout and recalibration |
+| `/api/tools` | `GET` | Lists connected MCP servers and registered tools with policy risk levels |
+| `/api/tools/approvals` | `GET` / `POST /{id}/approve` / `POST /{id}/reject` | Atomic single-use SQLite HITL approval queue with natural confirmation |
+| `/api/memories` | `GET` / `POST` / `DELETE` | Bitemporal episodic memory & Beliefs inspection and management |
 | `/api/sessions` | `GET` / `POST` / `DELETE` | Conversation session persistence and history retrieval |
 
 ---
 
-## 🧪 Automated Testing & Benchmarks
+## 🧪 Automated Testing, Evals & Benchmarks
 
-Execute the backend test suite:
+Execute the backend test suite (`142` tests):
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
+```
+
+Run automated offline evaluation gates (`server/evals/golden_dataset.json`):
+```bash
+python scripts/run_evals.py --offline
 ```
 
 Run the unified latency & functioning benchmark CLI (writes JSON + Markdown reports to `server/data/benchmarks/`):

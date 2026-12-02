@@ -1,11 +1,51 @@
 import { BackendService, BACKEND_URL } from './backendService';
 import type { MicVAD } from '@ricky0123/vad-web';
 import { isVoiced } from './vadGate';
-import type { AudioTurnMetrics, MouthState } from '../types/amadeus';
+import type { AffectState, AudioTurnMetrics, MouthState } from '../types/amadeus';
 
 export type SpeechCallback = (text: string) => void;
 export type SpeechStateCallback = (isListening: boolean) => void;
 export type LipSyncCallback = (isOpen: boolean, amplitude: number, mouthState?: MouthState) => void;
+
+/**
+ * Pure opt-in bounded PAD cadence modulation (default OFF).
+ * Never alters Qwen3 instruct or RVC pitch/protect; forces pitchDelta=0 when useRvc is true.
+ */
+export function applyAffectProsody(
+  baseRate: number,
+  basePitch: number,
+  affectState: Pick<AffectState, 'pleasure' | 'arousal'> | null | undefined,
+  opts?: { enabled?: boolean; useRvc?: boolean }
+): { rate: number; pitch: number } {
+  const safeRate = Number.isFinite(baseRate) ? baseRate : 1.05;
+  const safePitch = Number.isFinite(basePitch) ? basePitch : 1.15;
+  if (!opts?.enabled || !affectState) {
+    return { rate: safeRate, pitch: safePitch };
+  }
+  const arousal = Number.isFinite(affectState.arousal) ? affectState.arousal : 0;
+  const pleasure = Number.isFinite(affectState.pleasure) ? affectState.pleasure : 0;
+  const rateDelta = Math.max(-0.05, Math.min(0.05, arousal * 0.05));
+  const rate = Math.max(0.88, Math.min(1.16, Number((safeRate + rateDelta).toFixed(3))));
+  const pitchDelta = opts.useRvc
+    ? 0
+    : Math.max(-0.05, Math.min(0.05, pleasure * 0.02 + arousal * 0.03));
+  const pitch = Math.max(0.8, Math.min(1.6, Number((safePitch + pitchDelta).toFixed(3))));
+  return { rate, pitch };
+}
+
+/** Integer-safe signed percentage formatter required by edge-tts (e.g. '+4%', '-3%'). */
+export function formatEdgeRatePercent(rate?: number): string {
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return '+4%';
+  const pct = Math.max(-25, Math.min(25, Math.round((rate - 1) * 100)));
+  return `${pct >= 0 ? '+' : ''}${pct}%`;
+}
+
+/** Integer-safe signed Hz formatter required by edge-tts (e.g. '+10Hz', '-2Hz'). */
+export function formatEdgePitchHz(pitch?: number): string {
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch)) return '+10Hz';
+  const hz = Math.max(-25, Math.min(25, Math.round((pitch - 1) * 20)));
+  return `${hz >= 0 ? '+' : ''}${hz}Hz`;
+}
 
 /**
  * Classifies vowel openness from Web Audio FFT bins using F1/F2 formant band ratios:
@@ -62,6 +102,8 @@ export interface PcmTimeline {
 export interface SentenceSpeaker {
   /** Prefetches /tts in queue order and plays after the previous sentence; onAudible runs when this sentence starts sounding. */
   enqueue(text: string, onAudible?: () => void, emotion?: string, overrideOpts?: Partial<SpeakOptions>): void;
+  /** Plays a pre-fetched/cached Response (such as a micro-filler) onto the shared timeline without interrupting anything. */
+  enqueueCachedResponse(res: Response, onAudible?: () => void): void;
   /** No more sentences: resolves options.onEnd after the last audio finishes. */
   end(): void;
   cancel(): void;
@@ -121,6 +163,7 @@ export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): str
   text = text.replace(/`.*?`/g, '');
   text = text.replace(/[*_~#]/g, '');
   text = text.replace(/\[(.*?)\]\(.*?\)/g, '$1');
+  text = text.replace(/https?:\/\/\S+/gi, '');
 
   const normLang = (lang || 'pt-BR').toLowerCase();
   if (normLang.startsWith('ja')) {
@@ -176,8 +219,54 @@ export function normalizeTranscriptLore(rawText: string): string {
     .replace(/\b(?:nulpo|nurupo|nupo)\b/gi, 'Nullpo')
     .replace(/\b(?:v[ií]ctor\s+c[oô]ndria|viktor\s+condria)\b/gi, 'Viktor Chondria')
     .replace(/\b(?:croma\s*d\s*b|chroma\s*d\s*b)\b/gi, 'ChromaDB')
+    .replace(/\b(?:iofine|lo\s+fi|lofi)\b/gi, 'lo-fi')
+    .replace(/([a-zA-Z0-9_-]+)\s+ponto\s+m\s*d\b/gi, '$1.md')
+    .replace(/\b(?:s[oó]\s+vou\s+(?:uma\s+|a\s+)?anota|s[oó]\s+vou\s+(?:uma\s+|a\s+)?nota|salva\s+anota)\b/gi, 'salva a nota')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const PRE_ROLL_MAX_SAMPLES = 7200; // 450ms @ 16 kHz
+const SPEECH_MAX_SAMPLES = 480000; // 30s safety cap @ 16 kHz
+
+/** Encodes mono PCM16 chunks at sampleRate Hz into a standard 44-byte RIFF/WAVE Blob. */
+export function encodePcm16Wav(chunks: Int16Array[], totalSamples: number, sampleRate = 16000): Blob {
+  const safeSamples = Math.max(0, totalSamples);
+  const dataBytes = safeSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM subchunk size
+  view.setUint16(20, 1, true); // AudioFormat = PCM
+  view.setUint16(22, 1, true); // NumChannels = 1 (mono)
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // ByteRate = sampleRate * 1 * 16/8
+  view.setUint16(32, 2, true); // BlockAlign
+  view.setUint16(34, 16, true); // BitsPerSample
+  writeAscii(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  let offset = 44;
+  let written = 0;
+  for (const chunk of chunks) {
+    if (written >= safeSamples) break;
+    const take = Math.min(chunk.length, safeSamples - written);
+    for (let i = 0; i < take; i++) {
+      view.setInt16(offset, chunk[i], true);
+      offset += 2;
+    }
+    written += take;
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
 }
 
 export class SpeechService {
@@ -210,6 +299,15 @@ export class SpeechService {
   private static silero: MicVAD | null = null;
   private static sileroLoading = false;
   private static sileroProb: number | null = null;
+  private static smartTurnEnabled = true;
+  private static preRollChunks: Int16Array[] = [];
+  private static preRollSamples = 0;
+  private static speechPcmChunks: Int16Array[] = [];
+  private static speechPcmSamples = 0;
+  private static turnHoldUntil = 0;
+  private static turnHoldUsed = false;
+  private static turnCheckInFlight = false;
+  private static turnCheckSeq = 0;
 
   // Callbacks stored from initRecognition
   private static onResultCb: SpeechCallback | null = null;
@@ -265,6 +363,7 @@ export class SpeechService {
     separateGroqSttKey?: string;
     allowSttWebSpeechFallback?: boolean;
     vadSensitivity?: number;
+    smartTurnEnabled?: boolean;
     lang?: string;
   }): void {
     const prevMode = this.micMode;
@@ -298,6 +397,9 @@ export class SpeechService {
     }
     if (typeof config.vadSensitivity === 'number' && !Number.isNaN(config.vadSensitivity)) {
       this.vadSensitivity = Math.max(0.5, Math.min(2.0, config.vadSensitivity));
+    }
+    if (config.smartTurnEnabled !== undefined) {
+      this.smartTurnEnabled = Boolean(config.smartTurnEnabled);
     }
     if (config.apiKey !== undefined) {
       const trimmed = config.apiKey.trim();
@@ -474,6 +576,7 @@ export class SpeechService {
       this.hasVocalActivity = false;
       this.shouldTranscribeOnStop = false;
       this.recordCycleStart = Date.now();
+      this.resetTurnBuffer();
 
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
@@ -493,8 +596,8 @@ export class SpeechService {
           this.transcribeWithGroq(blob);
         }
 
-        // If still listening in Hands-Free mode, immediately open next cycle so onset is never clipped
-        if (this.isListening && this.usingGroqRecorder && this.micMode === 'hands_free' && this.micStream?.active) {
+        // Restart fallback MediaRecorder only while Silero neural VAD is not loaded
+        if (!this.silero && this.isListening && this.usingGroqRecorder && this.micMode === 'hands_free' && this.micStream?.active) {
           this.startRecorderCycle(this.micStream);
         }
       };
@@ -514,7 +617,11 @@ export class SpeechService {
     this.onUtteranceEndCb?.(); // end of VAD: lets the sprite react before the transcript arrives
     this.onInterimCb?.('Transcrevendo fala (Whisper Turbo)...');
     try {
-      const ext = audioBlob.type.includes('mp4') ? 'm4a' : 'webm';
+      const ext = audioBlob.type.includes('wav')
+        ? 'wav'
+        : audioBlob.type.includes('mp4')
+          ? 'm4a'
+          : 'webm';
       const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
       const formData = new FormData();
       formData.append('file', audioBlob, `speech.${ext}`);
@@ -553,6 +660,111 @@ export class SpeechService {
     }
   }
 
+  private static resetTurnBuffer(): void {
+    this.speechPcmChunks = [];
+    this.speechPcmSamples = 0;
+    this.turnHoldUntil = 0;
+    this.turnHoldUsed = false;
+    this.turnCheckInFlight = false;
+    this.turnCheckSeq += 1;
+  }
+
+  private static foldAbandonedOnsetToPreRoll(): void {
+    if (this.speechPcmSamples > 0) {
+      for (const chunk of this.speechPcmChunks) {
+        this.preRollChunks.push(chunk);
+        this.preRollSamples += chunk.length;
+      }
+      while (this.preRollSamples > PRE_ROLL_MAX_SAMPLES && this.preRollChunks.length > 1) {
+        const dropped = this.preRollChunks.shift();
+        if (dropped) this.preRollSamples -= dropped.length;
+      }
+    }
+    this.speechPcmChunks = [];
+    this.speechPcmSamples = 0;
+  }
+
+  private static appendSileroFrame(frame?: Float32Array): void {
+    if (!frame || frame.length === 0 || !this.isListening) return;
+    const pcm = new Int16Array(frame.length);
+    for (let i = 0; i < frame.length; i++) {
+      const clamped = Math.max(-1, Math.min(1, frame[i]));
+      pcm[i] = Math.round(clamped * 32767);
+    }
+
+    if (this.hasVocalActivity || this.voiceStartTime > 0) {
+      if (this.speechPcmSamples === 0 && this.preRollSamples > 0) {
+        this.speechPcmChunks = this.preRollChunks;
+        this.speechPcmSamples = this.preRollSamples;
+        this.preRollChunks = [];
+        this.preRollSamples = 0;
+      }
+      this.speechPcmChunks.push(pcm);
+      this.speechPcmSamples += pcm.length;
+      while (this.speechPcmSamples > SPEECH_MAX_SAMPLES && this.speechPcmChunks.length > 1) {
+        const dropped = this.speechPcmChunks.shift();
+        if (dropped) this.speechPcmSamples -= dropped.length;
+      }
+    } else {
+      this.preRollChunks.push(pcm);
+      this.preRollSamples += pcm.length;
+      while (this.preRollSamples > PRE_ROLL_MAX_SAMPLES && this.preRollChunks.length > 1) {
+        const dropped = this.preRollChunks.shift();
+        if (dropped) this.preRollSamples -= dropped.length;
+      }
+    }
+  }
+
+  private static snapshotSileroPcmBuffer(): ArrayBuffer | null {
+    if (this.speechPcmSamples < 4800 || this.speechPcmChunks.length === 0) return null;
+    const total = Math.min(this.speechPcmSamples, 128000);
+    const out = new Int16Array(total);
+    let offset = 0;
+    let toSkip = Math.max(0, this.speechPcmSamples - total);
+    for (const chunk of this.speechPcmChunks) {
+      if (toSkip >= chunk.length) {
+        toSkip -= chunk.length;
+        continue;
+      }
+      const slice = toSkip > 0 ? chunk.subarray(toSkip) : chunk;
+      toSkip = 0;
+      const take = Math.min(slice.length, total - offset);
+      out.set(slice.subarray(0, take), offset);
+      offset += take;
+      if (offset >= total) break;
+    }
+    return out.buffer;
+  }
+
+  private static commitHandsFreeUtterance(): void {
+    const sileroActive = this.silero !== null;
+    const chunks = this.speechPcmChunks;
+    const sampleCount = this.speechPcmSamples;
+
+    this.hasVocalActivity = false;
+    this.lastVoiceTime = 0;
+    this.resetTurnBuffer();
+
+    if (this.usingGroqRecorder && this.micMode === 'hands_free' && sileroActive) {
+      if (sampleCount >= 3600) {
+        const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
+        void this.transcribeWithGroq(wavBlob);
+      }
+      return;
+    }
+
+    if (this.usingGroqRecorder && this.micMode === 'hands_free' && this.mediaRecorder?.state === 'recording') {
+      this.shouldTranscribeOnStop = true;
+      try {
+        this.mediaRecorder.stop();
+      } catch {}
+    } else if (!this.usingGroqRecorder && this.micMode === 'hands_free' && this.pendingWebSpeechInterim) {
+      try {
+        this.recognition?.stop();
+      } catch {}
+    }
+  }
+
   private static startVadLoop(): void {
     if (this.vadAnimFrame) cancelAnimationFrame(this.vadAnimFrame);
     const timeData = new Uint8Array(this.micAnalyser?.fftSize || 256);
@@ -575,10 +787,10 @@ export class SpeechService {
       }
       const rms = Math.sqrt(sumSq / timeData.length);
 
-      // Adapt ambient noise floor when not actively speaking
+      // Adapt ambient noise floor only when neither the operator nor Kurisu is speaking
       if (rms < noiseFloor) {
         noiseFloor = Math.max(0.004, noiseFloor * 0.90 + rms * 0.10);
-      } else if (!this.hasVocalActivity && rms < noiseFloor * 1.7) {
+      } else if (!this.hasVocalActivity && !this.isSpeakingAudio && rms < noiseFloor * 1.7) {
         noiseFloor = Math.min(0.045, noiseFloor * 0.98 + rms * 0.02);
       }
 
@@ -594,8 +806,13 @@ export class SpeechService {
       if (isVoiced({ prob: this.sileroProb, rms, rmsThreshold: threshold, sensitivity: this.vadSensitivity, speaking: this.isSpeakingAudio, active: this.hasVocalActivity })) {
         if (!this.voiceStartTime) this.voiceStartTime = now;
         this.lastVoiceTime = now;
+        if (this.turnHoldUntil > 0) {
+          this.turnHoldUntil = 0;
+          this.turnHoldUsed = false;
+          this.turnCheckSeq += 1;
+        }
 
-        const minHoldMs = this.isSpeakingAudio ? 180 : 85;
+        const minHoldMs = this.isSpeakingAudio ? 180 : 65;
         if (now - this.voiceStartTime >= minHoldMs) {
           if (!this.hasVocalActivity) {
             this.hasVocalActivity = true;
@@ -609,36 +826,68 @@ export class SpeechService {
           }
         }
       } else {
+        if (!this.hasVocalActivity && this.voiceStartTime > 0) {
+          this.foldAbandonedOnsetToPreRoll();
+        }
         this.voiceStartTime = 0;
 
-        if (this.hasVocalActivity && this.lastVoiceTime > 0 && now - this.lastVoiceTime > 650) {
-          // 650ms of silence after speech: reset flags synchronously and commit utterance
-          if (this.micMode === 'ptt' && !this.isHoldingPtt) {
-            this.stopListening(false);
-            return;
-          }
-          this.hasVocalActivity = false;
-          this.lastVoiceTime = 0;
-
-          if (this.usingGroqRecorder && this.micMode === 'hands_free' && this.mediaRecorder?.state === 'recording') {
-            this.shouldTranscribeOnStop = true;
-            try {
-              this.mediaRecorder.stop();
-            } catch {}
-          } else if (!this.usingGroqRecorder && this.micMode === 'hands_free' && this.pendingWebSpeechInterim) {
-            try {
-              this.recognition?.stop();
-            } catch {}
+        if (this.hasVocalActivity && this.lastVoiceTime > 0) {
+          const silenceMs = now - this.lastVoiceTime;
+          if (this.micMode === 'ptt') {
+            if (silenceMs > 650 && !this.isHoldingPtt) {
+              this.stopListening(false);
+              return;
+            }
+          } else {
+            const canSemanticCheck = this.smartTurnEnabled && this.silero !== null && this.speechPcmSamples >= 4800;
+            if (!canSemanticCheck) {
+              if (silenceMs >= 650) {
+                this.commitHandsFreeUtterance();
+              }
+            } else if (silenceMs >= 1250) {
+              this.commitHandsFreeUtterance();
+            } else if (this.turnHoldUsed) {
+              if (now >= this.turnHoldUntil) {
+                this.commitHandsFreeUtterance();
+              }
+            } else if (silenceMs >= 650 && !this.turnCheckInFlight) {
+              const pcmBuf = this.snapshotSileroPcmBuffer();
+              if (!pcmBuf) {
+                this.commitHandsFreeUtterance();
+              } else {
+                const reqSeq = ++this.turnCheckSeq;
+                this.turnCheckInFlight = true;
+                BackendService.checkTurnEnd(pcmBuf, 260)
+                  .then((res) => {
+                    this.turnCheckInFlight = false;
+                    if (reqSeq !== this.turnCheckSeq || !this.hasVocalActivity || !this.isListening) return;
+                    if (res && res.backend === 'smart_turn_onnx' && !res.complete) {
+                      this.turnHoldUsed = true;
+                      this.turnHoldUntil = Date.now() + 600;
+                    } else {
+                      this.commitHandsFreeUtterance();
+                    }
+                  })
+                  .catch(() => {
+                    this.turnCheckInFlight = false;
+                    if (reqSeq === this.turnCheckSeq && this.hasVocalActivity && this.isListening) {
+                      this.commitHandsFreeUtterance();
+                    }
+                  });
+              }
+            }
           }
         } else if (
+          !this.silero &&
           !this.hasVocalActivity &&
+          this.voiceStartTime === 0 &&
           this.usingGroqRecorder &&
           this.micMode === 'hands_free' &&
           this.mediaRecorder?.state === 'recording' &&
-          (this.sileroProb === null ? rms < onsetThreshold * 0.8 : this.sileroProb < 0.2) &&
-          now - this.recordCycleStart > 2200
+          rms < onsetThreshold * 0.8 &&
+          now - this.recordCycleStart > 8000
         ) {
-          // Trim dead pre-speech silence in quiet room so Whisper never receives long silent blobs
+          // Trim dead pre-speech silence only on legacy MediaRecorder fallback (never when Silero pre-roll owns capture)
           this.shouldTranscribeOnStop = false;
           try {
             this.mediaRecorder.stop();
@@ -665,8 +914,9 @@ export class SpeechService {
           audioContext: this.ensureAudioContext().ctx,
           getStream: async () => stream,
           pauseStream: async () => {}, // the stream is owned by stopListening
-          onFrameProcessed: (p) => {
+          onFrameProcessed: (p, frame) => {
             this.sileroProb = p.isSpeech;
+            this.appendSileroFrame(frame);
           },
         })
       )
@@ -674,6 +924,13 @@ export class SpeechService {
         if (this.isListening && this.micStream === stream && !this.silero) {
           this.silero = vad;
           vad.start();
+          // Silero pre-roll now owns Hands-Free capture; stop idle fallback MediaRecorder cleanly
+          if (this.micMode === 'hands_free' && !this.hasVocalActivity && this.mediaRecorder?.state === 'recording') {
+            this.shouldTranscribeOnStop = false;
+            try {
+              this.mediaRecorder.stop();
+            } catch {}
+          }
         } else {
           vad.destroy();
         }
@@ -747,6 +1004,9 @@ export class SpeechService {
     this.silero = null;
     this.sileroLoading = false;
     this.sileroProb = null;
+    this.preRollChunks = [];
+    this.preRollSamples = 0;
+    this.resetTurnBuffer();
 
     if (this.vadAnimFrame) {
       cancelAnimationFrame(this.vadAnimFrame);
@@ -997,8 +1257,8 @@ export class SpeechService {
   /** Fires the /tts request; resolves null when aborted. */
   private static async requestNeural(cleanText: string, options: SpeakOptions, signal: AbortSignal): Promise<Response | null> {
     const voice = options.neuralVoice || 'pt-BR-FranciscaNeural';
-    const rate = options.rate ? `${Math.round((options.rate - 1) * 100)}%` : '+4%';
-    const pitch = options.pitch ? `${Math.round((options.pitch - 1) * 20)}Hz` : '+10Hz';
+    const rate = formatEdgeRatePercent(options.rate);
+    const pitch = formatEdgePitchHz(options.pitch);
     const tReq0 = performance.now();
 
     let res: Response;
@@ -1017,8 +1277,8 @@ export class SpeechService {
           instruct: options.instruct,
           stream: options.stream ?? false,
           voice,
-          rate: rate.startsWith('-') || rate.startsWith('+') ? rate : `+${rate}`,
-          pitch: pitch.startsWith('-') || pitch.startsWith('+') ? pitch : `+${pitch}`,
+          rate,
+          pitch,
           useRvc: Boolean(options.useRvc),
           rvcModel: options.rvcModel || 'KurisuRVCv147',
           rvcPitch: options.rvcPitch ?? 0,
@@ -1385,6 +1645,27 @@ export class SpeechService {
           }
         });
       },
+      enqueueCachedResponse: (res, onAudible) => {
+        if (!res || signal.aborted) return;
+        chain = chain.then(async () => {
+          if (signal.aborted) return;
+          let revealed = false;
+          const reveal = () => {
+            if (revealed || signal.aborted) return;
+            revealed = true;
+            if (!started) {
+              started = true;
+              options.onStart?.();
+            }
+            onAudible?.();
+          };
+          try {
+            await this.playNeuralResponse(res, { ...options, onStart: reveal, onEnd: undefined }, signal, timeline);
+          } catch {
+            // Cached micro-fillers never emit blocking voice errors
+          }
+        });
+      },
       end: () => {
         chain = chain.then(async () => {
           await this.waitUntilAudioTime(timeline.next, signal);
@@ -1399,6 +1680,79 @@ export class SpeechService {
         else ctrl.abort();
       },
     };
+  }
+
+  /**
+   * Fetches a disk-cached vocal micro-filler strictly matching the active voice profile (returns null on 204 cache miss).
+   */
+  static async fetchCachedFiller(
+    options: SpeakOptions,
+    variant = 0,
+    signal?: AbortSignal
+  ): Promise<Response | null> {
+    const engine = options.engine || 'qwen3';
+    const qwenMode = options.qwenMode || 'remote';
+    const useRvc = options.useRvc ?? true;
+    const rvcModel = options.rvcModel || 'KurisuRVCv147';
+    const voice = options.neuralVoice || 'pt-BR-FranciscaNeural';
+    const lang = (options.lang || 'pt').toLowerCase();
+
+    const params = new URLSearchParams({
+      engine,
+      qwen_mode: qwenMode,
+      use_rvc: String(Boolean(useRvc)),
+      rvc_model: rvcModel,
+      voice,
+      lang,
+      variant: String(variant),
+    });
+
+    const timeoutCtrl = new AbortController();
+    const timer = window.setTimeout(() => timeoutCtrl.abort(), 300);
+    const onExternalAbort = () => timeoutCtrl.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/voice/filler?${params.toString()}`, {
+        signal: timeoutCtrl.signal,
+      });
+      if (res.status === 200) return res;
+    } catch {
+      // ignore timeout or offline backend
+    } finally {
+      window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
+    return null;
+  }
+
+  /**
+   * Lazily generates and caches a micro-filler clip in the active timbre during idle time.
+   */
+  static async warmFillerCache(options: SpeakOptions, variant = 0): Promise<void> {
+    try {
+      await fetch(`${BACKEND_URL}/api/voice/filler/warm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engine: options.engine || 'qwen3',
+          qwen_mode: options.qwenMode || 'remote',
+          qwen_remote_url: options.qwenRemoteUrl,
+          use_rvc: options.useRvc ?? true,
+          rvc_model: options.rvcModel || 'KurisuRVCv147',
+          rvc_pitch: options.rvcPitch ?? 0,
+          rvc_index_rate: options.rvcIndexRate ?? 0.75,
+          rvc_protect: options.rvcProtect ?? 0.33,
+          voice: options.neuralVoice || 'pt-BR-FranciscaNeural',
+          rate: formatEdgeRatePercent(options.rate),
+          pitch: formatEdgePitchHz(options.pitch),
+          lang: (options.lang || 'pt').toLowerCase(),
+          variant,
+        }),
+      });
+    } catch {
+      // silent background warm failure
+    }
   }
 
   /**

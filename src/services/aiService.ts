@@ -1,4 +1,4 @@
-import { AutonomousEventType, CameraFraming, CharacterPose, ChatMessage, ChatTurnMetrics, Emotion, MemoryItem, PersonaProfile } from '../types/amadeus';
+import { AffectState, AutonomousEventType, CameraFraming, CharacterPose, ChatMessage, ChatTurnMetrics, Emotion, MemoryItem, PendingToolApproval, PersonaProfile, ToolExecutionEvent } from '../types/amadeus';
 import { KURISU_PERSONA } from '../data/personas/kurisu';
 import { BackendService, type ChatStreamHandlers } from './backendService';
 import { MemoryService } from './memoryService';
@@ -40,10 +40,10 @@ export const OFFLINE_MODEL_OPTION: ModelOption = {
 };
 
 export const GROQ_DEFAULT_MODELS: ModelOption[] = [
-  { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (Versatile)', provider: 'groq', isRecommended: true },
-  { id: 'qwen-2.5-32b', label: 'Qwen 2.5 32B', provider: 'groq' },
+  { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B', provider: 'groq', isRecommended: true },
+  { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B', provider: 'groq' },
   { id: 'qwen/qwen3.8-27b', label: 'Qwen 3.8 27B', provider: 'groq' },
-  { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B', provider: 'groq' },
+  { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (Versatile)', provider: 'groq' },
   { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B (Instant)', provider: 'groq' },
 ];
 
@@ -120,8 +120,7 @@ export function formatModelOptionLabel(id: string, provider: AIProvider): string
 }
 
 /** Synchronous, non-blocking resolver for model options (Cache + Default Catalogs) */
-export function getModelOptionsForKey(key?: string | null): ModelOption[] {
-  const provider = getProviderFromKey(key);
+export function getModelOptionsForProvider(provider: AIProvider): ModelOption[] {
   if (provider === 'offline') {
     return [OFFLINE_ONLY_OPTION];
   }
@@ -147,6 +146,10 @@ export function getModelOptionsForKey(key?: string | null): ModelOption[] {
     return [...OPENROUTER_DEFAULT_MODELS, OFFLINE_MODEL_OPTION];
   }
   return [...GEMINI_DEFAULT_MODELS, OFFLINE_MODEL_OPTION];
+}
+
+export function getModelOptionsForKey(key?: string | null): ModelOption[] {
+  return getModelOptionsForProvider(getProviderFromKey(key));
 }
 
 const MODEL_CACHE_KEY = 'amadeus_model';
@@ -212,6 +215,9 @@ export interface AIResult {
   /** stream cancelled before any sentence (barge-in / newer message) */
   aborted?: boolean;
   metrics?: ChatTurnMetrics;
+  affectState?: AffectState | null;
+  toolEvents?: ToolExecutionEvent[];
+  pendingApprovals?: PendingToolApproval[];
 }
 
 /** Error from the Gemini/Groq/OpenRouter API, carrying the HTTP status (0 = network / empty response). */
@@ -998,6 +1004,7 @@ export class AIService {
     llmOptions?: {
       allowModelFallback?: boolean;
       allowOfflineSimulatorFallback?: boolean;
+      allowAutoOpenMedia?: boolean;
       systemEvent?: AutonomousEventType;
       lang?: string;
       canonicalVoice?: boolean;
@@ -1008,6 +1015,7 @@ export class AIService {
     const key = apiKey?.trim();
     const allowModelFallback = llmOptions?.allowModelFallback !== false;
     const allowOfflineFallback = llmOptions?.allowOfflineSimulatorFallback !== false;
+    const allowAutoOpenMedia = Boolean(llmOptions?.allowAutoOpenMedia);
     const systemEvent = llmOptions?.systemEvent;
     const lang = llmOptions?.lang || 'pt';
     const canonicalVoice = Boolean(llmOptions?.canonicalVoice);
@@ -1033,17 +1041,17 @@ export class AIService {
         const backendRes = streamHandlers
           ? await BackendService.queryChatStream(
               userMessage, sessionId, key || '', history, selectedModel,
-              allowModelFallback, allowOfflineFallback, systemEvent, streamHandlers, lang, canonicalVoice
+              allowModelFallback, allowOfflineFallback, systemEvent, streamHandlers, lang, canonicalVoice, allowAutoOpenMedia
             ).catch((streamErr) => {
               console.warn('[OpenAmadeus] /chat/stream failed before the first sentence, using /chat:', streamErr);
               return BackendService.queryChat(
                 userMessage, sessionId, key || '', history, selectedModel,
-                allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice
+                allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia
               );
             })
           : await BackendService.queryChat(
               userMessage, sessionId, key || '', history, selectedModel,
-              allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice
+              allowModelFallback, allowOfflineFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia
             );
         return {
           aborted: backendRes.aborted,
@@ -1062,6 +1070,9 @@ export class AIService {
           learnedMemory: backendRes.learnedMemory,
           sessionId: backendRes.sessionId,
           metrics: backendRes.metrics,
+          affectState: backendRes.affectState,
+          toolEvents: backendRes.toolEvents,
+          pendingApprovals: backendRes.pendingApprovals,
         };
       } catch (err) {
         console.warn('[OpenAmadeus] Local Python Backend failed, falling back to browser-mode:', err);

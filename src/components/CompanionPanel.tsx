@@ -1,5 +1,6 @@
 ﻿import React from 'react';
-import { CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
+import { Eye, EyeOff } from 'lucide-react';
+import { AffectState, CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
 import { AmadeusSpriteView } from './AmadeusSpriteView';
 import { AudioOscilloscope } from './AudioOscilloscope';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
@@ -14,6 +15,9 @@ interface CompanionPanelProps {
   memoryPulse?: number;
   scanlines?: boolean;
   personaName: string;
+  affectState?: AffectState | null;
+  showEmotionHud?: boolean;
+  onToggleEmotionHud?: () => void;
   lang?: string;
 }
 
@@ -27,9 +31,13 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   memoryPulse = 0,
   scanlines = false,
   personaName,
+  affectState,
+  showEmotionHud = true,
+  onToggleEmotionHud,
   lang,
 }) => {
   const t = getUiText(lang).companion;
+  const fmtAxis = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
   return (
     <div className="hidden lg:flex w-80 xl:w-96 border-l border-orange-500/30 chalkboard-grid bg-[#0a090b]/95 flex-col items-center justify-between p-4 relative shrink-0 select-none font-mono">
       {/* Subtle Top Radial Spotlight */}
@@ -76,26 +84,86 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           className="h-14 w-full"
         />
 
-        <div className="widescreen-steel-deck px-3 py-2 space-y-1">
-          <div className="flex items-baseline text-[11px]">
-            <span className="engraved-serif text-[10px] text-zinc-300 font-bold tracking-wider">
-              {t.stateLabel}
-            </span>
-            <div className="dotted-leader" />
-            <span className="text-orange-400 font-bold uppercase tracking-wider text-[11px]">
-              {EMOTION_LABELS[normalizeAppLang(lang)][emotion] || emotion}
-            </span>
+        {showEmotionHud ? (
+          <div className="widescreen-steel-deck px-3 py-2 space-y-1">
+            <div className="flex items-center text-[11px]">
+              <span className="engraved-serif text-[10px] text-zinc-300 font-bold tracking-wider">
+                {t.stateLabel}
+              </span>
+              <div className="dotted-leader" />
+              <span className="text-orange-400 font-bold uppercase tracking-wider text-[11px]">
+                {EMOTION_LABELS[normalizeAppLang(lang)][emotion] || emotion}
+              </span>
+              {onToggleEmotionHud && (
+                <button
+                  type="button"
+                  onClick={onToggleEmotionHud}
+                  title={t.hideEmotionTitle}
+                  aria-label={t.hideEmotionTitle}
+                  className="ml-2 min-w-[24px] min-h-[24px] flex items-center justify-center text-zinc-400 hover:text-amber-200 transition-colors shrink-0"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex items-baseline text-[10px]">
+              <span className="engraved-serif text-[9px] text-zinc-400 font-bold tracking-wider">
+                {t.poseLabel}
+              </span>
+              <div className="dotted-leader" />
+              <span className="text-amber-200/80 uppercase tracking-wider">
+                {t.poses[pose] || pose}
+              </span>
+            </div>
+
+            {affectState && (
+              <div className="pt-1.5 mt-1 border-t border-amber-900/35 space-y-1.5">
+                <div className="flex items-baseline text-[10px]">
+                  <span className="engraved-serif text-[9px] text-zinc-400 font-bold tracking-wider">
+                    {t.rapportLabel}
+                  </span>
+                  <div className="dotted-leader" />
+                  <span className="text-emerald-300 font-bold uppercase tracking-wider">
+                    {affectState.stageLabel} ({Math.round(affectState.rapport * 100)}%)
+                  </span>
+                </div>
+                <progress
+                  className="amadeus-progress"
+                  data-tone="emerald"
+                  value={Math.max(0, Math.min(1, affectState.rapport))}
+                  max={1}
+                  aria-label={`${t.rapportLabel}: ${affectState.stageLabel} ${Math.round(affectState.rapport * 100)}%`}
+                />
+                <div className="flex items-center justify-between gap-2 text-[9px] text-zinc-400">
+                  <span>
+                    {t.padLabel}:{' '}
+                    <strong className="text-amber-200">P {fmtAxis(affectState.pleasure)}</strong>{' '}
+                    <strong className="text-orange-300">A {fmtAxis(affectState.arousal)}</strong>{' '}
+                    <strong className="text-sky-300">D {fmtAxis(affectState.dominance)}</strong>
+                  </span>
+                  {affectState.tsundereActive && (
+                    <span className="px-1.5 py-0.2 border border-amber-500/60 bg-amber-950/60 text-amber-300 font-bold tracking-wider">
+                      {t.tsundereBadge}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-          <div className="flex items-baseline text-[10px]">
-            <span className="engraved-serif text-[9px] text-zinc-400 font-bold tracking-wider">
-              {t.poseLabel}
-            </span>
-            <div className="dotted-leader" />
-            <span className="text-amber-200/80 uppercase tracking-wider">
-              {t.poses[pose] || pose}
-            </span>
-          </div>
-        </div>
+        ) : (
+          onToggleEmotionHud && (
+            <button
+              type="button"
+              onClick={onToggleEmotionHud}
+              title={t.showEmotionTitle}
+              aria-label={t.showEmotionTitle}
+              className="w-full min-h-[28px] px-3 py-1.5 bg-black/70 border border-amber-900/40 hover:border-orange-500/60 text-[10px] text-zinc-400 hover:text-amber-200 flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Eye className="w-3.5 h-3.5 text-orange-400" />
+              <span className="engraved-serif font-bold tracking-wider">{t.showEmotionLabel}</span>
+            </button>
+          )
+        )}
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 from dotenv import load_dotenv
 
 # Base Directories
@@ -23,6 +23,12 @@ MEMORY_MAX_DISTANCE: float = 1.00
 EXEMPLAR_MAX_DISTANCE: float = 0.65
 UPSERT_MAX_DISTANCE: float = 0.75
 
+# Hybrid Retrieval (FTS5 + Vector RRF) & Belief Activation (v0.4.0)
+RRF_K: int = 60
+FTS_STANDALONE_BM25_MAX: float = -0.8
+BELIEF_HALF_LIFE_DAYS: float = 30.0
+GRAPH_RECALL_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_GRAPH_TIMEOUT_SEC") or "0.35")
+
 # Ensure runtime directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
@@ -31,7 +37,7 @@ TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
 # System Meta
 APP_TITLE = "Amadeus System Core API"
-APP_VERSION = "0.3.3"
+APP_VERSION = "0.4.0"
 APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, and neural speech synthesis for Amadeus."
 
 # LLM Config
@@ -39,10 +45,11 @@ API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 MAX_HISTORY_MESSAGES = 20
 
 PREFERRED_GEMINI_MODELS: List[str] = [
-    "gemini-2.5-flash",
-    "gemini-1.5-flash",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash",
     "gemini-3.8-flash",
-    "gemini-flash-latest"
+    "gemini-2.5-flash",
 ]
 
 OPENROUTER_FREE_MODELS: List[str] = [
@@ -63,3 +70,58 @@ GROQ_FALLBACK_MODELS: List[str] = [
     "openai/gpt-oss-20b",
     "llama-3.1-8b-instant"
 ]
+
+# Cognitive Core & Sleep-Time Compute (v0.4.0)
+PREFERRED_BG_GEMINI_MODELS: List[str] = [
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-3.5-flash",
+]
+
+GROQ_BG_MODELS: List[str] = [
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+]
+
+CORE_MEMORY_BLOCK_KEYS: Tuple[str, ...] = (
+    "operator_profile",
+    "current_projects",
+    "preferences",
+    "open_loops",
+)
+CORE_MEMORY_MAX_BLOCK_CHARS: int = 400
+COGNITIVE_QUEUE_MAXSIZE: int = 32
+COGNITIVE_SWEEP_INTERVAL_SEC: float = 30.0
+
+
+def get_cognitive_idle_sec() -> float:
+    raw = (os.environ.get("AMADEUS_IDLE_CONSOLIDATE_SEC") or "").strip()
+    if not raw:
+        return 300.0
+    try:
+        return max(5.0, float(raw))
+    except ValueError:
+        return 300.0
+
+
+# MCP Client & Agent Tool Execution (v0.4.0)
+MCP_CONFIG_PATH: Path = Path(
+    (os.environ.get("AMADEUS_MCP_CONFIG") or "").strip() or str(SERVER_DIR / "mcp_servers.json")
+)
+LAB_NOTES_DIR: Path = DATA_DIR / "lab_notes"
+MCP_MAX_TOOL_STEPS: int = 3
+MCP_TOOL_TIMEOUT_SEC: float = 10.0
+MCP_MAX_OUTPUT_CHARS: int = 4000
+MCP_APPROVAL_TTL_SEC: float = 300.0
+
+
+def get_mcp_config_path() -> Path:
+    raw = (os.environ.get("AMADEUS_MCP_CONFIG") or "").strip()
+    return Path(raw) if raw else (SERVER_DIR / "mcp_servers.json")
+
+
+def is_mcp_enabled() -> bool:
+    raw = (os.environ.get("AMADEUS_MCP_ENABLED") or "true").strip().lower()
+    return raw not in ("0", "false", "no", "off")

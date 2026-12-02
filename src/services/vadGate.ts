@@ -8,7 +8,7 @@ export function isVoiced(o: {
   active: boolean;
 }): boolean {
   if (o.prob === null) return o.rms > o.rmsThreshold;
-  const base = o.speaking ? 0.75 : o.active ? 0.35 : 0.5; // hysteresis like Silero's negativeSpeechThreshold
+  const base = o.speaking ? 0.75 : o.active ? 0.30 : 0.42; // hysteresis favoring responsive onset while keeping echo guard
   const thr = Math.min(0.9, base / Math.max(0.5, Math.min(2, o.sensitivity || 1)));
   // while Kurisu talks, also require loudness so speaker echo never barges in
   return o.prob > thr && (!o.speaking || o.rms > o.rmsThreshold);

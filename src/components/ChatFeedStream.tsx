@@ -8,14 +8,28 @@ import {
   AlertTriangle,
   X,
   Terminal,
+  Wrench,
 } from 'lucide-react';
-import { ChatMessage } from '../types/amadeus';
+import {
+  ApprovalDecisionResponse,
+  ChatMessage,
+  PendingToolApproval,
+  ToolExecutionEvent,
+} from '../types/amadeus';
 import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
+import { ToolApprovalCard } from './ToolApprovalCard';
 
 interface ChatFeedStreamProps {
   messages: ChatMessage[];
   isProcessing: boolean;
+  activeToolStatus?: ToolExecutionEvent | null;
+  pendingApprovals?: PendingToolApproval[];
+  activeSessionId?: string;
+  showEmotionHud?: boolean;
+  onApproveTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onRejectTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onDismissApproval?: (approvalId: string) => void;
   errorNotice?: string | null;
   onDismissError?: () => void;
   modelNotice?: string | null;
@@ -29,6 +43,13 @@ interface ChatFeedStreamProps {
 export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   messages,
   isProcessing,
+  activeToolStatus,
+  pendingApprovals = [],
+  activeSessionId,
+  showEmotionHud = true,
+  onApproveTool,
+  onRejectTool,
+  onDismissApproval,
   errorNotice,
   onDismissError,
   modelNotice,
@@ -65,6 +86,20 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
     return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
   };
 
+  const renderBoldText = (chunk: string, keyPrefix: string): React.ReactNode => {
+    const boldParts = chunk.split(/(\*\*[^*]+\*\*)/g);
+    return boldParts.map((bPart, bIdx) => {
+      if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
+        return (
+          <strong key={`${keyPrefix}_b_${bIdx}`} className="font-bold text-amber-200">
+            {bPart.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={`${keyPrefix}_t_${bIdx}`}>{bPart}</React.Fragment>;
+    });
+  };
+
   const renderInlineFormatted = (text: string): React.ReactNode => {
     const parts = text.split(/(`[^`]+`)/g);
 
@@ -80,21 +115,38 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
         );
       }
 
-      const boldParts = part.split(/(\*\*[^*]+\*\*)/g);
-      return (
-        <span key={pIdx}>
-          {boldParts.map((bPart, bIdx) => {
-            if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
-              return (
-                <strong key={bIdx} className="font-bold text-amber-200">
-                  {bPart.slice(2, -2)}
-                </strong>
-              );
-            }
-            return bPart;
-          })}
-        </span>
-      );
+      const linkRe = /\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g;
+      const segments: React.ReactNode[] = [];
+      let lastIdx = 0;
+      let match: RegExpExecArray | null;
+      let linkIdx = 0;
+
+      while ((match = linkRe.exec(part)) !== null) {
+        if (match.index > lastIdx) {
+          segments.push(renderBoldText(part.slice(lastIdx, match.index), `${pIdx}_pre_${linkIdx}`));
+        }
+        const label = match[1];
+        const href = match[2];
+        segments.push(
+          <a
+            key={`${pIdx}_a_${linkIdx}`}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-orange-300 hover:text-amber-200 underline decoration-orange-500/60 underline-offset-2 break-words"
+          >
+            {renderBoldText(label, `${pIdx}_lbl_${linkIdx}`)}
+          </a>
+        );
+        lastIdx = match.index + match[0].length;
+        linkIdx += 1;
+      }
+
+      if (lastIdx < part.length) {
+        segments.push(renderBoldText(part.slice(lastIdx), `${pIdx}_post`));
+      }
+
+      return <span key={pIdx}>{segments}</span>;
     });
   };
 
@@ -312,7 +364,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
                   {msg.timestamp && (
                     <span className="text-[10px] text-zinc-500">{formatTime(msg.timestamp)}</span>
                   )}
-                  {msg.emotion && !isUser && (
+                  {showEmotionHud && msg.emotion && !isUser && (
                     <span className="text-[9px] px-2 py-0.2 bg-black/80 border border-amber-900/60 text-amber-300 uppercase tracking-wider">
                       {EMOTION_LABELS[normalizeAppLang(lang)][msg.emotion] || msg.emotion}
                     </span>
@@ -329,6 +381,53 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
                 >
                   {renderFormattedContent(msg.content, msg.id)}
                 </div>
+
+                {/* Inline MCP Tool Telemetry Chips */}
+                {!isUser && msg.toolEvents && msg.toolEvents.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {msg.toolEvents.map((ev, idx) => (
+                      <span
+                        key={`${msg.id}_tool_${idx}`}
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-mono border ${
+                          ev.status === 'executed'
+                            ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
+                            : ev.status === 'approval_required'
+                              ? 'border-orange-500/50 bg-orange-950/40 text-amber-200'
+                              : 'border-rose-500/45 bg-rose-950/35 text-rose-300'
+                        }`}
+                      >
+                        <Wrench className="w-3 h-3 shrink-0" />
+                        <span>{ev.mcp_name || ev.tool_name}</span>
+                        {typeof ev.latency_ms === 'number' && (
+                          <span className="text-zinc-400">{Math.round(ev.latency_ms)}ms</span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Per-Message HITL Tool Approval Cards */}
+                {!isUser &&
+                  msg.pendingApprovals &&
+                  msg.pendingApprovals.length > 0 &&
+                  onApproveTool &&
+                  onRejectTool && (
+                    <div className="space-y-2 pt-1">
+                      {msg.pendingApprovals.map((appr) => {
+                        const live = pendingApprovals.find((p) => p.id === appr.id) || appr;
+                        return (
+                          <ToolApprovalCard
+                            key={live.id}
+                            approval={live}
+                            onApprove={onApproveTool}
+                            onReject={onRejectTool}
+                            onDismiss={onDismissApproval}
+                            lang={lang}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
 
                 {/* Action Toolbar for AI message */}
                 {!isUser && (
@@ -378,6 +477,37 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
         })
       )}
 
+      {/* Orphan Session-Level Pending HITL Approvals (e.g. hydrated after reload) */}
+      {onApproveTool &&
+        onRejectTool &&
+        (() => {
+          const renderedIds = new Set<string>();
+          for (const m of messages) {
+            for (const a of m.pendingApprovals || []) renderedIds.add(a.id);
+          }
+          const orphanApprovals = pendingApprovals.filter(
+            (a) =>
+              a.status === 'pending' &&
+              (!a.session_id || !activeSessionId || a.session_id === activeSessionId) &&
+              !renderedIds.has(a.id)
+          );
+          if (orphanApprovals.length === 0) return null;
+          return (
+            <div className="max-w-3xl mr-auto space-y-2">
+              {orphanApprovals.map((appr) => (
+                <ToolApprovalCard
+                  key={appr.id}
+                  approval={appr}
+                  onApprove={onApproveTool}
+                  onReject={onRejectTool}
+                  onDismiss={onDismissApproval}
+                  lang={lang}
+                />
+              ))}
+            </div>
+          );
+        })()}
+
       {/* Processing / Generating Indicator */}
       {isProcessing && (
         <div className="flex gap-3 max-w-3xl mr-auto items-center">
@@ -386,7 +516,11 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
           </div>
           <div className="widescreen-steel-deck px-4 py-3 text-xs font-mono text-amber-200 flex items-center gap-2.5">
             <span className="w-2 h-2 rounded-full bg-orange-400 animate-ping" />
-            <span>{t.processingBadge}</span>
+            <span>
+              {activeToolStatus
+                ? `${t.toolRunningPrefix}: ${activeToolStatus.mcp_name || activeToolStatus.tool_name}`
+                : t.processingBadge}
+            </span>
           </div>
         </div>
       )}

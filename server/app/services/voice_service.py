@@ -1,5 +1,6 @@
 import asyncio
 import io
+import math
 import re
 import time
 import wave
@@ -23,6 +24,23 @@ from app.services.metrics import metrics_registry
 
 def _ts() -> str:
     return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
+def _rate_to_kokoro_speed(rate_str: Optional[str], default: float = 1.05) -> float:
+    """Safely converts an Edge-style signed rate string (e.g. '+4%', '-5%') to a bounded Kokoro speed [0.95, 1.12]."""
+    if not isinstance(rate_str, str) or not rate_str.strip():
+        return default
+    m = re.fullmatch(r"\s*([+-]?\d+(?:\.\d+)?)\s*%?\s*", rate_str)
+    if not m:
+        return default
+    try:
+        pct = float(m.group(1))
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(pct):
+        return default
+    speed = 1.0 + (pct / 100.0)
+    return round(max(0.95, min(1.12, speed)), 3)
 
 
 def _estimate_audio_duration_s(content_type: str, total_bytes: int, first_chunk: bytes = b"") -> Optional[float]:
@@ -452,7 +470,7 @@ async def synthesize_speech(
             kokoro_wav = await KokoroTTSManager.synthesize(
                 text=clean_text,
                 voice="pf_dora",
-                speed=1.05,
+                speed=_rate_to_kokoro_speed(rate),
             )
             if kokoro_wav:
                 if use_rvc:

@@ -49,3 +49,29 @@ class VoiceEngineStatus(BaseModel):
     rvc_available: bool
     rvc_models: List[str]
     active_engine: str
+    smart_turn_available: bool = False
+
+
+class TurnCheckResponse(BaseModel):
+    complete: bool
+    probability: float
+    backend: str
+    latency_ms: float
+    threshold: float
+    duration_ms: float = 0.0
+
+
+class FillerWarmRequest(BaseModel):
+    engine: Optional[str] = "qwen3"
+    qwen_mode: Optional[str] = "remote"
+    qwen_remote_url: Optional[str] = None
+    use_rvc: Optional[bool] = False
+    rvc_model: Optional[str] = "KurisuRVCv147"
+    rvc_pitch: Optional[int] = 0
+    rvc_index_rate: Optional[float] = 0.75
+    rvc_protect: Optional[float] = 0.33
+    voice: Optional[str] = "pt-BR-FranciscaNeural"
+    rate: Optional[str] = "+5%"
+    pitch: Optional[str] = "+15Hz"
+    lang: Optional[str] = "pt"
+    variant: int = 0

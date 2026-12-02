@@ -378,3 +378,84 @@ dialog.amadeus-modal-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+/* Native <progress> meter — Lab 304 plasma bar (separate vendor pseudo-elements) */
+progress.amadeus-progress {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0 solid;
+  border-radius: 2px;
+  background-color: #181410;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+  overflow: clip;
+}
+
+progress.amadeus-progress::-webkit-progress-bar {
+  background-color: #181410;
+  border-radius: 2px;
+}
+
+progress.amadeus-progress::-webkit-progress-value {
+  background: linear-gradient(90deg, #b45309 0%, #f97316 65%, #fbbf24 100%);
+  border-radius: 2px;
+}
+
+progress.amadeus-progress::-moz-progress-bar {
+  background: linear-gradient(90deg, #b45309 0%, #f97316 65%, #fbbf24 100%);
+  border-radius: 2px;
+}
+
+progress.amadeus-progress[data-tone="emerald"]::-webkit-progress-value {
+  background: linear-gradient(90deg, #047857 0%, #10b981 65%, #34d399 100%);
+}
+
+progress.amadeus-progress[data-tone="emerald"]::-moz-progress-bar {
+  background: linear-gradient(90deg, #047857 0%, #10b981 65%, #34d399 100%);
+}
+
+/* Native <details> / <summary> accordion with accessible marker & smooth disclosure */
+details.amadeus-details > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 28px;
+}
+
+details.amadeus-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.amadeus-details > summary::before {
+  content: '▸';
+  display: inline-block;
+  color: #f97316;
+  font-size: 0.75rem;
+  line-height: 1;
+  transition: transform 0.18s ease;
+}
+
+details.amadeus-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.amadeus-details {
+    interpolate-size: allow-keywords;
+  }
+
+  details.amadeus-details::details-content {
+    block-size: 0;
+    overflow: hidden;
+    contain: layout;
+    transition: block-size 0.2s ease, content-visibility 0.2s ease allow-discrete;
+  }
+
+  details.amadeus-details[open]::details-content {
+    block-size: auto;
+  }
+}

@@ -44,6 +44,7 @@ export interface LLMFallbackSettings {
   allowModelFallback: boolean;
   allowOfflineSimulatorFallback: boolean;
   idleInitiativeMode?: IdleInitiativeMode;
+  allowAutoOpenMedia?: boolean;
 }
 
 export interface SpriteExpressionFrames {
@@ -65,6 +66,91 @@ export interface MemoryItem {
   source?: MemorySource;
   createdAt?: number;
   distance?: number;
+  confidence?: number;
+  validFrom?: number;
+  validTo?: number | null;
+  supersededBy?: string | null;
+  accessCount?: number;
+  lastAccessedAt?: number | null;
+}
+
+export interface AffectState {
+  personaId: string;
+  pleasure: number;
+  arousal: number;
+  dominance: number;
+  rapport: number;
+  rapportStage: 'initial' | 'debate' | 'labmem' | 'confidant' | string;
+  stageLabel: string;
+  dominantEmotion: Emotion;
+  lastEmotion: Emotion;
+  tsundereActive: boolean;
+  updatedAt: number;
+}
+
+export interface CoreMemoryBlock {
+  content: string;
+  updatedAt: number;
+  version: number;
+}
+
+export interface CoreMemorySnapshot {
+  blocks: Record<string, CoreMemoryBlock>;
+  maxBlockChars: number;
+}
+
+export type ToolRiskLevel = 'read_only' | 'mutating' | 'blocked';
+
+export interface ToolExecutionEvent {
+  tool_name: string;
+  server_id: string;
+  mcp_name: string;
+  risk_level: ToolRiskLevel;
+  status: 'executed' | 'approval_required' | 'blocked' | 'failed' | 'timeout' | 'invalid_args' | 'running' | string;
+  latency_ms?: number | null;
+  approval_id?: string | null;
+  preview?: string | null;
+  error?: string | null;
+}
+
+export interface PendingToolApproval {
+  id: string;
+  session_id?: string | null;
+  server_id: string;
+  tool_name: string;
+  mcp_name: string;
+  arguments: Record<string, any>;
+  risk_level: ToolRiskLevel;
+  status: 'pending' | 'executing' | 'executed' | 'failed' | 'rejected' | 'expired' | string;
+  created_at: number;
+  expires_at: number;
+  decided_at?: number | null;
+  result_preview?: string | null;
+  error?: string | null;
+}
+
+export interface ApprovalDecisionResponse {
+  ok: boolean;
+  approval: PendingToolApproval;
+  output?: string | null;
+  latency_ms?: number | null;
+  confirmation_message?: string | null;
+  confirmation_ja?: string | null;
+  confirmation_emotion?: Emotion | null;
+}
+
+export interface McpToolSpec {
+  full_name: string;
+  server_id: string;
+  mcp_name: string;
+  description: string;
+  input_schema: Record<string, any>;
+  risk_level: ToolRiskLevel;
+}
+
+export interface McpToolsSnapshot {
+  servers: Record<string, any>[];
+  tools: McpToolSpec[];
 }
 
 export interface PersonaProfile {
@@ -91,6 +177,8 @@ export interface ChatMessage {
   camera?: CameraFraming;
   recalledMemories?: string[];
   ttsResponse?: string;
+  toolEvents?: ToolExecutionEvent[];
+  pendingApprovals?: PendingToolApproval[];
 }
 
 export interface CallSession {
@@ -131,6 +219,9 @@ export interface VoiceSettings {
   allowTtsFallback?: boolean;
   allowedTtsFallbacks?: TtsFallbackEngine[];
   defaultCameraMode?: CameraMode;
+  prosodyFromAffect?: boolean;
+  smartTurnEnabled?: boolean;
+  microFillersEnabled?: boolean;
 }
 
 export interface QwenWorkerStatus {
@@ -150,6 +241,16 @@ export interface VoiceEngineStatus {
   rvc_available: boolean;
   rvc_models: string[];
   active_engine: string;
+  smart_turn_available?: boolean;
+}
+
+export interface TurnCheckResult {
+  complete: boolean;
+  probability: number;
+  backend: string;
+  latency_ms: number;
+  threshold: number;
+  duration_ms: number;
 }
 
 export interface ChatTurnMetrics {
@@ -238,9 +339,52 @@ export interface BackendMetricsSnapshot {
     realtime_speed_x: MetricSeriesSummary;
     engines: Record<string, number>;
   };
+  cognitive?: {
+    jobs_enqueued: number;
+    jobs_coalesced: number;
+    jobs_dropped_full: number;
+    jobs_completed: number;
+    jobs_skipped_noop: number;
+    jobs_failed: number;
+    schema_retries: number;
+    provider_failovers: number;
+    queue_depth: number;
+    worker_running: boolean;
+    core_memory_blocks: number;
+    circuit_open: boolean;
+    last: Record<string, any> | null;
+    bg_latency_ms: MetricSeriesSummary;
+  };
+  tools?: {
+    calls_total: number;
+    calls_auto_executed: number;
+    calls_approval_required: number;
+    calls_blocked_policy: number;
+    calls_failed: number;
+    calls_timeout: number;
+    approvals_approved: number;
+    approvals_rejected: number;
+    loop_max_steps_hit: number;
+    active_servers: number;
+    registered_tools: number;
+    pending_approvals: number;
+    last: Record<string, any> | null;
+    tool_latency_ms: MetricSeriesSummary;
+  };
+  turn_taking?: {
+    checks_total: number;
+    complete_count: number;
+    held_count: number;
+    onnx_count: number;
+    fallback_count: number;
+    last: Record<string, any> | null;
+    latency_ms: MetricSeriesSummary;
+  };
   recent: {
     chat: ChatTurnMetrics[];
     tts: Record<string, any>[];
+    cognitive?: Record<string, any>[];
+    tools?: Record<string, any>[];
   };
 }
 

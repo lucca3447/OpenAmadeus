@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MemoryItem, PersonaProfile } from '../types/amadeus';
+import { CoreMemorySnapshot, MemoryItem, PersonaProfile } from '../types/amadeus';
 import { MemoryService } from '../services/memoryService';
 import { BackendService } from '../services/backendService';
 import { getUiText } from '../i18n';
@@ -17,7 +17,13 @@ import {
   UserCheck,
   Layers,
   Activity,
+  Cpu,
+  History,
+  Save,
 } from 'lucide-react';
+
+type InspectorTab = 'all' | 'canonical' | 'learned' | 'custom' | 'core_memory' | 'beliefs';
+const CORE_BLOCK_KEYS = ['operator_profile', 'current_projects', 'preferences', 'open_loops'] as const;
 
 interface MemoryInspectorModalProps {
   isOpen: boolean;
@@ -37,10 +43,22 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   lang,
 }) => {
   const t = getUiText(lang).memoryModal;
-  const [filterSource, setFilterSource] = useState<'all' | 'canonical' | 'learned' | 'custom'>('all');
+  const [filterSource, setFilterSource] = useState<InspectorTab>('all');
   const [showAddForm, setShowAddForm] = useState(false);
   const [backendAvailable, setBackendAvailable] = useState<boolean>(false);
   const [backendDetails, setBackendDetails] = useState<string>('');
+
+  // Core Memory RAM editor state
+  const [coreSnapshot, setCoreSnapshot] = useState<CoreMemorySnapshot | null>(null);
+  const [coreDrafts, setCoreDrafts] = useState<Record<string, string>>({});
+  const [coreBusyKey, setCoreBusyKey] = useState<string | null>(null);
+  const [coreStatusMsg, setCoreStatusMsg] = useState<string | null>(null);
+
+  // Bitemporal Beliefs state
+  const [includeHistory, setIncludeHistory] = useState(false);
+  const [historyMemories, setHistoryMemories] = useState<MemoryItem[] | null>(null);
+  const [historyChains, setHistoryChains] = useState<Record<string, MemoryItem[]>>({});
+  const [loadingChainId, setLoadingChainId] = useState<string | null>(null);
 
   // Form states
   const [newTitle, setNewTitle] = useState('');
@@ -49,14 +67,65 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   const [newCategory, setNewCategory] = useState<MemoryItem['category']>('anecdote');
   const [newEmotion, setNewEmotion] = useState('');
 
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (isOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!isOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [isOpen]);
+
+  // Fallback light-dismiss for browsers without <dialog closedby="any"> (e.g. Safari)
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !isOpen || 'closedBy' in HTMLDialogElement.prototype) return;
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e) && dialog.open) {
+        dialog.close();
+      }
+      pressedOutside = false;
+    };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+    };
+  }, [isOpen]);
+
+  const loadCoreMemory = async () => {
+    const snap = await BackendService.getCoreMemory();
+    if (snap) {
+      setCoreSnapshot(snap);
+      const nextDrafts: Record<string, string> = {};
+      for (const k of CORE_BLOCK_KEYS) {
+        nextDrafts[k] = snap.blocks[k]?.content || '';
+      }
+      setCoreDrafts(nextDrafts);
+    }
+  };
+
+  useEffect(() => {
     if (isOpen) {
+      setCoreStatusMsg(null);
       BackendService.checkHealth().then((health) => {
         if (health) {
           setBackendAvailable(true);
           setBackendDetails(`ChromaDB (${health.chromaCount}) + SQLite (${health.totalSessions})`);
+          void loadCoreMemory();
         } else {
           setBackendAvailable(false);
           setBackendDetails('LocalStorage');
@@ -65,7 +134,70 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || !backendAvailable || filterSource !== 'beliefs') return;
+    if (includeHistory) {
+      BackendService.getMemories({ includeHistory: true })
+        .then((items) => setHistoryMemories(items.filter((m) => m.source === 'learned')))
+        .catch(() => setHistoryMemories(null));
+    } else {
+      setHistoryMemories(null);
+    }
+  }, [isOpen, backendAvailable, filterSource, includeHistory]);
+
   if (!isOpen) return null;
+
+  const handleSaveCoreBlock = async (blockKey: string) => {
+    if (!backendAvailable) return;
+    const val = (coreDrafts[blockKey] || '').trim();
+    setCoreBusyKey(blockKey);
+    setCoreStatusMsg(null);
+    try {
+      const updated = val
+        ? await BackendService.updateCoreMemory({ [blockKey]: val })
+        : await BackendService.deleteCoreMemoryBlock(blockKey);
+      setCoreSnapshot(updated);
+      setCoreDrafts((prev) => ({ ...prev, [blockKey]: updated.blocks[blockKey]?.content || '' }));
+      setCoreStatusMsg(val ? t.coreMemorySec.savedNotice : t.coreMemorySec.clearedNotice);
+    } catch {
+      setCoreStatusMsg(t.coreMemorySec.errorNotice);
+    } finally {
+      setCoreBusyKey(null);
+    }
+  };
+
+  const handleClearCoreBlock = async (blockKey: string) => {
+    if (!backendAvailable) return;
+    setCoreBusyKey(blockKey);
+    setCoreStatusMsg(null);
+    try {
+      const updated = await BackendService.deleteCoreMemoryBlock(blockKey);
+      setCoreSnapshot(updated);
+      setCoreDrafts((prev) => ({ ...prev, [blockKey]: '' }));
+      setCoreStatusMsg(t.coreMemorySec.clearedNotice);
+    } catch {
+      setCoreStatusMsg(t.coreMemorySec.errorNotice);
+    } finally {
+      setCoreBusyKey(null);
+    }
+  };
+
+  const handleToggleBeliefHistory = async (memoryId: string, open: boolean) => {
+    if (!open || !backendAvailable || historyChains[memoryId]) return;
+    setLoadingChainId(memoryId);
+    try {
+      const chain = await BackendService.getMemoryHistory(memoryId);
+      setHistoryChains((prev) => ({ ...prev, [memoryId]: chain }));
+    } finally {
+      setLoadingChainId((cur) => (cur === memoryId ? null : cur));
+    }
+  };
+
+  const formatDateShort = (epochSec?: number | null) => {
+    if (!epochSec) return '';
+    const d = new Date(epochSec * 1000);
+    return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
 
   const handleAddMemory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -212,21 +344,30 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   ).length;
   const customCount = persona.memories.filter((m) => m.source === 'custom').length;
 
-  const filterCapsules = [
-    { id: 'all' as const, label: t.filters.all, count: persona.memories.length, icon: Layers },
-    { id: 'canonical' as const, label: t.filters.canonical, count: canonicalCount, icon: ShieldCheck },
-    { id: 'learned' as const, label: t.filters.learned, count: learnedCount, icon: UserCheck },
-    { id: 'custom' as const, label: t.filters.custom, count: customCount, icon: Sparkles },
+  const coreBlocksCount = Object.keys(coreSnapshot?.blocks || {}).length;
+  const maxCoreChars = coreSnapshot?.maxBlockChars || 400;
+  const beliefItems = includeHistory && historyMemories
+    ? historyMemories
+    : persona.memories.filter((m) => m.source === 'learned');
+
+  const filterCapsules: { id: InspectorTab; label: string; count: number; icon: React.FC<{ className?: string }> }[] = [
+    { id: 'all', label: t.filters.all, count: persona.memories.length, icon: Layers },
+    { id: 'core_memory', label: t.filters.coreMemory, count: coreBlocksCount, icon: Cpu },
+    { id: 'beliefs', label: t.filters.beliefs, count: learnedCount, icon: History },
+    { id: 'canonical', label: t.filters.canonical, count: canonicalCount, icon: ShieldCheck },
+    { id: 'learned', label: t.filters.learned, count: learnedCount, icon: UserCheck },
+    { id: 'custom', label: t.filters.custom, count: customCount, icon: Sparkles },
   ];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-fadeIn select-none"
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
       aria-labelledby="amadeus-cortex-title"
+      onClose={onClose}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      className="amadeus-modal-dialog select-none"
     >
-      <div className="relative w-full max-w-5xl max-h-[90vh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
+      <div className="relative w-[min(95vw,64rem)] max-h-[90vh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
         {/* Subtle Radial Amber Spotlight */}
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_60%_25%,rgba(234,88,12,0.09),transparent_65%)] pointer-events-none" />
 
@@ -504,7 +645,256 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
               </form>
             )}
 
-            {/* Memories List */}
+            {/* TAB VIEW: CORE MEMORY (RAM BLOCKS) */}
+            {filterSource === 'core_memory' ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-900/40">
+                  <div>
+                    <div className="engraved-serif text-xs font-bold text-amber-100 tracking-wider">
+                      {t.coreMemorySec.title}
+                    </div>
+                    <p className="text-[11px] text-zinc-400 font-sans mt-0.5">
+                      {t.coreMemorySec.subtitle}
+                    </p>
+                  </div>
+                  {coreStatusMsg && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="px-2.5 py-1 border border-emerald-500/50 bg-emerald-950/40 text-emerald-300 text-[11px]"
+                    >
+                      {coreStatusMsg}
+                    </div>
+                  )}
+                </div>
+
+                {!backendAvailable ? (
+                  <div className="p-6 text-center text-xs text-zinc-400 border border-dashed border-amber-900/40 bg-black/40 font-sans">
+                    {t.coreMemorySec.offlineNotice}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3.5">
+                    {CORE_BLOCK_KEYS.map((key) => {
+                      const meta = coreSnapshot?.blocks[key];
+                      const draft = coreDrafts[key] ?? '';
+                      const isBusy = coreBusyKey === key;
+                      const label = t.coreMemorySec.blocks[key];
+                      return (
+                        <div
+                          key={key}
+                          className="p-4 border border-amber-900/50 bg-black/65 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label
+                              htmlFor={`core-block-${key}`}
+                              className="engraved-serif text-xs font-bold text-amber-100 tracking-wider"
+                            >
+                              {label}
+                            </label>
+                            <div className="flex items-center gap-2 text-[10px]">
+                              <code className="text-zinc-500">{key}</code>
+                              <span className="px-1.5 py-0.5 bg-zinc-900 border border-amber-900/50 text-orange-300">
+                                v{meta?.version ?? 0}
+                              </span>
+                              <span
+                                className={
+                                  draft.length > maxCoreChars
+                                    ? 'text-rose-400 font-bold'
+                                    : 'text-zinc-400'
+                                }
+                              >
+                                {draft.length}/{maxCoreChars}
+                              </span>
+                            </div>
+                          </div>
+                          <textarea
+                            id={`core-block-${key}`}
+                            rows={2}
+                            maxLength={maxCoreChars}
+                            placeholder={t.coreMemorySec.emptyPlaceholder}
+                            value={draft}
+                            onChange={(e) =>
+                              setCoreDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                            }
+                            className="w-full p-2.5 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none resize-y font-sans"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            {meta?.content && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleClearCoreBlock(key)}
+                                aria-label={`${t.coreMemorySec.clearBtn} — ${label}`}
+                                className="min-h-[32px] px-3 py-1 bg-rose-950/35 border border-rose-500/40 hover:border-rose-400 text-rose-300 hover:text-white text-[10px] inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{t.coreMemorySec.clearBtn}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleSaveCoreBlock(key)}
+                              aria-label={`${t.coreMemorySec.saveBtn} — ${label}`}
+                              className="min-h-[32px] copper-capsule px-4 py-1 text-amber-100 hover:text-white text-[10px] inline-flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              <Save className="w-3 h-3 text-orange-400" />
+                              <span className="engraved-serif font-bold tracking-wider">
+                                {isBusy ? t.coreMemorySec.savingBtn : t.coreMemorySec.saveBtn}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : filterSource === 'beliefs' ? (
+              /* TAB VIEW: BITEMPORAL BELIEFS & RECONSOLIDATION */
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-900/40">
+                  <div className="engraved-serif text-xs font-bold text-amber-100 tracking-wider">
+                    {t.beliefsSec.title}
+                  </div>
+                  {backendAvailable && (
+                    <label
+                      htmlFor="beliefs-include-history"
+                      className="inline-flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer min-h-[28px]"
+                    >
+                      <input
+                        id="beliefs-include-history"
+                        type="checkbox"
+                        checked={includeHistory}
+                        onChange={(e) => setIncludeHistory(e.target.checked)}
+                        className="accent-orange-500"
+                      />
+                      <span>{t.beliefsSec.includeHistoryLabel}</span>
+                    </label>
+                  )}
+                </div>
+
+                {beliefItems.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-zinc-500 border border-dashed border-amber-900/40 bg-black/40">
+                    {t.beliefsSec.emptyBeliefs}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {beliefItems.map((mem) => {
+                      const conf = Math.max(0, Math.min(1, mem.confidence ?? 0.85));
+                      const confPct = Math.round(conf * 100);
+                      const acc = mem.accessCount ?? 0;
+                      const isSuperseded = mem.validTo != null;
+                      const chain = historyChains[mem.id];
+
+                      return (
+                        <div
+                          key={mem.id}
+                          className={`p-4 border space-y-2.5 ${
+                            isSuperseded
+                              ? 'bg-zinc-950/60 border-zinc-800 opacity-80'
+                              : 'bg-purple-950/20 border-purple-500/40'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="engraved-serif text-xs font-bold text-amber-100 tracking-wider">
+                                {mem.title}
+                              </span>
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 border font-bold ${
+                                  isSuperseded
+                                    ? 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                                    : 'border-emerald-500/50 bg-emerald-950/50 text-emerald-300'
+                                }`}
+                              >
+                                {isSuperseded ? t.beliefsSec.supersededBadge : t.beliefsSec.activeBadge}
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 bg-black/70 border border-amber-900/50 text-orange-300">
+                                ×{acc}
+                              </span>
+                            </div>
+
+                            {!isSuperseded && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMemory(mem.id)}
+                                title={t.deleteTitle}
+                                aria-label={`${t.deleteTitle} — ${mem.title}`}
+                                className="min-w-[28px] min-h-[28px] flex items-center justify-center text-zinc-500 hover:text-rose-400 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          <p className="text-xs text-zinc-200 font-sans leading-relaxed">
+                            {mem.content}
+                          </p>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                              <span>
+                                {t.beliefsSec.confidenceLabel}: <strong className="text-amber-200">{confPct}%</strong>
+                              </span>
+                              <span>
+                                {t.beliefsSec.recalledPrefix}: <strong className="text-orange-300">×{acc}</strong>
+                                {mem.validFrom ? ` • ${formatDateShort(mem.validFrom)}` : ''}
+                              </span>
+                            </div>
+                            <progress
+                              className="amadeus-progress"
+                              value={conf}
+                              max={1}
+                              aria-label={`${t.beliefsSec.confidenceLabel} ${mem.title}: ${confPct}%`}
+                            />
+                          </div>
+
+                          {backendAvailable && (
+                            <details
+                              className="amadeus-details border border-amber-900/35 bg-black/50 px-2.5 py-1"
+                              onToggle={(e) =>
+                                void handleToggleBeliefHistory(mem.id, e.currentTarget.open)
+                              }
+                            >
+                              <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
+                                <span>{t.beliefsSec.historySummary}</span>
+                              </summary>
+                              <div className="mt-1.5 mb-1 space-y-1.5 pl-2 border-l border-orange-500/40">
+                                {loadingChainId === mem.id ? (
+                                  <div className="text-[10px] text-zinc-400">{t.beliefsSec.historyLoading}</div>
+                                ) : !chain || chain.length <= 1 ? (
+                                  <div className="text-[10px] text-zinc-500">{t.beliefsSec.historyEmpty}</div>
+                                ) : (
+                                  chain.map((node, idx) => (
+                                    <div key={node.id} className="text-[10px] space-y-0.5">
+                                      <div className="flex items-center gap-2 text-zinc-400">
+                                        <span className="text-orange-400 font-bold">v{idx + 1}</span>
+                                        <span>{formatDateShort(node.validFrom)}</span>
+                                        {node.validTo && (
+                                          <span className="text-zinc-500">
+                                            → {formatDateShort(node.validTo)}
+                                          </span>
+                                        )}
+                                        <span className="text-amber-300">
+                                          {Math.round((node.confidence ?? 0.85) * 100)}%
+                                        </span>
+                                      </div>
+                                      <div className="text-zinc-300 font-sans">{node.content}</div>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            </details>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+            /* Memories List */
             <div className="space-y-3">
               {filteredMemories.length === 0 ? (
                 <div className="p-10 text-center text-xs text-zinc-500 border border-dashed border-amber-900/40 bg-black/40">
@@ -558,6 +948,12 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                               <span>{t.badgeActive}</span>
                             </span>
                           )}
+
+                          {(mem.confidence != null || (mem.accessCount ?? 0) > 0) && (
+                            <span className="text-[10px] px-1.5 py-0.5 bg-black/75 border border-amber-900/50 text-zinc-300">
+                              {Math.round((mem.confidence ?? 0.85) * 100)}% • ×{mem.accessCount ?? 0}
+                            </span>
+                          )}
                         </div>
 
                         {(isLearned || isCustom) && (
@@ -605,6 +1001,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 })
               )}
             </div>
+            )}
           </div>
 
           {/* Bottom Bar */}
@@ -623,6 +1020,6 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

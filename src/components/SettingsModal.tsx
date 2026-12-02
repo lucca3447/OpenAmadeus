@@ -18,6 +18,7 @@ import {
   Shield,
 } from 'lucide-react';
 import {
+  AffectState,
   VoiceSettings,
   QwenWorkerStatus,
   SettingsSectionId,
@@ -26,6 +27,7 @@ import {
   AppLanguage,
   ClientTurnTelemetry,
   BackendMetricsSnapshot,
+  McpToolsSnapshot,
   VoiceEngineStatus,
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
@@ -45,6 +47,8 @@ interface SettingsModalProps {
   onSaveLlmSettings?: (settings: LLMFallbackSettings) => void;
   scanlines: boolean;
   onToggleScanlines: (enabled: boolean) => void;
+  showEmotionHud?: boolean;
+  onToggleEmotionHud?: (enabled: boolean) => void;
   defaultCamera?: 'auto' | 'closeup' | 'medium' | 'full';
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
   lang?: string;
@@ -52,6 +56,9 @@ interface SettingsModalProps {
   onChangeUiLang?: (lang: AppLanguage) => void;
   lastTurnTelemetry?: ClientTurnTelemetry | null;
   turnTelemetryHistory?: ClientTurnTelemetry[];
+  serverLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  affectState?: AffectState | null;
+  onAffectReset?: (next: AffectState) => void;
 }
 
 const CAPSULE_SECTIONS: { id: SettingsSectionId; label: string; icon: React.FC<{ className?: string }> }[] = [
@@ -135,6 +142,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveLlmSettings,
   scanlines,
   onToggleScanlines,
+  showEmotionHud = true,
+  onToggleEmotionHud,
   defaultCamera = 'auto',
   onSaveDefaultCamera,
   lang,
@@ -142,6 +151,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeUiLang,
   lastTurnTelemetry,
   turnTelemetryHistory = [],
+  serverLlmProvider = 'offline',
+  affectState,
+  onAffectReset,
 }) => {
   const ui = getUiText(uiLang || lang);
   const t = ui.settingsModal;
@@ -163,24 +175,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [availableRvcModels, setAvailableRvcModels] = useState<string[]>(['KurisuRVCv147']);
   const [backendMetrics, setBackendMetrics] = useState<BackendMetricsSnapshot | null>(null);
   const [diagHealth, setDiagHealth] = useState<BackendHealth | null>(null);
+  const effectiveServerProvider = diagHealth?.activeLlmProvider || serverLlmProvider;
   const [diagVoice, setDiagVoice] = useState<VoiceEngineStatus | null>(null);
+  const [diagTools, setDiagTools] = useState<McpToolsSnapshot | null>(null);
+  const [localAffect, setLocalAffect] = useState<AffectState | null>(affectState ?? null);
+  const [isResettingAffect, setIsResettingAffect] = useState(false);
+  const [affectResetNotice, setAffectResetNotice] = useState<string | null>(null);
   const [isRunningDiag, setIsRunningDiag] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    if (affectState) setLocalAffect(affectState);
+  }, [affectState]);
+
   const handleRunDiagnostics = async () => {
     setIsRunningDiag(true);
     const remoteUrl = voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl;
-    const [m, h, v] = await Promise.all([
+    const [m, h, v, tools, aff] = await Promise.all([
       BackendService.getMetrics(),
       BackendService.checkHealth(),
       BackendService.getVoiceStatus(remoteUrl),
+      BackendService.listTools(),
+      BackendService.getAffectState(currentUiLang),
     ]);
     setBackendMetrics(m);
     setDiagHealth(h);
     setDiagVoice(v);
+    setDiagTools(tools);
+    if (aff) setLocalAffect(aff);
     setIsRunningDiag(false);
+  };
+
+  const handleResetAffectPad = async () => {
+    setIsResettingAffect(true);
+    setAffectResetNotice(null);
+    const next = await BackendService.resetAffectState(false, currentUiLang);
+    if (next) {
+      setLocalAffect(next);
+      onAffectReset?.(next);
+      setAffectResetNotice(t.systemSec.affectResetDone);
+    }
+    setIsResettingAffect(false);
   };
 
   const handleResetMetrics = async () => {
@@ -525,7 +562,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           ? 'GOOGLE GEMINI'
                           : tempApiKey.trim().startsWith('sk-or-')
                             ? 'OPENROUTER'
-                            : 'MODO OFFLINE'}
+                            : effectiveServerProvider !== 'offline'
+                              ? `SERVER .ENV (${effectiveServerProvider.toUpperCase()})`
+                              : 'MODO OFFLINE'}
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-400 font-sans leading-relaxed">
@@ -1305,6 +1344,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
+                {/* Opt-in PAD Prosody Modulation Toggle (default OFF) */}
+                <div className="space-y-1.5 pt-2 border-t border-amber-900/30">
+                  <div className="flex items-baseline">
+                    <span className="engraved-label">{t.voiceSec.prosodyFromAffectLabel}</span>
+                    <div className="dotted-leader" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={Boolean(voiceSettings.prosodyFromAffect)}
+                        onClick={() =>
+                          onSaveVoiceSettings({ ...voiceSettings, prosodyFromAffect: true })
+                        }
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={!voiceSettings.prosodyFromAffect}
+                        onClick={() =>
+                          onSaveVoiceSettings({ ...voiceSettings, prosodyFromAffect: false })
+                        }
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 font-sans">
+                    {t.voiceSec.prosodyFromAffectDesc}
+                  </p>
+                </div>
+
+                {/* Opt-in Cached Micro-Fillers Toggle (default OFF) */}
+                <div className="space-y-1.5 pt-2 border-t border-amber-900/30">
+                  <div className="flex items-baseline">
+                    <span className="engraved-label">{t.voiceSec.microFillersLabel}</span>
+                    <div className="dotted-leader" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={Boolean(voiceSettings.microFillersEnabled)}
+                        onClick={() =>
+                          onSaveVoiceSettings({ ...voiceSettings, microFillersEnabled: true })
+                        }
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={!voiceSettings.microFillersEnabled}
+                        onClick={() =>
+                          onSaveVoiceSettings({ ...voiceSettings, microFillersEnabled: false })
+                        }
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 font-sans">
+                    {t.voiceSec.microFillersDesc}
+                  </p>
+                </div>
+
                 {/* Prosody Plasma Meters: Rate & Pitch */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-2">
                   <PlasmaMeter
@@ -1503,6 +1610,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {t.whisperSec.webSpeechFallbackDesc}
                   </p>
                 </div>
+
+                {/* Smart Turn v3 Semantic End-of-Turn Toggle */}
+                <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
+                  <div className="flex items-baseline">
+                    <span className="engraved-label">{t.whisperSec.smartTurnLabel}</span>
+                    <div className="dotted-leader" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={voiceSettings.smartTurnEnabled !== false}
+                        onClick={() =>
+                          onSaveVoiceSettings({
+                            ...voiceSettings,
+                            smartTurnEnabled: true,
+                          })
+                        }
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={voiceSettings.smartTurnEnabled === false}
+                        onClick={() =>
+                          onSaveVoiceSettings({
+                            ...voiceSettings,
+                            smartTurnEnabled: false,
+                          })
+                        }
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 font-sans">
+                    {t.whisperSec.smartTurnDesc}
+                  </p>
+                </div>
               </div>
             )}
 
@@ -1533,6 +1680,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Emotion HUD Telemetry Toggle */}
+                {onToggleEmotionHud && (
+                  <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
+                    <div className="flex items-baseline">
+                      <span className="engraved-label">{t.displaySec.emotionHudLabel}</span>
+                      <div className="dotted-leader" />
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          className="engraved-toggle"
+                          data-active={showEmotionHud}
+                          onClick={() => onToggleEmotionHud(true)}
+                        >
+                          ON
+                        </button>
+                        <span className="text-zinc-600 font-serif">/</span>
+                        <button
+                          type="button"
+                          className="engraved-toggle"
+                          data-active={!showEmotionHud}
+                          onClick={() => onToggleEmotionHud(false)}
+                        >
+                          OFF
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 font-sans">
+                      {t.displaySec.emotionHudDesc}
+                    </p>
+                  </div>
+                )}
 
                 {/* Default Camera Framing */}
                 {onSaveDefaultCamera && (
@@ -1705,7 +1884,160 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {diagVoice.qwen_remote.ping_ms != null ? ` (${diagVoice.qwen_remote.ping_ms}ms` : ''}
                           {diagVoice.qwen_remote.vram_allocated_mb != null ? `, ${diagVoice.qwen_remote.vram_allocated_mb}MB VRAM)` : diagVoice.qwen_remote.ping_ms != null ? ')' : ''}
                           {' '}• {t.systemSec.qwenLocalLabel}: <span className={diagVoice.qwen_local.status === 'ready' ? 'text-emerald-400' : 'text-zinc-500'}>{diagVoice.qwen_local.status}</span>
-                          {' '}• Kokoro: {diagVoice.kokoro_available ? 'OK' : 'OFF'} • RVC: {diagVoice.rvc_available ? diagVoice.rvc_models.join(', ') : 'OFF'}
+                          {' '}• Kokoro: {diagVoice.kokoro_available ? 'OK' : 'OFF'} • RVC: {diagVoice.rvc_available ? diagVoice.rvc_models.join(', ') : 'OFF'} • Smart Turn: <span className={diagVoice.smart_turn_available ? 'text-emerald-400' : 'text-amber-300'}>{diagVoice.smart_turn_available ? 'ONNX' : 'HEURISTIC'}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Cognitive Core, MCP Tools & PAD Affect Telemetry (v0.4.0) */}
+                  {(backendMetrics?.cognitive || backendMetrics?.tools || localAffect) && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-amber-900/30 text-[10px] font-mono">
+                      {backendMetrics?.cognitive && (
+                        <div className="p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="engraved-serif text-[10px] font-bold text-amber-200">
+                              {t.systemSec.cognitiveTitle}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 text-[9px] border ${
+                                backendMetrics.cognitive.circuit_open
+                                  ? 'border-rose-500/60 bg-rose-950/50 text-rose-300'
+                                  : backendMetrics.cognitive.worker_running
+                                    ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
+                                    : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                              }`}
+                            >
+                              {backendMetrics.cognitive.circuit_open
+                                ? t.systemSec.cognitiveCircuitOpen
+                                : backendMetrics.cognitive.worker_running
+                                  ? t.systemSec.cognitiveWorkerOnline
+                                  : t.systemSec.cognitiveWorkerIdle}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-zinc-300">
+                            <span>{t.systemSec.cognitiveQueueLabel}: <strong className="text-amber-300">{backendMetrics.cognitive.queue_depth}</strong></span>
+                            <span>{t.systemSec.cognitiveJobsLabel}: <strong className="text-emerald-300">{backendMetrics.cognitive.jobs_completed}</strong>/<strong className="text-rose-300">{backendMetrics.cognitive.jobs_failed}</strong></span>
+                            <span>{t.systemSec.cognitiveCoreBlocksLabel}: <strong className="text-orange-300">{backendMetrics.cognitive.core_memory_blocks}/4</strong></span>
+                          </div>
+                        </div>
+                      )}
+
+                      {backendMetrics?.tools && (
+                        <div className="p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-1.5">
+                          <div className="engraved-serif text-[10px] font-bold text-amber-200">
+                            {t.systemSec.mcpTitle}
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-zinc-300">
+                            <span>{t.systemSec.mcpServersLabel}: <strong className="text-emerald-300">{backendMetrics.tools.active_servers}</strong></span>
+                            <span>{t.systemSec.mcpToolsLabel}: <strong className="text-amber-300">{backendMetrics.tools.registered_tools}</strong></span>
+                            <span>{t.systemSec.mcpApprovalsLabel}: <strong className={backendMetrics.tools.pending_approvals > 0 ? 'text-orange-400' : 'text-zinc-400'}>{backendMetrics.tools.pending_approvals}</strong></span>
+                          </div>
+                          <details className="amadeus-details pt-0.5">
+                            <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
+                              <span>{t.systemSec.mcpToolsSummary} ({diagTools?.tools.length ?? backendMetrics.tools.registered_tools})</span>
+                            </summary>
+                            <div className="mt-1.5 space-y-1 max-h-28 overflow-y-auto pr-1">
+                              {!diagTools || diagTools.tools.length === 0 ? (
+                                <div className="text-zinc-500">{t.systemSec.mcpNoTools}</div>
+                              ) : (
+                                diagTools.tools.map((tool) => (
+                                  <div key={tool.full_name} className="flex items-center justify-between gap-2 text-[10px] bg-black/70 border border-zinc-800 px-2 py-1">
+                                    <code className="text-amber-100 truncate">{tool.full_name}</code>
+                                    <span
+                                      className={`px-1 py-0.2 border text-[9px] shrink-0 ${
+                                        tool.risk_level === 'read_only'
+                                          ? 'border-emerald-500/40 text-emerald-300'
+                                          : tool.risk_level === 'blocked'
+                                            ? 'border-rose-500/50 text-rose-300'
+                                            : 'border-amber-500/50 text-amber-300'
+                                      }`}
+                                    >
+                                      {tool.risk_level}
+                                    </span>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </details>
+
+                          {llmSettings && onSaveLlmSettings && (
+                            <div className="pt-2 mt-1 border-t border-zinc-800/80 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] text-amber-200/90 font-bold">
+                                  {t.systemSec.mcpAutoOpenLabel}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    className="engraved-toggle"
+                                    data-active={Boolean(llmSettings.allowAutoOpenMedia)}
+                                    onClick={() =>
+                                      onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: true })
+                                    }
+                                  >
+                                    ON
+                                  </button>
+                                  <span className="text-zinc-600 font-serif">/</span>
+                                  <button
+                                    type="button"
+                                    className="engraved-toggle"
+                                    data-active={!llmSettings.allowAutoOpenMedia}
+                                    onClick={() =>
+                                      onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: false })
+                                    }
+                                  >
+                                    OFF
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+                                {t.systemSec.mcpAutoOpenDesc}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {backendMetrics?.turn_taking && (
+                        <div className="md:col-span-2 px-2.5 py-1.5 bg-zinc-950/90 border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                          <span className="text-zinc-400">
+                            {t.systemSec.turnTakingLabel}:{' '}
+                            <strong className="text-amber-200">{backendMetrics.turn_taking.checks_total}</strong>
+                            {' / '}
+                            <strong className="text-emerald-300">{backendMetrics.turn_taking.held_count} held</strong>
+                          </span>
+                          <span className="text-zinc-400">
+                            ONNX: <strong className="text-zinc-200">{backendMetrics.turn_taking.onnx_count}</strong> • Heuristic: <strong className="text-zinc-200">{backendMetrics.turn_taking.fallback_count}</strong> • p50: <strong className="text-sky-300">{backendMetrics.turn_taking.latency_ms.p50 ?? '-'}ms</strong>
+                          </span>
+                        </div>
+                      )}
+
+                      {localAffect && (
+                        <div className="md:col-span-2 p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="engraved-serif text-[10px] font-bold text-amber-200">
+                                {t.systemSec.affectTitle}
+                              </div>
+                              <div className="text-zinc-300">
+                                P <strong className="text-amber-200">{localAffect.pleasure.toFixed(2)}</strong> • A <strong className="text-orange-300">{localAffect.arousal.toFixed(2)}</strong> • D <strong className="text-sky-300">{localAffect.dominance.toFixed(2)}</strong> • Rapport: <strong className="text-emerald-300">{localAffect.stageLabel} ({Math.round(localAffect.rapport * 100)}%)</strong>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleResetAffectPad}
+                              disabled={isResettingAffect}
+                              className="min-h-[30px] px-2.5 py-1 border border-amber-700/60 bg-black/80 hover:border-orange-400 text-amber-200 hover:text-white text-[10px] font-bold disabled:opacity-50"
+                            >
+                              {isResettingAffect ? t.systemSec.affectResettingBtn : t.systemSec.affectResetBtn}
+                            </button>
+                          </div>
+                          {affectResetNotice && (
+                            <div role="status" aria-live="polite" className="text-emerald-300 text-[10px]">
+                              {affectResetNotice}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1777,7 +2109,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       spec: `FastAPI + ChromaDB (${diagHealth?.chromaCount ?? 36}+) + SQLite WAL • Groq / Gemini / OpenRouter`,
                       desc: t.systemSec.memoryCortexDesc,
                       dotClass:
-                        isOnlineBackend && Boolean(tempApiKey.trim())
+                        isOnlineBackend && (Boolean(tempApiKey.trim()) || effectiveServerProvider !== 'offline')
                           ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]'
                           : isOnlineBackend
                             ? 'bg-amber-400'
@@ -1798,7 +2130,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                         <div className="flex items-center gap-3 text-[10px] font-mono">
                           <span className="px-2 py-0.5 border border-amber-900/50 bg-zinc-950 text-amber-200">
-                            {diagHealth?.system || 'AMADEUS OS v0.3.3'}
+                            {diagHealth?.system || 'AMADEUS OS v0.4.0'}
                           </span>
                           <a
                             href="https://github.com/lucca3447/OpenAmadeus"
