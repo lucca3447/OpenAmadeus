@@ -1,14 +1,16 @@
 """Zero-dependency MCP JSON-RPC 2.0 client (stdio + Streamable HTTP) with fail-closed policy gating."""
 
 import asyncio
+from collections import deque
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import httpx
 import jsonschema
@@ -92,6 +94,12 @@ class StdioMCPTransport:
         self._cwd = str(cwd or SERVER_DIR)
         self._proc: Optional[subprocess.Popen] = None
         self._lock = asyncio.Lock()
+        self._write_lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending: Dict[int, Tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
+        self._stderr_tail: Deque[str] = deque(maxlen=32)
+        self._stdout_thread: Optional[threading.Thread] = None
+        self._stderr_thread: Optional[threading.Thread] = None
         self._next_id = 1
 
     @property
@@ -138,6 +146,7 @@ class StdioMCPTransport:
         proc_env["PYTHONIOENCODING"] = "utf-8"
         proc_env.update(self._env)
         # subprocess.Popen works on Windows SelectorEventLoop (uvicorn --reload) and ProactorEventLoop
+        self._stderr_tail.clear()
         self._proc = subprocess.Popen(
             [self._command, *self._args],
             stdin=subprocess.PIPE,
@@ -146,19 +155,121 @@ class StdioMCPTransport:
             cwd=self._cwd,
             env=proc_env,
         )
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr_loop,
+            args=(self._proc,),
+            daemon=True,
+        )
+        self._stdout_thread = threading.Thread(
+            target=self._read_stdout_loop,
+            args=(self._proc,),
+            daemon=True,
+        )
+        self._stderr_thread.start()
+        self._stdout_thread.start()
+
+    @staticmethod
+    def _resolve_future(
+        loop: asyncio.AbstractEventLoop,
+        fut: asyncio.Future,
+        *,
+        value: Any = None,
+        exc: Optional[BaseException] = None,
+    ) -> None:
+        def _apply() -> None:
+            if fut.done():
+                return
+            if exc is not None:
+                fut.set_exception(exc)
+            else:
+                fut.set_result(value)
+
+        try:
+            loop.call_soon_threadsafe(_apply)
+        except RuntimeError:
+            pass
+
+    def _drain_stderr_loop(self, proc: subprocess.Popen) -> None:
+        stream = proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                raw = stream.readline()
+                if not raw or not isinstance(raw, (bytes, bytearray)):
+                    break
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self._stderr_tail.append(line)
+        except Exception:
+            pass
+
+    def _read_stdout_loop(self, proc: subprocess.Popen) -> None:
+        stream = proc.stdout
+        if stream is not None:
+            try:
+                while True:
+                    raw = stream.readline()
+                    if not raw or not isinstance(raw, (bytes, bytearray)):
+                        break
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        msg = json.loads(text)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(msg, dict) or "id" not in msg:
+                        continue
+                    msg_id = msg.get("id")
+                    if not isinstance(msg_id, int):
+                        continue
+                    with self._pending_lock:
+                        entry = self._pending.pop(msg_id, None)
+                    if entry is None:
+                        continue
+                    loop, fut = entry
+                    if "error" in msg and msg["error"]:
+                        err = msg["error"]
+                        err_msg = err.get("message") if isinstance(err, dict) else str(err)
+                        self._resolve_future(loop, fut, exc=MCPError(f"MCP RPC error: {err_msg}"))
+                    else:
+                        res = msg.get("result")
+                        self._resolve_future(
+                            loop,
+                            fut,
+                            value=res if isinstance(res, dict) else {"value": res},
+                        )
+            except Exception:
+                pass
+        stderr_hint = " | ".join(list(self._stderr_tail)[-4:])
+        with self._pending_lock:
+            remaining = list(self._pending.values())
+            self._pending.clear()
+        for loop, fut in remaining:
+            self._resolve_future(
+                loop,
+                fut,
+                exc=MCPError(f"MCP stdio server closed stdout ({stderr_hint or 'EOF'})"),
+            )
 
     async def notify(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
-        async with self._lock:
-            if self._proc is None or self._proc.stdin is None or self._proc.poll() is not None:
-                return
-            payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-            if params is not None:
-                payload["params"] = params
-            line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-            try:
-                await asyncio.to_thread(self._write_line, self._proc, line)
-            except OSError:
-                pass
+        if self._proc is None or self._proc.stdin is None or self._proc.poll() is not None:
+            return
+        payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+        def _send() -> None:
+            with self._write_lock:
+                if self._proc is not None and self._proc.stdin is not None and self._proc.poll() is None:
+                    self._write_line(self._proc, line)
+
+        try:
+            await asyncio.to_thread(_send)
+        except OSError:
+            pass
 
     async def request(
         self,
@@ -166,61 +277,47 @@ class StdioMCPTransport:
         params: Optional[Dict[str, Any]] = None,
         timeout_sec: float = MCP_TOOL_TIMEOUT_SEC,
     ) -> Dict[str, Any]:
-        async with self._lock:
-            if self._proc is None or self._proc.poll() is not None:
-                raise MCPError("MCP stdio process is not running")
-            assert self._proc.stdin is not None and self._proc.stdout is not None
+        if self._proc is None or self._proc.poll() is not None:
+            raise MCPError("MCP stdio process is not running")
+        assert self._proc.stdin is not None and self._proc.stdout is not None
 
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        with self._pending_lock:
             req_id = self._next_id
             self._next_id += 1
-            payload: Dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
-            if params is not None:
-                payload["params"] = params
+            self._pending[req_id] = (loop, fut)
 
-            line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        payload: Dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+        def _send() -> None:
+            with self._write_lock:
+                if self._proc is None or self._proc.poll() is not None:
+                    raise OSError("MCP stdio process is not running")
+                self._write_line(self._proc, line)
+
+        try:
             try:
-                await asyncio.to_thread(self._write_line, self._proc, line)
+                await asyncio.to_thread(_send)
             except OSError as exc:
                 raise MCPError(f"MCP stdio write failed: {exc}") from exc
-
-            deadline = time.monotonic() + timeout_sec
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError(f"MCP stdio request '{method}' timed out")
-                raw = await asyncio.wait_for(asyncio.to_thread(self._proc.stdout.readline), timeout=remaining)
-                if not raw:
-                    stderr_hint = ""
-                    if self._proc.stderr is not None:
-                        try:
-                            err_bytes = await asyncio.wait_for(
-                                asyncio.to_thread(self._proc.stderr.read, 512),
-                                timeout=0.2,
-                            )
-                            stderr_hint = err_bytes.decode("utf-8", errors="replace").strip()
-                        except Exception:
-                            pass
-                    raise MCPError(f"MCP stdio server closed stdout ({stderr_hint or 'EOF'})")
-                text = raw.decode("utf-8", errors="replace").strip()
-                if not text:
-                    continue
-                try:
-                    msg = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(msg, dict) or msg.get("id") != req_id:
-                    continue
-                if "error" in msg and msg["error"]:
-                    err = msg["error"]
-                    err_msg = err.get("message") if isinstance(err, dict) else str(err)
-                    raise MCPError(f"MCP RPC error: {err_msg}")
-                res = msg.get("result")
-                return res if isinstance(res, dict) else {"value": res}
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        finally:
+            with self._pending_lock:
+                self._pending.pop(req_id, None)
 
     async def aclose(self) -> None:
         proc = self._proc
         if proc is None:
             return
+        with self._pending_lock:
+            remaining = list(self._pending.values())
+            self._pending.clear()
+        for loop, fut in remaining:
+            self._resolve_future(loop, fut, exc=MCPError("MCP stdio transport closed"))
         try:
             if proc.stdin is not None:
                 try:
@@ -255,6 +352,11 @@ class StdioMCPTransport:
                         stream.close()
                     except Exception:
                         pass
+            for th in (self._stdout_thread, self._stderr_thread):
+                if th is not None and th.is_alive():
+                    await asyncio.to_thread(th.join, 0.5)
+            self._stdout_thread = None
+            self._stderr_thread = None
 
 
 class HttpMCPTransport:

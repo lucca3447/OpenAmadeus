@@ -453,7 +453,10 @@ def main() -> None:
         elif method == "tools/call":
             tool_name = str(params.get("name") or "")
             args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-            text, is_error = _handle_tool_call(tool_name, args)
+            try:
+                text, is_error = _handle_tool_call(tool_name, args)
+            except Exception as exc:
+                text, is_error = f"Web media tool error ({type(exc).__name__}): {exc}", True
             _write_json({
                 "jsonrpc": "2.0",
                 "id": req_id,

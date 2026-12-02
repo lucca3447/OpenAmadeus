@@ -128,7 +128,10 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Tuple[str, bool]:
             return str(target), True
         if not target.exists():
             return f"Note '{target.name}' does not exist.", True
-        return target.read_text(encoding="utf-8")[:_MAX_NOTE_BYTES], False
+        if not target.is_file() or target.is_symlink():
+            return f"Note '{target.name}' is not a regular file.", True
+        with open(target, "r", encoding="utf-8", errors="replace") as f:
+            return f.read(_MAX_NOTE_BYTES), False
 
     if name == "write_lab_note":
         ok, target = _resolve_note_path(args.get("filename"))
@@ -187,7 +190,10 @@ def main() -> None:
         elif method == "tools/call":
             tool_name = str(params.get("name") or "")
             args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-            text, is_error = _handle_tool_call(tool_name, args)
+            try:
+                text, is_error = _handle_tool_call(tool_name, args)
+            except Exception as exc:
+                text, is_error = f"Lab notes tool error ({type(exc).__name__}): {exc}", True
             _write_json({
                 "jsonrpc": "2.0",
                 "id": req_id,

@@ -245,6 +245,45 @@ class TestStdioMCPAndPolicy(unittest.IsolatedAsyncioTestCase):
                 spawned_env = mock_popen.call_args.kwargs["env"]
                 self.assertNotIn("GROQ_API_KEY", spawned_env)
                 self.assertNotIn("GEMINI_API_KEY", spawned_env)
+            await t.aclose()
+
+    async def test_03_stdio_drains_large_stderr_and_recovers_after_timeout(self):
+        script = self.tmp_path / "noisy_stdio_mcp.py"
+        script.write_text(
+            "import json, sys, time\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    rid = msg.get('id')\n"
+            "    if rid is None:\n"
+            "        continue\n"
+            "    m = msg.get('method')\n"
+            "    if m == 'initialize':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'serverInfo': {'name': 'noisy'}}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "    elif m == 'tools/list':\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'tools': [{'name': 'ping_slow', 'inputSchema': {'type': 'object', 'properties': {'delay': {'type': 'number'}}}}]}}) + '\\n')\n"
+            "        sys.stdout.flush()\n"
+            "    elif m == 'tools/call':\n"
+            "        delay = float(((msg.get('params') or {}).get('arguments') or {}).get('delay') or 0)\n"
+            "        sys.stderr.write(('NOISE ' * 4000) + '\\n')\n"
+            "        sys.stderr.flush()\n"
+            "        if delay > 0:\n"
+            "            time.sleep(delay)\n"
+            "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'content': [{'type': 'text', 'text': f'ok:{delay}'}], 'isError': False}}) + '\\n')\n"
+            "        sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+        t = StdioMCPTransport("python", args=[str(script)], cwd=self.tmp_path)
+        await t.start()
+        try:
+            await t.request("initialize")
+            with self.assertRaises(asyncio.TimeoutError):
+                await t.request("tools/call", {"name": "ping_slow", "arguments": {"delay": 0.25}}, timeout_sec=0.05)
+            await asyncio.sleep(0.28)
+            fast = await t.request("tools/call", {"name": "ping_slow", "arguments": {"delay": 0.0}}, timeout_sec=2.0)
+            self.assertEqual(fast["content"][0]["text"], "ok:0.0")
+        finally:
+            await t.aclose()
 
         # SSRF guard on HttpMCPTransport blocks cloud metadata / IPv4-mapped / decimal IPs, allows localhost
         for bad_mcp_url in (
