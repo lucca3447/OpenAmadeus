@@ -57,8 +57,9 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
       if (typeof res.latency_ms === 'number') {
         setLocalLatencyMs(Math.round(res.latency_ms));
       }
-      if (res.output) {
-        setLocalOutput(res.output);
+      const cleanPreview = res.approval?.result_preview || res.approval?.error;
+      if (cleanPreview) {
+        setLocalOutput(cleanPreview);
       }
     } catch (err: any) {
       const status = err?.status;
@@ -97,7 +98,13 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
     return null;
   })();
 
-  const previewText = localOutput || approval.result_preview || approval.error || null;
+  const rawPreview = localOutput || approval.result_preview || approval.error || null;
+  const previewText = rawPreview
+    ? rawPreview
+        .replace(/^\[TOOL_RESULT[^\]]*\]\s*/i, '')
+        .replace(/\s*\[\/TOOL_RESULT\]$/i, '')
+        .trim() || null
+    : null;
   const displayToolLabel = approval.mcp_name || approval.tool_name;
 
   // Compact single-line summary once resolved (executed, rejected, expired, failed)
@@ -151,7 +158,7 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
           )}
         </div>
 
-        {previewText && (
+        {previewText && previewText !== statusText && (
           <details className="amadeus-details bg-black/50 border border-zinc-800 px-2 py-0.5">
             <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
               <span>{t.outputLabel}</span>

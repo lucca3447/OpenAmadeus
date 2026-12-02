@@ -7,12 +7,21 @@ from pathlib import Path
 import re
 import sys
 from typing import Any, Dict, Tuple
+import unicodedata
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path((os.environ.get("AMADEUS_DATA_DIR") or "").strip() or str(SERVER_DIR / "data"))
 NOTES_DIR = DATA_DIR / "lab_notes"
 
-_SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,60}\.md$")
+_SAFE_STEM_RE = re.compile(r"^[\w][\w .\-]{0,60}$", re.UNICODE)
+_WIN_RESERVED = {
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+}
 _MAX_NOTE_BYTES = 16_384
 
 TOOLS = [
@@ -62,12 +71,38 @@ TOOLS = [
 def _resolve_note_path(filename: Any) -> Tuple[bool, Any]:
     if not isinstance(filename, str):
         return False, "filename must be a string."
-    clean = filename.strip()
-    if ".." in clean or "/" in clean or "\\" in clean or "\x00" in clean or not _SAFE_NAME_RE.match(clean):
+    clean = unicodedata.normalize("NFC", filename).strip()
+    if (
+        not clean
+        or ".." in clean
+        or "/" in clean
+        or "\\" in clean
+        or ":" in clean
+        or any(ord(c) < 32 or ord(c) == 127 for c in clean)
+    ):
         return False, "Invalid filename. Use a plain '.md' filename without directories."
+
+    if clean.lower().endswith(".md"):
+        stem = clean[:-3].strip()
+    elif "." not in clean:
+        stem = clean
+    else:
+        return False, "Invalid filename. Use a plain '.md' filename without directories."
+
+    stem = re.sub(r"\s+", " ", stem)
+    if (
+        not stem
+        or stem.startswith(".")
+        or stem.endswith(".")
+        or not _SAFE_STEM_RE.match(stem)
+        or stem.split(".")[0].strip().lower() in _WIN_RESERVED
+    ):
+        return False, "Invalid filename. Use a plain '.md' filename without directories."
+
+    safe_name = f"{stem}.md"
     NOTES_DIR.mkdir(parents=True, exist_ok=True)
     root = NOTES_DIR.resolve()
-    target = (root / clean).resolve()
+    target = (root / safe_name).resolve()
     if not target.is_relative_to(root) or target.parent != root:
         return False, "Path traversal blocked."
     return True, target

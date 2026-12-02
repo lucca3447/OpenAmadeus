@@ -115,6 +115,34 @@ class TestStdioMCPAndPolicy(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(res_trav["ok"])
             self.assertEqual(res_trav["status"], "failed")
 
+            # Accented Unicode filenames, spaces, and omitted .md suffix should work safely
+            res_uni_write = await reg.call_tool(
+                "lab_notes__write_lab_note",
+                {"filename": "diário.md", "content": "Dia 1 no Lab 304."},
+            )
+            self.assertTrue(res_uni_write["ok"])
+            self.assertTrue((self.notes_dir / "diário.md").exists())
+
+            res_space_write = await reg.call_tool(
+                "lab_notes__write_lab_note",
+                {"filename": "diário de bordo", "content": "Anotação com espaço."},
+            )
+            self.assertTrue(res_space_write["ok"])
+            self.assertTrue((self.notes_dir / "diário de bordo.md").exists())
+
+            res_uni_read = await reg.call_tool("lab_notes__read_lab_note", {"filename": "diário de bordo"})
+            self.assertTrue(res_uni_read["ok"])
+            self.assertIn("Anotação com espaço.", res_uni_read["output"])
+
+            res_list2 = await reg.call_tool("lab_notes__list_lab_notes", {})
+            self.assertTrue(res_list2["ok"])
+            self.assertIn("diário.md", res_list2["output"])
+            self.assertIn("diário de bordo.md", res_list2["output"])
+
+            for bad_name in ("../diário.md", "secret.txt", "CON.md"):
+                res_bad = await reg.call_tool("lab_notes__write_lab_note", {"filename": bad_name, "content": "x"})
+                self.assertFalse(res_bad["ok"], f"{bad_name} should be rejected")
+
             transport = reg._connections["lab_notes"].transport
             self.assertIsInstance(transport, StdioMCPTransport)
             self.assertIsNone(transport.returncode)
