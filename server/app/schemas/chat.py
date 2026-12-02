@@ -23,6 +23,7 @@ class ChatRequest(BaseModel):
     selectedModel: Optional[str] = None
     allowModelFallback: Optional[bool] = True
     allowOfflineSimulatorFallback: Optional[bool] = True
+    allowAutoOpenMedia: Optional[bool] = False
 
 class ChatResponse(BaseModel):
     response: str

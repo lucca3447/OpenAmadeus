@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.core.config import MCP_MAX_TOOL_STEPS, MCP_TOOL_TIMEOUT_SEC, OPENROUTER_FREE_MODELS
+from app.core.media_policy import detect_media_source, validate_allowed_media_url
 from app.db.memory_store import memory_store
 from app.schemas.tools import ToolCallRequest, ToolExecutionEvent
 from app.services.emotion_service import is_scratchpad_or_reasoning, strip_thinking_tags
@@ -35,6 +36,24 @@ def _tools_metrics_state() -> Dict[str, int]:
 metrics_registry.set_tools_state_provider(_tools_metrics_state)
 
 
+_SOURCE_LABELS = {
+    "youtube": "YouTube",
+    "youtube_music": "YouTube Music",
+    "spotify": "Spotify",
+    "apple_music": "Apple Music",
+    "wikipedia": "Wikipedia",
+}
+
+
+def _describe_open_media_target(args: Dict[str, Any], lang: str = "pt") -> Tuple[str, str]:
+    title = str(args.get("title") or "").strip()[:100]
+    url = str(args.get("url") or "").strip()
+    raw_src = str(args.get("source") or "").strip().lower()
+    src_key = raw_src if raw_src in _SOURCE_LABELS else detect_media_source(url)
+    platform = _SOURCE_LABELS.get(src_key) or ("navegador" if lang == "pt" else ("ブラウザ" if lang == "ja" else "browser"))
+    return title, platform
+
+
 def _describe_approval_action(record: Dict[str, Any], lang: str = "pt") -> str:
     lc = (lang or "pt").strip().lower()[:2]
     mcp_name = str(record.get("mcp_name") or record.get("tool_name") or "").split("__")[-1].strip()
@@ -47,6 +66,19 @@ def _describe_approval_action(record: Dict[str, Any], lang: str = "pt") -> str:
         if lc == "ja":
             return f'ノート「{clean_fn}」'
         return f'a nota "{clean_fn}"'
+    if mcp_name == "open_media_url":
+        title, platform = _describe_open_media_target(args, lc)
+        if title:
+            if lc == "en":
+                return f'"{title}" on {platform}'
+            if lc == "ja":
+                return f'{platform}の「{title}」'
+            return f'"{title}" no {platform}'
+        if lc == "en":
+            return f"the {platform} link"
+        if lc == "ja":
+            return f"{platform}のリンク"
+        return f"o link do {platform}"
     human = mcp_name.replace("_", " ").strip()
     if human:
         return human
@@ -73,6 +105,17 @@ def build_approval_prompt_reply(
                 text = f'ノート「{clean_fn}」を保存する準備ができたわ。書き込む前に下のボタンで確認してちょうだい。'
             else:
                 text = f'Preparei a nota "{clean_fn}" para gravação, mas preciso da sua confirmação aqui embaixo antes de salvar.'
+        elif mcp_name == "open_media_url":
+            title, platform = _describe_open_media_target(args, lc)
+            if lc == "en":
+                target = f'"{title}" on {platform}' if title else f"this {platform} link"
+                text = f"I found {target} — confirm below if you want me to open it in your browser."
+            elif lc == "ja":
+                target = f"{platform}で「{title}」" if title else f"{platform}のリンク"
+                text = f"{target}を見つけたわ。ブラウザで開くなら下のボタンで確認してね。"
+            else:
+                target = f'"{title}" no {platform}' if title else f"esse link no {platform}"
+                text = f"Encontrei {target} — confirme aqui embaixo se quiser que eu abra no navegador."
         else:
             desc = _describe_approval_action(appr, lc)
             if lc == "en":
@@ -106,69 +149,88 @@ def build_approval_resolution_reply(
     args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
     filename = args.get("filename")
     is_note = mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip()
+    is_media = mcp_name == "open_media_url"
     clean_fn = filename.strip() if is_note else ""
+    media_title, _media_platform = _describe_open_media_target(args, lc) if is_media else ("", "")
 
     if action == "reject":
-        ja_msg = (
-            f"了解、ノート「{clean_fn}」の保存はキャンセルしたわ。何も変更していないから安心して。"
-            if is_note
-            else "了解、操作はキャンセルしたわ。何も変更していないから安心して。"
-        )
+        if is_note:
+            ja_msg = f"了解、ノート「{clean_fn}」の保存はキャンセルしたわ。何も変更していないから安心して。"
+        elif is_media:
+            ja_msg = "了解、リンクはまだ開かずにそのままにしておくわ。"
+        else:
+            ja_msg = "了解、操作はキャンセルしたわ。何も変更していないから安心して。"
         if lc == "en":
-            msg = (
-                f'Understood — I cancelled saving the note "{clean_fn}". Nothing was modified.'
-                if is_note
-                else "Understood — I cancelled the operation and didn't change anything."
-            )
+            if is_note:
+                msg = f'Understood — I cancelled saving the note "{clean_fn}". Nothing was modified.'
+            elif is_media:
+                msg = "Understood — I left that link closed for now."
+            else:
+                msg = "Understood — I cancelled the operation and didn't change anything."
         elif lc == "ja":
             msg = ja_msg
         else:
-            msg = (
-                f'Certo, cancelei a gravação da nota "{clean_fn}" — nada foi alterado.'
-                if is_note
-                else "Certo, cancelei a operação — nada foi alterado."
-            )
+            if is_note:
+                msg = f'Certo, cancelei a gravação da nota "{clean_fn}" — nada foi alterado.'
+            elif is_media:
+                msg = "Certo, deixei o link fechado por enquanto."
+            else:
+                msg = "Certo, cancelei a operação — nada foi alterado."
         return {"message": msg, "tts_ja": ja_msg, "emotion": "neutral"}
 
     if ok:
         desc_ja = _describe_approval_action(record, "ja")
-        ja_msg = (
-            f"完了よ。ノート「{clean_fn}」をしっかり保存しておいたわ。"
-            if is_note
-            else f"{desc_ja}の実行が完了したわ。"
-        )
+        if is_note:
+            ja_msg = f"完了よ。ノート「{clean_fn}」をしっかり保存しておいたわ。"
+        elif is_media:
+            ja_msg = f"「{media_title}」をブラウザで開いたわよ。" if media_title else "リンクをブラウザで開いたわよ。"
+        else:
+            ja_msg = f"{desc_ja}の実行が完了したわ。"
         if lc == "en":
             desc_en = _describe_approval_action(record, "en")
-            msg = f'Done — I saved the note "{clean_fn}" for you.' if is_note else f"Done — {desc_en} completed successfully."
+            if is_note:
+                msg = f'Done — I saved the note "{clean_fn}" for you.'
+            elif is_media:
+                msg = f'Done — I opened "{media_title}" in your browser.' if media_title else "Done — I opened the link in your browser."
+            else:
+                msg = f"Done — {desc_en} completed successfully."
         elif lc == "ja":
             msg = ja_msg
         else:
             desc_pt = _describe_approval_action(record, "pt")
-            msg = f'Pronto, já deixei a nota "{clean_fn}" salva nos registros.' if is_note else f"Pronto, concluí a execução de {desc_pt} sem erros."
+            if is_note:
+                msg = f'Pronto, já deixei a nota "{clean_fn}" salva nos registros.'
+            elif is_media:
+                msg = f'Pronto, abri "{media_title}" no seu navegador.' if media_title else "Pronto, abri o link no seu navegador."
+            else:
+                msg = f"Pronto, concluí a execução de {desc_pt} sem erros."
         return {"message": msg, "tts_ja": ja_msg, "emotion": "smile"}
 
     desc_ja = _describe_approval_action(record, "ja")
-    ja_msg = (
-        f"ノート「{clean_fn}」を保存しようとしたけれど、エラーが発生したわ。"
-        if is_note
-        else f"{desc_ja}の実行中にエラーが発生したわ。"
-    )
+    if is_note:
+        ja_msg = f"ノート「{clean_fn}」を保存しようとしたけれど、エラーが発生したわ。"
+    elif is_media:
+        ja_msg = "リンクを開こうとしたけれど、ブラウザで開けなかったわ。"
+    else:
+        ja_msg = f"{desc_ja}の実行中にエラーが発生したわ。"
     if lc == "en":
         desc_en = _describe_approval_action(record, "en")
-        msg = (
-            f'I tried to save "{clean_fn}", but the execution failed.'
-            if is_note
-            else f"I tried to run {desc_en}, but an error occurred."
-        )
+        if is_note:
+            msg = f'I tried to save "{clean_fn}", but the execution failed.'
+        elif is_media:
+            msg = f'I tried to open "{media_title}", but could not launch the link.' if media_title else "I could not open that link in the browser."
+        else:
+            msg = f"I tried to run {desc_en}, but an error occurred."
     elif lc == "ja":
         msg = ja_msg
     else:
         desc_pt = _describe_approval_action(record, "pt")
-        msg = (
-            f'Tentei gravar a nota "{clean_fn}", mas ocorreu um erro na execução.'
-            if is_note
-            else f"Tentei executar {desc_pt}, mas ocorreu um erro."
-        )
+        if is_note:
+            msg = f'Tentei gravar a nota "{clean_fn}", mas ocorreu um erro na execução.'
+        elif is_media:
+            msg = f'Tentei abrir "{media_title}", mas não foi possível abrir o link.' if media_title else "Tentei abrir o link, mas ocorreu um erro no navegador."
+        else:
+            msg = f"Tentei executar {desc_pt}, mas ocorreu um erro."
     return {"message": msg, "tts_ja": ja_msg, "emotion": "worried"}
 
 
@@ -192,6 +254,8 @@ async def execute_tool_batch(
     registry: MCPRegistry = mcp_registry,
     store: Any = memory_store,
     metrics: MetricsRegistry = metrics_registry,
+    *,
+    allow_auto_open_media: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Enforces fail-closed policy and schema validation on every model-emitted tool call."""
     llm_results: List[Dict[str, Any]] = []
@@ -249,7 +313,26 @@ async def execute_tool_batch(
             llm_results.append({"id": tc.id, "name": spec.full_name, "content": f"[TOOL_ERROR] {val_err}"})
             continue
 
-        if spec.risk_level == "read_only":
+        is_allowlisted_media_open = False
+        if spec.full_name == "web_media__open_media_url":
+            url_ok, url_reason = validate_allowed_media_url(tc.arguments.get("url"))
+            if not url_ok:
+                err = f"Media URL blocked by security allowlist: {url_reason}"
+                ev = ToolExecutionEvent(
+                    tool_name=spec.full_name,
+                    server_id=spec.server_id,
+                    mcp_name=spec.mcp_name,
+                    risk_level="blocked",
+                    status="blocked",
+                    error=err,
+                ).model_dump()
+                metrics.record_tool_event(ev)
+                tool_events.append(ev)
+                llm_results.append({"id": tc.id, "name": spec.full_name, "content": f"[TOOL_ERROR] {err}"})
+                continue
+            is_allowlisted_media_open = True
+
+        if spec.risk_level == "read_only" or (allow_auto_open_media and is_allowlisted_media_open):
             res = await registry.call_tool(spec.full_name, tc.arguments, timeout_sec=MCP_TOOL_TIMEOUT_SEC)
             ev = ToolExecutionEvent(
                 tool_name=spec.full_name,
@@ -426,6 +509,7 @@ async def run_non_streaming_tool_loop(
     lang: str,
     model_discovery_ms: float = 0.0,
     max_steps: int = MCP_MAX_TOOL_STEPS,
+    allow_auto_open_media: bool = False,
     registry: MCPRegistry = mcp_registry,
     store: Any = memory_store,
     metrics: MetricsRegistry = metrics_registry,
@@ -578,7 +662,12 @@ async def run_non_streaming_tool_loop(
             )
 
         llm_results, batch_events, batch_approvals = await execute_tool_batch(
-            step_tool_calls, session_id, registry=registry, store=store, metrics=metrics
+            step_tool_calls,
+            session_id,
+            registry=registry,
+            store=store,
+            metrics=metrics,
+            allow_auto_open_media=allow_auto_open_media,
         )
         tool_events.extend(batch_events)
         if batch_approvals:

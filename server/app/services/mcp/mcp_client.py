@@ -53,11 +53,11 @@ def wrap_tool_output(
     )
 
 
-def _validate_http_mcp_url(url: str) -> str:
+def _validate_http_mcp_url(url: str, allowed_hosts: Optional[List[str]] = None) -> str:
     parsed = urlparse((url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise MCPError(f"Invalid MCP HTTP URL scheme or host: {url!r}")
-    host = parsed.hostname.lower()
+    host = parsed.hostname.lower().rstrip(".")
     if host in ("metadata.google.internal", "metadata"):
         raise MCPError("Blocked metadata host for MCP HTTP URL")
     try:
@@ -66,6 +66,10 @@ def _validate_http_mcp_url(url: str) -> str:
             raise MCPError(f"Blocked link-local/unspecified MCP host: {host}")
     except ValueError:
         pass
+    if allowed_hosts is not None:
+        normalized_allow = {str(h).strip().lower().rstrip(".") for h in allowed_hosts if str(h).strip()}
+        if host not in normalized_allow:
+            raise MCPError(f"MCP HTTP host '{host}' is not in allowed_http_hosts.")
     return parsed.geturl()
 
 
@@ -233,8 +237,13 @@ class StdioMCPTransport:
 class HttpMCPTransport:
     """JSON-RPC 2.0 Streamable HTTP transport with SSRF validation."""
 
-    def __init__(self, url: str, headers: Optional[Dict[str, str]] = None) -> None:
-        self._url = _validate_http_mcp_url(url)
+    def __init__(
+        self,
+        url: str,
+        headers: Optional[Dict[str, str]] = None,
+        allowed_hosts: Optional[List[str]] = None,
+    ) -> None:
+        self._url = _validate_http_mcp_url(url, allowed_hosts=allowed_hosts)
         self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
         self._session_id: Optional[str] = None
         self._client: Optional[httpx.AsyncClient] = None
@@ -477,9 +486,11 @@ class MCPRegistry:
             transport: Any = None
             try:
                 if transport_kind == "http":
+                    allowed_hosts = cfg.get("allowed_http_hosts") if isinstance(cfg.get("allowed_http_hosts"), list) else None
                     transport = HttpMCPTransport(
                         url=str(cfg.get("url") or ""),
                         headers=cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None,
+                        allowed_hosts=allowed_hosts,
                     )
                 elif transport_kind == "stdio":
                     cmd = str(cfg.get("command") or "").strip()

@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+from typing import Tuple
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from app.core.media_policy import detect_media_source, validate_allowed_media_url
-from app.services.mcp.mcp_client import MCPRegistry
+from app.services.mcp.mcp_client import (
+    HttpMCPTransport,
+    MCPError,
+    MCPRegistry,
+    MCPServerConnection,
+    _validate_http_mcp_url,
+)
+from app.services.mcp.tool_runner import (
+    build_approval_prompt_reply,
+    build_approval_resolution_reply,
+    execute_tool_batch,
+)
+from app.services.metrics import MetricsRegistry
 from scripts import mcp_web_media_server
 
 
@@ -189,6 +203,141 @@ class TestWebMediaServerTools(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("[DRY_RUN]", res_open["output"])
                 finally:
                     await reg.shutdown()
+
+
+class _FakeApprovalStore:
+    def __init__(self) -> None:
+        self.created: list[dict] = []
+
+    @contextlib.contextmanager
+    def connection_scope(self):
+        yield self
+
+    def create_tool_approval(self, **kwargs) -> dict:
+        rec = {
+            "id": f"appr_{len(self.created) + 1}",
+            "status": "pending",
+            "created_at": 100.0,
+            "expires_at": 400.0,
+            **kwargs,
+        }
+        self.created.append(rec)
+        return rec
+
+
+class TestHybridAutoOpenAndHttpHostPolicy(unittest.IsolatedAsyncioTestCase):
+    def _build_registry(self) -> Tuple[MCPRegistry, MagicMock]:
+        reg = MCPRegistry()
+        fake_transport = MagicMock()
+        fake_transport.aclose = AsyncMock()
+        conn = MCPServerConnection("web_media", fake_transport, {"transport": "stdio"})
+        conn.call_tool = AsyncMock(
+            return_value={"content": [{"type": "text", "text": "[DRY_RUN] Opened link"}], "isError": False}
+        )
+        reg.register_external_connection(
+            "web_media",
+            conn,
+            list(mcp_web_media_server.TOOLS),
+            read_only_tools=["search_wikipedia", "search_youtube", "search_music"],
+            blocked_tools=[],
+        )
+
+        lab_conn = MCPServerConnection("lab_notes", fake_transport, {"transport": "stdio"})
+        lab_conn.call_tool = AsyncMock(
+            return_value={"content": [{"type": "text", "text": "Saved"}], "isError": False}
+        )
+        reg.register_external_connection(
+            "lab_notes",
+            lab_conn,
+            [
+                {
+                    "name": "write_lab_note",
+                    "description": "Write note",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"filename": {"type": "string"}, "content": {"type": "string"}},
+                        "required": ["filename", "content"],
+                    },
+                }
+            ],
+            read_only_tools=[],
+            blocked_tools=[],
+        )
+        return reg, conn
+
+    async def test_hitl_default_and_natural_copy(self) -> None:
+        reg, conn = self._build_registry()
+        store = _FakeApprovalStore()
+        metrics = MetricsRegistry()
+        call = {
+            "id": "tc_open_1",
+            "name": "web_media__open_media_url",
+            "arguments": {
+                "url": "https://www.youtube.com/watch?v=dd7BILZcYAY",
+                "title": "Hacking to the Gate",
+                "source": "youtube",
+            },
+        }
+        llm_res, events, approvals = await execute_tool_batch(
+            [call], "sess_1", registry=reg, store=store, metrics=metrics, allow_auto_open_media=False
+        )
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(events[0]["status"], "approval_required")
+        self.assertIn("[APPROVAL_REQUIRED", llm_res[0]["content"])
+        conn.call_tool.assert_not_awaited()
+
+        prompt_pt = build_approval_prompt_reply(approvals, lang="pt", with_tag=False)
+        self.assertIn("Hacking to the Gate", prompt_pt)
+        self.assertIn("YouTube", prompt_pt)
+        self.assertNotIn("open_media_url", prompt_pt)
+        self.assertNotIn("appr_", prompt_pt)
+
+        res_ok = build_approval_resolution_reply(approvals[0], action="approve", ok=True, lang="pt")
+        self.assertIn("abri", res_ok["message"].lower())
+        res_rej = build_approval_resolution_reply(approvals[0], action="reject", ok=True, lang="pt")
+        self.assertIn("fechado", res_rej["message"].lower())
+
+    async def test_auto_open_only_for_allowlisted_media_never_for_lab_notes(self) -> None:
+        reg, conn = self._build_registry()
+        store = _FakeApprovalStore()
+        metrics = MetricsRegistry()
+
+        valid_open = {
+            "id": "tc_ok",
+            "name": "web_media__open_media_url",
+            "arguments": {"url": "https://www.youtube.com/watch?v=dd7BILZcYAY", "title": "Hacking to the Gate"},
+        }
+        unsafe_open = {
+            "id": "tc_bad",
+            "name": "web_media__open_media_url",
+            "arguments": {"url": "https://evil.example/phish", "title": "Evil"},
+        }
+        write_note = {
+            "id": "tc_note",
+            "name": "lab_notes__write_lab_note",
+            "arguments": {"filename": "test.md", "content": "hello"},
+        }
+
+        _res, events, approvals = await execute_tool_batch(
+            [valid_open, unsafe_open, write_note],
+            "sess_2",
+            registry=reg,
+            store=store,
+            metrics=metrics,
+            allow_auto_open_media=True,
+        )
+        self.assertEqual(events[0]["status"], "executed")
+        self.assertEqual(events[1]["status"], "blocked")
+        self.assertEqual(events[2]["status"], "approval_required")
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(approvals[0]["tool_name"], "lab_notes__write_lab_note")
+        conn.call_tool.assert_awaited_once()
+
+    def test_allowed_http_hosts_for_external_mcp_servers(self) -> None:
+        ok_url = _validate_http_mcp_url("https://mcp.wikipedia.org/sse", allowed_hosts=["mcp.wikipedia.org"])
+        self.assertEqual(ok_url, "https://mcp.wikipedia.org/sse")
+        with self.assertRaises(MCPError):
+            HttpMCPTransport("https://untrusted.example.com/mcp", allowed_hosts=["mcp.wikipedia.org"])
 
 
 if __name__ == "__main__":
