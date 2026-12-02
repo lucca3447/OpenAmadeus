@@ -355,7 +355,7 @@ export class BackendService {
   static async updateCoreMemory(patch: Record<string, string>): Promise<CoreMemorySnapshot> {
     const res = await fetch(`${BACKEND_URL}/api/core-memory`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
       body: JSON.stringify(patch),
     });
     if (!res.ok) {
@@ -371,6 +371,7 @@ export class BackendService {
   static async deleteCoreMemoryBlock(blockKey: string): Promise<CoreMemorySnapshot> {
     const res = await fetch(`${BACKEND_URL}/api/core-memory/${encodeURIComponent(blockKey)}`, {
       method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const text = await res.text().catch(() => 'Falha ao remover bloco do Core Memory');
@@ -399,7 +400,7 @@ export class BackendService {
     try {
       const res = await fetch(`${BACKEND_URL}/api/affect/reset`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
         body: JSON.stringify({ resetRapport, lang }),
       });
       if (res.ok) {
@@ -468,6 +469,7 @@ export class BackendService {
     const q = lang ? `?lang=${encodeURIComponent(lang)}` : '';
     const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/approve${q}`, {
       method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
@@ -485,6 +487,7 @@ export class BackendService {
     const q = lang ? `?lang=${encodeURIComponent(lang)}` : '';
     const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/reject${q}`, {
       method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
@@ -520,6 +523,7 @@ export class BackendService {
   static async deleteMemory(memoryId: string): Promise<boolean> {
     const res = await fetch(`${BACKEND_URL}/api/memories/${encodeURIComponent(memoryId)}`, {
       method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     return res.ok;
   }
@@ -530,6 +534,7 @@ export class BackendService {
   static async clearLearnedMemories(): Promise<boolean> {
     const res = await fetch(`${BACKEND_URL}/api/memories`, {
       method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     return res.ok;
   }
@@ -569,6 +574,7 @@ export class BackendService {
     try {
       const res = await fetch(`${BACKEND_URL}/api/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
+        headers: { 'X-Amadeus-Request': '1' },
       });
       return res.ok;
     } catch {}
@@ -583,6 +589,7 @@ export class BackendService {
     try {
       const res = await fetch(`${BACKEND_URL}/api/sessions/${encodeURIComponent(sessionId)}/close`, {
         method: 'POST',
+        headers: { 'X-Amadeus-Request': '1' },
         keepalive: true,
       });
       return res.ok;
@@ -686,7 +693,10 @@ export class BackendService {
 
   static async resetMetrics(): Promise<boolean> {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/metrics/reset`, { method: 'POST' });
+      const res = await fetch(`${BACKEND_URL}/api/metrics/reset`, {
+        method: 'POST',
+        headers: { 'X-Amadeus-Request': '1' },
+      });
       return res.ok;
     } catch {
       return false;

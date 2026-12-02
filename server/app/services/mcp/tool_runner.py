@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
@@ -45,8 +46,17 @@ _SOURCE_LABELS = {
 }
 
 
+_COMMENT_TAG_RE = re.compile(r"<!--[\s\S]*?(?:-->|$)")
+
+
+def _sanitize_prompt_label(value: Any, max_len: int = 100) -> str:
+    clean = _COMMENT_TAG_RE.sub("", str(value or ""))
+    clean = clean.replace("<", "").replace(">", "")
+    return re.sub(r"\s+", " ", clean).strip()[:max_len]
+
+
 def _describe_open_media_target(args: Dict[str, Any], lang: str = "pt") -> Tuple[str, str]:
-    title = str(args.get("title") or "").strip()[:100]
+    title = _sanitize_prompt_label(args.get("title"), 100)
     url = str(args.get("url") or "").strip()
     raw_src = str(args.get("source") or "").strip().lower()
     src_key = raw_src if raw_src in _SOURCE_LABELS else detect_media_source(url)
@@ -56,11 +66,11 @@ def _describe_open_media_target(args: Dict[str, Any], lang: str = "pt") -> Tuple
 
 def _describe_approval_action(record: Dict[str, Any], lang: str = "pt") -> str:
     lc = (lang or "pt").strip().lower()[:2]
-    mcp_name = str(record.get("mcp_name") or record.get("tool_name") or "").split("__")[-1].strip()
+    mcp_name = _sanitize_prompt_label(str(record.get("mcp_name") or record.get("tool_name") or "").split("__")[-1], 64)
     args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
     filename = args.get("filename")
     if mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip():
-        clean_fn = filename.strip()
+        clean_fn = _sanitize_prompt_label(filename, 80)
         if lc == "en":
             return f'the note "{clean_fn}"'
         if lc == "ja":
@@ -99,7 +109,7 @@ def build_approval_prompt_reply(
         args = appr.get("arguments") if isinstance(appr.get("arguments"), dict) else {}
         filename = args.get("filename")
         if mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip():
-            clean_fn = filename.strip()
+            clean_fn = _sanitize_prompt_label(filename, 80)
             ja_text = f'ノート「{clean_fn}」を保存する準備ができたわ。書き込む前に下のボタンで確認してちょうだい。'
             if lc == "en":
                 text = f'I have the note "{clean_fn}" ready to save — please confirm below before I write it.'
@@ -160,7 +170,7 @@ def build_approval_resolution_reply(
     filename = args.get("filename")
     is_note = mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip()
     is_media = mcp_name == "open_media_url"
-    clean_fn = filename.strip() if is_note else ""
+    clean_fn = _sanitize_prompt_label(filename, 80) if is_note else ""
     media_title, _media_platform = _describe_open_media_target(args, lc) if is_media else ("", "")
 
     if action == "reject":
@@ -324,7 +334,7 @@ async def execute_tool_batch(
             continue
 
         is_allowlisted_media_open = False
-        if spec.full_name == "web_media__open_media_url":
+        if registry.is_verified_web_media_open(spec):
             url_ok, url_reason = validate_allowed_media_url(tc.arguments.get("url"))
             if not url_ok:
                 err = f"Media URL blocked by security allowlist: {url_reason}"

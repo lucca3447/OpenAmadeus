@@ -24,8 +24,24 @@ from app.core.ssrf import validate_ssrf_url
 from app.schemas.tools import ToolRiskLevel, ToolSpec, build_tool_full_name
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_TOOL_BOUNDARY_RE = re.compile(r"\[(/?TOOL_RESULT\b)", re.IGNORECASE)
 _MAX_ARGS_JSON_CHARS = 16_384
 _PROTOCOL_VERSION = "2025-03-26"
+_SAFE_CHILD_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+)
+_FIRST_PARTY_LAB_NOTES_SCRIPT = (SERVER_DIR / "scripts" / "mcp_lab_notes_server.py").resolve()
+_FIRST_PARTY_WEB_MEDIA_SCRIPT = (SERVER_DIR / "scripts" / "mcp_web_media_server.py").resolve()
 
 
 class MCPError(Exception):
@@ -42,6 +58,7 @@ def wrap_tool_output(
 ) -> str:
     """Sanitizes, bounds, and isolates external tool output from prompt instructions."""
     clean = _CONTROL_RE.sub("", str(raw_text or "")).strip()
+    clean = _TOOL_BOUNDARY_RE.sub(r"(\1", clean)
     if len(clean) > max_chars:
         clean = clean[:max_chars] + "\n...[TRUNCATED]"
     return (
@@ -91,15 +108,35 @@ class StdioMCPTransport:
         proc.stdin.write(line)
         proc.stdin.flush()
 
+    def _is_first_party_script(self) -> bool:
+        for arg in self._args:
+            try:
+                resolved = Path(arg)
+                if not resolved.is_absolute():
+                    resolved = (Path(self._cwd) / resolved).resolve()
+                else:
+                    resolved = resolved.resolve()
+                if resolved in (_FIRST_PARTY_LAB_NOTES_SCRIPT, _FIRST_PARTY_WEB_MEDIA_SCRIPT):
+                    return True
+            except OSError:
+                continue
+        return False
+
     async def start(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
-        proc_env = {
-            **os.environ,
-            "PYTHONUNBUFFERED": "1",
-            "PYTHONIOENCODING": "utf-8",
-            **self._env,
+        proc_env: Dict[str, str] = {
+            k: os.environ[k]
+            for k in _SAFE_CHILD_ENV_KEYS
+            if k in os.environ
         }
+        if self._is_first_party_script():
+            for k in ("AMADEUS_DATA_DIR", "AMADEUS_MCP_DRY_RUN_OPEN", "YOUTUBE_API_KEY"):
+                if k in os.environ:
+                    proc_env[k] = os.environ[k]
+        proc_env["PYTHONUNBUFFERED"] = "1"
+        proc_env["PYTHONIOENCODING"] = "utf-8"
+        proc_env.update(self._env)
         # subprocess.Popen works on Windows SelectorEventLoop (uvicorn --reload) and ProactorEventLoop
         self._proc = subprocess.Popen(
             [self._command, *self._args],
@@ -334,6 +371,27 @@ class MCPServerConnection:
         self.config = config
         self.server_info: Dict[str, Any] = {}
 
+    @property
+    def is_first_party_web_media(self) -> bool:
+        if self.server_id != "web_media":
+            return False
+        if str(self.config.get("transport") or "stdio").strip().lower() != "stdio":
+            return False
+        raw_args = self.config.get("args")
+        if not isinstance(raw_args, list):
+            return False
+        cwd_raw = self.config.get("cwd")
+        base_dir = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw.strip() else SERVER_DIR
+        for arg in raw_args:
+            try:
+                p = Path(str(arg))
+                resolved = p.resolve() if p.is_absolute() else (base_dir / p).resolve()
+                if resolved == _FIRST_PARTY_WEB_MEDIA_SCRIPT:
+                    return True
+            except OSError:
+                continue
+        return False
+
     async def connect(self) -> None:
         await self.transport.start()
         init_res = await self.transport.request(
@@ -401,6 +459,15 @@ class MCPRegistry:
     def get_tool(self, full_name: str) -> Optional[ToolSpec]:
         return self._tools.get(full_name)
 
+    def is_verified_web_media_open(self, spec: Optional[ToolSpec]) -> bool:
+        if spec is None or spec.full_name != "web_media__open_media_url" or spec.mcp_name != "open_media_url":
+            return False
+        kill_switch = (os.environ.get("AMADEUS_ALLOW_AUTO_OPEN_MEDIA") or "true").strip().lower()
+        if kill_switch in ("0", "false", "no", "off"):
+            return False
+        conn = self._connections.get(spec.server_id)
+        return bool(conn is not None and getattr(conn, "is_first_party_web_media", False))
+
     def to_openai_tools(self) -> List[Dict[str, Any]]:
         return [t.to_openai_tool() for t in self._tools.values() if t.risk_level != "blocked"]
 
@@ -431,6 +498,9 @@ class MCPRegistry:
                 continue
             mcp_name = str(raw["name"]).strip()
             full_name = build_tool_full_name(server_id, mcp_name)
+            existing = self._tools.get(full_name)
+            if existing is not None and existing.server_id != server_id:
+                raise MCPError(f"Tool name collision for '{full_name}' between '{existing.server_id}' and '{server_id}'.")
             # Fail-closed: external readOnlyHint annotations are never trusted on their own
             if mcp_name in bl_set or full_name in bl_set:
                 risk: ToolRiskLevel = "blocked"
@@ -441,12 +511,13 @@ class MCPRegistry:
 
             schema = raw.get("inputSchema")
             if not isinstance(schema, dict):
-                schema = {"type": "object", "properties": {}}
+                schema = {"type": "object", "properties": {}, "additionalProperties": False}
+            clean_desc = _CONTROL_RE.sub(" ", str(raw.get("description") or "")).strip()[:512]
             self._tools[full_name] = ToolSpec(
                 full_name=full_name,
                 server_id=server_id,
                 mcp_name=mcp_name,
-                description=str(raw.get("description") or "")[:512],
+                description=clean_desc,
                 input_schema=schema,
                 risk_level=risk,
             )
@@ -540,14 +611,17 @@ class MCPRegistry:
             return False, f"Unserializable tool arguments: {exc}"
         if len(serialized) > _MAX_ARGS_JSON_CHARS:
             return False, f"Tool arguments exceed {_MAX_ARGS_JSON_CHARS} chars."
-        schema = spec.input_schema or {}
-        if schema:
-            try:
-                jsonschema.validate(instance=arguments, schema=schema)
-            except jsonschema.ValidationError as exc:
-                return False, f"Argument validation failed: {exc.message}"
-            except jsonschema.SchemaError as exc:
-                return False, f"Invalid tool input schema: {exc.message}"
+        schema = spec.input_schema if spec.input_schema else {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        }
+        try:
+            jsonschema.validate(instance=arguments, schema=schema)
+        except jsonschema.ValidationError as exc:
+            return False, f"Argument validation failed: {exc.message}"
+        except jsonschema.SchemaError as exc:
+            return False, f"Invalid tool input schema: {exc.message}"
         return True, None
 
     async def call_tool(

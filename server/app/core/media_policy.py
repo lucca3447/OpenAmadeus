@@ -21,6 +21,7 @@ ALLOWED_MEDIA_HOSTS = frozenset(
 
 _WIKIPEDIA_HOST_RE = re.compile(r"^[a-z]{2,3}\.wikipedia\.org$")
 _CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_UNSAFE_URL_CHARS_RE = re.compile(r'[\\"\'`<>]')
 _MAX_URL_CHARS = 2048
 
 
@@ -41,8 +42,8 @@ def validate_allowed_media_url(url: Any) -> Tuple[bool, str]:
         return False, "URL cannot be empty."
     if len(clean) > _MAX_URL_CHARS:
         return False, f"URL exceeds {_MAX_URL_CHARS} characters."
-    if _CONTROL_OR_SPACE_RE.search(clean):
-        return False, "URL contains control characters or whitespace."
+    if _CONTROL_OR_SPACE_RE.search(clean) or _UNSAFE_URL_CHARS_RE.search(clean):
+        return False, "URL contains control characters, whitespace, or unsafe characters."
 
     try:
         parsed = urlparse(clean)
@@ -67,6 +68,8 @@ def validate_allowed_media_url(url: Any) -> Tuple[bool, str]:
         return False, f"Local or IP host '{host}' is blocked."
 
     if host in ALLOWED_MEDIA_HOSTS or _WIKIPEDIA_HOST_RE.match(host):
+        if host in ("youtube.com", "www.youtube.com", "m.youtube.com") and (parsed.path or "").lower().startswith("/redirect"):
+            return False, "YouTube /redirect open-redirect paths are blocked."
         return True, clean
 
     return False, f"Host '{host}' is not in the allowed media/Wikipedia domain list."

@@ -240,6 +240,8 @@ class QwenTTSManager:
             os.makedirs(os.path.dirname(log_file), exist_ok=True)
 
             env = os.environ.copy()
+            for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
+                env.pop(secret_key, None)
             env["PYTHONUNBUFFERED"] = "1"
             env["QWEN_WORKER_PORT"] = str(WORKER_PORT)
             env["HF_HUB_OFFLINE"] = "1"

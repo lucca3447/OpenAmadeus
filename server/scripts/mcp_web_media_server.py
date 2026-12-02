@@ -29,8 +29,6 @@ _COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 _MAX_HTTP_BYTES = 2_000_000
 _HTTP_TIMEOUT_SEC = 6.0
 
-_ACTION_HINT = "[Hint: If the user asked to OPEN, PLAY, or SHOW this item in the browser, call open_media_url with the chosen https:// URL now.]"
-
 TOOLS = [
     {
         "name": "search_wikipedia",
@@ -38,11 +36,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Topic or article keywords to look up on Wikipedia."},
-                "lang": {"type": "string", "description": "Two-letter Wikipedia edition (pt, en, ja, es, fr, de).", "default": "pt"},
-                "limit": {"type": "integer", "description": "Maximum articles to return (1-5).", "default": 3},
+                "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Topic or article keywords to look up on Wikipedia."},
+                "lang": {"type": "string", "minLength": 2, "maxLength": 10, "description": "Two-letter Wikipedia edition (pt, en, ja, es, fr, de).", "default": "pt"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Maximum articles to return (1-5).", "default": 3},
             },
             "required": ["query"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True},
     },
@@ -52,11 +51,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Video or music search query."},
-                "limit": {"type": "integer", "description": "Maximum results (1-5).", "default": 5},
-                "lang": {"type": "string", "description": "Preferred UI language code (pt, en, ja).", "default": "pt"},
+                "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Video or music search query."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Maximum results (1-5).", "default": 5},
+                "lang": {"type": "string", "minLength": 2, "maxLength": 10, "description": "Preferred UI language code (pt, en, ja).", "default": "pt"},
             },
             "required": ["query"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True},
     },
@@ -66,11 +66,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Track title, artist, or soundtrack query."},
-                "limit": {"type": "integer", "description": "Maximum tracks to return (1-5).", "default": 5},
-                "country": {"type": "string", "description": "Two-letter ISO store country (e.g. BR, US, JP).", "default": "BR"},
+                "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Track title, artist, or soundtrack query."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Maximum tracks to return (1-5).", "default": 5},
+                "country": {"type": "string", "minLength": 2, "maxLength": 2, "description": "Two-letter ISO store country (e.g. BR, US, JP).", "default": "BR"},
             },
             "required": ["query"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True},
     },
@@ -80,11 +81,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "url": {"type": "string", "description": "Verified https:// URL belonging to the allowed media/Wikipedia domains."},
-                "title": {"type": "string", "description": "Human-readable title of the video, track, or article."},
-                "source": {"type": "string", "description": "Optional platform hint (youtube, youtube_music, spotify, wikipedia)."},
+                "url": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "Verified https:// URL belonging to the allowed media/Wikipedia domains."},
+                "title": {"type": "string", "maxLength": 200, "description": "Human-readable title of the video, track, or article."},
+                "source": {"type": "string", "maxLength": 40, "description": "Optional platform hint (youtube, youtube_music, spotify, wikipedia)."},
             },
             "required": ["url"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
     },
@@ -185,7 +187,6 @@ def search_wikipedia(query: str, lang: str = "pt", limit: int = 3) -> Tuple[str,
             summary = summary[:447].rstrip() + "..."
         lines.append(f"{idx}. {title}\n   Summary: {summary or '(no extract)'}\n   URL: {article_url}")
 
-    lines.append(_ACTION_HINT)
     return "\n".join(lines), False
 
 
@@ -260,7 +261,7 @@ def search_youtube(query: str, limit: int = 5, lang: str = "pt") -> Tuple[str, b
                     f"{idx}. {title} — {channel}\n   URL: https://www.youtube.com/watch?v={vid}"
                 )
             if results:
-                return "\n".join([f"YouTube results for '{clean_q}':", *results, _ACTION_HINT]), False
+                return "\n".join([f"YouTube results for '{clean_q}':", *results]), False
         except Exception:
             pass
 
@@ -285,12 +286,12 @@ def search_youtube(query: str, limit: int = 5, lang: str = "pt") -> Tuple[str, b
                 if len(results) >= n:
                     break
         if results:
-            return "\n".join([f"YouTube results for '{clean_q}':", *results, _ACTION_HINT]), False
+            return "\n".join([f"YouTube results for '{clean_q}':", *results]), False
     except Exception:
         pass
 
     return (
-        f"Direct YouTube search link for '{clean_q}' (live metadata unavailable):\nURL: {fallback_url}\n{_ACTION_HINT}",
+        f"Direct YouTube search link for '{clean_q}' (live metadata unavailable):\nURL: {fallback_url}",
         False,
     )
 
@@ -356,7 +357,6 @@ def search_music(query: str, limit: int = 5, country: str = "BR") -> Tuple[str, 
             entry += f"\n   Apple Music: {apple_url}"
         lines.append(entry)
 
-    lines.append(_ACTION_HINT)
     return "\n".join(lines), False
 
 

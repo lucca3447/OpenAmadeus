@@ -4,6 +4,7 @@ import math
 import os
 import re
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -1797,7 +1798,7 @@ class MemoryStore:
     ) -> Dict[str, Any]:
         now = time.time()
         expires_at = now + max(1.0, float(ttl_sec))
-        approval_id = f"appr_{int(now)}_{os.urandom(3).hex()}"
+        approval_id = f"appr_{secrets.token_urlsafe(16)}"
         args_json = json.dumps(arguments or {}, ensure_ascii=False)
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row

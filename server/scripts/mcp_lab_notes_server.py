@@ -28,7 +28,7 @@ TOOLS = [
     {
         "name": "list_lab_notes",
         "description": "List markdown research notes stored in the Amadeus lab_notes directory.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
     {
@@ -39,10 +39,13 @@ TOOLS = [
             "properties": {
                 "filename": {
                     "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
                     "description": "Markdown filename ending in .md (no directory paths).",
                 }
             },
             "required": ["filename"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True},
     },
@@ -54,14 +57,18 @@ TOOLS = [
             "properties": {
                 "filename": {
                     "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
                     "description": "Markdown filename ending in .md (no directory paths).",
                 },
                 "content": {
                     "type": "string",
+                    "maxLength": 16384,
                     "description": "Markdown body text to save.",
                 },
             },
             "required": ["filename", "content"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
     },

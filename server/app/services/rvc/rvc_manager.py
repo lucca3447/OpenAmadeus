@@ -61,12 +61,17 @@ class RVCManager:
             if sys.platform == "win32":
                 creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
+            env = os.environ.copy()
+            for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
+                env.pop(secret_key, None)
+
             _worker_process = subprocess.Popen(
                 [py_exe, WORKER_SCRIPT],
                 cwd=CURRENT_DIR,
                 creationflags=creationflags,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=env,
             )
             return True
         except Exception as e:

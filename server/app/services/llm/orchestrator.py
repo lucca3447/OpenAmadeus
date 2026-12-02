@@ -714,7 +714,8 @@ class LLMOrchestrator:
         return system_prompt
 
     async def _finalize_chat(self, req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
-                             selected_gemini_model, api_key, is_groq, is_openrouter) -> ChatResponse:
+                             selected_gemini_model, api_key, is_groq, is_openrouter,
+                             suppress_learned: bool = False) -> ChatResponse:
         """Parses tags, infers pose/camera, persists the turn and returns the ChatResponse."""
         # Parse tags with user message context for action intent mapping
         user_ctx_for_tags = None if is_system_event else req.message
@@ -722,7 +723,7 @@ class LLMOrchestrator:
         lang_code = (req.lang or "pt").strip().lower()[:2]
         tts_resp = extract_ja_tts(raw_reply) if getattr(req, "canonicalVoice", False) else None
         clean_text, emotion, learned = parse_tags(raw_reply, user_message=user_ctx_for_tags)
-        if is_system_event:
+        if is_system_event or suppress_learned:
             learned = None
 
         # Gentle PAD tie-breaker ONLY when LLM omitted an explicit emotion tag and settled on bare neutral
@@ -1187,6 +1188,7 @@ class LLMOrchestrator:
             response = await self._finalize_chat(
                 req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
                 selected_gemini_model, api_key, is_groq, is_openrouter,
+                suppress_learned=bool(pending_approvals),
             )
             response.toolEvents = tool_events
             response.pendingApprovals = pending_approvals
@@ -1558,7 +1560,9 @@ class LLMOrchestrator:
             print(f'[{_ts()}] [StreamChat] done model="{used_model}" sentences={len(spoken)}')
             response = await self._finalize_chat(
                 req, raw, is_system_event, session_id, recalled_ids, used_model,
-                gemini_model, api_key, is_groq, is_openrouter)
+                gemini_model, api_key, is_groq, is_openrouter,
+                suppress_learned=bool(pending_approvals),
+            )
             response.toolEvents = tool_events
             response.pendingApprovals = pending_approvals
             response.metrics = _record_stream("ok")
