@@ -153,7 +153,7 @@ python -m app.services.qwen_tts.qwen_worker
 
 ## 🧪 Automated Testing, Evals & Benchmarks
 
-Execute the backend test suite (`141` tests):
+Execute the backend test suite (`142` tests):
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
 ```

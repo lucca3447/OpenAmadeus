@@ -70,7 +70,7 @@ Empirical runtime measurements collected with OpenAmadeus' built-in telemetry (`
 
 | Gate / Suite | Status | Measured Result |
 | :--- | :--- | :--- |
-| **Backend Automated Tests (`unittest`)** | **PASS** | **`141/141`** passing (`~59–66 s`) covering Cognitive Core, Bitemporal FTS5+RRF, PAD Affect, MCP/HITL, `web_media`, Smart Turn v3 & Voice Resilience |
+| **Backend Automated Tests (`unittest`)** | **PASS** | **`142/142`** passing (`~46–50 s`) covering Cognitive Core, Bitemporal FTS5+RRF, PAD Affect, MCP/HITL, `web_media`, Smart Turn v3 & Voice Resilience |
 | **Offline RAG Hybrid Eval (`rag_retrieval`)** | **PASS** | **`R@1 = 1.00`**, **`R@K = 1.00`**, **`MRR = 1.00`**, **`FP_Rej = 1.00`** (`~20.5 ms` avg; up from `R@1 = 0.83` vector-only baseline) |
 | **Lorebook / Hygiene / MCP Safety / Cognitive** | **PASS** | Lorebook **`6/6`**, Hygiene **`8/8`**, MCP Safety **`7/7`**, Cognitive Consolidation **`5/5`** (`0` regressions vs. baseline) |
 | **Offline Benchmark (`benchmark_amadeus.py`)** | **PASS (`5/5`)** | RAG uncached `p50 = 16.8 ms`, RAG cached `p50 = 9.3 ms`, `/api/chat` `p50 = 39.7 ms`, `/api/chat/stream` `p50 = 39.9 ms` |
@@ -379,7 +379,7 @@ OpenAmadeus/
 │   ├── personas/                          # Persona definitions, languageProfiles & canonical memories (kurisu.json)
 │   ├── scripts/                           # First-party MCP servers (mcp_lab_notes_server.py, mcp_web_media_server.py), run_evals.py, benchmark_amadeus.py
 │   ├── training/                          # 154-pair PT/EN/JA ChatML dataset, Unsloth LoRA script, Ollama Modelfile
-│   ├── tests/                             # 141 backend unit/integration tests (cognitive, bitemporal, affect, MCP, web_media, smart_turn, voice)
+│   ├── tests/                             # 142 backend unit/integration tests (cognitive, bitemporal, affect, MCP, web_media, smart_turn, voice)
 │   ├── weights/                           # Local model directory (kurisu_rvc/, kurisu_qwen3/, smart_turn/, models/)
 │   ├── mcp_servers.example.json           # Opt-in first-party MCP server config template (copy to mcp_servers.json)
 │   ├── main.py                            # FastAPI gateway entry point
@@ -412,7 +412,7 @@ Live runtime diagnostics are available directly in the UI (**click the TTFA late
 Run the automated test and benchmark suites before submitting pull requests:
 
 ```bash
-# 1. Backend unit & integration tests (141 tests: Cognitive Core, Bitemporal RAG, PAD, MCP/web_media, Smart Turn, Voice)
+# 1. Backend unit & integration tests (142 tests: Cognitive Core, Bitemporal RAG, PAD, MCP/web_media, Smart Turn, Voice)
 python -m unittest discover -s server/tests -p "test_*.py"
 
 # 2. Automated offline eval gates & baseline regression diff
