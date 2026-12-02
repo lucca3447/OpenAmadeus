@@ -219,6 +219,9 @@ export function normalizeTranscriptLore(rawText: string): string {
     .replace(/\b(?:nulpo|nurupo|nupo)\b/gi, 'Nullpo')
     .replace(/\b(?:v[ií]ctor\s+c[oô]ndria|viktor\s+condria)\b/gi, 'Viktor Chondria')
     .replace(/\b(?:croma\s*d\s*b|chroma\s*d\s*b)\b/gi, 'ChromaDB')
+    .replace(/\b(?:iofine|lo\s+fi|lofi)\b/gi, 'lo-fi')
+    .replace(/([a-zA-Z0-9_-]+)\s+ponto\s+m\s*d\b/gi, '$1.md')
+    .replace(/\b(?:s[oó]\s+vou\s+(?:uma\s+|a\s+)?anota|s[oó]\s+vou\s+(?:uma\s+|a\s+)?nota|salva\s+anota)\b/gi, 'salva a nota')
     .replace(/\s+/g, ' ')
     .trim();
 }

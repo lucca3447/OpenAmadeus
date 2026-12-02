@@ -727,6 +727,23 @@ export const App: React.FC = () => {
     const sentAt = performance.now();
     const aiMsgId = newId();
     let streamedAny = false;
+    let streamDone = false;
+    let streamedToolEvents: ToolExecutionEvent[] = [];
+    let streamedApprovals: PendingToolApproval[] = [];
+    const mergeApprovals = (
+      existing: PendingToolApproval[] | undefined,
+      incoming: PendingToolApproval[]
+    ): PendingToolApproval[] | undefined => {
+      const merged = new Map<string, PendingToolApproval>();
+      for (const item of incoming) merged.set(item.id, item);
+      for (const prevItem of existing || []) {
+        const cur = merged.get(prevItem.id);
+        if (!cur || (cur.status === 'pending' && prevItem.status !== 'pending')) {
+          merged.set(prevItem.id, prevItem);
+        }
+      }
+      return merged.size > 0 ? Array.from(merged.values()) : undefined;
+    };
     let ttfaLogged = false;
     let measuredTtfaMs: number | null = null;
     setLastTurnTelemetry({ timestamp: turnTs, e2eTtfaMs: null, sttMs: turnSttMs, backend: null, audio: { underruns: 0 } });
@@ -787,9 +804,13 @@ export const App: React.FC = () => {
           stream: {
             onToolStatus: (ev) => {
               setActiveToolStatus(ev);
+              streamedToolEvents = [...streamedToolEvents, ev];
               scheduleFiller(650);
             },
             onToolApprovalRequired: (appr) => {
+              if (!streamedApprovals.some((a) => a.id === appr.id)) {
+                streamedApprovals = [...streamedApprovals, appr];
+              }
               setSessionPendingApprovals((prev) =>
                 prev.some((p) => p.id === appr.id) ? prev : [...prev, appr]
               );
@@ -842,20 +863,33 @@ export const App: React.FC = () => {
                   );
                   console.info(`[OpenAmadeus] ttfa_ms=${ms}`);
                 }
-                const partialMsg: ChatMessage = {
-                  id: aiMsgId,
-                  sender: 'amadeus',
-                  content: fullStreamResponse || subtitleText,
-                  timestamp: Date.now(),
-                  emotion: currentMeta.emotion,
-                  pose: currentMeta.pose,
-                  camera: currentMeta.camera,
-                  recalledMemories: currentMeta.recalledIds ?? matched.map((m: MemoryItem) => m.id),
-                  ttsResponse: fullStreamTts || accumulatedTtsText || undefined,
-                };
-                const partialHistory = [...nextHistory, partialMsg];
-                setHistory(partialHistory);
-                MemoryService.saveActiveSession(sessionId, partialHistory);
+                setHistory((prev) => {
+                  const existing = prev.find((m) => m.id === aiMsgId);
+                  const mergedToolEvents =
+                    existing?.toolEvents && existing.toolEvents.length > 0
+                      ? existing.toolEvents
+                      : (streamedToolEvents.length > 0 ? streamedToolEvents : undefined);
+                  const mergedApprovals = mergeApprovals(existing?.pendingApprovals, streamedApprovals);
+                  const partialMsg: ChatMessage = {
+                    id: aiMsgId,
+                    sender: 'amadeus',
+                    content: streamDone && existing ? existing.content : (fullStreamResponse || subtitleText),
+                    timestamp: existing?.timestamp ?? Date.now(),
+                    emotion: streamDone && existing ? existing.emotion : currentMeta.emotion,
+                    pose: streamDone && existing ? existing.pose : currentMeta.pose,
+                    camera: streamDone && existing ? existing.camera : currentMeta.camera,
+                    recalledMemories: currentMeta.recalledIds ?? matched.map((m: MemoryItem) => m.id),
+                    ttsResponse:
+                      streamDone && existing ? existing.ttsResponse : (fullStreamTts || accumulatedTtsText || undefined),
+                    toolEvents: mergedToolEvents,
+                    pendingApprovals: mergedApprovals,
+                  };
+                  const nextList = existing
+                    ? prev.map((m) => (m.id === aiMsgId ? partialMsg : m))
+                    : [...prev, partialMsg];
+                  MemoryService.saveActiveSession(sessionId, nextList);
+                  return nextList;
+                });
               };
               // canonical JP mode: speak the Japanese line, or fallback safely to convLang only when no <!--ja:...--> appeared at all
               if (canonicalJp) {
@@ -879,6 +913,14 @@ export const App: React.FC = () => {
       );
 
       if (result.aborted) return;
+
+      streamDone = true;
+      if (result.toolEvents && result.toolEvents.length > 0) {
+        streamedToolEvents = result.toolEvents;
+      }
+      if (result.pendingApprovals && result.pendingApprovals.length > 0) {
+        streamedApprovals = result.pendingApprovals;
+      }
 
       const finalEntry: ClientTurnTelemetry = {
         timestamp: turnTs,
@@ -984,24 +1026,30 @@ export const App: React.FC = () => {
           recalledIds: finalRecalledIds,
         };
         if (fullStreamResponse) {
-          const syncedHistory = [
-            ...nextHistory,
-            {
+          setHistory((prev) => {
+            const existing = prev.find((m) => m.id === aiMsgId);
+            const finalMsg: ChatMessage = {
               id: aiMsgId,
-              sender: 'amadeus' as const,
+              sender: 'amadeus',
               content: fullStreamResponse,
-              timestamp: Date.now(),
+              timestamp: existing?.timestamp ?? Date.now(),
               emotion: result.emotion,
               pose: result.pose,
               camera: result.camera,
               recalledMemories: finalRecalledIds,
               ttsResponse: fullStreamTts || undefined,
-              toolEvents: result.toolEvents && result.toolEvents.length > 0 ? result.toolEvents : undefined,
-              pendingApprovals: result.pendingApprovals && result.pendingApprovals.length > 0 ? result.pendingApprovals : undefined,
-            },
-          ];
-          setHistory(syncedHistory);
-          MemoryService.saveActiveSession(sessionId, syncedHistory);
+              toolEvents:
+                result.toolEvents && result.toolEvents.length > 0
+                  ? result.toolEvents
+                  : existing?.toolEvents,
+              pendingApprovals: mergeApprovals(existing?.pendingApprovals, streamedApprovals),
+            };
+            const syncedHistory = existing
+              ? prev.map((m) => (m.id === aiMsgId ? finalMsg : m))
+              : [...prev, finalMsg];
+            MemoryService.saveActiveSession(sessionId, syncedHistory);
+            return syncedHistory;
+          });
         }
         setSessions(MemoryService.getSessionLogs());
         speaker?.end();
