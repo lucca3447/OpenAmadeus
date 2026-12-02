@@ -1,8 +1,8 @@
 # OpenAmadeus Companion
 
-A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)** multimodal conversational AI runtime inspired by the **Amadeus System** from *Steins;Gate 0*. It features interactive visual novel sprite animations (with a copyright-safe procedural holographic silhouette fallback), F1/F2 spectral formant lip-sync, Silero neural VAD, real-time HTML5 Canvas oscilloscope telemetry, ultra-low-latency neural voice cloning (**Kurisu Qwen3-TTS Multilingual with CUDA Graphs**, **Kokoro-TTS 82M**, **Microsoft Edge-TTS**, and **Kurisu RVC v2**), Dynamic Few-Shot Retrieval-Augmented Generation (RAG), and fault-tolerant multi-provider LLM orchestration.
+A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)** multimodal conversational AI runtime inspired by the **Amadeus System** from *Steins;Gate 0*. It features a **Cognitive Core** (RAM Core Memory, asynchronous Sleep-Time Consolidation, bitemporal SQLite + FTS5/ChromaDB Hybrid RRF recall, ACT-R Beliefs, and a 3D PAD + Rapport affective engine), **fail-closed First-Party MCP agentic tools** (local Lab Notes + allowlisted HTTPS Wikipedia, YouTube & Music search/open with HITL approvals), **Smart Turn v3** CPU ONNX semantic end-of-turn detection, interactive visual novel sprite animations (with a copyright-safe procedural holographic silhouette fallback), F1/F2 spectral formant lip-sync, Silero neural VAD, real-time HTML5 Canvas oscilloscope telemetry, ultra-low-latency neural voice cloning (**Kurisu Qwen3-TTS Multilingual with CUDA Graphs**, **Kokoro-TTS 82M**, **Microsoft Edge-TTS**, and **Kurisu RVC v2**), and fault-tolerant multi-provider LLM orchestration.
 
-[![Version](https://img.shields.io/badge/version-0.3.3-blue.svg)](https://semver.org/)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](https://semver.org/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19.0-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -38,6 +38,9 @@ A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)**
 
 ### Core Highlights
 
+- **Cognitive Core, Bitemporal Hybrid RAG & 3D PAD Affect Engine (`v0.4.0`)**: RAM-resident 4-block Core Memory (`0 ms` KV-prefix injection), Sleep-Time Consolidation (`CognitiveWorker`), SQLite FTS5 + ChromaDB Reciprocal Rank Fusion, ACT-R/Ebbinghaus Beliefs, optional Graphiti bridge, and continuous 3D **PAD + Rapport** emotional continuity with toggleable HUD visibility.
+- **Fail-Closed MCP Agentic Tooling & Safe `web_media` Server (`server/app/services/mcp/`)**: Zero-dependency JSON-RPC 2.0 `stdio` & SSRF-guarded Streamable HTTP client (`allowed_http_hosts`), atomic SQLite HITL approval cards, local `lab_notes`, and first-party HTTPS-allowlisted `web_media` (`search_wikipedia`, `search_youtube`, `search_music`, `open_media_url` with hybrid HITL/auto-open toggle).
+- **Smart Turn v3 Semantic End-of-Turn & Opt-In Cached Micro-Fillers**: Pure-NumPy Whisper log-mel + CPU ONNX `pipecat-ai/smart-turn-v3` holding mid-sentence pauses in Hands-Free VAD (`POST /api/voice/turn-check`) plus timbre-isolated disk-cached micro-fillers (`Setup → VOICE`, default OFF).
 - **4-Stage Universal Voice Engine Cascade (`server/app/services/voice_service.py`)**:
 - **Real-Time PCM16 Streaming & Web Audio DSP Chain**
 - **Visual State Machine, F1/F2 Formant Lip-Sync & Audio-Reactive HUD**
@@ -59,9 +62,18 @@ OpenAmadeus scales from CPU-only laptops to local NVIDIA GPUs and free/low-cost 
 | **Tier 4: Qwen3-TTS (`faster`)** | **Streaming PCM16 (CUDA Graphs)** | **Colab L4/A100 or Local GPU (~4–6 GB VRAM)** | **~391 ms** | **1.92x** *(L4)* | End-to-end Kurisu synthesis with natural sighs, calibrated cadence, and pure-weight SFT stability |
 | **Tier 4 (Legacy): Qwen3-TTS (`stock`)** | Batch WAV (Dynamic Cache) | NVIDIA GPU (~6 GB VRAM) | ~14,000–20,000 ms | ~0.44x | Fallback batch mode when `faster-qwen3-tts` is disabled (`QWEN_BACKEND=stock`) |
 
-### 📈 Measured Performance & Optimization Gains (`v0.3.2` → `v0.3.3`)
+### 📈 Measured Performance, Evals & Optimization Gains (`v0.3.2` → `v0.4.0`)
 
-Empirical runtime measurements collected with OpenAmadeus' built-in telemetry (`/api/metrics`) and [server/scripts/benchmark_amadeus.py](server/scripts/benchmark_amadeus.py):
+Empirical runtime measurements collected with OpenAmadeus' built-in telemetry (`/api/metrics`), [server/scripts/benchmark_amadeus.py](server/scripts/benchmark_amadeus.py), and [server/scripts/run_evals.py](server/scripts/run_evals.py):
+
+#### `v0.4.0` Automated Eval Gates & Test Suite (`feat/v040-cognitive-core`)
+
+| Gate / Suite | Status | Measured Result |
+| :--- | :--- | :--- |
+| **Backend Automated Tests (`unittest`)** | **PASS** | **`141/141`** passing (`~59–66 s`) covering Cognitive Core, Bitemporal FTS5+RRF, PAD Affect, MCP/HITL, `web_media`, Smart Turn v3 & Voice Resilience |
+| **Offline RAG Hybrid Eval (`rag_retrieval`)** | **PASS** | **`R@1 = 1.00`**, **`R@K = 1.00`**, **`MRR = 1.00`**, **`FP_Rej = 1.00`** (`~20.5 ms` avg; up from `R@1 = 0.83` vector-only baseline) |
+| **Lorebook / Hygiene / MCP Safety / Cognitive** | **PASS** | Lorebook **`6/6`**, Hygiene **`8/8`**, MCP Safety **`7/7`**, Cognitive Consolidation **`5/5`** (`0` regressions vs. baseline) |
+| **Offline Benchmark (`benchmark_amadeus.py`)** | **PASS (`5/5`)** | RAG uncached `p50 = 16.8 ms`, RAG cached `p50 = 9.3 ms`, `/api/chat` `p50 = 39.7 ms`, `/api/chat/stream` `p50 = 39.9 ms` |
 
 #### Persistent ONNX, Non-Blocking RAG & Honest Uncached Benchmarks (`v0.3.2` → `v0.3.3`)
 
@@ -308,16 +320,22 @@ docker compose up --build -d
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/api/health` | `GET` | Core gateway health, uptime, ChromaDB vector count, and active subsystem status |
-| `/api/metrics` | `GET` | Rolling (`p50`/`p95`) chat/RAG/LLM/TTS latency telemetry, cold vs. warm comparison, and error/fallback/abort counters |
+| `/api/health` | `GET` | Core gateway health, uptime, ChromaDB vector count, `.env` provider detection, and subsystem status |
+| `/api/metrics` | `GET` | Rolling (`p50`/`p95`) chat/RAG/LLM/TTS/Cognitive/MCP/Smart-Turn latency telemetry and reliability counters |
 | `/api/metrics/reset` | `POST` | Resets in-memory runtime metrics counters and rolling buffers (useful between benchmark runs) |
-| `/api/chat` | `POST` | Conversational turn execution with RAG retrieval, emotion parsing, LLM fallback, and per-turn `metrics` |
-| `/api/chat/stream` | `POST` | Sentence-level SSE streaming (`meta` -> `sentence*` -> `done`) with per-stage timing breakdown |
+| `/api/chat` | `POST` | Conversational turn execution with Hybrid RAG, PAD affect, bounded MCP tool loop, and per-turn `metrics` |
+| `/api/chat/stream` | `POST` | Sentence-level SSE streaming (`meta` -> `tool_status` / `tool_approval_required` -> `sentence*` -> `done`) |
 | `/api/tts` | `POST` | Universal speech synthesis (`audio/L16;rate=24000` PCM stream, `audio/wav`, or `audio/mpeg`) emitting `X-TTS-*` headers |
-| `/api/voice/status` | `GET` | Real-time diagnostics across Remote Qwen3, Local Qwen3 (`:8005`), Kokoro, and RVC v2 |
+| `/api/voice/turn-check` | `POST` | Smart Turn v3 CPU ONNX semantic end-of-turn classification on trailing 16 kHz PCM16 audio (`<= 8 s`) |
+| `/api/voice/filler` | `GET` / `POST /warm` | Timbre-isolated disk-cached vocal micro-fillers (`204` on cache miss; opt-in via `Setup → VOICE`) |
+| `/api/voice/status` | `GET` | Real-time diagnostics across Remote Qwen3, Local Qwen3 (`:8005`), Kokoro, RVC v2, and Smart Turn v3 |
 | `/api/voice/ping` | `POST` | Probes Qwen3-TTS worker `/health` and measures round-trip latency + allocated VRAM |
 | `/api/voice/models` | `GET` | Lists discovered RVC checkpoints, Kokoro voices (`pf_dora`), and Edge-TTS voices |
-| `/api/memories` | `GET` / `POST` / `DELETE` | Episodic semantic memory inspection and management (ChromaDB + SQLite) |
+| `/api/core-memory` | `GET` / `PUT` / `DELETE` | RAM-resident 4-block Core Memory inspection and manual editing |
+| `/api/affect` | `GET` / `POST /reset` | Continuous 3D PAD + Rapport affective state readout and PAD recalibration |
+| `/api/tools` | `GET` | Lists connected MCP servers and registered tools with `read_only` / `mutating` / `blocked` policy levels |
+| `/api/tools/approvals` | `GET` / `POST /{id}/approve` / `POST /{id}/reject` | Atomic single-use SQLite HITL approval queue with natural spoken confirmation |
+| `/api/memories` | `GET` / `POST` / `DELETE` | Bitemporal episodic memory & Beliefs inspection and management (SQLite FTS5 + ChromaDB) |
 | `/api/sessions` | `GET` / `POST` / `DELETE` | Conversation session persistence and history retrieval |
 
 ## 📁 Repository Structure
@@ -339,24 +357,31 @@ OpenAmadeus/
 │   └── setup_sprites.py                   # Sprite asset pack validator and directory initializer
 ├── server/                                # FastAPI Python Backend
 │   ├── app/
-│   │   ├── api/v1/endpoints/              # Modular route handlers (chat, voice, memory, persona)
-│   │   ├── core/                          # config.py paths, model lists, and FastAPI lifespan
-│   │   ├── db/                            # Hybrid SQLite + ChromaDB vector persistence (memory_store.py)
-│   │   ├── schemas/                       # Pydantic request/response contracts (chat, memory, voice)
+│   │   ├── api/v1/endpoints/              # Modular route handlers (chat, voice, memory, persona, tools, health)
+│   │   ├── core/                          # config.py, media_policy.py (HTTPS allowlist), and FastAPI lifespan
+│   │   ├── db/                            # Hybrid SQLite (bitemporal/FTS5/Core Memory/PAD/HITL) + ChromaDB (memory_store.py)
+│   │   ├── schemas/                       # Pydantic request/response contracts (chat, memory, tools, voice)
 │   │   └── services/
+│   │       ├── cognitive/                 # Sleep-time consolidation worker & structured background LLM runner
 │   │       ├── llm/                       # Multi-provider orchestrator, Lorebook, SentenceStream (gemini, groq, openrouter)
+│   │       ├── mcp/                       # Zero-dep JSON-RPC 2.0 client (stdio + HTTP SSRF/host allowlist) & HITL tool_runner
 │   │       ├── qwen_tts/                  # qwen_worker.py, qwen_manager.py, emotion_mapper.py (21 empirical targets)
 │   │       ├── kokoro_tts/                # kokoro_manager.py (82M PT-BR local synthesis)
 │   │       ├── rvc/                       # rvc_manager.py, rvc_worker.py, pipeline.py & lib/ (HuBERT, RMVPE, PureTorchIndex)
+│   │       ├── affect_engine.py           # Continuous 3D PAD + Rapport affective engine & 22-emotion mapping
+│   │       ├── turn_detector.py           # Smart Turn v3 pure-NumPy Whisper log-mel + CPU ONNX end-of-turn detector
+│   │       ├── filler_service.py          # Timbre-isolated disk-cached vocal micro-fillers
 │   │       ├── voice_service.py           # 4-stage voice cascade & trilingual clean_text_for_tts sanitizer
 │   │       ├── emotion_service.py         # Sentiment/pose/camera parsing & trilingual shift inference
-│   │       ├── metrics.py                 # In-memory rolling latency/reliability registry (p50/p95, cold vs. warm)
+│   │       ├── metrics.py                 # In-memory rolling latency/reliability registry (chat/TTS/cognitive/MCP/turn)
 │   │       └── offline_simulator.py       # Zero-internet trilingual heuristic dialogue fallback
+│   ├── evals/                             # Golden evaluation dataset (golden_dataset.json)
 │   ├── personas/                          # Persona definitions, languageProfiles & canonical memories (kurisu.json)
-│   ├── scripts/                           # Unified E2E benchmark CLI (benchmark_amadeus.py), DSP probes & RAG calibration
+│   ├── scripts/                           # First-party MCP servers (mcp_lab_notes_server.py, mcp_web_media_server.py), run_evals.py, benchmark_amadeus.py
 │   ├── training/                          # 154-pair PT/EN/JA ChatML dataset, Unsloth LoRA script, Ollama Modelfile
-│   ├── tests/                             # Unit, streaming, metrics, RAG & RVC suites (test_metrics.py, test_chat_stream.py, etc.)
-│   ├── weights/                           # Local model directory (kurisu_rvc/, kurisu_qwen3/, models/)
+│   ├── tests/                             # 141 backend unit/integration tests (cognitive, bitemporal, affect, MCP, web_media, smart_turn, voice)
+│   ├── weights/                           # Local model directory (kurisu_rvc/, kurisu_qwen3/, smart_turn/, models/)
+│   ├── mcp_servers.example.json           # Opt-in first-party MCP server config template (copy to mcp_servers.json)
 │   ├── main.py                            # FastAPI gateway entry point
 │   ├── remote_worker.py                   # Standalone remote worker runner
 │   ├── requirements.txt                   # Universal CPU backend dependencies
@@ -387,17 +412,20 @@ Live runtime diagnostics are available directly in the UI (**click the TTFA late
 Run the automated test and benchmark suites before submitting pull requests:
 
 ```bash
-# 1. Backend unit tests (core API, metrics, Qwen3 streaming, C0 DSP ramp, text sanitizer, and RVC)
+# 1. Backend unit & integration tests (141 tests: Cognitive Core, Bitemporal RAG, PAD, MCP/web_media, Smart Turn, Voice)
 python -m unittest discover -s server/tests -p "test_*.py"
 
-# 2. Frontend TypeScript strict type-checking and production build verification
+# 2. Automated offline eval gates & baseline regression diff
+python server/scripts/run_evals.py --offline
+
+# 3. Frontend TypeScript strict type-checking and production build verification
 npx tsc --noEmit
 npm run build
 
-# 3. Unified E2E latency & functioning benchmark (deterministic offline — zero API cost)
+# 4. Unified E2E latency & functioning benchmark (deterministic offline — zero API cost)
 python server/scripts/benchmark_amadeus.py --offline
 
-# 4. Live E2E benchmark (real LLM cold vs. warm + Colab/local Qwen3-TTS streaming, DSP & barge-in)
+# 5. Live E2E benchmark (real LLM cold vs. warm + Colab/local Qwen3-TTS streaming, DSP & barge-in)
 python server/scripts/benchmark_amadeus.py --live --in-process --api-key "<KEY>" --qwen-url "https://<tunnel>.trycloudflare.com"
 ```
 
@@ -441,6 +469,7 @@ OpenAmadeus builds upon the following open-source libraries, pre-trained weights
 
 ### Voice Activity Detection (VAD), Audio & RAG
 - **[snakers4 / silero-vad](https://github.com/snakers4/silero-vad)** *(MIT)*: Pre-trained enterprise-grade Silero VAD v5 neural speech detector (`Silero Team, 2024, "Silero VAD: pre-trained enterprise-grade Voice Activity Detector (VAD), Number Detector and Language Classifier"`).
+- **[pipecat-ai / smart-turn-v3](https://huggingface.co/pipecat-ai/smart-turn-v3)** *(BSD-2-Clause)*: Lightweight (~8.7 MB CPU ONNX) Whisper-encoder semantic end-of-turn detector powering natural Hands-Free pause holding.
 - **[ricky0123 / vad](https://github.com/ricky0123/vad) (`@ricky0123/vad-web`)** *(ISC)*: Browser AudioWorklet / MicVAD wrapper running Silero VAD locally in WebAssembly.
 - **[microsoft / onnxruntime](https://github.com/microsoft/onnxruntime) (`onnxruntime-web`)** *(MIT)*: In-browser WebAssembly / SIMD neural inference runtime powering Silero VAD.
 - **[chroma-core / chroma](https://github.com/chroma-core/chroma)** *(Apache-2.0)*: Open-source vector database powering dynamic few-shot & episodic RAG.

@@ -140,6 +140,8 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
    - Added 3D continuous emotional state (**PAD + Rapport** / *Vínculo Amadeus* mapped across the 22 expressions, plus an opt-in hide toggle), Core Memory & Beliefs inspector tabs in `MemoryInspectorModal.tsx`, interactive single-use HITL approval cards in chat with natural spoken confirmations, and Cognitive/MCP/PAD telemetry in `Setup → SYSTEM`.
 6. ✅ **Semantic End-of-Turn & Local Micro-Fillers (Slice 6 — Completed)**:
    - Added pure-NumPy Whisper log-mel + CPU ONNX `SmartTurnDetector` (`pipecat-ai/smart-turn-v3`, `POST /api/voice/turn-check`) wired into Hands-Free VAD (holding incomplete pauses up to 2s with a Setup toggle) alongside opt-in disk-cached micro-fillers strictly keyed by active voice timbre (default OFF).
+7. ✅ **Safe First-Party Web & Media MCP (`web_media` — Completed)**:
+   - Added pure-stdlib `mcp_web_media_server.py` (`search_wikipedia`, `search_youtube`, `search_music`, `open_media_url`) governed by a centralized HTTPS domain allowlist (`media_policy.py`), hybrid HITL/auto-open policy (`allowAutoOpenMedia` toggle in `Setup → SYSTEM`, default OFF, isolated to `web_media__open_media_url`), optional `allowed_http_hosts` hardening for external HTTP MCP servers, clickable HTTPS Markdown links in chat, TTS raw URL stripping, and canonical JP voice preservation during HITL prompts (`141/141` backend tests passing).
 
 ---
 
