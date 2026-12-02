@@ -175,17 +175,35 @@ class TestQwenTTS(unittest.TestCase):
                 "https://worth-dont-award-yeast.trycloudflare.com",
             )
 
-            # SSRF guard: reject private/link-local IPs and non-worker localhost ports
+            # SSRF guard: reject private/link-local/CGNAT IPs, paths, fragments, creds, malformed ports, DNS private IPs
             for unsafe_url in (
                 "http://169.254.169.254/latest/meta-data",
                 "http://192.168.1.10:8080",
                 "http://127.0.0.1:22",
+                "https://100.64.0.1",
+                "https://test-worker.trycloudflare.com/admin#",
+                "https://test-worker.trycloudflare.com?foo=bar",
+                "https://user:pass@test-worker.trycloudflare.com",
+                "https://127.0.0.1:99999",
+                "https://2130706433",
+                "https://[::ffff:127.0.0.1]",
             ):
-                self.assertFalse(QwenTTSManager.is_allowed_worker_url(unsafe_url))
+                self.assertFalse(QwenTTSManager.is_allowed_worker_url(unsafe_url), msg=f"Should reject {unsafe_url}")
                 self.assertEqual(
                     QwenTTSManager.resolve_target_url(qwen_mode="remote", custom_url=unsafe_url),
                     "http://127.0.0.1:8005",
                 )
+
+            # DNS resolution to private/loopback IP must be rejected
+            with patch(
+                "app.core.ssrf.socket.getaddrinfo",
+                return_value=[(2, 1, 6, "", ("127.0.0.1", 443))],
+            ):
+                self.assertFalse(QwenTTSManager.is_allowed_worker_url("https://rebind.evil.com"))
+
+            # is_remote_url must parse hostname rather than matching substrings
+            self.assertTrue(QwenTTSManager.is_remote_url("https://evil.com/localhost"))
+            self.assertFalse(QwenTTSManager.is_remote_url("http://[::1]:8005"))
 
     def test_apply_boundary_continuity(self):
         from app.services.qwen_tts.qwen_worker import apply_boundary_continuity

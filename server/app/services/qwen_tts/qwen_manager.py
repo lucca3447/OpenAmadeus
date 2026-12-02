@@ -1,12 +1,12 @@
 import os
 import sys
-import ipaddress
 import subprocess
 import asyncio
 from typing import Optional, Tuple, AsyncGenerator
 from urllib.parse import urlparse
 import httpx
 
+from app.core.ssrf import validate_ssrf_url
 from .emotion_mapper import resolve_acoustic_instruct
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -80,6 +80,7 @@ class QwenTTSManager:
             _client = httpx.AsyncClient(
                 timeout=httpx.Timeout(90.0, connect=5.0, read=90.0),
                 limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+                follow_redirects=False,
             )
         return _client
 
@@ -99,23 +100,14 @@ class QwenTTSManager:
         env_remote = os.environ.get("QWEN_REMOTE_URL", "").strip().rstrip("/")
         if env_remote and cleaned == env_remote:
             return True
-        try:
-            parsed = urlparse(cleaned)
-        except Exception:
-            return False
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return False
-        host = parsed.hostname.lower()
-        if host in ("127.0.0.1", "localhost", "::1"):
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            return port == WORKER_PORT
-        try:
-            ip = ipaddress.ip_address(host)
-        except ValueError:
-            return parsed.scheme == "https"
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-            return False
-        return parsed.scheme == "https"
+        ok, _ = validate_ssrf_url(
+            cleaned,
+            allow_http_local=True,
+            allowed_local_port=WORKER_PORT,
+            allow_local_bridge=False,
+            require_root_path=True,
+        )
+        return ok
 
     @classmethod
     def resolve_target_url(
@@ -151,8 +143,11 @@ class QwenTTSManager:
 
     @classmethod
     def is_remote_url(cls, url: str) -> bool:
-        norm = url.lower()
-        return not ("127.0.0.1" in norm or "localhost" in norm)
+        try:
+            host = (urlparse((url or "").strip()).hostname or "").lower().strip("[]")
+        except ValueError:
+            return True
+        return host not in ("127.0.0.1", "localhost", "::1")
 
     @classmethod
     async def ping_worker(cls, target_url: Optional[str] = None) -> dict:
