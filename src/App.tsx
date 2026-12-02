@@ -61,6 +61,8 @@ const newId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 export const App: React.FC = () => {
   // Call state: 'incoming' | 'connected' | 'disconnected'
   const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
+  const activeTurnIdRef = useRef(0);
+  const lastUserSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
   // Hybrid View Mode: 'terminal' (modern AI chat) | 'call' (visual novel call)
   const [viewMode, setViewMode] = useState<'terminal' | 'call'>(() => {
@@ -680,7 +682,14 @@ export const App: React.FC = () => {
 
   // Process user input
   const handleSendMessage = async (text: string) => {
-    if (!text.trim() || isProcessing) return;
+    const cleanInput = text.trim();
+    if (!cleanInput) return;
+    const nowMs = Date.now();
+    if (isProcessing && cleanInput === lastUserSentRef.current.text && nowMs - lastUserSentRef.current.at < 1200) {
+      return;
+    }
+    lastUserSentRef.current = { text: cleanInput, at: nowMs };
+    const turnId = ++activeTurnIdRef.current;
 
     idleStageRef.current = 0;
     if (idleTimerRef.current !== null) {
@@ -688,7 +697,7 @@ export const App: React.FC = () => {
       idleTimerRef.current = null;
     }
 
-    const matched = MemoryService.matchMemories(text, persona);
+    const matched = MemoryService.matchMemories(cleanInput, persona);
 
     SpeechService.stopSpeaking();
     setIsSpeaking(false);
@@ -697,18 +706,21 @@ export const App: React.FC = () => {
     const userMessage: ChatMessage = {
       id: newId(),
       sender: 'user',
-      content: text.trim(),
-      timestamp: Date.now(),
+      content: cleanInput,
+      timestamp: nowMs,
     };
 
     const nextHistory = [...history, userMessage];
-    setHistory(nextHistory);
-    MemoryService.saveActiveSession(sessionId, nextHistory);
+    setHistory((prev) => {
+      const updated = [...prev, userMessage];
+      MemoryService.saveActiveSession(sessionId, updated);
+      return updated;
+    });
     setSessions(MemoryService.getSessionLogs());
     setErrorNotice(null);
     setActiveToolStatus(null);
     setIsProcessing(true);
-    const preReaction = AIService.inferListeningReaction(text);
+    const preReaction = AIService.inferListeningReaction(cleanInput);
     setCurrentEmotion(preReaction.emotion);
     setCurrentPose(preReaction.pose);
     if (preReaction.camera) setCurrentCamera(preReaction.camera);
@@ -912,7 +924,7 @@ export const App: React.FC = () => {
         }
       );
 
-      if (result.aborted) return;
+      if (result.aborted || activeTurnIdRef.current !== turnId) return;
 
       streamDone = true;
       if (result.toolEvents && result.toolEvents.length > 0) {
@@ -1068,13 +1080,16 @@ export const App: React.FC = () => {
           toolEvents: result.toolEvents && result.toolEvents.length > 0 ? result.toolEvents : undefined,
           pendingApprovals: result.pendingApprovals && result.pendingApprovals.length > 0 ? result.pendingApprovals : undefined,
         };
-        const updatedHistory = [...nextHistory, aiMessage];
-        setHistory(updatedHistory);
-        MemoryService.saveActiveSession(sessionId, updatedHistory);
+        setHistory((prev) => {
+          const updatedHistory = [...prev, aiMessage];
+          MemoryService.saveActiveSession(sessionId, updatedHistory);
+          return updatedHistory;
+        });
         setSessions(MemoryService.getSessionLogs());
         speak(result.response, result.emotion, result.ttsResponse);
       }
     } catch (err: any) {
+      if (activeTurnIdRef.current !== turnId) return;
       speaker?.cancel();
       console.error('Failed to query Amadeus:', err);
       const message = t.appNotices.connectionError;
@@ -1084,8 +1099,10 @@ export const App: React.FC = () => {
       setCurrentPose('default');
     } finally {
       cancelPendingFiller();
-      setActiveToolStatus(null);
-      setIsProcessing(false);
+      if (activeTurnIdRef.current === turnId) {
+        setActiveToolStatus(null);
+        setIsProcessing(false);
+      }
     }
   };
 
