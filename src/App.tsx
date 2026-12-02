@@ -62,6 +62,7 @@ export const App: React.FC = () => {
   // Call state: 'incoming' | 'connected' | 'disconnected'
   const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
   const activeTurnIdRef = useRef(0);
+  const mountedRef = useRef(true);
   const lastUserSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
   // Hybrid View Mode: 'terminal' (modern AI chat) | 'call' (visual novel call)
@@ -134,7 +135,7 @@ export const App: React.FC = () => {
   const leadTransitionTimerRef = useRef<number | null>(null);
   const idleStageRef = useRef<number>(0);
   const idleTimerRef = useRef<number | null>(null);
-  const [typingActivityTick, setTypingActivityTick] = useState<number>(0);
+  const lastTypingAtRef = useRef<number>(0);
   const [defaultCamera, setDefaultCamera] = useState<'auto' | 'closeup' | 'medium' | 'full'>(() => {
     const saved = localStorage.getItem('amadeus_default_camera');
     return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'auto';
@@ -155,6 +156,8 @@ export const App: React.FC = () => {
 
   // Active Session & History
   const [sessionId, setSessionId] = useState<string>(() => MemoryService.getActiveSession().sessionId);
+  const sessionIdRef = useRef<string>(sessionId);
+  sessionIdRef.current = sessionId;
   const [history, setHistory] = useState<ChatMessage[]>(() => {
     const active = MemoryService.getActiveSession();
     return active.messages.length > 0 ? active.messages : [];
@@ -248,11 +251,13 @@ export const App: React.FC = () => {
   };
 
   // Sync memories from Python backend when online, fallback to LocalStorage when offline
-  const refreshPersonaMemories = async () => {
-    const health = await BackendService.checkHealth();
+  const refreshPersonaMemories = async (precheckedHealth?: BackendHealth | null) => {
+    const health = precheckedHealth !== undefined ? precheckedHealth : await BackendService.checkHealth();
+    if (!mountedRef.current) return;
     setBackendHealth(health);
     if (health) {
       const remoteMemories = await BackendService.getMemories();
+      if (!mountedRef.current) return;
       if (remoteMemories.length > 0) {
         const localCanonical = new Map(
           MemoryService.getPersona('kurisu').memories.map((m) => [m.id, m.triggerKeywords])
@@ -273,12 +278,13 @@ export const App: React.FC = () => {
 
   const hydrateCognitiveState = async (
     langCode: string = 'pt',
-    targetSessionId: string = sessionId
+    targetSessionId: string = sessionIdRef.current
   ) => {
     const [aff, pending] = await Promise.all([
       BackendService.getAffectState(langCode),
       BackendService.listToolApprovals('pending', 30, targetSessionId),
     ]);
+    if (!mountedRef.current || sessionIdRef.current !== targetSessionId) return;
     if (aff) setAffectState(aff);
     setSessionPendingApprovals(pending);
 
@@ -304,8 +310,10 @@ export const App: React.FC = () => {
         }
       })
     );
+    if (!mountedRef.current || sessionIdRef.current !== targetSessionId) return;
 
     setHistory((prev) => {
+      if (sessionIdRef.current !== targetSessionId) return prev;
       let changed = false;
       const next = prev.map((msg) => {
         if (!msg.pendingApprovals?.some((a) => staleIds.has(a.id))) return msg;
@@ -327,16 +335,21 @@ export const App: React.FC = () => {
 
   // Check Python backend health on mount & preload baseline sprites early
   useEffect(() => {
+    mountedRef.current = true;
+    let cancelled = false;
     preloadPrimarySprites('closeup');
     BackendService.checkHealth().then((health) => {
+      if (cancelled || !mountedRef.current) return;
       setBackendHealth(health);
       if (health) {
-        refreshPersonaMemories();
+        const bootSessionId = sessionIdRef.current;
+        void refreshPersonaMemories(health);
         void hydrateCognitiveState(
           normalizeAppLang(localStorage.getItem('amadeus_ui_lang') || 'pt'),
-          sessionId
+          bootSessionId
         );
         BackendService.listSessions().then((remoteSessions) => {
+          if (cancelled || !mountedRef.current) return;
           if (remoteSessions && remoteSessions.length > 0) {
             const localLogs = MemoryService.getSessionLogs();
             const mergedMap = new Map<string, CallSession>();
@@ -351,6 +364,22 @@ export const App: React.FC = () => {
         });
       }
     });
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      activeTurnIdRef.current += 1;
+      BackendService.cancelChatStream();
+      SpeechService.stopSpeaking();
+      SpeechService.stopListening(true);
+      if (leadTransitionTimerRef.current !== null) {
+        window.clearTimeout(leadTransitionTimerRef.current);
+        leadTransitionTimerRef.current = null;
+      }
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+        idleTimerRef.current = null;
+      }
+    };
   }, []);
 
   // Synchronize model options on apiKey or server .env provider changes, fetching active models when a UI key is set
@@ -690,6 +719,12 @@ export const App: React.FC = () => {
     }
     lastUserSentRef.current = { text: cleanInput, at: nowMs };
     const turnId = ++activeTurnIdRef.current;
+    const turnSessionId = sessionId;
+
+    if (leadTransitionTimerRef.current !== null) {
+      window.clearTimeout(leadTransitionTimerRef.current);
+      leadTransitionTimerRef.current = null;
+    }
 
     idleStageRef.current = 0;
     if (idleTimerRef.current !== null) {
@@ -713,7 +748,7 @@ export const App: React.FC = () => {
     const nextHistory = [...history, userMessage];
     setHistory((prev) => {
       const updated = [...prev, userMessage];
-      MemoryService.saveActiveSession(sessionId, updated);
+      MemoryService.saveActiveSession(turnSessionId, updated);
       return updated;
     });
     setSessions(MemoryService.getSessionLogs());
@@ -730,10 +765,13 @@ export const App: React.FC = () => {
     const turnTs = Date.now();
     const speakOpts = buildSpeakOptions();
     speakOpts.onMetrics = (audioMetrics) => {
+      if (activeTurnIdRef.current !== turnId) return;
       setLastTurnTelemetry((prev) =>
         prev && prev.timestamp === turnTs ? { ...prev, audio: audioMetrics } : prev
       );
     };
+    const isTurnActive = () =>
+      mountedRef.current && activeTurnIdRef.current === turnId && sessionIdRef.current === turnSessionId;
     const speaker: SentenceSpeaker | null =
       voiceSettings.enabled && voiceSettings.autoSpeak ? SpeechService.createSentenceSpeaker(speakOpts) : null;
     const sentAt = performance.now();
@@ -815,11 +853,13 @@ export const App: React.FC = () => {
           ...langOpts,
           stream: {
             onToolStatus: (ev) => {
+              if (!isTurnActive()) return;
               setActiveToolStatus(ev);
               streamedToolEvents = [...streamedToolEvents, ev];
               scheduleFiller(650);
             },
             onToolApprovalRequired: (appr) => {
+              if (!isTurnActive()) return;
               if (!streamedApprovals.some((a) => a.id === appr.id)) {
                 streamedApprovals = [...streamedApprovals, appr];
               }
@@ -828,6 +868,7 @@ export const App: React.FC = () => {
               );
             },
             onMeta: (m) => {
+              if (!isTurnActive()) return;
               currentMeta = { ...currentMeta, emotion: m.emotion, pose: m.pose, camera: m.camera };
               speakOpts.emotion = m.emotion;
               preloadEmotionSprites(m.emotion, m.pose || 'default', m.camera);
@@ -836,7 +877,7 @@ export const App: React.FC = () => {
               if (m.camera) setCurrentCamera(m.camera);
             },
             onSentence: (sentence, _index, visual, ttsText) => {
-              if (!sentence && !ttsText) return;
+              if (!isTurnActive() || (!sentence && !ttsText)) return;
               cancelPendingFiller();
               streamedAny = true;
               if (ttsText) {
@@ -847,6 +888,7 @@ export const App: React.FC = () => {
               }
               // Subtitle, chat history & sprite pose/expression update as each sentence becomes audible (or immediately when voice is off)
               const reveal = () => {
+                if (!isTurnActive()) return;
                 setIsProcessing(false);
                 if (visual?.emotion) {
                   currentMeta = {
@@ -876,6 +918,7 @@ export const App: React.FC = () => {
                   console.info(`[OpenAmadeus] ttfa_ms=${ms}`);
                 }
                 setHistory((prev) => {
+                  if (!isTurnActive()) return prev;
                   const existing = prev.find((m) => m.id === aiMsgId);
                   const mergedToolEvents =
                     existing?.toolEvents && existing.toolEvents.length > 0
@@ -899,7 +942,7 @@ export const App: React.FC = () => {
                   const nextList = existing
                     ? prev.map((m) => (m.id === aiMsgId ? partialMsg : m))
                     : [...prev, partialMsg];
-                  MemoryService.saveActiveSession(sessionId, nextList);
+                  MemoryService.saveActiveSession(turnSessionId, nextList);
                   return nextList;
                 });
               };
@@ -924,7 +967,10 @@ export const App: React.FC = () => {
         }
       );
 
-      if (result.aborted || activeTurnIdRef.current !== turnId) return;
+      if (result.aborted || !isTurnActive()) {
+        speaker?.cancel();
+        return;
+      }
 
       streamDone = true;
       if (result.toolEvents && result.toolEvents.length > 0) {
@@ -975,10 +1021,11 @@ export const App: React.FC = () => {
           setCurrentPose(initialPose);
           setCurrentCamera(result.camera);
           leadTransitionTimerRef.current = window.setTimeout(() => {
+            leadTransitionTimerRef.current = null;
+            if (!isTurnActive()) return;
             setCurrentEmotion(result.emotion);
             setCurrentPose(finalPose);
             setCurrentCamera(result.camera);
-            leadTransitionTimerRef.current = null;
           }, 1500);
         } else {
           setCurrentEmotion(result.emotion);
@@ -1011,7 +1058,8 @@ export const App: React.FC = () => {
 
       if (result.learnedMemory) {
         if (result.learnedMemory.id) {
-          await refreshPersonaMemories();
+          await refreshPersonaMemories(backendHealth);
+          if (!isTurnActive()) return;
         } else {
           MemoryService.addMemory(persona.id, {
             category: 'user',
@@ -1039,6 +1087,7 @@ export const App: React.FC = () => {
         };
         if (fullStreamResponse) {
           setHistory((prev) => {
+            if (!isTurnActive()) return prev;
             const existing = prev.find((m) => m.id === aiMsgId);
             const finalMsg: ChatMessage = {
               id: aiMsgId,
@@ -1059,7 +1108,7 @@ export const App: React.FC = () => {
             const syncedHistory = existing
               ? prev.map((m) => (m.id === aiMsgId ? finalMsg : m))
               : [...prev, finalMsg];
-            MemoryService.saveActiveSession(sessionId, syncedHistory);
+            MemoryService.saveActiveSession(turnSessionId, syncedHistory);
             return syncedHistory;
           });
         }
@@ -1081,15 +1130,16 @@ export const App: React.FC = () => {
           pendingApprovals: result.pendingApprovals && result.pendingApprovals.length > 0 ? result.pendingApprovals : undefined,
         };
         setHistory((prev) => {
+          if (!isTurnActive()) return prev;
           const updatedHistory = [...prev, aiMessage];
-          MemoryService.saveActiveSession(sessionId, updatedHistory);
+          MemoryService.saveActiveSession(turnSessionId, updatedHistory);
           return updatedHistory;
         });
         setSessions(MemoryService.getSessionLogs());
         speak(result.response, result.emotion, result.ttsResponse);
       }
     } catch (err: any) {
-      if (activeTurnIdRef.current !== turnId) return;
+      if (!isTurnActive()) return;
       speaker?.cancel();
       console.error('Failed to query Amadeus:', err);
       const message = t.appNotices.connectionError;
@@ -1099,7 +1149,7 @@ export const App: React.FC = () => {
       setCurrentPose('default');
     } finally {
       cancelPendingFiller();
-      if (activeTurnIdRef.current === turnId) {
+      if (isTurnActive()) {
         setActiveToolStatus(null);
         setIsProcessing(false);
       }
@@ -1107,6 +1157,10 @@ export const App: React.FC = () => {
   };
 
   const triggerCallGreeting = async (targetSessionId: string, shouldSpeak: boolean) => {
+    const turnId = ++activeTurnIdRef.current;
+    const isGreetingActive = () =>
+      mountedRef.current && activeTurnIdRef.current === turnId && sessionIdRef.current === targetSessionId;
+
     const localGreet = AIService.queryOfflineAutonomousEvent('call_greeting', [], convLang);
     const initialMsgId = newId();
     const initialMsgs: ChatMessage[] = [
@@ -1134,7 +1188,7 @@ export const App: React.FC = () => {
       currentModel !== OFFLINE_MODEL_ID;
 
     if (!canQueryOnline) {
-      if (shouldSpeak) speak(localGreet.response, localGreet.emotion);
+      if (shouldSpeak && isGreetingActive()) speak(localGreet.response, localGreet.emotion);
       return;
     }
 
@@ -1151,6 +1205,7 @@ export const App: React.FC = () => {
         currentModel,
         { ...llmSettings, ...langOpts, systemEvent: 'call_greeting' }
       );
+      if (!isGreetingActive()) return;
       if (!result.isError && result.response) {
         const greetMs = Math.round(performance.now() - greetStart);
         const greetEntry: ClientTurnTelemetry = {
@@ -1186,13 +1241,16 @@ export const App: React.FC = () => {
         return;
       }
     } catch (e) {
+      if (!isGreetingActive()) return;
       console.warn('[OpenAmadeus] Dynamic call greeting fallback:', e);
     }
-    if (shouldSpeak) speak(localGreet.response, localGreet.emotion);
+    if (shouldSpeak && isGreetingActive()) speak(localGreet.response, localGreet.emotion);
   };
 
   // Start new clean conversation
   const handleNewSession = () => {
+    activeTurnIdRef.current += 1;
+    BackendService.cancelChatStream();
     idleStageRef.current = 0;
     if (idleTimerRef.current !== null) {
       window.clearTimeout(idleTimerRef.current);
@@ -1204,12 +1262,15 @@ export const App: React.FC = () => {
     }
     SpeechService.stopSpeaking();
     setIsSpeaking(false);
+    setIsProcessing(false);
+    setActiveToolStatus(null);
     setErrorNotice(null);
     if (history.length > 0) {
       MemoryService.saveActiveSession(sessionId, history, false);
       void BackendService.closeSession(sessionId);
     }
     const newSessionId = MemoryService.archiveAndStartNewSession(history);
+    sessionIdRef.current = newSessionId;
     setSessionId(newSessionId);
     if (backendHealth) void hydrateCognitiveState(uiLang, newSessionId);
     void triggerCallGreeting(newSessionId, false);
@@ -1218,8 +1279,22 @@ export const App: React.FC = () => {
   // Switch to a previous session from the sidebar (without altering list order)
   const handleSelectSession = async (selectedId: string) => {
     if (selectedId === sessionId) return;
+    const expectedFromId = sessionId;
+    activeTurnIdRef.current += 1;
+    BackendService.cancelChatStream();
+    idleStageRef.current = 0;
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+    if (leadTransitionTimerRef.current !== null) {
+      window.clearTimeout(leadTransitionTimerRef.current);
+      leadTransitionTimerRef.current = null;
+    }
     SpeechService.stopSpeaking();
     setIsSpeaking(false);
+    setIsProcessing(false);
+    setActiveToolStatus(null);
     setErrorNotice(null);
 
     if (history.length > 0) {
@@ -1230,12 +1305,14 @@ export const App: React.FC = () => {
     let loaded = MemoryService.loadSession(selectedId);
     if (!loaded || loaded.length === 0) {
       loaded = await BackendService.getSessionMessages(selectedId);
+      if (!mountedRef.current || sessionIdRef.current !== expectedFromId) return;
       if (loaded && loaded.length > 0) {
         MemoryService.saveActiveSession(selectedId, loaded, false);
       }
     }
 
     if (loaded && loaded.length > 0) {
+      sessionIdRef.current = selectedId;
       setSessionId(selectedId);
       setHistory(loaded);
       setSessions(MemoryService.getSessionLogs());
@@ -1356,7 +1433,7 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
-        setTypingActivityTick((t) => t + 1);
+        lastTypingAtRef.current = Date.now();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1390,55 +1467,73 @@ export const App: React.FC = () => {
       idleStageRef.current === 0
         ? 95_000 + Math.floor(Math.random() * 25_000)
         : 145_000 + Math.floor(Math.random() * 25_000);
+    const effectSessionId = sessionId;
+    const effectTurnSnap = activeTurnIdRef.current;
 
-    idleTimerRef.current = window.setTimeout(async () => {
-      idleTimerRef.current = null;
-      idleStageRef.current += 1;
-      try {
-        const result = await AIService.queryAmadeus(
-          '[SILENCIO]',
-          persona,
-          [],
-          apiKey,
-          history,
-          sessionId,
-          currentModel,
-          { ...llmSettings, ...langOpts, systemEvent: nextStage }
-        );
-        if (!result.isError && result.response) {
-          const finalPose = result.pose || 'crossed_arms';
-          preloadEmotionSprites(result.emotion, finalPose, result.camera);
-          setCurrentSubtitle(result.response);
-          setCurrentEmotion(result.emotion);
-          setCurrentPose(finalPose);
-          setCurrentCamera(result.camera);
-          if (result.affectState) setAffectState(result.affectState);
-
-          const idleMsg: ChatMessage = {
-            id: newId(),
-            sender: 'amadeus',
-            content: result.response,
-            timestamp: Date.now(),
-            emotion: result.emotion,
-            pose: finalPose,
-            camera: result.camera,
-            ttsResponse: result.ttsResponse,
-          };
-          setHistory((prev) => {
-            const updated = [...prev, idleMsg];
-            MemoryService.saveActiveSession(sessionId, updated);
-            return updated;
-          });
-          setSessions(MemoryService.getSessionLogs());
-
-          if (initiativeMode === 'voice') {
-            speak(result.response, result.emotion, result.ttsResponse);
-          }
+    const scheduleIdle = (waitMs: number) => {
+      idleTimerRef.current = window.setTimeout(async () => {
+        idleTimerRef.current = null;
+        if (!mountedRef.current || sessionIdRef.current !== effectSessionId || activeTurnIdRef.current !== effectTurnSnap) {
+          return;
         }
-      } catch (err) {
-        console.warn('[OpenAmadeus] Idle initiative skipped:', err);
-      }
-    }, delayMs);
+        const elapsedSinceTyping = Date.now() - lastTypingAtRef.current;
+        if (elapsedSinceTyping < delayMs) {
+          scheduleIdle(delayMs - elapsedSinceTyping);
+          return;
+        }
+        idleStageRef.current += 1;
+        try {
+          const result = await AIService.queryAmadeus(
+            '[SILENCIO]',
+            persona,
+            [],
+            apiKey,
+            history,
+            effectSessionId,
+            currentModel,
+            { ...llmSettings, ...langOpts, systemEvent: nextStage }
+          );
+          if (!mountedRef.current || sessionIdRef.current !== effectSessionId || activeTurnIdRef.current !== effectTurnSnap) {
+            return;
+          }
+          if (!result.isError && result.response) {
+            const finalPose = result.pose || 'crossed_arms';
+            preloadEmotionSprites(result.emotion, finalPose, result.camera);
+            setCurrentSubtitle(result.response);
+            setCurrentEmotion(result.emotion);
+            setCurrentPose(finalPose);
+            setCurrentCamera(result.camera);
+            if (result.affectState) setAffectState(result.affectState);
+
+            const idleMsg: ChatMessage = {
+              id: newId(),
+              sender: 'amadeus',
+              content: result.response,
+              timestamp: Date.now(),
+              emotion: result.emotion,
+              pose: finalPose,
+              camera: result.camera,
+              ttsResponse: result.ttsResponse,
+            };
+            setHistory((prev) => {
+              if (sessionIdRef.current !== effectSessionId) return prev;
+              const updated = [...prev, idleMsg];
+              MemoryService.saveActiveSession(effectSessionId, updated);
+              return updated;
+            });
+            setSessions(MemoryService.getSessionLogs());
+
+            if (initiativeMode === 'voice') {
+              speak(result.response, result.emotion, result.ttsResponse);
+            }
+          }
+        } catch (err) {
+          console.warn('[OpenAmadeus] Idle initiative skipped:', err);
+        }
+      }, waitMs);
+    };
+
+    scheduleIdle(delayMs);
 
     return () => {
       if (idleTimerRef.current !== null) {
@@ -1453,7 +1548,6 @@ export const App: React.FC = () => {
     isProcessing,
     isSpeaking,
     isListening,
-    typingActivityTick,
   ]);
 
   // Connect Call Handler
@@ -1476,9 +1570,21 @@ export const App: React.FC = () => {
 
   // Disconnect Call Handler
   const handleEndCall = () => {
+    activeTurnIdRef.current += 1;
+    BackendService.cancelChatStream();
+    if (leadTransitionTimerRef.current !== null) {
+      window.clearTimeout(leadTransitionTimerRef.current);
+      leadTransitionTimerRef.current = null;
+    }
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
     SpeechService.stopSpeaking();
     SpeechService.stopListening(true);
     setIsSpeaking(false);
+    setIsProcessing(false);
+    setActiveToolStatus(null);
     setIsListening(false);
     setInterimTranscript('');
     if (history.length > 0) {

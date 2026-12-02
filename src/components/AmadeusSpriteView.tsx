@@ -77,6 +77,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
   const [isGlitching, setIsGlitching] = useState(false);
 
   const lipFlapIntervalRef = useRef<number | null>(null);
+  const poseShiftTimerRef = useRef<number | null>(null);
 
   const effectiveEmotion = idleGazeOverride || emotion;
   const canonicalEmotion = normalizeEmotion(effectiveEmotion);
@@ -121,39 +122,47 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
 
   // Autonomous Blinking Cycle (with 22% natural double-blink)
   useEffect(() => {
-    const timers: number[] = [];
+    let activeTimer: number | null = null;
+    let cancelled = false;
+
+    const scheduleTimer = (fn: () => void, ms: number) => {
+      if (activeTimer !== null) window.clearTimeout(activeTimer);
+      activeTimer = window.setTimeout(() => {
+        activeTimer = null;
+        if (!cancelled) fn();
+      }, ms);
+    };
 
     const scheduleNextBlink = () => {
       const delay = Math.floor(Math.random() * 2400) + 3200;
-      const t1 = window.setTimeout(() => {
+      scheduleTimer(() => {
         if (emotionRef.current === 'eyes_closed' || emotionRef.current === 'wink') {
           scheduleNextBlink();
           return;
         }
         setIsBlinking(true);
-        const t2 = window.setTimeout(() => {
+        scheduleTimer(() => {
           setIsBlinking(false);
           if (Math.random() < 0.22) {
-            const t3 = window.setTimeout(() => {
+            scheduleTimer(() => {
               setIsBlinking(true);
-              const t4 = window.setTimeout(() => {
+              scheduleTimer(() => {
                 setIsBlinking(false);
                 scheduleNextBlink();
               }, 115);
-              timers.push(t4);
             }, 95);
-            timers.push(t3);
           } else {
             scheduleNextBlink();
           }
         }, 125);
-        timers.push(t2);
       }, delay);
-      timers.push(t1);
     };
 
     scheduleNextBlink();
-    return () => timers.forEach(clearTimeout);
+    return () => {
+      cancelled = true;
+      if (activeTimer !== null) window.clearTimeout(activeTimer);
+    };
   }, []);
 
   // Autonomous Idle Saccades
@@ -260,15 +269,31 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
       lastCameraRef.current = activeCamera;
       lastDisplayedUrlRef.current = currentFrameUrl;
 
-      const t = window.setTimeout(() => {
+      if (poseShiftTimerRef.current !== null) {
+        window.clearTimeout(poseShiftTimerRef.current);
+      }
+      poseShiftTimerRef.current = window.setTimeout(() => {
+        poseShiftTimerRef.current = null;
         setPrevFrameUrl(null);
         setIsPoseShifting(false);
       }, 240);
-      return () => clearTimeout(t);
+    } else {
+      lastDisplayedUrlRef.current = currentFrameUrl;
     }
-
-    lastDisplayedUrlRef.current = currentFrameUrl;
   }, [effectivePose, activeCamera, currentFrameUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (poseShiftTimerRef.current !== null) {
+        window.clearTimeout(poseShiftTimerRef.current);
+        poseShiftTimerRef.current = null;
+      }
+      if (mouseRafRef.current !== null) {
+        cancelAnimationFrame(mouseRafRef.current);
+        mouseRafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!memoryPulse) return;
