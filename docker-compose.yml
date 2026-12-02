@@ -6,7 +6,7 @@ services:
     container_name: amadeus-backend
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./server/data:/app/data
       - ./server/weights:/app/weights
@@ -26,7 +26,7 @@ services:
     container_name: amadeus-frontend
     restart: unless-stopped
     ports:
-      - "5173:80"
+      - "127.0.0.1:5173:80"
     depends_on:
       amadeus-backend:
         condition: service_healthy
