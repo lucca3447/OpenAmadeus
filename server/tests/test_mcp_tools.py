@@ -229,9 +229,15 @@ class TestStdioMCPAndPolicy(unittest.IsolatedAsyncioTestCase):
         self.assertIn("...[TRUNCATED]", wrapped)
         self.assertNotIn("\x07", wrapped)
 
-        # SSRF guard on HttpMCPTransport blocks cloud metadata IP, allows localhost
-        with self.assertRaises(MCPError):
-            HttpMCPTransport("http://169.254.169.254/mcp")
+        # SSRF guard on HttpMCPTransport blocks cloud metadata / IPv4-mapped / decimal IPs, allows localhost
+        for bad_mcp_url in (
+            "http://169.254.169.254/mcp",
+            "http://[::ffff:169.254.169.254]/mcp",
+            "http://0.0.0.0:8765/mcp",
+            "http://2852039166/mcp",
+        ):
+            with self.assertRaises(MCPError, msg=f"Should block {bad_mcp_url}"):
+                HttpMCPTransport(bad_mcp_url)
         local_http = HttpMCPTransport("http://127.0.0.1:8765/mcp")
         await local_http.aclose()
 

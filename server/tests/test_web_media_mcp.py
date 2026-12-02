@@ -358,6 +358,20 @@ class TestHybridAutoOpenAndHttpHostPolicy(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(MCPError):
             HttpMCPTransport("https://untrusted.example.com/mcp", allowed_hosts=["mcp.wikipedia.org"])
 
+    def test_web_media_redirect_handler_blocks_unsafe_targets(self) -> None:
+        import urllib.error
+        import urllib.request
+
+        handler = mcp_web_media_server._SafeRedirectHandler()
+        req = urllib.request.Request("https://en.wikipedia.org/wiki/Test")
+        for unsafe_target in (
+            "http://127.0.0.1:8000/secret",
+            "https://169.254.169.254/latest/meta-data",
+            "http://en.wikipedia.org/wiki/Test",
+        ):
+            with self.assertRaises(urllib.error.URLError):
+                handler.redirect_request(req, None, 302, "Found", {}, unsafe_target)
+
 
 if __name__ == "__main__":
     unittest.main()

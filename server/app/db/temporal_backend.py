@@ -1,13 +1,12 @@
 """Pluggable temporal memory backend interface (0-infra SQLite bitemporal default + optional Graphiti HTTP bridge)."""
 
-import ipaddress
 import os
 from typing import Any, Dict, List, Optional, Protocol
-from urllib.parse import urlparse
 
 import httpx
 
 from app.core.config import GRAPH_RECALL_TIMEOUT_SEC
+from app.core.ssrf import validate_ssrf_url
 from app.db.memory_store import MemoryStore
 
 
@@ -86,19 +85,10 @@ class SQLiteBitemporalBackend:
 
 
 def _validate_graph_url(url: str) -> str:
-    parsed = urlparse((url or "").strip())
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-        raise ValueError(f"Invalid graph URL: {url!r}")
-    host = parsed.hostname.lower()
-    if host in ("metadata.google.internal", "metadata"):
-        raise ValueError("Blocked metadata host for graph backend")
-    try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-        if ip.is_link_local or ip.is_unspecified:
-            raise ValueError(f"Blocked link-local/unspecified graph host: {host}")
-    except ValueError:
-        pass
-    return parsed.geturl().rstrip("/")
+    ok, result = validate_ssrf_url(url, allow_local_bridge=True)
+    if not ok:
+        raise ValueError(result)
+    return result.rstrip("/")
 
 
 class GraphitiHttpBackend:

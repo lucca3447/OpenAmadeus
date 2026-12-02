@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, quote_plus
+import urllib.error
 import urllib.request
 import webbrowser
 
@@ -18,6 +20,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from app.core.media_policy import detect_media_source, validate_allowed_media_url
+from app.core.ssrf import validate_ssrf_url
 
 USER_AGENT = "OpenAmadeus/0.4.0 (local-desktop-companion; https://github.com/openamadeus)"
 _ALLOWED_WIKI_LANGS = frozenset({"pt", "en", "ja", "es", "fr", "de"})
@@ -96,6 +99,19 @@ def _clamp_limit(raw: Any, default: int = 3, max_val: int = 5) -> int:
     return max(1, min(max_val, val))
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Blocks redirects to non-HTTPS, loopback, private, or link-local hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        ok, reason = validate_ssrf_url(newurl, allow_local_bridge=False)
+        if not ok:
+            raise urllib.error.URLError(f"Unsafe redirect blocked: {reason}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 def _http_get_text(
     url: str,
     *,
@@ -103,11 +119,14 @@ def _http_get_text(
     max_bytes: int = _MAX_HTTP_BYTES,
     headers: Optional[Dict[str, str]] = None,
 ) -> str:
+    ok, reason = validate_ssrf_url(url, allow_local_bridge=False)
+    if not ok:
+        raise ValueError(f"Blocked unsafe URL: {reason}")
     req_headers = {"User-Agent": USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, headers=req_headers, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _SAFE_OPENER.open(req, timeout=timeout) as resp:
         data = resp.read(max_bytes + 1)
     if len(data) > max_bytes:
         data = data[:max_bytes]
@@ -137,17 +156,23 @@ def search_wikipedia(query: str, lang: str = "pt", limit: int = 3) -> Tuple[str,
     if not hits:
         return f"No Wikipedia articles found in '{lc}' for '{clean_q}'.", False
 
+    deadline = time.monotonic() + 8.5
     lines: List[str] = [f"Wikipedia ({lc}) results for '{clean_q}':"]
     for idx, item in enumerate(hits[:n], start=1):
         title = str(item.get("title") or "").strip()
         if not title:
             continue
-        slug = quote(title.replace(" ", "_"), safe="_()-.,:")
+        slug = quote(title.replace(" ", "_"), safe="_(),-:")
         article_url = f"https://{lc}.wikipedia.org/wiki/{slug}"
         summary = ""
         try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.4:
+                raise TimeoutError("Wikipedia summary budget exceeded")
             sum_url = f"https://{lc}.wikipedia.org/api/rest_v1/page/summary/{slug}"
-            sum_data = json.loads(_http_get_text(sum_url, headers={"Accept": "application/json"}))
+            sum_data = json.loads(
+                _http_get_text(sum_url, timeout=min(_HTTP_TIMEOUT_SEC, remaining), headers={"Accept": "application/json"})
+            )
             summary = str(sum_data.get("extract") or "").strip()
             canonical = (((sum_data.get("content_urls") or {}).get("desktop") or {}).get("page")) or ""
             if canonical and validate_allowed_media_url(canonical)[0]:

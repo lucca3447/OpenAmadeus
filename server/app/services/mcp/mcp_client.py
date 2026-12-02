@@ -1,7 +1,6 @@
 """Zero-dependency MCP JSON-RPC 2.0 client (stdio + Streamable HTTP) with fail-closed policy gating."""
 
 import asyncio
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,6 @@ import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
 
 import httpx
 import jsonschema
@@ -22,6 +20,7 @@ from app.core.config import (
     get_mcp_config_path,
     is_mcp_enabled,
 )
+from app.core.ssrf import validate_ssrf_url
 from app.schemas.tools import ToolRiskLevel, ToolSpec, build_tool_full_name
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
@@ -54,23 +53,10 @@ def wrap_tool_output(
 
 
 def _validate_http_mcp_url(url: str, allowed_hosts: Optional[List[str]] = None) -> str:
-    parsed = urlparse((url or "").strip())
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-        raise MCPError(f"Invalid MCP HTTP URL scheme or host: {url!r}")
-    host = parsed.hostname.lower().rstrip(".")
-    if host in ("metadata.google.internal", "metadata"):
-        raise MCPError("Blocked metadata host for MCP HTTP URL")
-    try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-        if ip.is_link_local or ip.is_unspecified:
-            raise MCPError(f"Blocked link-local/unspecified MCP host: {host}")
-    except ValueError:
-        pass
-    if allowed_hosts is not None:
-        normalized_allow = {str(h).strip().lower().rstrip(".") for h in allowed_hosts if str(h).strip()}
-        if host not in normalized_allow:
-            raise MCPError(f"MCP HTTP host '{host}' is not in allowed_http_hosts.")
-    return parsed.geturl()
+    ok, result = validate_ssrf_url(url, allow_local_bridge=True, allowed_hosts=allowed_hosts)
+    if not ok:
+        raise MCPError(result)
+    return result
 
 
 class StdioMCPTransport:
@@ -251,7 +237,10 @@ class HttpMCPTransport:
 
     async def start(self) -> None:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(MCP_TOOL_TIMEOUT_SEC))
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(MCP_TOOL_TIMEOUT_SEC),
+                follow_redirects=False,
+            )
 
     def _build_headers(self) -> Dict[str, str]:
         hdrs = {
