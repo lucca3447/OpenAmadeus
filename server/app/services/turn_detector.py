@@ -29,9 +29,15 @@ NB_MAX_FRAMES = 800
 
 SMART_TURN_REPO = "pipecat-ai/smart-turn-v3"
 SMART_TURN_FILENAME = "smart-turn-v3.2-cpu.onnx"
+SMART_TURN_CANDIDATES = (
+    "smart-turn-v3.2-cpu.onnx",
+    "smart-turn-v3.1-cpu.onnx",
+    "smart-turn-v3.0.onnx",
+)
 SMART_TURN_URL = f"https://huggingface.co/{SMART_TURN_REPO}/resolve/main/{SMART_TURN_FILENAME}"
 DEFAULT_MODEL_PATH = WEIGHTS_DIR / "smart_turn" / SMART_TURN_FILENAME
 DEFAULT_THRESHOLD = 0.5
+MIN_ONNX_BYTES = 1_000_000
 
 
 def _hertz_to_mel_slaney(freq: np.ndarray | float) -> np.ndarray | float:
@@ -141,10 +147,13 @@ def _sigmoid(value: float) -> float:
 def _heuristic_turn_probability(audio: np.ndarray) -> float:
     """Fast (< 2ms) acoustic tail-energy heuristic used when ONNX weights are unavailable."""
     wav = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if wav.size < int(0.4 * SAMPLE_RATE):
-        return 0.35
+    active_idx = np.flatnonzero(np.abs(wav) >= 0.015)
+    if active_idx.size > 0:
+        wav = wav[active_idx[0] :]
+    if wav.size < int(0.35 * SAMPLE_RATE):
+        return 0.65
 
-    tail_len = min(int(0.45 * SAMPLE_RATE), wav.size // 2)
+    tail_len = min(int(0.25 * SAMPLE_RATE), max(1, wav.size // 3))
     tail = wav[-tail_len:]
     body = wav[:-tail_len] if wav.size > tail_len else wav
 
@@ -152,12 +161,12 @@ def _heuristic_turn_probability(audio: np.ndarray) -> float:
     body_rms = float(np.sqrt(np.mean(body ** 2) + 1e-9))
     ratio = tail_rms / max(body_rms, 1e-4)
 
-    # Clear trailing drop favors complete turn; sustained energy at tail favors pause/incomplete.
-    if tail_rms < 0.015 and ratio < 0.35:
-        return 0.78
-    if ratio < 0.55:
-        return 0.62
-    return 0.35
+    # Clear trailing drop favors complete turn; only stall when trailing 250ms still has strong voice energy.
+    if tail_rms < 0.022 or ratio < 0.58:
+        return 0.75
+    if tail_rms >= 0.025 and ratio >= 0.62:
+        return 0.38
+    return 0.62
 
 
 @dataclass(frozen=True)
@@ -186,34 +195,59 @@ class SmartTurnDetector:
         self._input_name: str = "input_features"
         self._output_name: str = "logits"
         self._load_failed = False
-        self._download_started = False
+        self._downloading = False
+        self._next_download_retry_at = 0.0
 
     def is_model_ready(self) -> bool:
         return self._session is not None or self.model_path.exists()
 
-    def _trigger_background_download(self) -> None:
-        if not self.allow_background_download or self._download_started:
-            return
-        with self._lock:
-            if self._download_started or self.model_path.exists():
-                return
-            self._download_started = True
-
-        def _worker() -> None:
-            tmp_path = self.model_path.with_suffix(".onnx.tmp")
+    def download_weights_sync(self, timeout: float = 25.0) -> bool:
+        """Synchronously tries SMART_TURN_CANDIDATES and writes valid ONNX weights (> 1 MB) atomically."""
+        if self.model_path.exists():
+            return True
+        tmp_path = self.model_path.with_suffix(".onnx.tmp")
+        self.model_path.parent.mkdir(parents=True, exist_ok=True)
+        for filename in SMART_TURN_CANDIDATES:
+            url = f"https://huggingface.co/{SMART_TURN_REPO}/resolve/main/{filename}"
             try:
-                self.model_path.parent.mkdir(parents=True, exist_ok=True)
-                logger.info("Downloading Smart Turn v3 ONNX weights from %s", SMART_TURN_URL)
-                with urllib.request.urlopen(SMART_TURN_URL, timeout=15) as resp:
-                    tmp_path.write_bytes(resp.read())
+                logger.info("Downloading Smart Turn v3 ONNX weights from %s", url)
+                req = urllib.request.Request(url, headers={"User-Agent": "OpenAmadeus/0.4.0"})
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    payload = resp.read()
+                if len(payload) <= MIN_ONNX_BYTES:
+                    logger.warning("Smart Turn candidate %s too small (%d bytes)", filename, len(payload))
+                    continue
+                tmp_path.write_bytes(payload)
                 tmp_path.replace(self.model_path)
-                logger.info("Smart Turn v3 weights ready at %s", self.model_path)
+                logger.info("Smart Turn v3 weights ready (%d bytes) at %s", len(payload), self.model_path)
                 with self._lock:
                     self._load_failed = False
+                    self._next_download_retry_at = 0.0
+                return True
             except Exception as exc:
-                logger.warning("Smart Turn v3 download skipped/failed (%s)", exc)
+                logger.warning("Smart Turn candidate %s failed (%s)", filename, exc)
                 if tmp_path.exists():
                     tmp_path.unlink(missing_ok=True)
+        return False
+
+    def _trigger_background_download(self) -> None:
+        if not self.allow_background_download:
+            return
+        now = time.monotonic()
+        with self._lock:
+            if self._downloading or self.model_path.exists() or now < self._next_download_retry_at:
+                return
+            self._downloading = True
+
+        def _worker() -> None:
+            try:
+                ok = self.download_weights_sync(timeout=25.0)
+                if not ok:
+                    with self._lock:
+                        self._next_download_retry_at = time.monotonic() + 60.0
+            finally:
+                with self._lock:
+                    self._downloading = False
 
         threading.Thread(target=_worker, name="smart-turn-download", daemon=True).start()
 

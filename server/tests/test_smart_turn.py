@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import urllib.error
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -110,6 +111,49 @@ class SmartTurnTests(unittest.TestCase):
             self.assertEqual(pred.backend, "heuristic_fallback")
             self.assertTrue(pred.complete)
             self.assertGreaterEqual(pred.probability, 0.5)
+
+            # 4s leading silence + 1s speech + 0.5s AGC floor (0.012) must still predict complete (no 2s stall)
+            rng = np.random.default_rng(7)
+            lead_silence = np.zeros(4 * SAMPLE_RATE, dtype=np.float32)
+            active_speech = (0.22 * np.sin(2.0 * np.pi * 240.0 * np.arange(SAMPLE_RATE) / SAMPLE_RATE)).astype(np.float32)
+            agc_tail = (rng.standard_normal(int(0.5 * SAMPLE_RATE)) * 0.012).astype(np.float32)
+            padded_clip = np.concatenate([lead_silence, active_speech, agc_tail])
+            pred_padded = detector.predict(padded_clip)
+            self.assertEqual(pred_padded.backend, "heuristic_fallback")
+            self.assertTrue(pred_padded.complete)
+
+    def test_download_weights_sync_falls_back_across_candidates(self) -> None:
+        class _Resp:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return self._data
+
+        seen_urls: list[str] = []
+
+        def fake_urlopen(req, timeout=25.0):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            seen_urls.append(url)
+            if "v3.2-cpu" in url:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            return _Resp(b"O" * 1_100_000)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "smart_turn" / "smart-turn-v3.2-cpu.onnx"
+            detector = SmartTurnDetector(model_path=target, allow_background_download=False)
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                ok = detector.download_weights_sync(timeout=5.0)
+            self.assertTrue(ok)
+            self.assertTrue(target.exists())
+            self.assertEqual(target.stat().st_size, 1_100_000)
+            self.assertEqual(len(seen_urls), 2)
 
     def test_onnx_logits_and_probability_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
