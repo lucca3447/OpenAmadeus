@@ -240,21 +240,21 @@ class TestAffectAndSlice5(unittest.TestCase):
             self.assertIn('"event": "done"', stream_body)
             self.assertIn('"affectState":', stream_body)
 
-        # Static Core Memory prefix stays strictly ahead of dynamic PAD/rapport block
-        orch = orch_mod.LLMOrchestrator()
-        self.store.apply_core_memory_patch({"operator_profile": "Engenheiro de Software"})
-        persona = {"systemPrompt": "BASE", "languageProfiles": {"pt": "LANG_PT"}}
-        prompt = orch._build_system_prompt(
-            type("Req", (), {"lang": "pt", "canonicalVoice": False, "personaId": "kurisu"})(),
-            persona,
-            [],
-            "teoria",
-            [],
-            "RESUMO",
-            120.0,
-            "",
-        )
-        self.assertLess(prompt.index("[CORE MEMORY"), prompt.index("[ESTADO AFETIVO — PAD + RAPPORT]"))
+            # Static Core Memory prefix stays strictly ahead of dynamic PAD/rapport block
+            orch = orch_mod.LLMOrchestrator()
+            self.store.apply_core_memory_patch({"operator_profile": "Engenheiro de Software"})
+            persona = {"systemPrompt": "BASE", "languageProfiles": {"pt": "LANG_PT"}}
+            prompt = orch._build_system_prompt(
+                type("Req", (), {"lang": "pt", "canonicalVoice": False, "personaId": "kurisu"})(),
+                persona,
+                [],
+                "teoria",
+                [],
+                "RESUMO",
+                120.0,
+                "",
+            )
+            self.assertLess(prompt.index("[CORE MEMORY"), prompt.index("[ESTADO AFETIVO — PAD + RAPPORT]"))
 
 
 if __name__ == "__main__":
