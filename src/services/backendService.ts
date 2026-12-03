@@ -1,3 +1,4 @@
+import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import {
   AffectState,
   ApprovalDecisionResponse,
@@ -236,20 +237,8 @@ export class BackendService {
     };
 
     const processSseBlock = (block: string) => {
-      const dataLines = block
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).trimStart());
-      if (dataLines.length === 0) return;
-      const rawPayload = dataLines.join('\n').trim();
-      if (!rawPayload) return;
-      let ev: any;
-      try {
-        ev = JSON.parse(rawPayload);
-      } catch (parseErr) {
-        console.warn('[OpenAmadeus] Ignoring malformed SSE event payload:', parseErr);
-        return;
-      }
+      const ev = parseSseJsonBlock(block);
+      if (!ev) return;
       if (ev.event === 'meta') {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
         handlers.onMeta?.(lastMeta);
@@ -305,18 +294,18 @@ export class BackendService {
         const { done, value } = await reader.read();
         if (done) {
           buf += decoder.decode();
-          const remaining = buf.split(/\r?\n\r?\n/);
-          for (const block of remaining) {
-            if (block.trim()) processSseBlock(block);
+          const { blocks } = splitSseBlocks(buf, true);
+          for (const block of blocks) {
+            processSseBlock(block);
           }
           break;
         }
         resetIdleTimer();
         buf += decoder.decode(value, { stream: true });
-        const parts = buf.split(/\r?\n\r?\n/);
-        buf = parts.pop() ?? '';
-        for (const block of parts) {
-          if (block.trim()) processSseBlock(block);
+        const { blocks, rest } = splitSseBlocks(buf, false);
+        buf = rest;
+        for (const block of blocks) {
+          processSseBlock(block);
         }
       }
     } catch (err) {

@@ -1,6 +1,7 @@
 import { AffectState, AutonomousEventType, CameraFraming, CharacterPose, ChatMessage, ChatTurnMetrics, Emotion, MemoryItem, PendingToolApproval, PersonaProfile, ToolExecutionEvent } from '../types/amadeus';
 import { KURISU_PERSONA } from '../data/personas/kurisu';
 import { BackendService, type ChatStreamHandlers } from './backendService';
+import { stripThinkingTagsText } from './frontendParsers.ts';
 import { MemoryService } from './memoryService';
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -1774,17 +1775,7 @@ export class AIService {
    * Strips internal chain-of-thought blocks such as <think>, <thought>, or unclosed thinking
    */
   public static stripThinkingTags(rawText: string | null | undefined): string {
-    if (!rawText) return '';
-    let text = rawText;
-    text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)>[\s\S]*?<\/\1>/gi, '');
-    text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)>[\s\S]*$/gi, '');
-    text = text.replace(/\*{0,2}(?:thinking(?:\s+process)?|racioc[íi]nio|pensamento):\*{0,2}[\s\S]*?\n\n/gi, '');
-
-    if (this.isScratchpadOrReasoning(text)) {
-      return '';
-    }
-
-    return text.trim();
+    return stripThinkingTagsText(rawText, (text) => this.isScratchpadOrReasoning(text));
   }
 
   /**

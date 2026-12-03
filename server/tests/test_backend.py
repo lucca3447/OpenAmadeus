@@ -459,6 +459,53 @@ class TestAmadeusBackend(unittest.TestCase):
                 self.assertNotIn("gsk_secret", serialized)
                 self.assertNotIn("AIza_secret", serialized)
 
+    def test_20_clear_learned_memories_delete_session_and_voice_endpoints(self):
+        import tempfile
+        from app.db.memory_store import MemoryStore
+
+        # 1. DELETE /api/memories clears learned memories cleanly in an isolated MemoryStore
+        with tempfile.TemporaryDirectory(prefix="amadeus_del_mem_", ignore_cleanup_errors=True) as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            tmp_store = MemoryStore(
+                sqlite_path=tmp_path / "amadeus.db",
+                chroma_dir=tmp_path / "chroma",
+                embedding_fn=memory_store.embedding_fn,
+            )
+            tmp_store.add_memory("user", "Nota aprendida", "Operador prefere café preto.", source="learned")
+            with patch("app.api.v1.endpoints.memory.memory_store", tmp_store):
+                res_clr = self.client.delete("/api/memories")
+                self.assertEqual(res_clr.status_code, 200)
+                clr_body = res_clr.json()
+                self.assertTrue(clr_body["ok"])
+                self.assertGreaterEqual(clr_body["deletedCount"], 1)
+                self.assertEqual([m for m in tmp_store.get_all_memories() if m.get("source") == "learned"], [])
+
+        # 2. DELETE /api/sessions/{session_id} deletes both messages and session row
+        created = self.client.post("/api/sessions/new")
+        self.assertEqual(created.status_code, 200)
+        sid = created.json()["sessionId"]
+        res_del_sess = self.client.delete(f"/api/sessions/{sid}")
+        self.assertEqual(res_del_sess.status_code, 200)
+        self.assertEqual(res_del_sess.json(), {"ok": True, "deleted": sid})
+        self.assertFalse(any(s["id"] == sid for s in self.client.get("/api/sessions").json()))
+
+        # 3. GET /api/voice/models & POST /api/voice/ping
+        models_res = self.client.get("/api/voice/models")
+        self.assertEqual(models_res.status_code, 200)
+        self.assertIsInstance(models_res.json().get("rvc_models"), list)
+
+        with patch("app.api.v1.endpoints.voice.QwenTTSManager.ping_worker", return_value={
+            "status": "ready",
+            "mode": "remote",
+            "target_url": "https://example.trycloudflare.com",
+            "model_loaded": True,
+            "ping_ms": 12.0,
+        }):
+            ping_res = self.client.post("/api/voice/ping", json={"remote_url": "https://example.trycloudflare.com"})
+            self.assertEqual(ping_res.status_code, 200)
+            self.assertEqual(ping_res.json()["status"], "ready")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1,4 +1,5 @@
 import { BackendService, BACKEND_URL } from './backendService';
+import { stripSpeechMarkdownAndBold } from './frontendParsers.ts';
 import type { MicVAD } from '@ricky0123/vad-web';
 import { isVoiced } from './vadGate';
 import type { AffectState, AudioTurnMetrics, MouthState } from '../types/amadeus';
@@ -143,28 +144,7 @@ export interface SpeakOptions {
  * - Removes markdown formatting and internal tags
  */
 export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): string {
-  let text = rawText || '';
-
-  // 1. Remove emotion, remember, ja and pose tags
-  text = text.replace(/<!--[\s\S]*?(?:-->|-+>|>+|$)/gi, '');
-
-  // 2. Preserve **bold** text and remove stage directions / single-asterisk actions (*sorri*, *olha para o lado*)
-  text = text.replace(/\*\*([^*]+)\*\*/g, '$1');
-  text = text.replace(/\*[^*]+\*/g, '');
-
-  // 3. Remove emoticons (:), :-(, :-D, xD, etc.)
-  text = text.replace(/[:;]-?[)(DPpOdD]/g, '');
-
-  // 4. Remove robotic narration phrases like "Aqui vai um sorriso para você"
-  text = text.replace(/^(?:claro[,. ]+)?aqui vai um sorriso para voc[eê][.,! ]*/i, 'Um sorriso? Se você faz tanta questão... ');
-  text = text.replace(/^(?:aqui est[aá] o meu sorriso|aqui vai o meu sorriso)[.,!:]*/i, '');
-
-  // 5. Remove markdown code blocks, bold, italic, quotes
-  text = text.replace(/```[\s\S]*?```/g, '');
-  text = text.replace(/`.*?`/g, '');
-  text = text.replace(/[*_~#]/g, '');
-  text = text.replace(/\[(.*?)\]\(.*?\)/g, '$1');
-  text = text.replace(/https?:\/\/\S+/gi, '');
+  let text = stripSpeechMarkdownAndBold(rawText);
 
   const normLang = (lang || 'pt-BR').toLowerCase();
   if (normLang.startsWith('ja')) {
