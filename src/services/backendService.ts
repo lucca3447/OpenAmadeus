@@ -378,7 +378,7 @@ export class BackendService {
     const res = await fetch(`${BACKEND_URL}/api/memories/${encodeURIComponent(memoryId)}/history`);
     if (!res.ok) return [];
     const data = await res.json();
-    const list = Array.isArray(data?.history) ? data.history : [];
+    const list = Array.isArray(data?.chain) ? data.chain : Array.isArray(data?.history) ? data.history : [];
     return list.map((m: any) => ({
       ...m,
       triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
