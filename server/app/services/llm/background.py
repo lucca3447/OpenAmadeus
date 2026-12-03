@@ -40,6 +40,7 @@ _GEMINI_TYPE_MAP = {
 
 _bg_client: Optional[httpx.AsyncClient] = None
 _bg_client_loop: Optional[asyncio.AbstractEventLoop] = None
+_bg_client_timeout: float = 0.0
 
 
 @dataclass
@@ -168,7 +169,7 @@ def _strip_json_fences(raw: str) -> str:
 
 @asynccontextmanager
 async def _bg_http_client(timeout_sec: float, external_client: Optional[httpx.AsyncClient] = None):
-    global _bg_client, _bg_client_loop
+    global _bg_client, _bg_client_loop, _bg_client_timeout
     if external_client is not None:
         yield external_client
         return
@@ -177,21 +178,32 @@ async def _bg_http_client(timeout_sec: float, external_client: Optional[httpx.As
             yield client
         return
     loop = asyncio.get_running_loop()
-    if _bg_client is None or _bg_client.is_closed or _bg_client_loop is not loop:
+    needs_new = (
+        _bg_client is None
+        or _bg_client.is_closed
+        or _bg_client_loop is not loop
+        or abs(_bg_client_timeout - timeout_sec) > 0.1
+    )
+    if needs_new:
         if _bg_client is not None and not _bg_client.is_closed and _bg_client_loop is loop:
             await _bg_client.aclose()
         _bg_client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec))
         _bg_client_loop = loop
+        _bg_client_timeout = timeout_sec
     yield _bg_client
 
 
 async def aclose_background_client() -> None:
     """Closes the shared background keep-alive HTTP client during server shutdown."""
-    global _bg_client, _bg_client_loop
+    global _bg_client, _bg_client_loop, _bg_client_timeout
     if _bg_client is not None and not _bg_client.is_closed:
-        await _bg_client.aclose()
+        try:
+            await _bg_client.aclose()
+        except RuntimeError:
+            pass
     _bg_client = None
     _bg_client_loop = None
+    _bg_client_timeout = 0.0
 
 
 def _build_candidates() -> List[Tuple[str, str, str]]:

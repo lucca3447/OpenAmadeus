@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 import { X, ShieldAlert, Scale, ExternalLink, Heart, CheckCircle2 } from 'lucide-react';
 import { getUiText } from '../i18n';
+import { useModalDialog } from '../hooks/useModalDialog';
 
 interface LegalNoticeModalProps {
   isOpen: boolean;
@@ -10,43 +11,21 @@ interface LegalNoticeModalProps {
 
 export const LegalNoticeModal: React.FC<LegalNoticeModalProps> = ({ isOpen, onClose, lang }) => {
   const t = getUiText(lang).legalModal;
-  const modalRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
 
-  // Platform dismiss: Escape key listener
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  // Trap focus or light-dismiss on backdrop click
-  const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (modalRef.current && !modalRef.current.contains(e.target as Node)) {
-      onClose();
-    }
-  };
+  useModalDialog(dialogRef, isOpen);
 
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md font-mono select-none animate-fadeIn"
-      onClick={handleBackdropClick}
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
+      onClose={onClose}
       aria-labelledby="legal-notice-title"
+      {...({ closedby: 'any' } as Record<string, string>)}
+      className="amadeus-modal-dialog animate-fadeIn select-none font-mono"
     >
-      <div
-        ref={modalRef}
-        className="w-full max-w-2xl bg-[#0e1117] border border-[#2a3040] rounded-xl shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-[90vh]"
-      >
+      <div className="w-[min(92vw,42rem)] bg-[#0e1117] border border-[#2a3040] rounded-xl shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#1f2430] bg-[#13161f]">
           <div className="flex items-center gap-2.5">
@@ -123,6 +102,7 @@ export const LegalNoticeModal: React.FC<LegalNoticeModalProps> = ({ isOpen, onCl
         <div className="px-5 py-3 border-t border-[#1f2430] bg-[#12151c] flex items-center justify-between text-[11px]">
           <span className="text-[#717d96]">{t.footerLicense}</span>
           <button
+            type="button"
             onClick={onClose}
             className="px-4 py-1.5 rounded-lg bg-[#f59e0b] text-black font-bold hover:bg-[#fbbf24] transition-colors shadow-[0_0_12px_rgba(245,158,11,0.3)]"
           >
@@ -130,6 +110,6 @@ export const LegalNoticeModal: React.FC<LegalNoticeModalProps> = ({ isOpen, onCl
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

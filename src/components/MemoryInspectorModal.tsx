@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useModalDialog } from '../hooks/useModalDialog';
 import { CoreMemorySnapshot, MemoryItem, PersonaProfile } from '../types/amadeus';
 import { MemoryService } from '../services/memoryService';
 import { BackendService } from '../services/backendService';
@@ -81,41 +82,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (isOpen && !dialog.open) {
-      dialog.showModal();
-    } else if (!isOpen && dialog.open) {
-      dialog.close();
-    }
-  }, [isOpen]);
-
-  // Fallback light-dismiss for browsers without <dialog closedby="any"> (e.g. Safari)
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog || !isOpen || 'closedBy' in HTMLDialogElement.prototype) return;
-    const isOutside = (e: PointerEvent) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    let pressedOutside = false;
-    const onDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
-    };
-    const onUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e) && dialog.open) {
-        dialog.close();
-      }
-      pressedOutside = false;
-    };
-    dialog.addEventListener('pointerdown', onDown);
-    dialog.addEventListener('pointerup', onUp);
-    return () => {
-      dialog.removeEventListener('pointerdown', onDown);
-      dialog.removeEventListener('pointerup', onUp);
-    };
-  }, [isOpen]);
+  useModalDialog(dialogRef, isOpen);
 
   const loadCoreMemory = async () => {
     const snap = await BackendService.getCoreMemory();
