@@ -693,8 +693,9 @@ export const App: React.FC = () => {
       mergeUpdatedApproval(res.approval);
       appendApprovalConfirmation(res);
       return res;
-    } catch (err: any) {
-      if (err?.status === 409 || err?.status === 410 || err?.status === 404) {
+    } catch (err: unknown) {
+      const status = typeof err === 'object' && err !== null && 'status' in err ? (err as { status?: number }).status : undefined;
+      if (status === 409 || status === 410 || status === 404) {
         const reconciled = await reconcileFailedApproval(approvalId);
         if (reconciled) return reconciled;
       }
@@ -708,8 +709,9 @@ export const App: React.FC = () => {
       mergeUpdatedApproval(res.approval);
       appendApprovalConfirmation(res);
       return res;
-    } catch (err: any) {
-      if (err?.status === 409 || err?.status === 410 || err?.status === 404) {
+    } catch (err: unknown) {
+      const status = typeof err === 'object' && err !== null && 'status' in err ? (err as { status?: number }).status : undefined;
+      if (status === 409 || status === 410 || status === 404) {
         const reconciled = await reconcileFailedApproval(approvalId);
         if (reconciled) return reconciled;
       }
@@ -1169,7 +1171,7 @@ export const App: React.FC = () => {
             : undefined
         );
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!isTurnActive()) return;
       speaker?.cancel();
       console.error('Failed to query Amadeus:', err);
@@ -1682,7 +1684,6 @@ export const App: React.FC = () => {
         onSwitchViewMode={handleSwitchViewMode}
         scanlines={scanlines}
         onToggleScanlines={() => handleToggleScanlines()}
-        isSidebarOpen={isSidebarOpen}
         onToggleSidebar={handleToggleSidebar}
         isCalling={true}
         aiStatus={aiStatus}
@@ -1697,7 +1698,6 @@ export const App: React.FC = () => {
         lastTurnTelemetry={lastTurnTelemetry}
         onChangeUiLang={handleSelectUiLang}
         onChangeConvLang={handleSelectConvLang}
-        onChangeLang={handleSelectConvLang}
         onToggleCanonicalJp={() => handleSaveVoiceSettings({ ...voiceSettings, canonicalJpVoice: !voiceSettings.canonicalJpVoice })}
       />
 
@@ -1790,7 +1790,6 @@ export const App: React.FC = () => {
                 currentModel={currentModel}
                 onSelectModel={handleSelectModel}
                 modelOptions={modelOptions}
-                currentProvider={currentProvider}
                 onEndCall={handleEndCall}
                 disabled={isProcessing}
               />

@@ -243,7 +243,6 @@ class LLMOrchestrator:
                 emotion=emotion,
                 recalled=recalled_ids,
             )
-            cognitive_worker.touch_session(session_id)
             return persisted_affect
 
     def _build_system_prompt(
@@ -282,10 +281,6 @@ class LLMOrchestrator:
         session_id,
         recalled_ids,
         used_model,
-        selected_gemini_model,
-        api_key,
-        is_groq,
-        is_openrouter,
         suppress_learned: bool = False,
     ) -> ChatResponse:
         """Parses tags, infers pose/camera, persists the turn and returns the ChatResponse."""
@@ -566,7 +561,6 @@ class LLMOrchestrator:
 
             response = await self._finalize_chat(
                 req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
-                selected_gemini_model, api_key, is_groq, is_openrouter,
                 suppress_learned=bool(pending_approvals),
             )
             response.toolEvents = tool_events
@@ -961,7 +955,6 @@ class LLMOrchestrator:
             print(f'[{_ts()}] [StreamChat] done model="{used_model}" sentences={len(spoken)}')
             response = await self._finalize_chat(
                 req, raw, is_system_event, session_id, recalled_ids, used_model,
-                gemini_model, api_key, is_groq, is_openrouter,
                 suppress_learned=bool(pending_approvals),
             )
             response.toolEvents = tool_events
@@ -1005,7 +998,6 @@ class LLMOrchestrator:
                             recalled_ids,
                         )
                     )
-                    cognitive_worker.touch_session(session_id)
                 except asyncio.CancelledError:
                     pass
 

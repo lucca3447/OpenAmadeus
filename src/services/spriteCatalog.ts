@@ -84,7 +84,7 @@ const MOUTH_INDEX: Record<MouthState, '00' | '01' | '02'> = {
  * Infers the best camera framing (JL closeup, JM medium, JS full) when camera is in 'auto' mode.
  */
 export function inferCameraFraming(
-  emotion: Emotion = 'neutral',
+  _emotion: Emotion = 'neutral',
   pose: CharacterPose = 'default'
 ): CameraFraming {
   if (pose === 'backview') return 'full';
@@ -153,8 +153,8 @@ export function preloadEmotionSprites(
 
   const frames = ['00', '01', '02'];
   frames.forEach((mouth) => {
-    const img = new Image();
-    if ('fetchPriority' in img) (img as any).fetchPriority = 'high';
+    const img = new Image() as HTMLImageElement & { fetchPriority?: string };
+    if ('fetchPriority' in img) img.fetchPriority = 'high';
     img.src = `${SPRITE_BASE_PATH}/CRS_${camCode}${poseCode}_40000${slot}${mouth}.png`;
   });
 }
@@ -168,9 +168,9 @@ export function preloadPrimarySprites(camera: CameraFraming = 'closeup'): void {
 
   const camCode = CAMERA_PREFIX[camera] || 'JL';
   const loadImg = (url: string, priority: 'high' | 'auto' = 'auto') => {
-    const img = new Image();
+    const img = new Image() as HTMLImageElement & { fetchPriority?: string };
     if ('fetchPriority' in img) {
-      (img as any).fetchPriority = priority;
+      img.fetchPriority = priority;
     }
     img.src = url;
   };

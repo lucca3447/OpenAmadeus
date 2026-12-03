@@ -91,7 +91,6 @@ class CognitiveWorker:
 
         self._queue: Optional[asyncio.Queue[Tuple[str, str]]] = None
         self._queued_sessions: Set[str] = set()
-        self._last_touch: Dict[str, float] = {}
         self._session_backoff: Dict[str, Tuple[int, float]] = {}
         self._consecutive_failures: int = 0
         self._circuit_open_until: float = 0.0
@@ -138,14 +137,6 @@ class CognitiveWorker:
         self._worker_task = None
         self._queue = None
         self._queued_sessions.clear()
-
-    def touch_session(self, session_id: Optional[str]) -> None:
-        if not session_id:
-            return
-        self._last_touch[session_id] = time.monotonic()
-        if len(self._last_touch) > 128:
-            oldest = min(self._last_touch, key=lambda k: self._last_touch[k])
-            self._last_touch.pop(oldest, None)
 
     def enqueue_session(self, session_id: Optional[str], reason: str = "hangup") -> bool:
         if not session_id or not self._running or self._queue is None:

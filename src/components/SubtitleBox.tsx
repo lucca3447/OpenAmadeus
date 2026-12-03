@@ -62,13 +62,17 @@ export const SubtitleBox: React.FC<SubtitleBoxProps> = ({
     }
 
     const prev = prevTextRef.current;
-    const isAppend = prev.length > 0 && text.startsWith(prev);
+    let commonLen = 0;
+    const minLen = Math.min(prev.length, text.length);
+    while (commonLen < minLen && prev[commonLen] === text[commonLen]) {
+      commonLen++;
+    }
     prevTextRef.current = text;
-    let currentIndex = isAppend ? prev.length : 0;
-    if (!isAppend) {
+    let currentIndex = commonLen;
+    if (commonLen === 0) {
       setDisplayedText('');
     } else {
-      setDisplayedText((shown) => (shown.length < prev.length ? prev : shown));
+      setDisplayedText(text.slice(0, commonLen));
     }
 
     const interval = setInterval(() => {

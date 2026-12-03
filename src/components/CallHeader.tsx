@@ -23,7 +23,6 @@ interface CallHeaderProps {
   onSwitchViewMode?: (mode: 'terminal' | 'call') => void;
   scanlines?: boolean;
   onToggleScanlines?: () => void;
-  isSidebarOpen?: boolean;
   onToggleSidebar?: () => void;
   isCalling: boolean;
   aiStatus: AIStatus;
@@ -39,7 +38,6 @@ interface CallHeaderProps {
   lang?: string;
   uiLang?: AppLanguage;
   convLang?: AppLanguage;
-  onChangeLang?: (lang: AppLanguage) => void;
   onChangeUiLang?: (lang: AppLanguage) => void;
   onChangeConvLang?: (lang: AppLanguage) => void;
   onToggleCanonicalJp?: () => void;
@@ -50,7 +48,6 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   onSwitchViewMode,
   scanlines = false,
   onToggleScanlines,
-  isSidebarOpen = true,
   onToggleSidebar,
   isCalling,
   aiStatus,
@@ -66,7 +63,6 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   lang,
   uiLang,
   convLang,
-  onChangeLang,
   onChangeUiLang,
   onChangeConvLang,
   onToggleCanonicalJp,
@@ -293,7 +289,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         )}
 
         {/* Dual Language selectors: UI & Conversation */}
-        {onChangeUiLang ? (
+        {onChangeUiLang && (
           <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-800 hover:border-amber-500/50 rounded px-1.5 py-1 transition-colors">
             <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase select-none">{t.badgeUi || 'UI'}:</span>
             <select
@@ -308,19 +304,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
               <option value="ja" className="bg-zinc-900 text-zinc-100">JA</option>
             </select>
           </div>
-        ) : onChangeLang ? (
-          <select
-            value={effectiveUiLang}
-            onChange={(e) => onChangeLang(e.target.value as AppLanguage)}
-            title={t.langSelectorTitle}
-            aria-label={t.langSelectorTitle}
-            className="bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 text-[11px] font-bold text-amber-200 rounded px-1.5 py-1 focus:outline-none"
-          >
-            <option value="pt">PT-BR</option>
-            <option value="en">EN</option>
-            <option value="ja">JA</option>
-          </select>
-        ) : null}
+        )}
 
         {onChangeConvLang && (
           <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 rounded px-1.5 py-1 transition-colors">

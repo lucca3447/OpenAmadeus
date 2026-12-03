@@ -36,7 +36,7 @@ async def get_groq_candidate_models(client: httpx.AsyncClient, api_key: str, for
                 m["id"] for m in data.get("data", [])
                 if isinstance(m.get("id"), str)
                 and m.get("active", True) is not False
-                and not re.search(r"whisper|tts|audio|embed|guard", m["id"], re.IGNORECASE)
+                and not re.search(r"whisper|tts|audio|embed|guard|orpheus|safeguard", m["id"], re.IGNORECASE)
             ]
             if models:
                 def score_groq(m: str) -> int:

@@ -47,13 +47,6 @@ export interface LLMFallbackSettings {
   allowAutoOpenMedia?: boolean;
 }
 
-export interface SpriteExpressionFrames {
-  mouthClosed: string; // 00: mouth closed / idle
-  mouthHalf: string;   // 01: mouth half-open / transition
-  mouthOpen: string;   // 02: mouth fully open / apex
-  blinkFrame?: string; // Matching closed-eyes frame (slot 'a')
-}
-
 export type MemorySource = 'canonical' | 'learned' | 'custom';
 
 export interface MemoryItem {
@@ -218,7 +211,6 @@ export interface VoiceSettings {
   vadSensitivity?: number;
   allowTtsFallback?: boolean;
   allowedTtsFallbacks?: TtsFallbackEngine[];
-  defaultCameraMode?: CameraMode;
   prosodyFromAffect?: boolean;
   smartTurnEnabled?: boolean;
   microFillersEnabled?: boolean;

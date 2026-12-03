@@ -12,16 +12,11 @@ def clear_gemini_model_cache() -> None:
     _gemini_usable_cache.clear()
 
 
-def gemini_supports_penalties(model: str) -> bool:
-    return False
-
-
 def build_gemini_generation_config(
     model: str = "",
     *,
     temperature: float = 0.85,
     max_output_tokens: int = 2048,
-    allow_penalties: bool = False,
 ) -> Dict[str, Any]:
     # Active Gemini aliases (flash-latest / 3.x) reject presence/frequency penalties with HTTP 400.
     return {

@@ -14,7 +14,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 
-import { MODEL_OPTIONS, ModelOption, AIProvider } from '../services/aiService';
+import { MODEL_OPTIONS, ModelOption } from '../services/aiService';
 import { MicMode } from '../types/amadeus';
 import { getUiText } from '../i18n';
 
@@ -32,7 +32,6 @@ interface PromptBarProps {
   currentModel: string;
   onSelectModel: (model: string) => void;
   modelOptions?: ModelOption[];
-  currentProvider?: AIProvider;
   streamEnabled?: boolean;
   onToggleStream?: () => void;
   isQwen?: boolean;
@@ -55,7 +54,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   currentModel,
   onSelectModel,
   modelOptions,
-  currentProvider: _currentProvider,
   streamEnabled = false,
   onToggleStream,
   isQwen = false,

@@ -21,7 +21,7 @@ import {
 } from '../types/amadeus';
 
 export const BACKEND_URL =
-  ((import.meta as any).env?.VITE_API_URL as string) || 'http://localhost:8000';
+  (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL || 'http://localhost:8000';
 
 export interface BackendHealth {
   status: string;
@@ -343,6 +343,15 @@ export class BackendService {
     };
   }
 
+  private static normalizeMemoryItems(rawList: unknown[]): MemoryItem[] {
+    return rawList
+      .filter((m): m is Partial<MemoryItem> & Record<string, unknown> => typeof m === 'object' && m !== null)
+      .map((m) => ({
+        ...(m as unknown as MemoryItem),
+        triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
+      }));
+  }
+
   /**
    * Retrieves memories from ChromaDB + SQLite (with optional bitemporal history)
    */
@@ -353,11 +362,8 @@ export class BackendService {
     const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await fetch(`${BACKEND_URL}/api/memories${qs}`);
     if (!res.ok) throw new Error('Falha ao buscar memórias do servidor');
-    const data = await res.json();
-    return (Array.isArray(data) ? data : []).map((m: any) => ({
-      ...m,
-      triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
-    }));
+    const data: unknown = await res.json();
+    return this.normalizeMemoryItems(Array.isArray(data) ? data : []);
   }
 
   /**
@@ -366,12 +372,9 @@ export class BackendService {
   static async getMemoryHistory(memoryId: string): Promise<MemoryItem[]> {
     const res = await fetch(`${BACKEND_URL}/api/memories/${encodeURIComponent(memoryId)}/history`);
     if (!res.ok) return [];
-    const data = await res.json();
+    const data = (await res.json()) as { chain?: unknown[]; history?: unknown[] };
     const list = Array.isArray(data?.chain) ? data.chain : Array.isArray(data?.history) ? data.history : [];
-    return list.map((m: any) => ({
-      ...m,
-      triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
-    }));
+    return this.normalizeMemoryItems(list);
   }
 
   /**

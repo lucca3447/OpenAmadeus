@@ -112,6 +112,74 @@ const renderInlineFormatted = (text: string): React.ReactNode => {
   });
 };
 
+const parseTableRow = (line: string): string[] => {
+  const inner = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return inner.split('|').map((c) => c.trim());
+};
+
+const renderTextWithTables = (content: string, keyPrefix: string = 'seg'): React.ReactNode => {
+  const lines = content.split('\n');
+  const firstTableIdx = lines.findIndex((l) => l.trim().startsWith('|') && l.trim().endsWith('|'));
+
+  if (firstTableIdx === -1) {
+    return (
+      <div className="leading-relaxed whitespace-pre-wrap font-sans text-sm">
+        {renderInlineFormatted(content)}
+      </div>
+    );
+  }
+
+  let lastTableIdx = firstTableIdx;
+  while (
+    lastTableIdx + 1 < lines.length &&
+    lines[lastTableIdx + 1].trim().startsWith('|') &&
+    lines[lastTableIdx + 1].trim().endsWith('|')
+  ) {
+    lastTableIdx++;
+  }
+
+  const textBefore = lines.slice(0, firstTableIdx).join('\n').trim();
+  const tableLines = lines.slice(firstTableIdx, lastTableIdx + 1);
+  const textAfter = lines.slice(lastTableIdx + 1).join('\n').trim();
+  const headers = parseTableRow(tableLines[0] || '');
+  const hasSeparator =
+    tableLines.length >= 2 && /^\|[\s:|\-]+\|$/.test((tableLines[1] || '').trim());
+  const bodyRows = (hasSeparator ? tableLines.slice(2) : tableLines.slice(1)).map(parseTableRow);
+
+  return (
+    <div key={keyPrefix} className="space-y-3 font-sans">
+      {textBefore && (
+        <div className="leading-relaxed whitespace-pre-wrap">{renderInlineFormatted(textBefore)}</div>
+      )}
+      <div className="overflow-x-auto my-2 border border-amber-900/60 bg-[#080706]">
+        <table className="w-full text-xs font-sans text-left">
+          <thead className="bg-[#14100d] text-orange-400 font-mono border-b border-amber-900/50">
+            <tr>
+              {headers.map((header, idx) => (
+                <th key={idx} className="p-2.5 font-bold uppercase tracking-wider">
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-amber-900/30 text-zinc-200">
+            {bodyRows.map((cells, rowIdx) => (
+              <tr key={rowIdx} className="hover:bg-orange-500/5 transition-colors">
+                {headers.map((_, cellIdx) => (
+                  <td key={cellIdx} className="p-2.5">
+                    {renderInlineFormatted(cells[cellIdx] ?? '')}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {textAfter && renderTextWithTables(textAfter, `${keyPrefix}_after`)}
+    </div>
+  );
+};
+
 const renderFormattedContent = (
   content: string,
   messageId: string,
@@ -131,8 +199,8 @@ const renderFormattedContent = (
         const textBefore = content.substring(lastIndex, match.index).trim();
         if (textBefore) {
           segments.push(
-            <div key={`txt_${blockIndex}`} className="space-y-1.5 leading-relaxed whitespace-pre-wrap">
-              {renderInlineFormatted(textBefore)}
+            <div key={`txt_${blockIndex}`}>
+              {renderTextWithTables(textBefore, `txt_${blockIndex}`)}
             </div>
           );
         }
@@ -185,9 +253,7 @@ const renderFormattedContent = (
       const textAfter = content.substring(lastIndex).trim();
       if (textAfter) {
         segments.push(
-          <div key="txt_after" className="space-y-1.5 leading-relaxed whitespace-pre-wrap">
-            {renderInlineFormatted(textAfter)}
-          </div>
+          <div key="txt_after">{renderTextWithTables(textAfter, 'txt_after')}</div>
         );
       }
     }
@@ -195,70 +261,7 @@ const renderFormattedContent = (
     return <div className="space-y-2">{segments}</div>;
   }
 
-  const lines = content.split('\n');
-  const firstTableIdx = lines.findIndex((l) => l.trim().startsWith('|') && l.trim().endsWith('|'));
-
-  if (firstTableIdx !== -1) {
-    let lastTableIdx = firstTableIdx;
-    while (
-      lastTableIdx + 1 < lines.length &&
-      lines[lastTableIdx + 1].trim().startsWith('|') &&
-      lines[lastTableIdx + 1].trim().endsWith('|')
-    ) {
-      lastTableIdx++;
-    }
-
-    const textBefore = lines.slice(0, firstTableIdx).join('\n').trim();
-    const tableLines = lines.slice(firstTableIdx, lastTableIdx + 1);
-    const textAfter = lines.slice(lastTableIdx + 1).join('\n').trim();
-
-    return (
-      <div className="space-y-3 font-sans">
-        {textBefore && (
-          <div className="leading-relaxed whitespace-pre-wrap">{renderInlineFormatted(textBefore)}</div>
-        )}
-        <div className="overflow-x-auto my-2 border border-amber-900/60 bg-[#080706]">
-          <table className="w-full text-xs font-sans text-left">
-            <thead className="bg-[#14100d] text-orange-400 font-mono border-b border-amber-900/50">
-              <tr>
-                {tableLines[0]
-                  ?.split('|')
-                  .filter((c) => c.trim().length > 0)
-                  .map((header, idx) => (
-                    <th key={idx} className="p-2.5 font-bold uppercase tracking-wider">
-                      {header.trim()}
-                    </th>
-                  ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-amber-900/30 text-zinc-200">
-              {tableLines.slice(2).map((row, rowIdx) => (
-                <tr key={rowIdx} className="hover:bg-orange-500/5 transition-colors">
-                  {row
-                    .split('|')
-                    .filter((c) => c.trim().length > 0)
-                    .map((cell, cellIdx) => (
-                      <td key={cellIdx} className="p-2.5">
-                        {renderInlineFormatted(cell.trim())}
-                      </td>
-                    ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {textAfter && (
-          <div className="leading-relaxed whitespace-pre-wrap">{renderInlineFormatted(textAfter)}</div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="leading-relaxed whitespace-pre-wrap font-sans text-sm">
-      {renderInlineFormatted(content)}
-    </div>
-  );
+  return renderTextWithTables(content, 'root');
 };
 
 interface ChatMessageRowProps {
@@ -469,6 +472,8 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
 }) => {
   const t = getUiText(lang).chatFeed;
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyCodeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
 
@@ -482,16 +487,25 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isProcessing, errorNotice, modelNotice]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      if (copyCodeTimerRef.current !== null) clearTimeout(copyCodeTimerRef.current);
+    };
+  }, []);
+
   const handleCopy = useCallback((id: string, text: string) => {
     navigator.clipboard?.writeText(text);
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedId(null), 2000);
   }, []);
 
   const handleCopyCode = useCallback((codeKey: string, codeText: string) => {
     navigator.clipboard?.writeText(codeText);
     setCopiedCodeId(codeKey);
-    setTimeout(() => setCopiedCodeId(null), 2000);
+    if (copyCodeTimerRef.current !== null) clearTimeout(copyCodeTimerRef.current);
+    copyCodeTimerRef.current = setTimeout(() => setCopiedCodeId(null), 2000);
   }, []);
 
   return (

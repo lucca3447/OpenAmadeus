@@ -136,6 +136,14 @@ export class MemoryService {
     return scored.slice(0, 4).map((item) => item.memory);
   }
 
+  private static safeSetItem(key: string, value: string): void {
+    try {
+      localStorage.setItem(key, value);
+    } catch (e) {
+      console.warn(`localStorage.setItem failed for key "${key}":`, e);
+    }
+  }
+
   /**
    * Adds a newly digitized or learned memory to a persona
    */
@@ -162,7 +170,7 @@ export class MemoryService {
       }
     }
     list.push(newMemory);
-    localStorage.setItem(key, JSON.stringify(list));
+    this.safeSetItem(key, JSON.stringify(list));
 
     return newMemory;
   }
@@ -178,7 +186,7 @@ export class MemoryService {
     try {
       const list: MemoryItem[] = JSON.parse(existing);
       const filtered = list.filter((m) => m.id !== memoryId);
-      localStorage.setItem(key, JSON.stringify(filtered));
+      this.safeSetItem(key, JSON.stringify(filtered));
       return true;
     } catch {
       return false;
@@ -196,7 +204,7 @@ export class MemoryService {
     try {
       const list: MemoryItem[] = JSON.parse(existing);
       const kept = list.filter((m) => m.source !== 'learned');
-      localStorage.setItem(key, JSON.stringify(kept));
+      this.safeSetItem(key, JSON.stringify(kept));
     } catch (e) {
       console.error(e);
     }
@@ -256,12 +264,12 @@ export class MemoryService {
     }
     const newSessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const initial = { sessionId: newSessionId, messages: [] };
-    localStorage.setItem(STORAGE_ACTIVE_SESSION, JSON.stringify(initial));
+    this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify(initial));
     return initial;
   }
 
   static saveActiveSession(sessionId: string, messages: ChatMessage[], touchInteraction = true): void {
-    localStorage.setItem(
+    this.safeSetItem(
       STORAGE_ACTIVE_SESSION,
       JSON.stringify({ sessionId, messages })
     );
@@ -309,7 +317,7 @@ export class MemoryService {
       }
 
       // Keep up to 30 past sessions
-      localStorage.setItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs.slice(0, 30)));
+      this.safeSetItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs.slice(0, 30)));
     }
   }
 
@@ -321,7 +329,7 @@ export class MemoryService {
     }
 
     const newId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    localStorage.setItem(
+    this.safeSetItem(
       STORAGE_ACTIVE_SESSION,
       JSON.stringify({ sessionId: newId, messages: [] })
     );
@@ -342,7 +350,7 @@ export class MemoryService {
     const logs = this.getSessionLogs();
     const found = logs.find((s) => s.id === sessionId);
     if (found && found.messages && found.messages.length > 0) {
-      localStorage.setItem(
+      this.safeSetItem(
         STORAGE_ACTIVE_SESSION,
         JSON.stringify({ sessionId: found.id, messages: found.messages })
       );
@@ -353,7 +361,7 @@ export class MemoryService {
 
   static deleteSession(sessionId: string): void {
     const logs = this.getSessionLogs().filter((s) => s.id !== sessionId);
-    localStorage.setItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs));
+    this.safeSetItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs));
   }
 
   // --- Export / Import ---
@@ -371,7 +379,7 @@ export class MemoryService {
       // Filter only custom/learned items (canonical are protected)
       const importedCustom = parsed.filter((m) => m.source !== 'canonical');
       const key = `${STORAGE_CUSTOM_MEMORIES}${personaId}`;
-      localStorage.setItem(key, JSON.stringify(importedCustom));
+      this.safeSetItem(key, JSON.stringify(importedCustom));
 
       return { success: true, count: importedCustom.length };
     } catch (e) {

@@ -107,10 +107,6 @@ def get_cognitive_idle_sec() -> float:
 
 
 # MCP Client & Agent Tool Execution (v0.4.0)
-MCP_CONFIG_PATH: Path = Path(
-    (os.environ.get("AMADEUS_MCP_CONFIG") or "").strip() or str(SERVER_DIR / "mcp_servers.json")
-)
-LAB_NOTES_DIR: Path = DATA_DIR / "lab_notes"
 MCP_MAX_TOOL_STEPS: int = 3
 MCP_TOOL_TIMEOUT_SEC: float = 10.0
 MCP_MAX_OUTPUT_CHARS: int = 4000
