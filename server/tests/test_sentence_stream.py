@@ -247,6 +247,29 @@ class TestSentenceStream(unittest.TestCase):
             "Agora veja a saída final.",
         ])
 
+    def test_leaked_gemini_call_markup_is_stripped_in_stream_and_parse_tags(self):
+        from app.services.emotion_service import parse_tags
+
+        # 1. Exact Flash-Lite leak split across chunks (no closing '>')
+        ev_unclosed, _ = run([
+            "Vou abrir o vídeo para você agora mesmo. <ca",
+            "ll:default_api:web_media__open_media_url{source:youtube,title:Como a IA Aprende?,url:https://www.youtube.com/watch?v=2oPA23bknVE}",
+        ])
+        self.assertEqual(sentences(ev_unclosed), ["Vou abrir o vídeo para você agora mesmo."])
+
+        # 2. Closed <call:...}> followed by normal dialogue
+        ev_closed, _ = run([
+            "Certo. <call:default_api:web_media__search_youtube{query:steins gate}> Já encontrei o resultado aqui.",
+        ])
+        self.assertEqual(sentences(ev_closed), ["Certo. Já encontrei o resultado aqui."])
+
+        # 3. parse_tags removes leaked call markup cleanly
+        clean, _, _ = parse_tags(
+            "<!--emotion:neutral--> Vou abrir agora. "
+            "<call:default_api:web_media__open_media_url{source:youtube,url:https://www.youtube.com/watch?v=2oPA23bknVE}"
+        )
+        self.assertEqual(clean, "Vou abrir agora.")
+
 
 if __name__ == "__main__":
     unittest.main()

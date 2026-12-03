@@ -36,7 +36,9 @@ from app.services.mcp.tool_runner import (
     append_openai_tool_exchange,
     build_approval_prompt_reply,
     execute_tool_batch,
+    extract_leaked_text_tool_calls,
     run_non_streaming_tool_loop,
+    strip_leaked_text_tool_calls,
 )
 from app.services.llm.gemini import GeminiError, build_gemini_generation_config, is_gemini_retryable_400
 from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/evals compatibility
@@ -877,9 +879,13 @@ class LLMOrchestrator:
                                 yield out
                             pending_ja_queue.clear()
 
+                            if include_tools and not step_tool_calls and step_raw:
+                                step_tool_calls = extract_leaked_text_tool_calls(step_raw, mcp_registry)
+
                             if not step_tool_calls:
                                 break
 
+                            clean_step_raw = strip_leaked_text_tool_calls(step_raw)
                             llm_results, batch_events, batch_approvals = await execute_tool_batch(
                                 step_tool_calls,
                                 session_id,
@@ -902,6 +908,9 @@ class LLMOrchestrator:
                                     with_tag=(not meta_sent),
                                     canonical_voice=bool(getattr(req, "canonicalVoice", False)),
                                 )
+                                raw = strip_leaked_text_tool_calls(raw)
+                                if raw and not raw.endswith((" ", "\n")):
+                                    raw += " "
                                 raw += confirm_reply
                                 for out in handle(splitter.feed(confirm_reply)):
                                     yield out
@@ -911,9 +920,9 @@ class LLMOrchestrator:
                                 break
 
                             if is_groq or is_openrouter:
-                                append_openai_tool_exchange(messages, step_raw, step_tool_calls, llm_results)
+                                append_openai_tool_exchange(messages, clean_step_raw, step_tool_calls, llm_results)
                             else:
-                                append_gemini_tool_exchange(contents, step_raw, step_tool_calls, llm_results)
+                                append_gemini_tool_exchange(contents, clean_step_raw, step_tool_calls, llm_results)
 
                             if step + 1 == max_loop_steps:
                                 metrics_registry.record_tool_loop_limit()

@@ -84,6 +84,8 @@ def strip_thinking_tags(raw: Optional[str]) -> str:
     text = raw
     text = re.sub(r"(?is)<(think|thought|reasoning|reflection|internal|scratchpad)>.*?</\1>", "", text)
     text = re.sub(r"(?is)<(think|thought|reasoning|reflection|internal|scratchpad)>.*$", "", text)
+    text = re.sub(r"(?is)<call:[^\s{<>]+\s*\{[\s\S]*?\}\s*(?:>|(?:</call>))?", " ", text)
+    text = re.sub(r"(?is)<call:[\s\S]*$", "", text)
     text = re.sub(r"(?is)\*{0,2}(?:thinking(?:\s+process)?|racioc[íi]nio|pensamento):\*{0,2}.*?\n\n", "", text)
 
     if is_scratchpad_or_reasoning(text):

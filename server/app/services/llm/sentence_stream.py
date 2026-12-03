@@ -12,9 +12,11 @@ _JA_TAG = re.compile(r"(?is)<!--\s*ja\s*:\s*([\s\S]*?)\s*-->")
 _JA_OR_EMO_COMMENT = re.compile(r"(?is)<!--\s*(?:ja|emotion)\s*:")
 _CODE_FENCE = re.compile(r"```[\s\S]*?```")
 _CODE_FENCE_OR_TAIL = re.compile(r"```[\s\S]*?(?:```|$)")
+_LEAKED_CALL_CLOSED = re.compile(r"(?is)<call:[^\s{<>]+\s*\{[\s\S]*?\}\s*(?:>|(?:</call>))")
+_LEAKED_CALL_OR_TAIL = re.compile(r"(?is)<call:[\s\S]*?(?:\}\s*(?:>|(?:</call>))?|$)")
 _THINK = re.compile(r"(?is)<(think|thought|reasoning|reflection|internal|scratchpad)>.*?</\1>")
 _THINK_OPENER = re.compile(r"(?is)<(?:think|thought|reasoning|reflection|internal|scratchpad)\b")
-_OPENERS = ("<!--", "```", "<think", "<thought", "<reasoning", "<reflection", "<internal", "<scratchpad")
+_OPENERS = ("<!--", "```", "<call:", "<think", "<thought", "<reasoning", "<reflection", "<internal", "<scratchpad")
 _BOUNDARY = re.compile(r"[.!?…]+[\"')\]]*(?=\s)|[。！？]+[\"')\]」』]*|\n")
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9faf]")
 _ABBREV = {"dr", "dra", "sr", "sra", "prof", "ex", "etc", "vs", "ph", "st"}
@@ -77,6 +79,7 @@ class SentenceStream:
         out: List[Tuple[str, str]] = []
         self._buf = _THINK.sub("", self._buf)
         self._buf = _CODE_FENCE.sub("", self._buf)
+        self._buf = _LEAKED_CALL_CLOSED.sub("", self._buf)
         # Emit the opening directive as soon as it closes (before sentence 1 finishes streaming)
         if not self.directive and not self._pending.strip():
             think_m = _THINK_OPENER.search(self._buf)
@@ -181,6 +184,7 @@ class SentenceStream:
     def _clean(text: str) -> str:
         text = _COMMENT.sub("", text)
         text = _CODE_FENCE_OR_TAIL.sub("", text)
+        text = _LEAKED_CALL_OR_TAIL.sub("", text)
         text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
         text = re.sub(r"\*[^*]+\*", "", text)
         return re.sub(r"\s+", " ", text).strip()
