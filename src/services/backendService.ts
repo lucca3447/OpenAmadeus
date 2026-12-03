@@ -554,6 +554,7 @@ export class BackendService {
     category: string;
     title: string;
     content: string;
+    triggerKeywords?: string[];
     emotionalWeight?: string;
     source?: string;
   }): Promise<MemoryItem> {

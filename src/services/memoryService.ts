@@ -313,9 +313,9 @@ export class MemoryService {
     }
   }
 
-  static archiveAndStartNewSession(currentMessages: ChatMessage[]): string {
+  static archiveAndStartNewSession(currentMessages: ChatMessage[], skipArchive: boolean = false): string {
     const active = this.getActiveSession();
-    if (currentMessages.length > 0) {
+    if (!skipArchive && currentMessages.length > 0) {
       // Preserve existing last-interaction timestamp of the previous session
       this.saveActiveSession(active.sessionId, currentMessages, false);
     }

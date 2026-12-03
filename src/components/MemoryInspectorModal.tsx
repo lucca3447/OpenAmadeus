@@ -59,6 +59,8 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   const [historyMemories, setHistoryMemories] = useState<MemoryItem[] | null>(null);
   const [historyChains, setHistoryChains] = useState<Record<string, MemoryItem[]>>({});
   const [loadingChainId, setLoadingChainId] = useState<string | null>(null);
+  const [confirmClearLearned, setConfirmClearLearned] = useState(false);
+  const [inspectorNotice, setInspectorNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   // Form states
   const [newTitle, setNewTitle] = useState('');
@@ -69,6 +71,14 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -108,6 +118,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
 
   const loadCoreMemory = async () => {
     const snap = await BackendService.getCoreMemory();
+    if (!mountedRef.current) return;
     if (snap) {
       setCoreSnapshot(snap);
       const nextDrafts: Record<string, string> = {};
@@ -119,30 +130,52 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen) {
-      setCoreStatusMsg(null);
-      BackendService.checkHealth().then((health) => {
-        if (health) {
-          setBackendAvailable(true);
-          setBackendDetails(`ChromaDB (${health.chromaCount}) + SQLite (${health.totalSessions})`);
-          void loadCoreMemory();
-        } else {
-          setBackendAvailable(false);
-          setBackendDetails('LocalStorage');
-        }
-      });
+    if (!isOpen) {
+      setHistoryChains({});
+      setConfirmClearLearned(false);
+      setInspectorNotice(null);
+      return;
     }
+    let cancelled = false;
+    setHistoryChains({});
+    setConfirmClearLearned(false);
+    setInspectorNotice(null);
+    setCoreStatusMsg(null);
+    BackendService.checkHealth().then((health) => {
+      if (cancelled || !mountedRef.current) return;
+      if (health) {
+        setBackendAvailable(true);
+        setBackendDetails(`ChromaDB (${health.chromaCount}) + SQLite (${health.totalSessions})`);
+        void loadCoreMemory();
+      } else {
+        setBackendAvailable(false);
+        setBackendDetails('LocalStorage');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || !backendAvailable || filterSource !== 'beliefs') return;
+    let cancelled = false;
     if (includeHistory) {
       BackendService.getMemories({ includeHistory: true })
-        .then((items) => setHistoryMemories(items.filter((m) => m.source === 'learned')))
-        .catch(() => setHistoryMemories(null));
+        .then((items) => {
+          if (!cancelled && mountedRef.current) {
+            setHistoryMemories(items.filter((m) => m.source === 'learned'));
+          }
+        })
+        .catch(() => {
+          if (!cancelled && mountedRef.current) setHistoryMemories(null);
+        });
     } else {
       setHistoryMemories(null);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, backendAvailable, filterSource, includeHistory]);
 
   if (!isOpen) return null;
@@ -187,9 +220,13 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     setLoadingChainId(memoryId);
     try {
       const chain = await BackendService.getMemoryHistory(memoryId);
-      setHistoryChains((prev) => ({ ...prev, [memoryId]: chain }));
+      if (mountedRef.current) {
+        setHistoryChains((prev) => ({ ...prev, [memoryId]: chain }));
+      }
     } finally {
-      setLoadingChainId((cur) => (cur === memoryId ? null : cur));
+      if (mountedRef.current) {
+        setLoadingChainId((cur) => (cur === memoryId ? null : cur));
+      }
     }
   };
 
@@ -215,6 +252,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
           title: newTitle.trim(),
           category: newCategory,
           content: newContent.trim(),
+          triggerKeywords: keywords,
           emotionalWeight: newEmotion.trim() || 'Factual / Neutro',
           source: 'custom',
         });
@@ -235,6 +273,8 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
       });
     }
 
+    if (!mountedRef.current) return;
+    setHistoryChains({});
     setNewTitle('');
     setNewKeywords('');
     setNewContent('');
@@ -252,20 +292,21 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     } else {
       MemoryService.deleteMemory(persona.id, memoryId);
     }
+    if (!mountedRef.current) return;
+    setHistoryChains({});
     onMemoryAdded?.();
   };
 
   const handleClearLearned = async () => {
-    if (
-      confirm(t.clearConfirm)
-    ) {
-      if (backendAvailable) {
-        await BackendService.clearLearnedMemories();
-      } else {
-        MemoryService.clearLearnedMemories(persona.id);
-      }
-      onMemoryAdded?.();
+    setConfirmClearLearned(false);
+    if (backendAvailable) {
+      await BackendService.clearLearnedMemories();
+    } else {
+      MemoryService.clearLearnedMemories(persona.id);
     }
+    if (!mountedRef.current) return;
+    setHistoryChains({});
+    onMemoryAdded?.();
   };
 
   const handleExportJSON = () => {
@@ -303,27 +344,30 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
               title: item.title,
               category: item.category || 'anecdote',
               content: item.content,
+              triggerKeywords: Array.isArray(item.triggerKeywords) ? item.triggerKeywords : undefined,
               emotionalWeight: item.emotionalWeight || 'Factual',
               source: item.source === 'learned' ? 'learned' : 'custom',
             });
             if (created) count++;
           }
-          alert(`${count} ${t.importSuccessSuffix}`);
+          if (!mountedRef.current) return;
+          setHistoryChains({});
+          setInspectorNotice({ kind: 'success', text: `${count} ${t.importSuccessSuffix}` });
           onMemoryAdded?.();
         } catch {
-          alert(
-            t.importError
-          );
+          if (mountedRef.current) {
+            setInspectorNotice({ kind: 'error', text: t.importError });
+          }
         }
       } else {
         const res = MemoryService.importMemoriesJSON(persona.id, content);
+        if (!mountedRef.current) return;
         if (res.success) {
-          alert(`${res.count} ${t.importSuccessSuffix}`);
+          setHistoryChains({});
+          setInspectorNotice({ kind: 'success', text: `${res.count} ${t.importSuccessSuffix}` });
           onMemoryAdded?.();
         } else {
-          alert(
-            t.importError
-          );
+          setInspectorNotice({ kind: 'error', text: t.importError });
         }
       }
     };
@@ -466,15 +510,36 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </button>
               </div>
 
-              {learnedCount > 0 && (
+              {learnedCount > 0 && !confirmClearLearned && (
                 <button
                   type="button"
-                  onClick={handleClearLearned}
+                  onClick={() => setConfirmClearLearned(true)}
                   className="px-3 py-1.5 bg-rose-950/35 border border-rose-500/40 hover:border-rose-400 text-rose-300 hover:text-white text-[10px] font-mono flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Trash2 className="w-3 h-3 text-rose-400" />
                   <span>{t.clearLearnedBtn} ({learnedCount})</span>
                 </button>
+              )}
+              {learnedCount > 0 && confirmClearLearned && (
+                <div className="p-2.5 bg-rose-950/50 border border-rose-500/60 space-y-2 text-[10px] font-mono">
+                  <p className="text-rose-200 leading-snug">{t.clearConfirm}</p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleClearLearned()}
+                      className="flex-1 px-2 py-1 bg-rose-700/80 hover:bg-rose-600 text-white font-bold border border-rose-400/60"
+                    >
+                      {t.clearLearnedBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearLearned(false)}
+                      className="px-2 py-1 bg-black/70 hover:bg-black text-zinc-300 border border-amber-900/50"
+                    >
+                      {t.cancelBtn}
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>
@@ -540,6 +605,26 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
 
           {/* Scrollable Memory Workspace */}
           <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 font-mono text-xs">
+            {inspectorNotice && (
+              <div
+                role="status"
+                className={`flex items-center justify-between gap-2 px-3 py-2 border text-[11px] font-mono ${
+                  inspectorNotice.kind === 'error'
+                    ? 'border-rose-500/60 bg-rose-950/40 text-rose-200'
+                    : 'border-emerald-500/60 bg-emerald-950/40 text-emerald-200'
+                }`}
+              >
+                <span>{inspectorNotice.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setInspectorNotice(null)}
+                  className="text-current opacity-80 hover:opacity-100 px-1"
+                  aria-label={t.closeTitle}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             {/* Collapsible Add Memory Steel Deck Form */}
             {showAddForm && (
               <form

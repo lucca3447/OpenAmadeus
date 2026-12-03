@@ -185,6 +185,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (affectState) setLocalAffect(affectState);
@@ -200,6 +211,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       BackendService.listTools(),
       BackendService.getAffectState(currentUiLang),
     ]);
+    if (!mountedRef.current) return;
     setBackendMetrics(m);
     setDiagHealth(h);
     setDiagVoice(v);
@@ -212,6 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setIsResettingAffect(true);
     setAffectResetNotice(null);
     const next = await BackendService.resetAffectState(false, currentUiLang);
+    if (!mountedRef.current) return;
     if (next) {
       setLocalAffect(next);
       onAffectReset?.(next);
@@ -223,6 +236,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleResetMetrics = async () => {
     await BackendService.resetMetrics();
     const m = await BackendService.getMetrics();
+    if (!mountedRef.current) return;
     setBackendMetrics(m);
   };
 
@@ -275,14 +289,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
-    return () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
     if (isOpen && initialSection) {
       setActiveSection(initialSection);
     }
@@ -305,27 +311,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ? 'http://127.0.0.1:8005'
           : voiceSettings.qwenRemoteUrl;
     const res = await BackendService.pingQwenWorker(url);
+    if (!mountedRef.current) return;
     setQwenPingStatus(res);
     setIsPinging(false);
   };
 
   useEffect(() => {
-    if (isOpen) {
-      BackendService.getVoiceModels().then((data) => {
-        if (data?.rvc_models && data.rvc_models.length > 0) {
-          setAvailableRvcModels(data.rvc_models);
-        }
-      });
-      if ((voiceSettings.engine || 'qwen3') === 'qwen3') {
-        handlePingWorker();
+    if (!isOpen) return;
+    let cancelled = false;
+    BackendService.getVoiceModels().then((data) => {
+      if (!cancelled && mountedRef.current && data?.rvc_models && data.rvc_models.length > 0) {
+        setAvailableRvcModels(data.rvc_models);
       }
+    });
+    if ((voiceSettings.engine || 'qwen3') === 'qwen3') {
+      void handlePingWorker();
     }
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, voiceSettings.engine, voiceSettings.qwenMode]);
 
   useEffect(() => {
+    let cancelled = false;
     SpeechService.getAvailableVoices().then((voices) => {
-      setAvailableVoices(voices);
+      if (!cancelled && mountedRef.current) {
+        setAvailableVoices(voices);
+      }
     });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const commitKeys = () => {
@@ -379,6 +395,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setIsTesting(true);
     setTestResult(null);
     const result = await AIService.testConnection(tempApiKey);
+    if (!mountedRef.current) return;
     setTestResult(result);
     if (result.ok) {
       onSaveApiKey(tempApiKey.trim());
@@ -399,13 +416,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             : t.voiceSec.testPhraseDefault;
 
     await SpeechService.speak(sampleText, {
+      lang: currentConvLang,
       voiceURI: voiceSettings.voiceURI,
       rate: voiceSettings.rate,
       pitch: voiceSettings.pitch,
       volume: voiceSettings.volume,
       engine: voiceSettings.engine || 'qwen3',
       qwenMode: voiceSettings.qwenMode || 'remote',
-      qwenRemoteUrl: voiceSettings.qwenRemoteUrl,
+      qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl,
       emotion: 'neutral',
       stream: (voiceSettings.engine || 'qwen3') === 'qwen3' ? Boolean(voiceSettings.stream) : false,
       useNeural: voiceSettings.useNeural !== false,
@@ -414,10 +432,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       rvcModel: voiceSettings.rvcModel || 'KurisuRVCv147',
       rvcPitch: voiceSettings.rvcPitch ?? 0,
       rvcIndexRate: voiceSettings.rvcIndexRate ?? 0.75,
+      rvcProtect: voiceSettings.rvcProtect ?? 0.33,
       allowTtsFallback: voiceSettings.allowTtsFallback !== false,
       allowedTtsFallbacks: voiceSettings.allowedTtsFallbacks || ['qwen_local', 'kokoro', 'edge_rvc', 'web_speech'],
-      onEnd: () => setIsTestingVoice(false),
+      onEnd: () => {
+        if (mountedRef.current) setIsTestingVoice(false);
+      },
       onError: (err) => {
+        if (!mountedRef.current) return;
         setIsTestingVoice(false);
         setVoiceTestError(err);
       },
@@ -768,10 +790,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             type="button"
                             onClick={() => {
                               onChangeUiLang?.(lCode);
-                              onSaveVoiceSettings({
-                                ...voiceSettings,
-                                uiLang: lCode,
-                              });
                             }}
                             className={`py-2 px-3 border text-left font-mono text-xs transition-all ${
                               isSelected
@@ -928,8 +946,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="engraved-toggle"
                           data-active={(voiceSettings.qwenMode || 'remote') === 'remote'}
                           onClick={() => {
-                            onSaveVoiceSettings({ ...voiceSettings, qwenMode: 'remote' });
-                            handlePingWorker(voiceSettings.qwenRemoteUrl);
+                            if ((voiceSettings.qwenMode || 'remote') !== 'remote') {
+                              onSaveVoiceSettings({ ...voiceSettings, qwenMode: 'remote' });
+                            }
                           }}
                         >
                           {t.voiceSec.qwenColabToggle}
@@ -940,8 +959,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="engraved-toggle"
                           data-active={voiceSettings.qwenMode === 'local'}
                           onClick={() => {
-                            onSaveVoiceSettings({ ...voiceSettings, qwenMode: 'local' });
-                            handlePingWorker('http://127.0.0.1:8005');
+                            if (voiceSettings.qwenMode !== 'local') {
+                              onSaveVoiceSettings({ ...voiceSettings, qwenMode: 'local' });
+                            }
                           }}
                         >
                           {t.voiceSec.qwenCudaToggle}
@@ -1518,13 +1538,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="password"
                       placeholder="gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                       value={tempSttKey}
-                      onChange={(e) => {
-                        setTempSttKey(e.target.value);
-                        localStorage.setItem('amadeus_groq_stt_key', e.target.value.trim());
-                        onSaveVoiceSettings({
-                          ...voiceSettings,
-                          separateGroqSttKey: e.target.value.trim(),
-                        });
+                      onChange={(e) => setTempSttKey(e.target.value)}
+                      onBlur={() => {
+                        const trimmed = tempSttKey.trim();
+                        localStorage.setItem('amadeus_groq_stt_key', trimmed);
+                        if (trimmed !== (voiceSettings.separateGroqSttKey || '')) {
+                          onSaveVoiceSettings({
+                            ...voiceSettings,
+                            separateGroqSttKey: trimmed,
+                          });
+                        }
                       }}
                       className="w-full h-9 bg-black/85 border border-amber-900/60 focus:border-orange-400 px-3 text-amber-100 font-mono text-xs outline-none shadow-inner"
                     />

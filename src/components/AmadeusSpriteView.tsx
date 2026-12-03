@@ -15,6 +15,8 @@ interface AmadeusSpriteViewProps {
   emotion: Emotion;
   pose?: CharacterPose;
   camera?: CameraFraming;
+  cameraMode?: CameraMode;
+  onChangeCameraMode?: (mode: CameraMode) => void;
   isSpeaking: boolean;
   isListening?: boolean;
   isProcessing?: boolean;
@@ -43,6 +45,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
   emotion,
   pose = 'default',
   camera,
+  cameraMode: controlledCameraMode,
+  onChangeCameraMode,
   isSpeaking,
   isListening = false,
   isProcessing = false,
@@ -57,10 +61,11 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
   const [isBlinking, setIsBlinking] = useState(false);
   const [idleGazeOverride, setIdleGazeOverride] = useState<Emotion | null>(null);
 
-  const [cameraMode, setCameraMode] = useState<CameraMode>(() => {
-    const saved = localStorage.getItem('amadeus_camera_mode');
+  const [uncontrolledCameraMode, setUncontrolledCameraMode] = useState<CameraMode>(() => {
+    const saved = localStorage.getItem('amadeus_default_camera');
     return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'auto';
   });
+  const cameraMode = controlledCameraMode ?? uncontrolledCameraMode;
 
   const [poseOverride, setPoseOverride] = useState<'auto' | CharacterPose>(() => {
     const saved = localStorage.getItem('amadeus_pose_override');
@@ -106,8 +111,12 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
   const handleCycleCamera = () => {
     const nextIdx = (CAMERA_CYCLE.indexOf(cameraMode) + 1) % CAMERA_CYCLE.length;
     const nextMode = CAMERA_CYCLE[nextIdx];
-    setCameraMode(nextMode);
-    localStorage.setItem('amadeus_camera_mode', nextMode);
+    if (onChangeCameraMode) {
+      onChangeCameraMode(nextMode);
+    } else {
+      setUncontrolledCameraMode(nextMode);
+      localStorage.setItem('amadeus_default_camera', nextMode);
+    }
   };
 
   const handleCyclePose = () => {

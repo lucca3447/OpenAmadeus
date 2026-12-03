@@ -480,9 +480,9 @@ export const App: React.FC = () => {
     localStorage.setItem('amadeus_voice_settings', JSON.stringify(settings));
   };
 
-  const handleToggleScanlines = () => {
+  const handleToggleScanlines = (forced?: boolean) => {
     setScanlines((prev) => {
-      const next = !prev;
+      const next = typeof forced === 'boolean' ? forced : !prev;
       localStorage.setItem('amadeus_scanlines', String(next));
       return next;
     });
@@ -1279,7 +1279,7 @@ export const App: React.FC = () => {
   };
 
   // Start new clean conversation
-  const handleNewSession = () => {
+  const handleNewSession = (skipArchive: boolean = false) => {
     activeTurnIdRef.current += 1;
     BackendService.cancelChatStream();
     idleStageRef.current = 0;
@@ -1296,11 +1296,11 @@ export const App: React.FC = () => {
     setIsProcessing(false);
     setActiveToolStatus(null);
     setErrorNotice(null);
-    if (history.length > 0) {
+    if (!skipArchive && history.length > 0) {
       MemoryService.saveActiveSession(sessionId, history, false);
       void BackendService.closeSession(sessionId);
     }
-    const newSessionId = MemoryService.archiveAndStartNewSession(history);
+    const newSessionId = MemoryService.archiveAndStartNewSession(history, skipArchive);
     sessionIdRef.current = newSessionId;
     setSessionId(newSessionId);
     if (backendHealth) void hydrateCognitiveState(uiLang, newSessionId);
@@ -1363,7 +1363,7 @@ export const App: React.FC = () => {
     BackendService.deleteSession(delId);
     setSessions(MemoryService.getSessionLogs());
     if (sessionId === delId) {
-      handleNewSession();
+      handleNewSession(true);
     }
   };
 
@@ -1629,8 +1629,6 @@ export const App: React.FC = () => {
     setCallState('incoming');
   };
 
-  const effectiveCamera = defaultCamera === 'auto' ? currentCamera : defaultCamera;
-
   // Render Incoming Call Screen
   if (callState === 'incoming') {
     return (
@@ -1683,13 +1681,13 @@ export const App: React.FC = () => {
         viewMode={viewMode}
         onSwitchViewMode={handleSwitchViewMode}
         scanlines={scanlines}
-        onToggleScanlines={handleToggleScanlines}
+        onToggleScanlines={() => handleToggleScanlines()}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={handleToggleSidebar}
         isCalling={true}
         aiStatus={aiStatus}
         personaName={persona.name}
-        onNewCall={handleNewSession}
+        onNewCall={() => handleNewSession()}
         backendHealth={backendHealth}
         onOpenLegal={() => setIsLegalModalOpen(true)}
         voiceSettings={voiceSettings}
@@ -1741,7 +1739,7 @@ export const App: React.FC = () => {
               sessions={sessions}
               activeSessionId={sessionId}
               onSelectSession={handleSelectSession}
-              onNewSession={handleNewSession}
+              onNewSession={() => handleNewSession()}
               onDeleteSession={handleDeleteSession}
               onOpenMemory={() => setIsMemoryModalOpen(true)}
               onOpenSettings={() => handleOpenSettingsWithSection('cortex')}
@@ -1803,7 +1801,9 @@ export const App: React.FC = () => {
               lang={uiLang}
               emotion={currentEmotion}
               pose={currentPose}
-              camera={effectiveCamera}
+              camera={currentCamera}
+              cameraMode={defaultCamera}
+              onChangeCameraMode={handleSaveDefaultCamera}
               isProcessing={isProcessing}
               memoryPulse={memoryPulse}
               isSpeaking={isSpeaking}
@@ -1824,7 +1824,9 @@ export const App: React.FC = () => {
                 lang={uiLang}
                 emotion={currentEmotion}
                 pose={currentPose}
-                camera={effectiveCamera}
+                camera={currentCamera}
+                cameraMode={defaultCamera}
+                onChangeCameraMode={handleSaveDefaultCamera}
                 isListening={isListening}
                 isProcessing={isProcessing}
                 memoryPulse={memoryPulse}
