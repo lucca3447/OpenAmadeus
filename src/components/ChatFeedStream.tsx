@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Volume2,
   Copy,
@@ -40,6 +40,414 @@ interface ChatFeedStreamProps {
   lang?: string;
 }
 
+const EMPTY_APPROVALS: PendingToolApproval[] = [];
+
+const formatTime = (timestamp?: number) => {
+  if (!timestamp) return '';
+  const d = new Date(timestamp);
+  return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+};
+
+const renderBoldText = (chunk: string, keyPrefix: string): React.ReactNode => {
+  const boldParts = chunk.split(/(\*\*[^*]+\*\*)/g);
+  return boldParts.map((bPart, bIdx) => {
+    if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
+      return (
+        <strong key={`${keyPrefix}_b_${bIdx}`} className="font-bold text-amber-200">
+          {bPart.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={`${keyPrefix}_t_${bIdx}`}>{bPart}</React.Fragment>;
+  });
+};
+
+const renderInlineFormatted = (text: string): React.ReactNode => {
+  const parts = text.split(/(`[^`]+`)/g);
+
+  return parts.map((part, pIdx) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={pIdx}
+          className="px-1.5 py-0.5 mx-0.5 bg-black/80 border border-amber-900/60 text-amber-300 font-mono text-[12px]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+
+    const linkRe = /\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g;
+    const segments: React.ReactNode[] = [];
+    let lastIdx = 0;
+    let match: RegExpExecArray | null;
+    let linkIdx = 0;
+
+    while ((match = linkRe.exec(part)) !== null) {
+      if (match.index > lastIdx) {
+        segments.push(renderBoldText(part.slice(lastIdx, match.index), `${pIdx}_pre_${linkIdx}`));
+      }
+      const label = match[1];
+      const href = match[2];
+      segments.push(
+        <a
+          key={`${pIdx}_a_${linkIdx}`}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-orange-300 hover:text-amber-200 underline decoration-orange-500/60 underline-offset-2 break-words"
+        >
+          {renderBoldText(label, `${pIdx}_lbl_${linkIdx}`)}
+        </a>
+      );
+      lastIdx = match.index + match[0].length;
+      linkIdx += 1;
+    }
+
+    if (lastIdx < part.length) {
+      segments.push(renderBoldText(part.slice(lastIdx), `${pIdx}_post`));
+    }
+
+    return <span key={pIdx}>{segments}</span>;
+  });
+};
+
+const renderFormattedContent = (
+  content: string,
+  messageId: string,
+  copiedCodeId: string | null,
+  onCopyCode: (codeKey: string, codeText: string) => void,
+  t: ReturnType<typeof getUiText>['chatFeed']
+) => {
+  if (content.includes('```')) {
+    const segments: React.ReactNode[] = [];
+    const codeRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let blockIndex = 0;
+
+    while ((match = codeRegex.exec(content)) !== null) {
+      if (match.index > lastIndex) {
+        const textBefore = content.substring(lastIndex, match.index).trim();
+        if (textBefore) {
+          segments.push(
+            <div key={`txt_${blockIndex}`} className="space-y-1.5 leading-relaxed whitespace-pre-wrap">
+              {renderInlineFormatted(textBefore)}
+            </div>
+          );
+        }
+      }
+
+      const lang = match[1] || 'code';
+      const codeText = match[2].trim();
+      const codeKey = `${messageId}_code_${blockIndex}`;
+
+      segments.push(
+        <div
+          key={codeKey}
+          className="my-3 border border-amber-900/60 bg-[#080706] overflow-hidden text-xs font-mono shadow-lg"
+        >
+          <div className="flex items-center justify-between px-3 py-1.5 bg-[#120e0b] border-b border-amber-900/50 text-zinc-400">
+            <span className="text-[11px] font-bold text-orange-400 uppercase tracking-widest flex items-center gap-1.5">
+              <Terminal className="w-3 h-3" />
+              <span>{lang}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => onCopyCode(codeKey, codeText)}
+              className="flex items-center gap-1 text-[11px] hover:text-amber-200 transition-colors"
+              title={t.copyCodeTitle}
+            >
+              {copiedCodeId === codeKey ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-emerald-400">{t.copiedBadge}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{t.copyBtn}</span>
+                </>
+              )}
+            </button>
+          </div>
+          <pre className="p-3 overflow-x-auto text-amber-100/90 leading-relaxed">
+            <code>{codeText}</code>
+          </pre>
+        </div>
+      );
+
+      lastIndex = match.index + match[0].length;
+      blockIndex++;
+    }
+
+    if (lastIndex < content.length) {
+      const textAfter = content.substring(lastIndex).trim();
+      if (textAfter) {
+        segments.push(
+          <div key="txt_after" className="space-y-1.5 leading-relaxed whitespace-pre-wrap">
+            {renderInlineFormatted(textAfter)}
+          </div>
+        );
+      }
+    }
+
+    return <div className="space-y-2">{segments}</div>;
+  }
+
+  const lines = content.split('\n');
+  const firstTableIdx = lines.findIndex((l) => l.trim().startsWith('|') && l.trim().endsWith('|'));
+
+  if (firstTableIdx !== -1) {
+    let lastTableIdx = firstTableIdx;
+    while (
+      lastTableIdx + 1 < lines.length &&
+      lines[lastTableIdx + 1].trim().startsWith('|') &&
+      lines[lastTableIdx + 1].trim().endsWith('|')
+    ) {
+      lastTableIdx++;
+    }
+
+    const textBefore = lines.slice(0, firstTableIdx).join('\n').trim();
+    const tableLines = lines.slice(firstTableIdx, lastTableIdx + 1);
+    const textAfter = lines.slice(lastTableIdx + 1).join('\n').trim();
+
+    return (
+      <div className="space-y-3 font-sans">
+        {textBefore && (
+          <div className="leading-relaxed whitespace-pre-wrap">{renderInlineFormatted(textBefore)}</div>
+        )}
+        <div className="overflow-x-auto my-2 border border-amber-900/60 bg-[#080706]">
+          <table className="w-full text-xs font-sans text-left">
+            <thead className="bg-[#14100d] text-orange-400 font-mono border-b border-amber-900/50">
+              <tr>
+                {tableLines[0]
+                  ?.split('|')
+                  .filter((c) => c.trim().length > 0)
+                  .map((header, idx) => (
+                    <th key={idx} className="p-2.5 font-bold uppercase tracking-wider">
+                      {header.trim()}
+                    </th>
+                  ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-amber-900/30 text-zinc-200">
+              {tableLines.slice(2).map((row, rowIdx) => (
+                <tr key={rowIdx} className="hover:bg-orange-500/5 transition-colors">
+                  {row
+                    .split('|')
+                    .filter((c) => c.trim().length > 0)
+                    .map((cell, cellIdx) => (
+                      <td key={cellIdx} className="p-2.5">
+                        {renderInlineFormatted(cell.trim())}
+                      </td>
+                    ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {textAfter && (
+          <div className="leading-relaxed whitespace-pre-wrap">{renderInlineFormatted(textAfter)}</div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="leading-relaxed whitespace-pre-wrap font-sans text-sm">
+      {renderInlineFormatted(content)}
+    </div>
+  );
+};
+
+interface ChatMessageRowProps {
+  msg: ChatMessage;
+  personaName: string;
+  personaAvatarUrl: string;
+  showEmotionHud: boolean;
+  lang?: string;
+  t: ReturnType<typeof getUiText>['chatFeed'];
+  isCopied: boolean;
+  copiedCodeId: string | null;
+  liveApprovals: PendingToolApproval[];
+  onApproveTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onRejectTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
+  onDismissApproval?: (approvalId: string) => void;
+  onReplayAudio: (text: string, emotion?: string, ttsResponse?: string) => void;
+  onCopy: (id: string, text: string) => void;
+  onCopyCode: (codeKey: string, codeText: string) => void;
+}
+
+const ChatMessageRow = React.memo<ChatMessageRowProps>(({
+  msg,
+  personaName,
+  personaAvatarUrl,
+  showEmotionHud,
+  lang,
+  t,
+  isCopied,
+  copiedCodeId,
+  liveApprovals,
+  onApproveTool,
+  onRejectTool,
+  onDismissApproval,
+  onReplayAudio,
+  onCopy,
+  onCopyCode,
+}) => {
+  const isUser = msg.sender === 'user';
+
+  return (
+    <div
+      className={`flex gap-3.5 max-w-4xl ${
+        isUser ? 'ml-auto justify-end' : 'mr-auto justify-start'
+      }`}
+    >
+      {/* Kurisu Astrolabe Avatar */}
+      {!isUser && (
+        <div className="relative w-10 h-10 shrink-0 flex items-center justify-center select-none mt-1">
+          <svg className="absolute inset-0 w-10 h-10 spin-cw-slow pointer-events-none" viewBox="0 0 48 48">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.75" />
+          </svg>
+          <div className="w-8 h-8 rounded-full border border-orange-400 overflow-hidden bg-[#120e0b] p-0.5 shadow-[0_0_12px_rgba(249,115,22,0.35)]">
+            <img
+              src={personaAvatarUrl}
+              alt={personaName}
+              className="w-full h-full object-cover object-top scale-125"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Message Content Container */}
+      <div className={`space-y-1.5 ${isUser ? 'text-right max-w-2xl' : 'text-left max-w-3xl flex-1'}`}>
+        {/* Message Header Tag */}
+        <div
+          className={`flex items-center gap-2 font-mono text-[11px] select-none ${
+            isUser ? 'justify-end' : 'justify-start'
+          }`}
+        >
+          <span
+            className={`engraved-serif font-bold tracking-widest ${
+              isUser ? 'text-amber-200/90' : 'text-orange-400'
+            }`}
+          >
+            {isUser ? t.youLabel : personaName.toUpperCase()}
+          </span>
+          {msg.timestamp && (
+            <span className="text-[10px] text-zinc-500">{formatTime(msg.timestamp)}</span>
+          )}
+          {showEmotionHud && msg.emotion && !isUser && (
+            <span className="text-[9px] px-2 py-0.2 bg-black/80 border border-amber-900/60 text-amber-300 uppercase tracking-wider">
+              {EMOTION_LABELS[normalizeAppLang(lang)][msg.emotion] || msg.emotion}
+            </span>
+          )}
+        </div>
+
+        {/* Message Deck Plate */}
+        <div
+          className={`p-4 text-sm leading-relaxed relative ${
+            isUser
+              ? 'bg-gradient-to-b from-[#1c140e] to-[#0e0a08] border border-amber-700/60 text-amber-50 shadow-[0_6px_20px_rgba(0,0,0,0.8)]'
+              : 'widescreen-steel-deck text-zinc-100'
+          }`}
+        >
+          {renderFormattedContent(msg.content, msg.id, copiedCodeId, onCopyCode, t)}
+        </div>
+
+        {/* Inline MCP Tool Telemetry Chips */}
+        {!isUser && msg.toolEvents && msg.toolEvents.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {msg.toolEvents.map((ev, idx) => (
+              <span
+                key={`${msg.id}_tool_${idx}`}
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-mono border ${
+                  ev.status === 'executed'
+                    ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
+                    : ev.status === 'approval_required'
+                      ? 'border-orange-500/50 bg-orange-950/40 text-amber-200'
+                      : 'border-rose-500/45 bg-rose-950/35 text-rose-300'
+                }`}
+              >
+                <Wrench className="w-3 h-3 shrink-0" />
+                <span>{ev.mcp_name || ev.tool_name}</span>
+                {typeof ev.latency_ms === 'number' && (
+                  <span className="text-zinc-400">{Math.round(ev.latency_ms)}ms</span>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Per-Message HITL Tool Approval Cards */}
+        {!isUser &&
+          liveApprovals.length > 0 &&
+          onApproveTool &&
+          onRejectTool && (
+            <div className="space-y-2 pt-1">
+              {liveApprovals.map((live) => (
+                <ToolApprovalCard
+                  key={live.id}
+                  approval={live}
+                  onApprove={onApproveTool}
+                  onReject={onRejectTool}
+                  onDismiss={onDismissApproval}
+                  lang={lang}
+                />
+              ))}
+            </div>
+          )}
+
+        {/* Action Toolbar for AI message */}
+        {!isUser && (
+          <div className="flex items-center gap-3 text-[11px] font-mono text-zinc-400 pt-0.5 select-none">
+            <button
+              type="button"
+              onClick={() => onReplayAudio(msg.content, msg.emotion, msg.ttsResponse)}
+              className="hover:text-amber-200 flex items-center gap-1 transition-colors"
+              title={t.replayVoiceTitle}
+            >
+              <Volume2 className="w-3.5 h-3.5 text-orange-400" />
+              <span className="engraved-serif text-[10px] font-bold tracking-wider">
+                {t.speakBtn}
+              </span>
+            </button>
+            <span className="text-amber-900">•</span>
+            <button
+              type="button"
+              onClick={() => onCopy(msg.id, msg.content)}
+              className="hover:text-amber-200 flex items-center gap-1 transition-colors"
+              title={t.copyMessageTitle}
+            >
+              {isCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-emerald-400 text-[10px] font-bold">{t.copiedBadge.toUpperCase()}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-orange-400/80" />
+                  <span className="engraved-serif text-[10px] font-bold tracking-wider">
+                    {t.copyBtn.toUpperCase()}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Operator Badge */}
+      {isUser && (
+        <div className="w-9 h-9 rounded-full border border-amber-700/70 bg-[#18110c] text-amber-300 flex items-center justify-center engraved-serif font-bold text-xs shrink-0 select-none mt-1 shadow-[0_0_10px_rgba(249,115,22,0.2)]">
+          OP
+        </div>
+      )}
+    </div>
+  );
+});
+
 export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   messages,
   isProcessing,
@@ -64,234 +472,27 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
 
+  const pendingApprovalsMap = useMemo(() => {
+    const m = new Map<string, PendingToolApproval>();
+    for (const p of pendingApprovals) m.set(p.id, p);
+    return m;
+  }, [pendingApprovals]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isProcessing, errorNotice, modelNotice]);
 
-  const handleCopy = (id: string, text: string) => {
+  const handleCopy = useCallback((id: string, text: string) => {
     navigator.clipboard?.writeText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
-  };
+  }, []);
 
-  const handleCopyCode = (codeKey: string, codeText: string) => {
+  const handleCopyCode = useCallback((codeKey: string, codeText: string) => {
     navigator.clipboard?.writeText(codeText);
     setCopiedCodeId(codeKey);
     setTimeout(() => setCopiedCodeId(null), 2000);
-  };
-
-  const formatTime = (timestamp?: number) => {
-    if (!timestamp) return '';
-    const d = new Date(timestamp);
-    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
-  };
-
-  const renderBoldText = (chunk: string, keyPrefix: string): React.ReactNode => {
-    const boldParts = chunk.split(/(\*\*[^*]+\*\*)/g);
-    return boldParts.map((bPart, bIdx) => {
-      if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length > 4) {
-        return (
-          <strong key={`${keyPrefix}_b_${bIdx}`} className="font-bold text-amber-200">
-            {bPart.slice(2, -2)}
-          </strong>
-        );
-      }
-      return <React.Fragment key={`${keyPrefix}_t_${bIdx}`}>{bPart}</React.Fragment>;
-    });
-  };
-
-  const renderInlineFormatted = (text: string): React.ReactNode => {
-    const parts = text.split(/(`[^`]+`)/g);
-
-    return parts.map((part, pIdx) => {
-      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-        return (
-          <code
-            key={pIdx}
-            className="px-1.5 py-0.5 mx-0.5 bg-black/80 border border-amber-900/60 text-amber-300 font-mono text-[12px]"
-          >
-            {part.slice(1, -1)}
-          </code>
-        );
-      }
-
-      const linkRe = /\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g;
-      const segments: React.ReactNode[] = [];
-      let lastIdx = 0;
-      let match: RegExpExecArray | null;
-      let linkIdx = 0;
-
-      while ((match = linkRe.exec(part)) !== null) {
-        if (match.index > lastIdx) {
-          segments.push(renderBoldText(part.slice(lastIdx, match.index), `${pIdx}_pre_${linkIdx}`));
-        }
-        const label = match[1];
-        const href = match[2];
-        segments.push(
-          <a
-            key={`${pIdx}_a_${linkIdx}`}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-orange-300 hover:text-amber-200 underline decoration-orange-500/60 underline-offset-2 break-words"
-          >
-            {renderBoldText(label, `${pIdx}_lbl_${linkIdx}`)}
-          </a>
-        );
-        lastIdx = match.index + match[0].length;
-        linkIdx += 1;
-      }
-
-      if (lastIdx < part.length) {
-        segments.push(renderBoldText(part.slice(lastIdx), `${pIdx}_post`));
-      }
-
-      return <span key={pIdx}>{segments}</span>;
-    });
-  };
-
-  const renderFormattedContent = (content: string, messageId: string) => {
-    if (content.includes('```')) {
-      const segments: React.ReactNode[] = [];
-      const codeRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-      let lastIndex = 0;
-      let match: RegExpExecArray | null;
-      let blockIndex = 0;
-
-      while ((match = codeRegex.exec(content)) !== null) {
-        if (match.index > lastIndex) {
-          const textBefore = content.substring(lastIndex, match.index).trim();
-          if (textBefore) {
-            segments.push(
-              <div key={`txt_${blockIndex}`} className="space-y-1.5 leading-relaxed whitespace-pre-wrap">
-                {renderInlineFormatted(textBefore)}
-              </div>
-            );
-          }
-        }
-
-        const lang = match[1] || 'code';
-        const codeText = match[2].trim();
-        const codeKey = `${messageId}_code_${blockIndex}`;
-
-        segments.push(
-          <div
-            key={codeKey}
-            className="my-3 border border-amber-900/60 bg-[#080706] overflow-hidden text-xs font-mono shadow-lg"
-          >
-            <div className="flex items-center justify-between px-3 py-1.5 bg-[#120e0b] border-b border-amber-900/50 text-zinc-400">
-              <span className="text-[11px] font-bold text-orange-400 uppercase tracking-widest flex items-center gap-1.5">
-                <Terminal className="w-3 h-3" />
-                <span>{lang}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => handleCopyCode(codeKey, codeText)}
-                className="flex items-center gap-1 text-[11px] hover:text-amber-200 transition-colors"
-                title={t.copyCodeTitle}
-              >
-                {copiedCodeId === codeKey ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span className="text-emerald-400">{t.copiedBadge}</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>{t.copyBtn}</span>
-                  </>
-                )}
-              </button>
-            </div>
-            <pre className="p-3 overflow-x-auto text-amber-100/90 leading-relaxed">
-              <code>{codeText}</code>
-            </pre>
-          </div>
-        );
-
-        lastIndex = match.index + match[0].length;
-        blockIndex++;
-      }
-
-      if (lastIndex < content.length) {
-        const textAfter = content.substring(lastIndex).trim();
-        if (textAfter) {
-          segments.push(
-            <div key="txt_after" className="space-y-1.5 leading-relaxed whitespace-pre-wrap">
-              {renderInlineFormatted(textAfter)}
-            </div>
-          );
-        }
-      }
-
-      return <div className="space-y-2">{segments}</div>;
-    }
-
-    const lines = content.split('\n');
-    const firstTableIdx = lines.findIndex((l) => l.trim().startsWith('|') && l.trim().endsWith('|'));
-
-    if (firstTableIdx !== -1) {
-      let lastTableIdx = firstTableIdx;
-      while (
-        lastTableIdx + 1 < lines.length &&
-        lines[lastTableIdx + 1].trim().startsWith('|') &&
-        lines[lastTableIdx + 1].trim().endsWith('|')
-      ) {
-        lastTableIdx++;
-      }
-
-      const textBefore = lines.slice(0, firstTableIdx).join('\n').trim();
-      const tableLines = lines.slice(firstTableIdx, lastTableIdx + 1);
-      const textAfter = lines.slice(lastTableIdx + 1).join('\n').trim();
-
-      return (
-        <div className="space-y-3 font-sans">
-          {textBefore && (
-            <div className="leading-relaxed whitespace-pre-wrap">{renderInlineFormatted(textBefore)}</div>
-          )}
-          <div className="overflow-x-auto my-2 border border-amber-900/60 bg-[#080706]">
-            <table className="w-full text-xs font-sans text-left">
-              <thead className="bg-[#14100d] text-orange-400 font-mono border-b border-amber-900/50">
-                <tr>
-                  {tableLines[0]
-                    ?.split('|')
-                    .filter((c) => c.trim().length > 0)
-                    .map((header, idx) => (
-                      <th key={idx} className="p-2.5 font-bold uppercase tracking-wider">
-                        {header.trim()}
-                      </th>
-                    ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-amber-900/30 text-zinc-200">
-                {tableLines.slice(2).map((row, rowIdx) => (
-                  <tr key={rowIdx} className="hover:bg-orange-500/5 transition-colors">
-                    {row
-                      .split('|')
-                      .filter((c) => c.trim().length > 0)
-                      .map((cell, cellIdx) => (
-                        <td key={cellIdx} className="p-2.5">
-                          {renderInlineFormatted(cell.trim())}
-                        </td>
-                      ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {textAfter && (
-            <div className="leading-relaxed whitespace-pre-wrap">{renderInlineFormatted(textAfter)}</div>
-          )}
-        </div>
-      );
-    }
-
-    return (
-      <div className="leading-relaxed whitespace-pre-wrap font-sans text-sm">
-        {renderInlineFormatted(content)}
-      </div>
-    );
-  };
+  }, []);
 
   return (
     <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 chalkboard-grid">
@@ -321,158 +522,30 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
         </div>
       ) : (
         messages.map((msg) => {
-          const isUser = msg.sender === 'user';
-
+          const liveApprovals =
+            msg.pendingApprovals && msg.pendingApprovals.length > 0
+              ? msg.pendingApprovals.map((appr) => pendingApprovalsMap.get(appr.id) || appr)
+              : EMPTY_APPROVALS;
+          const rowCopiedCodeId = copiedCodeId && copiedCodeId.startsWith(`${msg.id}_code_`) ? copiedCodeId : null;
           return (
-            <div
+            <ChatMessageRow
               key={msg.id}
-              className={`flex gap-3.5 max-w-4xl ${
-                isUser ? 'ml-auto justify-end' : 'mr-auto justify-start'
-              }`}
-            >
-              {/* Kurisu Astrolabe Avatar */}
-              {!isUser && (
-                <div className="relative w-10 h-10 shrink-0 flex items-center justify-center select-none mt-1">
-                  <svg className="absolute inset-0 w-10 h-10 spin-cw-slow pointer-events-none" viewBox="0 0 48 48">
-                    <circle cx="24" cy="24" r="22" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.75" />
-                  </svg>
-                  <div className="w-8 h-8 rounded-full border border-orange-400 overflow-hidden bg-[#120e0b] p-0.5 shadow-[0_0_12px_rgba(249,115,22,0.35)]">
-                    <img
-                      src={personaAvatarUrl}
-                      alt={personaName}
-                      className="w-full h-full object-cover object-top scale-125"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Message Content Container */}
-              <div className={`space-y-1.5 ${isUser ? 'text-right max-w-2xl' : 'text-left max-w-3xl flex-1'}`}>
-                {/* Message Header Tag */}
-                <div
-                  className={`flex items-center gap-2 font-mono text-[11px] select-none ${
-                    isUser ? 'justify-end' : 'justify-start'
-                  }`}
-                >
-                  <span
-                    className={`engraved-serif font-bold tracking-widest ${
-                      isUser ? 'text-amber-200/90' : 'text-orange-400'
-                    }`}
-                  >
-                    {isUser ? t.youLabel : personaName.toUpperCase()}
-                  </span>
-                  {msg.timestamp && (
-                    <span className="text-[10px] text-zinc-500">{formatTime(msg.timestamp)}</span>
-                  )}
-                  {showEmotionHud && msg.emotion && !isUser && (
-                    <span className="text-[9px] px-2 py-0.2 bg-black/80 border border-amber-900/60 text-amber-300 uppercase tracking-wider">
-                      {EMOTION_LABELS[normalizeAppLang(lang)][msg.emotion] || msg.emotion}
-                    </span>
-                  )}
-                </div>
-
-                {/* Message Deck Plate */}
-                <div
-                  className={`p-4 text-sm leading-relaxed relative ${
-                    isUser
-                      ? 'bg-gradient-to-b from-[#1c140e] to-[#0e0a08] border border-amber-700/60 text-amber-50 shadow-[0_6px_20px_rgba(0,0,0,0.8)]'
-                      : 'widescreen-steel-deck text-zinc-100'
-                  }`}
-                >
-                  {renderFormattedContent(msg.content, msg.id)}
-                </div>
-
-                {/* Inline MCP Tool Telemetry Chips */}
-                {!isUser && msg.toolEvents && msg.toolEvents.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {msg.toolEvents.map((ev, idx) => (
-                      <span
-                        key={`${msg.id}_tool_${idx}`}
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-mono border ${
-                          ev.status === 'executed'
-                            ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
-                            : ev.status === 'approval_required'
-                              ? 'border-orange-500/50 bg-orange-950/40 text-amber-200'
-                              : 'border-rose-500/45 bg-rose-950/35 text-rose-300'
-                        }`}
-                      >
-                        <Wrench className="w-3 h-3 shrink-0" />
-                        <span>{ev.mcp_name || ev.tool_name}</span>
-                        {typeof ev.latency_ms === 'number' && (
-                          <span className="text-zinc-400">{Math.round(ev.latency_ms)}ms</span>
-                        )}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {/* Per-Message HITL Tool Approval Cards */}
-                {!isUser &&
-                  msg.pendingApprovals &&
-                  msg.pendingApprovals.length > 0 &&
-                  onApproveTool &&
-                  onRejectTool && (
-                    <div className="space-y-2 pt-1">
-                      {msg.pendingApprovals.map((appr) => {
-                        const live = pendingApprovals.find((p) => p.id === appr.id) || appr;
-                        return (
-                          <ToolApprovalCard
-                            key={live.id}
-                            approval={live}
-                            onApprove={onApproveTool}
-                            onReject={onRejectTool}
-                            onDismiss={onDismissApproval}
-                            lang={lang}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
-
-                {/* Action Toolbar for AI message */}
-                {!isUser && (
-                  <div className="flex items-center gap-3 text-[11px] font-mono text-zinc-400 pt-0.5 select-none">
-                    <button
-                      onClick={() => onReplayAudio(msg.content, msg.emotion, msg.ttsResponse)}
-                      className="hover:text-amber-200 flex items-center gap-1 transition-colors"
-                      title={t.replayVoiceTitle}
-                    >
-                      <Volume2 className="w-3.5 h-3.5 text-orange-400" />
-                      <span className="engraved-serif text-[10px] font-bold tracking-wider">
-                        {t.speakBtn}
-                      </span>
-                    </button>
-                    <span className="text-amber-900">•</span>
-                    <button
-                      onClick={() => handleCopy(msg.id, msg.content)}
-                      className="hover:text-amber-200 flex items-center gap-1 transition-colors"
-                      title={t.copyMessageTitle}
-                    >
-                      {copiedId === msg.id ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          <span className="text-emerald-400 text-[10px] font-bold">{t.copiedBadge.toUpperCase()}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5 text-orange-400/80" />
-                          <span className="engraved-serif text-[10px] font-bold tracking-wider">
-                            {t.copyBtn.toUpperCase()}
-                          </span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Operator Badge */}
-              {isUser && (
-                <div className="w-9 h-9 rounded-full border border-amber-700/70 bg-[#18110c] text-amber-300 flex items-center justify-center engraved-serif font-bold text-xs shrink-0 select-none mt-1 shadow-[0_0_10px_rgba(249,115,22,0.2)]">
-                  OP
-                </div>
-              )}
-            </div>
+              msg={msg}
+              personaName={personaName}
+              personaAvatarUrl={personaAvatarUrl}
+              showEmotionHud={showEmotionHud}
+              lang={lang}
+              t={t}
+              isCopied={copiedId === msg.id}
+              copiedCodeId={rowCopiedCodeId}
+              liveApprovals={liveApprovals}
+              onApproveTool={onApproveTool}
+              onRejectTool={onRejectTool}
+              onDismissApproval={onDismissApproval}
+              onReplayAudio={onReplayAudio}
+              onCopy={handleCopy}
+              onCopyCode={handleCopyCode}
+            />
           );
         })
       )}

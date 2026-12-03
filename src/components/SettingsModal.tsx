@@ -185,6 +185,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -454,14 +455,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleCapsuleKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-      e.preventDefault();
-      const next = CAPSULE_SECTIONS[(idx + 1) % CAPSULE_SECTIONS.length];
-      setActiveSection(next.id);
+      nextIdx = (idx + 1) % CAPSULE_SECTIONS.length;
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + CAPSULE_SECTIONS.length) % CAPSULE_SECTIONS.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = CAPSULE_SECTIONS.length - 1;
+    }
+    if (nextIdx !== null) {
       e.preventDefault();
-      const prev = CAPSULE_SECTIONS[(idx - 1 + CAPSULE_SECTIONS.length) % CAPSULE_SECTIONS.length];
-      setActiveSection(prev.id);
+      setActiveSection(CAPSULE_SECTIONS[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
     }
   };
 
@@ -498,9 +505,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               return (
                 <button
                   key={sec.id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
+                  id={`setup-tab-${sec.id}`}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={`setup-panel-${sec.id}`}
                   tabIndex={selected ? 0 : -1}
                   data-selected={selected}
                   onClick={() => setActiveSection(sec.id)}
@@ -566,17 +578,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Scrollable Section Body */}
-          <div ref={bodyScrollRef} className="flex-1 overflow-y-auto px-6 py-5 space-y-6 font-mono text-xs">
+          <div
+            ref={bodyScrollRef}
+            role="tabpanel"
+            id={`setup-panel-${activeSection}`}
+            aria-labelledby={`setup-tab-${activeSection}`}
+            className="flex-1 overflow-y-auto px-6 py-5 space-y-6 font-mono text-xs"
+          >
             {/* ==================== SECTION 1: CÓRTEX LLM ==================== */}
             {activeSection === 'cortex' && (
               <div className="space-y-6">
                 {/* Main API Key Input */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="engraved-label flex items-center gap-2">
+                    <label htmlFor="setup-cortex-api-key" className="engraved-label flex items-center gap-2">
                       <Key className="w-4 h-4 text-orange-400" />
                       <span>{t.cortexSec.primaryKeyLabel}</span>
-                    </span>
+                    </label>
                     <span className="text-[10px] font-mono text-orange-400 uppercase">
                       {tempApiKey.trim().startsWith('gsk_')
                         ? 'GROQ CLOUD LPU'
@@ -595,6 +613,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
                     <input
+                      id="setup-cortex-api-key"
                       type="password"
                       placeholder={t.cortexSec.keyPlaceholder}
                       value={tempApiKey}
@@ -1531,10 +1550,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* Dedicated Groq STT Key Input */}
                 {sttMode === 'separate' && (
                   <div className="space-y-2 pt-2 border-t border-amber-900/30">
-                    <label className="engraved-label block">
+                    <label htmlFor="setup-whisper-stt-key" className="engraved-label block">
                       {t.whisperSec.dedicatedKeyLabel}
                     </label>
                     <input
+                      id="setup-whisper-stt-key"
                       type="password"
                       placeholder="gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                       value={tempSttKey}

@@ -79,8 +79,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             <div className="bus-line-horizontal w-full mt-1" />
           </div>
           <button
+            type="button"
             onClick={onClose}
             title={t.closeSidebarTitle}
+            aria-label={t.closeSidebarTitle}
             className="w-7 h-7 rounded-full border border-amber-900/60 bg-black/70 flex items-center justify-center text-zinc-400 hover:text-amber-200 hover:border-orange-400 transition-colors"
           >
             <ChevronLeft className="w-4 h-4" />
@@ -89,6 +91,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
         {/* New Session Copper PCB Capsule */}
         <button
+          type="button"
           onClick={onNewSession}
           className="copper-capsule w-full py-2 px-3.5 text-amber-100 hover:text-white font-bold text-xs flex items-center justify-center gap-2"
         >
@@ -128,8 +131,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             return (
               <div
                 key={session.id}
-                onClick={() => onSelectSession(session.id)}
-                className={`relative group pl-6 pr-2.5 py-2.5 border cursor-pointer transition-all flex items-center justify-between ${
+                className={`relative group pl-6 pr-2 py-2 border transition-all flex items-center justify-between gap-1 ${
                   isActive
                     ? 'bg-gradient-to-r from-orange-950/50 via-[#16110d] to-black/90 border-orange-400/80 text-amber-100 shadow-[0_0_16px_rgba(249,115,22,0.2)]'
                     : 'bg-black/65 border-amber-900/35 text-zinc-400 hover:bg-[#14100d] hover:text-amber-100 hover:border-orange-500/50'
@@ -137,6 +139,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
               >
                 {/* Solder Pin Node on the Vertical Bus Line */}
                 <span
+                  aria-hidden="true"
                   className={`absolute left-2.5 w-2 h-2 rounded-full transition-all ${
                     isActive
                       ? 'bg-orange-400 shadow-[0_0_8px_#fb923c] scale-125'
@@ -144,7 +147,12 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   }`}
                 />
 
-                <div className="flex items-center gap-2 overflow-hidden pr-1">
+                <button
+                  type="button"
+                  onClick={() => onSelectSession(session.id)}
+                  aria-current={isActive ? 'true' : undefined}
+                  className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden pr-1 py-0.5 text-left focus:outline-none"
+                >
                   <MessageSquare
                     className={`w-3.5 h-3.5 shrink-0 ${
                       isActive ? 'text-orange-400' : 'text-zinc-600 group-hover:text-orange-400/70'
@@ -162,17 +170,18 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                       <span>{session.messageCount} {t.msgsCount}</span>
                     </div>
                   </div>
-                </div>
+                </button>
 
                 <button
-                  onClick={(e) => {
-                    e.stopPropagation();
+                  type="button"
+                  onClick={() => {
                     if (confirm(t.deleteSessionTitle + '?')) {
                       onDeleteSession(session.id);
                     }
                   }}
                   title={t.deleteSessionTitle}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-950/60 hover:text-rose-400 transition-all text-zinc-500"
+                  aria-label={`${t.deleteSessionTitle}: ${session.summary || t.defaultTitle}`}
+                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-rose-950/60 hover:text-rose-400 transition-all text-zinc-500 shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

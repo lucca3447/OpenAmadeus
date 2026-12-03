@@ -188,6 +188,13 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 type="button"
                 onClick={onToggleMic}
                 disabled={disabled && !isListening}
+                aria-label={
+                  isListening
+                    ? t.micPttTitle
+                    : micMode === 'hands_free'
+                      ? t.micVadTitle
+                      : t.micPttTitle
+                }
                 title={
                   isListening
                     ? t.micPttTitle
@@ -228,6 +235,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 <button
                   type="button"
                   onClick={onToggleStream}
+                  aria-label={t.streamTitle}
                   title={
                     t.streamTitle
                   }
@@ -245,6 +253,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               <button
                 type="button"
                 onClick={onToggleVoice}
+                aria-label={voiceEnabled ? t.voiceOnTitle : t.voiceOffTitle}
                 title={voiceEnabled ? t.voiceOnTitle : t.voiceOffTitle}
                 className={`p-1.5 rounded-full border transition-all ${
                   voiceEnabled

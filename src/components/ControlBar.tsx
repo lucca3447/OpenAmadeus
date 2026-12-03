@@ -75,6 +75,13 @@ export const ControlBar: React.FC<ControlBarProps> = ({
           type="button"
           onClick={onToggleMic}
           disabled={disabled && !isListening}
+          aria-label={
+            isListening
+              ? t.micPttTitle
+              : micMode === 'hands_free'
+                ? t.micVadTitle
+                : t.micPttTitle
+          }
           title={
             isListening
               ? t.micPttTitle
@@ -162,6 +169,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
           <button
             type="button"
             onClick={onToggleStream}
+            aria-label={t.streamTitle}
             title={
               t.streamTitle
             }
@@ -179,6 +187,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
         <button
           type="button"
           onClick={onToggleVoice}
+          aria-label={voiceEnabled ? t.voiceOnTitle : t.voiceOffTitle}
           title={voiceEnabled ? t.voiceOnTitle : t.voiceOffTitle}
           className={`w-9 h-9 rounded-full flex items-center justify-center transition-all border ${
             voiceEnabled
@@ -193,6 +202,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
         <button
           type="button"
           onClick={onOpenMemory}
+          aria-label={t.memoryBtnTitle}
           title={t.memoryBtnTitle}
           className="w-9 h-9 rounded-full bg-[#120e0b] border border-amber-900/60 text-sky-400 hover:text-white hover:border-sky-400/60 transition-colors flex items-center justify-center"
         >
@@ -203,6 +213,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
         <button
           type="button"
           onClick={onOpenSettings}
+          aria-label={t.settingsBtnTitle}
           title={t.settingsBtnTitle}
           className="w-9 h-9 rounded-full bg-[#120e0b] border border-amber-900/60 text-zinc-300 hover:text-orange-400 hover:border-orange-500/60 transition-colors flex items-center justify-center"
         >

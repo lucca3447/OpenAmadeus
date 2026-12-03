@@ -71,6 +71,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -403,6 +404,24 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     { id: 'custom', label: t.filters.custom, count: customCount, icon: Sparkles },
   ];
 
+  const handleFilterTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % filterCapsules.length;
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + filterCapsules.length) % filterCapsules.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = filterCapsules.length - 1;
+    }
+    if (nextIdx !== null) {
+      e.preventDefault();
+      setFilterSource(filterCapsules[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
+
   return (
     <dialog
       ref={dialogRef}
@@ -427,17 +446,24 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
               aria-label={t.filterAria}
               className="flex md:flex-col gap-2.5 overflow-x-auto md:overflow-visible pb-1 md:pb-0"
             >
-              {filterCapsules.map((cap) => {
+              {filterCapsules.map((cap, idx) => {
                 const Icon = cap.icon;
                 const selected = filterSource === cap.id;
                 return (
                   <button
                     key={cap.id}
+                    ref={(el) => {
+                      tabRefs.current[idx] = el;
+                    }}
+                    id={`memory-tab-${cap.id}`}
                     type="button"
                     role="tab"
                     aria-selected={selected}
+                    aria-controls={`memory-panel-${cap.id}`}
+                    tabIndex={selected ? 0 : -1}
                     data-selected={selected}
                     onClick={() => setFilterSource(cap.id)}
+                    onKeyDown={(e) => handleFilterTabKeyDown(e, idx)}
                     className="copper-capsule px-4 py-2.5 flex items-center justify-between gap-2 text-left shrink-0 md:w-full"
                   >
                     <div className="flex items-center gap-2.5">
@@ -596,6 +622,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 type="button"
                 onClick={onClose}
                 title={t.closeTitle}
+                aria-label={t.closeTitle}
                 className="w-8 h-8 rounded-full border border-amber-900/60 bg-black/60 flex items-center justify-center text-zinc-400 hover:text-amber-200 hover:border-orange-400 transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -604,7 +631,12 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
           </div>
 
           {/* Scrollable Memory Workspace */}
-          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 font-mono text-xs">
+          <div
+            role="tabpanel"
+            id={`memory-panel-${filterSource}`}
+            aria-labelledby={`memory-tab-${filterSource}`}
+            className="flex-1 overflow-y-auto px-6 py-5 space-y-5 font-mono text-xs"
+          >
             {inspectorNotice && (
               <div
                 role="status"
@@ -646,10 +678,11 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="engraved-label text-sm block mb-1">
+                  <label htmlFor="memory-new-title" className="engraved-label text-sm block mb-1">
                     {t.titleLabel}
                   </label>
                   <input
+                    id="memory-new-title"
                     type="text"
                     required
                     placeholder={t.titlePlaceholder}
@@ -661,8 +694,9 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="engraved-label text-sm block mb-1">{t.categoryLabel}</label>
+                    <label htmlFor="memory-new-category" className="engraved-label text-sm block mb-1">{t.categoryLabel}</label>
                     <select
+                      id="memory-new-category"
                       value={newCategory}
                       onChange={(e) => setNewCategory(e.target.value as MemoryItem['category'])}
                       className="w-full h-9 px-2.5 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none"
@@ -676,10 +710,11 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="engraved-label text-sm block mb-1">
+                    <label htmlFor="memory-new-emotion" className="engraved-label text-sm block mb-1">
                       {t.emotionLabel}
                     </label>
                     <input
+                      id="memory-new-emotion"
                       type="text"
                       placeholder={t.emotionPlaceholder}
                       value={newEmotion}
@@ -690,10 +725,11 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="engraved-label text-sm block mb-1">
+                  <label htmlFor="memory-new-keywords" className="engraved-label text-sm block mb-1">
                     {t.keywordsLabel}
                   </label>
                   <input
+                    id="memory-new-keywords"
                     type="text"
                     placeholder={t.keywordsPlaceholder}
                     value={newKeywords}
@@ -703,10 +739,11 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="engraved-label text-sm block mb-1">
+                  <label htmlFor="memory-new-content" className="engraved-label text-sm block mb-1">
                     {t.contentLabel}
                   </label>
                   <textarea
+                    id="memory-new-content"
                     required
                     rows={3}
                     placeholder={t.contentPlaceholder}
