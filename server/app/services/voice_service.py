@@ -336,6 +336,8 @@ async def synthesize_speech(
     # =========================================================================
     if active_engine == "qwen3":
         qwen_text = clean_text_for_tts(text, lang=eff_lang_code)
+        if not qwen_text:
+            _fail(400, "Texto não pode ser vazio para síntese de voz.", "qwen3", qwen_mode or "remote")
         primary_err = None
         eff_qwen_mode = qwen_mode or "remote"
         print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 Synthesis (lang: {qwen_lang}, mode: {qwen_mode}, stream: {stream}, strict: {not allow_fallback}) | Emotion: '{emotion or 'neutral'}'")
@@ -520,6 +522,13 @@ async def synthesize_speech(
     # =========================================================================
     # STEP 3: Edge-TTS (Cloud Neural)
     # =========================================================================
+    if not check_edge_tts_available():
+        _fail(
+            503,
+            "edge-tts não está instalado. Instale no servidor com: pip install edge-tts",
+            "edge_rvc" if use_rvc else "edge",
+            "cloud",
+        )
     if (not voice or voice == "pt-BR-FranciscaNeural") and eff_lang_code != "pt":
         voice = "ja-JP-NanamiNeural" if eff_lang_code == "ja" else "en-US-JennyNeural"
     print(f"[{_ts()}] [OpenAmadeus Voice] Edge-TTS Synthesis (RVC: {use_rvc}, voice: {voice}) | Text: \"{clean_text}\"")

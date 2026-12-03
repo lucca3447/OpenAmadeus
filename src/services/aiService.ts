@@ -1043,6 +1043,9 @@ export class AIService {
               userMessage, sessionId, key || '', history, selectedModel,
               allowModelFallback, allowOfflineFallback, systemEvent, streamHandlers, lang, canonicalVoice, allowAutoOpenMedia
             ).catch((streamErr) => {
+              if (streamErr?.name === 'AbortError') {
+                return { response: '', emotion: 'neutral' as Emotion, recalledMemories: [], aborted: true };
+              }
               console.warn('[OpenAmadeus] /chat/stream failed before the first sentence, using /chat:', streamErr);
               return BackendService.queryChat(
                 userMessage, sessionId, key || '', history, selectedModel,

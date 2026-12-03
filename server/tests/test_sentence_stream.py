@@ -237,6 +237,16 @@ class TestSentenceStream(unittest.TestCase):
             "Segunda frase completa aqui!",
         ])
 
+    def test_fenced_code_blocks_are_stripped_from_spoken_chunks(self):
+        ev, _ = run([
+            "Aqui está o exemplo.\n```py",
+            "thon\ndef fn():\n    return 'não fale! tudo.'\n```\nAgora veja a saída final.",
+        ])
+        self.assertEqual(sentences(ev), [
+            "Aqui está o exemplo.",
+            "Agora veja a saída final.",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

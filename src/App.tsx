@@ -584,18 +584,26 @@ export const App: React.FC = () => {
     };
   };
 
-  const speak = (text: string, emotion?: string, ttsResponse?: string, force = false) => {
-    if (!voiceSettings.enabled || (!force && !voiceSettings.autoSpeak)) return;
+  const speak = (text: string, emotion?: string, ttsResponse?: string, force = false, onFinished?: () => void) => {
+    if (!voiceSettings.enabled || (!force && !voiceSettings.autoSpeak)) {
+      onFinished?.();
+      return;
+    }
     const sentAt = performance.now();
     const baseOpts = buildSpeakOptions(emotion);
     const hasJaTts = Boolean(canonicalJp && ttsResponse);
     const opts: SpeakOptions = (canonicalJp && !hasJaTts) ? { ...baseOpts, ...getConvSpeakFallback() } : baseOpts;
     const origStart = opts.onStart;
+    const origEnd = opts.onEnd;
     opts.onStart = () => {
       const ms = Math.round(performance.now() - sentAt);
       setTtfaMs(ms);
       console.info(`[OpenAmadeus] ttfa_ms=${ms}`);
       origStart?.();
+    };
+    opts.onEnd = () => {
+      origEnd?.();
+      onFinished?.();
     };
     const spokenText = hasJaTts ? ttsResponse! : text;
     SpeechService.speak(spokenText, opts);
@@ -764,6 +772,16 @@ export const App: React.FC = () => {
     const turnSttMs = SpeechService.consumeLastSttMs();
     const turnTs = Date.now();
     const speakOpts = buildSpeakOptions();
+    const fillerVariant = Math.floor(Math.random() * 3);
+    let shouldWarmFillerOnEnd = false;
+    const baseSpeakOnEnd = speakOpts.onEnd;
+    speakOpts.onEnd = () => {
+      baseSpeakOnEnd?.();
+      if (shouldWarmFillerOnEnd) {
+        shouldWarmFillerOnEnd = false;
+        void SpeechService.warmFillerCache(speakOpts, fillerVariant);
+      }
+    };
     speakOpts.onMetrics = (audioMetrics) => {
       if (activeTurnIdRef.current !== turnId) return;
       setLastTurnTelemetry((prev) =>
@@ -812,7 +830,6 @@ export const App: React.FC = () => {
     let fillerTriggered = false;
     let fillerCancelled = false;
     const fillerCtrl = new AbortController();
-    const fillerVariant = Math.floor(Math.random() * 3);
     const cancelPendingFiller = () => {
       fillerCancelled = true;
       if (fillerTimer !== null) {
@@ -1052,8 +1069,12 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (voiceSettings.microFillersEnabled) {
-        void SpeechService.warmFillerCache(speakOpts, fillerVariant);
+      if (voiceSettings.microFillersEnabled && streamedAny) {
+        if (speaker) {
+          shouldWarmFillerOnEnd = true;
+        } else {
+          void SpeechService.warmFillerCache(speakOpts, fillerVariant);
+        }
       }
 
       if (result.learnedMemory) {
@@ -1136,7 +1157,17 @@ export const App: React.FC = () => {
           return updatedHistory;
         });
         setSessions(MemoryService.getSessionLogs());
-        speak(result.response, result.emotion, result.ttsResponse);
+        speak(
+          result.response,
+          result.emotion,
+          result.ttsResponse,
+          false,
+          voiceSettings.microFillersEnabled
+            ? () => {
+                void SpeechService.warmFillerCache(speakOpts, fillerVariant);
+              }
+            : undefined
+        );
       }
     } catch (err: any) {
       if (!isTurnActive()) return;

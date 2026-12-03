@@ -10,9 +10,11 @@ from typing import List, Tuple
 _COMMENT = re.compile(r"(?is)<!--[\s\S]*?-->")
 _JA_TAG = re.compile(r"(?is)<!--\s*ja\s*:\s*([\s\S]*?)\s*-->")
 _JA_OR_EMO_COMMENT = re.compile(r"(?is)<!--\s*(?:ja|emotion)\s*:")
+_CODE_FENCE = re.compile(r"```[\s\S]*?```")
+_CODE_FENCE_OR_TAIL = re.compile(r"```[\s\S]*?(?:```|$)")
 _THINK = re.compile(r"(?is)<(think|thought|reasoning|reflection|internal|scratchpad)>.*?</\1>")
 _THINK_OPENER = re.compile(r"(?is)<(?:think|thought|reasoning|reflection|internal|scratchpad)\b")
-_OPENERS = ("<!--", "<think", "<thought", "<reasoning", "<reflection", "<internal", "<scratchpad")
+_OPENERS = ("<!--", "```", "<think", "<thought", "<reasoning", "<reflection", "<internal", "<scratchpad")
 _BOUNDARY = re.compile(r"[.!?…]+[\"')\]]*(?=\s)|[。！？]+[\"')\]」』]*|\n")
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9faf]")
 _ABBREV = {"dr", "dra", "sr", "sra", "prof", "ex", "etc", "vs", "ph", "st"}
@@ -37,7 +39,7 @@ def split_ja_sentences(text: str) -> List[str]:
     return parts if parts else [text.strip()]
 
 
-def _hold_from(buf: str) -> int:
+def _hold_from(buf: str, final: bool = False) -> int:
     """Index where the earliest unfinished opener (or partial prefix of one) starts, else len(buf)."""
     low = buf.lower()
     earliest = len(buf)
@@ -45,8 +47,13 @@ def _hold_from(buf: str) -> int:
         i = low.rfind(op[0])
         while i != -1:
             tail = low[i:]
-            closed_comment = op == "<!--" and "-->" in tail
-            if not closed_comment and (tail.startswith(op) or op.startswith(tail)):
+            if op == "<!--":
+                closed = "-->" in tail
+            elif op == "```":
+                closed = "```" in tail[3:]
+            else:
+                closed = False
+            if not closed and (tail.startswith(op) or (not final and op.startswith(tail))):
                 if i < earliest:
                     earliest = i
                 break
@@ -69,6 +76,7 @@ class SentenceStream:
     def _drain(self, final: bool) -> List[Tuple[str, str]]:
         out: List[Tuple[str, str]] = []
         self._buf = _THINK.sub("", self._buf)
+        self._buf = _CODE_FENCE.sub("", self._buf)
         # Emit the opening directive as soon as it closes (before sentence 1 finishes streaming)
         if not self.directive and not self._pending.strip():
             think_m = _THINK_OPENER.search(self._buf)
@@ -80,7 +88,7 @@ class SentenceStream:
                     self._buf = self._buf[: m.start()] + self._buf[m.end() :]
                     break
 
-        cut = _hold_from(self._buf)  # also at the end: an unclosed opener is reasoning/metadata, never speech
+        cut = _hold_from(self._buf, final=final)  # also at the end: an unclosed opener is reasoning/metadata, never speech
         ready, self._buf = self._buf[:cut], self._buf[cut:]
         self._pending += ready
 
@@ -172,6 +180,7 @@ class SentenceStream:
     @staticmethod
     def _clean(text: str) -> str:
         text = _COMMENT.sub("", text)
+        text = _CODE_FENCE_OR_TAIL.sub("", text)
         text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
         text = re.sub(r"\*[^*]+\*", "", text)
         return re.sub(r"\s+", " ", text).strip()

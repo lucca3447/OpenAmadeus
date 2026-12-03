@@ -171,11 +171,13 @@ export class BackendService {
     systemEvent?: AutonomousEventType,
     lang?: string,
     canonicalVoice?: boolean,
-    allowAutoOpenMedia: boolean = false
+    allowAutoOpenMedia: boolean = false,
+    signal?: AbortSignal
   ): Promise<BackendChatResponse> {
     const res = await fetch(`${BACKEND_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia),
     });
 
@@ -220,8 +222,71 @@ export class BackendService {
     const streamedApprovals: PendingToolApproval[] = [];
     let lastMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null = null;
     let finalResponse: BackendChatResponse | null = null;
+    let timedOut = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let idleTimer: number | null = null;
+    const IDLE_TIMEOUT_MS = 45000;
+
+    const resetIdleTimer = () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, IDLE_TIMEOUT_MS);
+    };
+
+    const processSseBlock = (block: string) => {
+      const dataLines = block
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart());
+      if (dataLines.length === 0) return;
+      const rawPayload = dataLines.join('\n').trim();
+      if (!rawPayload) return;
+      let ev: any;
+      try {
+        ev = JSON.parse(rawPayload);
+      } catch (parseErr) {
+        console.warn('[OpenAmadeus] Ignoring malformed SSE event payload:', parseErr);
+        return;
+      }
+      if (ev.event === 'meta') {
+        lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
+        handlers.onMeta?.(lastMeta);
+      } else if (ev.event === 'sentence') {
+        spoken.push(ev.text);
+        const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
+          ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
+          : lastMeta ?? undefined;
+        if (visual) lastMeta = visual;
+        handlers.onSentence?.(ev.text, ev.index, visual, typeof ev.ttsText === 'string' ? ev.ttsText : undefined);
+      } else if (ev.event === 'tool_status') {
+        const toolEv: ToolExecutionEvent = {
+          tool_name: String(ev.tool_name || ''),
+          server_id: String(ev.server_id || ''),
+          mcp_name: String(ev.mcp_name || ''),
+          risk_level: ev.risk_level || 'mutating',
+          status: ev.status || 'executed',
+          latency_ms: ev.latency_ms ?? null,
+          approval_id: ev.approval_id ?? null,
+          preview: ev.preview ?? null,
+          error: ev.error ?? null,
+        };
+        streamedToolEvents.push(toolEv);
+        handlers.onToolStatus?.(toolEv);
+      } else if (ev.event === 'tool_approval_required' && ev.approval) {
+        const appr = ev.approval as PendingToolApproval;
+        streamedApprovals.push(appr);
+        handlers.onToolApprovalRequired?.(appr);
+      } else if (ev.event === 'done') {
+        finalResponse = ev.response as BackendChatResponse;
+      } else if (ev.event === 'error') {
+        console.warn('[OpenAmadeus] Chat stream cut by provider:', ev.message);
+      }
+    };
 
     try {
+      resetIdleTimer();
       const res = await fetch(`${BACKEND_URL}/api/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -233,75 +298,59 @@ export class BackendService {
         throw new Error(`[Backend ${res.status}] ${errorText}`);
       }
 
-      const reader = res.body.getReader();
+      reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let sep: number;
-        while ((sep = buf.indexOf('\n\n')) !== -1) {
-          const block = buf.slice(0, sep);
-          buf = buf.slice(sep + 2);
-          const line = block.split('\n').find((l) => l.startsWith('data:'));
-          if (!line) continue;
-          const ev = JSON.parse(line.slice(5));
-          if (ev.event === 'meta') {
-            lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
-            handlers.onMeta?.(lastMeta);
-          } else if (ev.event === 'sentence') {
-            spoken.push(ev.text);
-            const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
-              ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
-              : lastMeta ?? undefined;
-            if (visual) lastMeta = visual;
-            handlers.onSentence?.(ev.text, ev.index, visual, typeof ev.ttsText === 'string' ? ev.ttsText : undefined);
-          } else if (ev.event === 'tool_status') {
-            const toolEv: ToolExecutionEvent = {
-              tool_name: String(ev.tool_name || ''),
-              server_id: String(ev.server_id || ''),
-              mcp_name: String(ev.mcp_name || ''),
-              risk_level: ev.risk_level || 'mutating',
-              status: ev.status || 'executed',
-              latency_ms: ev.latency_ms ?? null,
-              approval_id: ev.approval_id ?? null,
-              preview: ev.preview ?? null,
-              error: ev.error ?? null,
-            };
-            streamedToolEvents.push(toolEv);
-            handlers.onToolStatus?.(toolEv);
-          } else if (ev.event === 'tool_approval_required' && ev.approval) {
-            const appr = ev.approval as PendingToolApproval;
-            streamedApprovals.push(appr);
-            handlers.onToolApprovalRequired?.(appr);
-          } else if (ev.event === 'done') {
-            finalResponse = ev.response as BackendChatResponse;
-          } else if (ev.event === 'error') {
-            console.warn('[OpenAmadeus] Chat stream cut by provider:', ev.message);
+        if (done) {
+          buf += decoder.decode();
+          const remaining = buf.split(/\r?\n\r?\n/);
+          for (const block of remaining) {
+            if (block.trim()) processSseBlock(block);
           }
+          break;
+        }
+        resetIdleTimer();
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split(/\r?\n\r?\n/);
+        buf = parts.pop() ?? '';
+        for (const block of parts) {
+          if (block.trim()) processSseBlock(block);
         }
       }
     } catch (err) {
-      if (!ctrl.signal.aborted && spoken.length === 0) throw err;
-      if (!ctrl.signal.aborted) console.warn('[OpenAmadeus] Chat stream interrupted:', err);
+      if (timedOut) {
+        if (spoken.length === 0) throw new Error('[Backend] Timeout no stream de chat (45s sem resposta)');
+        console.warn('[OpenAmadeus] Chat stream idle timeout after partial sentences.');
+      } else if (!ctrl.signal.aborted && spoken.length === 0) {
+        throw err;
+      } else if (!ctrl.signal.aborted) {
+        console.warn('[OpenAmadeus] Chat stream interrupted:', err);
+      }
     } finally {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      try {
+        reader?.releaseLock();
+      } catch {}
       if (this.chatStreamCtrl === ctrl) this.chatStreamCtrl = null;
     }
 
     if (finalResponse) return finalResponse;
     if (spoken.length === 0) {
-      if (ctrl.signal.aborted) return { response: '', emotion: 'neutral', recalledMemories: [], aborted: true };
+      if (ctrl.signal.aborted && !timedOut) return { response: '', emotion: 'neutral', recalledMemories: [], aborted: true };
       throw new Error('[Backend] Stream de chat vazio');
     }
+    const resolvedMeta = lastMeta as { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null;
     return {
       response: spoken.join(' '),
-      emotion: lastMeta?.emotion ?? 'neutral',
-      pose: lastMeta?.pose,
-      camera: lastMeta?.camera,
+      emotion: resolvedMeta?.emotion ?? 'neutral',
+      pose: resolvedMeta?.pose,
+      camera: resolvedMeta?.camera,
       recalledMemories: [],
       toolEvents: streamedToolEvents,
       pendingApprovals: streamedApprovals,
+      aborted: ctrl.signal.aborted || undefined,
     };
   }
 
