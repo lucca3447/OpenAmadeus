@@ -1946,13 +1946,29 @@ class MemoryStore:
                 """
                 UPDATE tool_approvals
                 SET status = ?, decided_at = ?, result_preview = ?, error = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'executing'
                 """,
                 (status, now, clean_preview, clean_error, approval_id),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
         return self._approval_row_to_dict(row) if row else None
+
+    def sweep_stale_executing_tool_approvals(self, max_age_sec: float = 0.0) -> int:
+        now = time.time()
+        cutoff = now - max(0.0, float(max_age_sec))
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                UPDATE tool_approvals
+                SET status = 'failed', decided_at = ?, error = COALESCE(error, 'Interrupted by server restart')
+                WHERE status = 'executing' AND (decided_at IS NULL OR decided_at <= ?)
+                """,
+                (now, cutoff),
+            )
+            if cur.rowcount:
+                conn.commit()
+            return int(cur.rowcount or 0)
 
     def list_tool_approvals(
         self,

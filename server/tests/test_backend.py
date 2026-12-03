@@ -505,6 +505,31 @@ class TestAmadeusBackend(unittest.TestCase):
             self.assertEqual(ping_res.status_code, 200)
             self.assertEqual(ping_res.json()["status"], "ready")
 
+    def test_21_memory_value_error_400_and_persona_dir_404(self):
+        import tempfile
+        from fastapi import HTTPException
+        from app.services.persona_service import load_persona
+
+        # ValueError from memory_store maps cleanly to HTTP 400
+        with patch("app.api.v1.endpoints.memory.memory_store.apply_core_memory_patch", side_effect=ValueError("bad block")):
+            res_core = self.client.put("/api/core-memory", json={"human": "test"})
+            self.assertEqual(res_core.status_code, 400)
+            self.assertIn("bad block", res_core.json()["detail"])
+
+        with patch("app.api.v1.endpoints.memory.memory_store.add_memory", side_effect=ValueError("bad memory")):
+            res_mem = self.client.post("/api/memories", json={"category": "user", "title": "t", "content": "c"})
+            self.assertEqual(res_mem.status_code, 400)
+            self.assertIn("bad memory", res_mem.json()["detail"])
+
+        # Directory named "<id>.json" returns 404 rather than unhandled IsADirectoryError/PermissionError
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dir_persona = Path(tmpdir) / "dir_test.json"
+            dir_persona.mkdir()
+            with patch("app.services.persona_service.PERSONAS_DIR", Path(tmpdir)):
+                with self.assertRaises(HTTPException) as ctx:
+                    load_persona("dir_test")
+                self.assertEqual(ctx.exception.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

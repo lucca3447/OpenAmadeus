@@ -125,14 +125,17 @@ async def check_turn_endpoint(
     threshold: Optional[float] = Query(default=None, ge=0.0, le=1.0),
 ):
     """Classifies trailing 16 kHz PCM16 mono audio for semantic end-of-turn completion."""
-    raw_pcm = await request.body()
+    raw_chunks = bytearray()
+    async for chunk in request.stream():
+        if len(raw_chunks) + len(chunk) > MAX_PCM_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Payload excede janela maxima de 8s ({MAX_PCM_BYTES} bytes).",
+            )
+        raw_chunks.extend(chunk)
+    raw_pcm = bytes(raw_chunks)
     if len(raw_pcm) < 2:
         raise HTTPException(status_code=400, detail="Audio PCM16LE vazio.")
-    if len(raw_pcm) > MAX_PCM_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Payload excede janela maxima de 8s ({MAX_PCM_BYTES} bytes).",
-        )
 
     audio = pcm16le_bytes_to_float32(raw_pcm)
     duration_ms = round((audio.size / TURN_SAMPLE_RATE) * 1000.0, 1)

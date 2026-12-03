@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -38,6 +39,7 @@ SMART_TURN_URL = f"https://huggingface.co/{SMART_TURN_REPO}/resolve/main/{SMART_
 DEFAULT_MODEL_PATH = WEIGHTS_DIR / "smart_turn" / SMART_TURN_FILENAME
 DEFAULT_THRESHOLD = 0.5
 MIN_ONNX_BYTES = 1_000_000
+MAX_ONNX_BYTES = 200 * 1024 * 1024
 
 
 def _hertz_to_mel_slaney(freq: np.ndarray | float) -> np.ndarray | float:
@@ -191,6 +193,7 @@ class SmartTurnDetector:
         self.threshold = float(threshold)
         self.allow_background_download = allow_background_download
         self._lock = threading.Lock()
+        self._download_lock = threading.Lock()
         self._session: Optional[Any] = None
         self._input_name: str = "input_features"
         self._output_name: str = "logits"
@@ -202,33 +205,45 @@ class SmartTurnDetector:
         return self._session is not None or self.model_path.exists()
 
     def download_weights_sync(self, timeout: float = 25.0) -> bool:
-        """Synchronously tries SMART_TURN_CANDIDATES and writes valid ONNX weights (> 1 MB) atomically."""
-        if self.model_path.exists():
-            return True
-        tmp_path = self.model_path.with_suffix(".onnx.tmp")
-        self.model_path.parent.mkdir(parents=True, exist_ok=True)
-        for filename in SMART_TURN_CANDIDATES:
-            url = f"https://huggingface.co/{SMART_TURN_REPO}/resolve/main/{filename}"
-            try:
-                logger.info("Downloading Smart Turn v3 ONNX weights from %s", url)
-                req = urllib.request.Request(url, headers={"User-Agent": "OpenAmadeus/0.4.0"})
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    payload = resp.read()
-                if len(payload) <= MIN_ONNX_BYTES:
-                    logger.warning("Smart Turn candidate %s too small (%d bytes)", filename, len(payload))
-                    continue
-                tmp_path.write_bytes(payload)
-                tmp_path.replace(self.model_path)
-                logger.info("Smart Turn v3 weights ready (%d bytes) at %s", len(payload), self.model_path)
-                with self._lock:
-                    self._load_failed = False
-                    self._next_download_retry_at = 0.0
+        """Synchronously tries SMART_TURN_CANDIDATES and writes valid ONNX weights atomically."""
+        with self._download_lock:
+            if self.model_path.exists():
                 return True
-            except Exception as exc:
-                logger.warning("Smart Turn candidate %s failed (%s)", filename, exc)
-                if tmp_path.exists():
-                    tmp_path.unlink(missing_ok=True)
-        return False
+            self.model_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = (
+                self.model_path.parent
+                / f".{self.model_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            )
+            for filename in SMART_TURN_CANDIDATES:
+                url = f"https://huggingface.co/{SMART_TURN_REPO}/resolve/main/{filename}"
+                try:
+                    logger.info("Downloading Smart Turn v3 ONNX weights from %s", url)
+                    req = urllib.request.Request(url, headers={"User-Agent": "OpenAmadeus/0.4.0"})
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        try:
+                            payload = resp.read(MAX_ONNX_BYTES + 1)
+                        except TypeError:
+                            payload = resp.read()
+                    if len(payload) <= MIN_ONNX_BYTES or len(payload) > MAX_ONNX_BYTES:
+                        logger.warning(
+                            "Smart Turn candidate %s invalid size (%d bytes)", filename, len(payload)
+                        )
+                        continue
+                    tmp_path.write_bytes(payload)
+                    tmp_path.replace(self.model_path)
+                    logger.info(
+                        "Smart Turn v3 weights ready (%d bytes) at %s", len(payload), self.model_path
+                    )
+                    with self._lock:
+                        self._load_failed = False
+                        self._next_download_retry_at = 0.0
+                    return True
+                except Exception as exc:
+                    logger.warning("Smart Turn candidate %s failed (%s)", filename, exc)
+                finally:
+                    if tmp_path.exists():
+                        tmp_path.unlink(missing_ok=True)
+            return False
 
     def _trigger_background_download(self) -> None:
         if not self.allow_background_download:
@@ -263,6 +278,8 @@ class SmartTurnDetector:
         with self._lock:
             if self._session is not None:
                 return self._session
+            if self._load_failed:
+                return None
             try:
                 import onnxruntime as ort
 

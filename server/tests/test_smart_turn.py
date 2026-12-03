@@ -19,6 +19,7 @@ if str(SERVER_DIR) not in sys.path:
 from main import app
 from app.services.metrics import metrics_registry
 from app.services.turn_detector import (
+    MAX_ONNX_BYTES,
     MAX_PCM_BYTES,
     MAX_SAMPLES,
     SAMPLE_RATE,
@@ -154,6 +155,29 @@ class SmartTurnTests(unittest.TestCase):
             self.assertTrue(target.exists())
             self.assertEqual(target.stat().st_size, 1_100_000)
             self.assertEqual(len(seen_urls), 2)
+
+    def test_download_weights_sync_rejects_oversized_payload(self) -> None:
+        class _BoundedResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit: int = -1) -> bytes:
+                size = 2048 if limit < 0 else limit
+                return b"X" * size
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "smart_turn" / "smart-turn-v3.2-cpu.onnx"
+            detector = SmartTurnDetector(model_path=target, allow_background_download=False)
+            self.assertGreater(MAX_ONNX_BYTES, 1024)
+            with patch("app.services.turn_detector.MAX_ONNX_BYTES", 1024), patch(
+                "app.services.turn_detector.MIN_ONNX_BYTES", 16
+            ), patch("urllib.request.urlopen", return_value=_BoundedResp()):
+                ok = detector.download_weights_sync(timeout=5.0)
+            self.assertFalse(ok)
+            self.assertFalse(target.exists())
 
     def test_onnx_logits_and_probability_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

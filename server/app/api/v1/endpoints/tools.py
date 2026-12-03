@@ -63,46 +63,75 @@ async def approve_tool_execution(approval_id: str, lang: str = Query(default="pt
         raise HTTPException(status_code=409, detail=f"Tool approval already in state '{(record or {}).get('status', 'decided')}'.")
 
     spec = mcp_registry.get_tool(record["tool_name"])
-    if spec is not None and spec.risk_level == "blocked":
-        res = {
-            "ok": False,
-            "status": "failed",
-            "output": None,
-            "raw_preview": "Tool blocked by local policy.",
-            "latency_ms": 0.0,
-            "error": "Tool blocked by local policy.",
-        }
-    else:
-        res = await mcp_registry.call_tool(
-            record["tool_name"],
-            record["arguments"],
-            timeout_sec=MCP_TOOL_TIMEOUT_SEC,
-        )
-
-    final_status = "executed" if res["ok"] else "failed"
-    conf = build_approval_resolution_reply(record, action="approve", ok=bool(res["ok"]), lang=lang)
-
-    def _finalize():
-        with memory_store.connection_scope():
-            updated = memory_store.finalize_tool_approval(
-                approval_id,
-                status=final_status,
-                result_preview=res.get("raw_preview"),
-                error=res.get("error"),
+    try:
+        if spec is not None and spec.risk_level == "blocked":
+            res = {
+                "ok": False,
+                "status": "failed",
+                "output": None,
+                "raw_preview": "Tool blocked by local policy.",
+                "latency_ms": 0.0,
+                "error": "Tool blocked by local policy.",
+            }
+        elif spec is not None:
+            valid, val_err = mcp_registry.validate_arguments(spec, record["arguments"])
+            if not valid:
+                res = {
+                    "ok": False,
+                    "status": "failed",
+                    "output": None,
+                    "raw_preview": val_err or "Invalid tool arguments.",
+                    "latency_ms": 0.0,
+                    "error": val_err or "Invalid tool arguments.",
+                }
+            else:
+                res = await mcp_registry.call_tool(
+                    record["tool_name"],
+                    record["arguments"],
+                    timeout_sec=MCP_TOOL_TIMEOUT_SEC,
+                )
+        else:
+            res = await mcp_registry.call_tool(
+                record["tool_name"],
+                record["arguments"],
+                timeout_sec=MCP_TOOL_TIMEOUT_SEC,
             )
-            sid = record.get("session_id")
-            if sid:
-                state = memory_store.get_session_consolidation_state(sid)
-                if state.get("exists"):
-                    memory_store.save_message(
-                        sid,
-                        sender="amadeus",
-                        content=conf["message"],
-                        emotion=conf["emotion"],
-                    )
-            return updated
 
-    finalized = await asyncio.to_thread(_finalize)
+        final_status = "executed" if res["ok"] else "failed"
+        conf = build_approval_resolution_reply(record, action="approve", ok=bool(res["ok"]), lang=lang)
+
+        def _finalize():
+            with memory_store.connection_scope():
+                updated = memory_store.finalize_tool_approval(
+                    approval_id,
+                    status=final_status,
+                    result_preview=res.get("raw_preview"),
+                    error=res.get("error"),
+                )
+                sid = record.get("session_id")
+                if sid:
+                    state = memory_store.get_session_consolidation_state(sid)
+                    if state.get("exists"):
+                        memory_store.save_message(
+                            sid,
+                            sender="amadeus",
+                            content=conf["message"],
+                            emotion=conf["emotion"],
+                        )
+                return updated
+
+        finalized = await asyncio.to_thread(_finalize)
+    except BaseException as exc:
+        try:
+            with memory_store.connection_scope():
+                memory_store.finalize_tool_approval(
+                    approval_id,
+                    status="failed",
+                    error=f"Execution interrupted ({type(exc).__name__}): {exc}",
+                )
+        except Exception:
+            pass
+        raise
     metrics_registry.record_tool_event(
         {
             "tool_name": record["tool_name"],

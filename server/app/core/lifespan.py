@@ -11,6 +11,13 @@ from app.services.llm.background import aclose_background_client
 from app.services.mcp.mcp_client import mcp_registry
 
 def _seed_and_status_sync() -> None:
+    try:
+        swept = memory_store.sweep_stale_executing_tool_approvals()
+        if swept:
+            print(f"[Amadeus Core] Swept {swept} stale executing tool approval(s) on startup.")
+    except Exception as e:
+        print(f"[Amadeus Core] Tool approval startup sweep skipped: {e}")
+
     canonical_count = 0
     kurisu_file = PERSONAS_DIR / "kurisu.json"
     if kurisu_file.exists():

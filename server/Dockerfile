@@ -24,6 +24,11 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy backend source code
 COPY . .
 
+# Run as non-root user and ensure writable app/volume mount points
+RUN useradd --create-home --shell /bin/false amadeus && \
+    mkdir -p /app/data /app/weights && \
+    chown -R amadeus:amadeus /app
+
 # Create volume mount point for persistent SQLite and ChromaDB data
 VOLUME ["/app/data", "/app/weights"]
 
@@ -32,5 +37,7 @@ EXPOSE 8000
 # Health check probing /api/health
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8000/api/health || exit 1
+
+USER amadeus
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

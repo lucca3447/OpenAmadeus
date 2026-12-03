@@ -76,11 +76,21 @@ async def gemini_request(client: httpx.AsyncClient, method: str, path: str, api_
         raise GeminiError(0, f"Sem conexão com a Google: {detail}")
 
     if res.status_code != 200:
-        data = res.json() if res.headers.get("content-type", "").startswith("application/json") else {}
+        data: Dict[str, Any] = {}
+        if res.headers.get("content-type", "").startswith("application/json"):
+            try:
+                parsed = res.json()
+                if isinstance(parsed, dict):
+                    data = parsed
+            except ValueError:
+                data = {}
         msg = (data.get("error") or {}).get("message") or res.text or "Erro desconhecido"
         raise GeminiError(res.status_code, msg)
 
-    return res.json()
+    try:
+        return res.json()
+    except ValueError as exc:
+        raise GeminiError(502, f"Resposta JSON inválida do Gemini: {exc}") from exc
 
 async def get_candidate_models(client: httpx.AsyncClient, api_key: str, model_cache: Dict[str, str], force: bool = False) -> List[str]:
     fp = api_key[-8:]

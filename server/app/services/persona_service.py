@@ -13,7 +13,7 @@ def load_persona(persona_id: str) -> dict:
     file_path = (base_dir / f"{persona_id}.json").resolve()
     if not file_path.is_relative_to(base_dir):
         raise HTTPException(status_code=400, detail="Invalid persona path.")
-    if not file_path.exists():
+    if not file_path.is_file():
         raise HTTPException(status_code=404, detail=f"Persona '{persona_id}' not found.")
     with open(file_path, "r", encoding="utf-8") as f:
         return json.load(f)

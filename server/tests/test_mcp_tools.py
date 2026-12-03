@@ -893,6 +893,80 @@ class TestHitlConcurrencyAndRejects(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(codes, [200, 409])
             self.assertEqual(exec_calls, 1)
 
+    async def test_05_hitl_crash_finalizes_failed_and_startup_sweep_recovers_executing(self):
+        from fastapi import FastAPI
+        from app.api.v1.endpoints.tools import router as tools_router
+        from app.services.mcp.mcp_client import ToolSpec
+
+        mini_app = FastAPI()
+        mini_app.include_router(tools_router, prefix="/api")
+
+        sid = self.isolated_store.create_session()
+        appr = self.isolated_store.create_tool_approval(
+            session_id=sid,
+            server_id="lab_notes",
+            tool_name="lab_notes__write_lab_note",
+            mcp_name="write_lab_note",
+            arguments={"filename": "crash.md", "content": "boom"},
+        )
+        spec = ToolSpec(
+            full_name="lab_notes__write_lab_note",
+            server_id="lab_notes",
+            mcp_name="write_lab_note",
+            description="Write lab note",
+            input_schema={
+                "type": "object",
+                "properties": {"filename": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["filename", "content"],
+                "additionalProperties": False,
+            },
+            risk_level="mutating",
+        )
+
+        # 1. Invalid arguments when spec is registered fail validation before call_tool
+        bad_appr = self.isolated_store.create_tool_approval(
+            session_id=sid,
+            server_id="lab_notes",
+            tool_name="lab_notes__write_lab_note",
+            mcp_name="write_lab_note",
+            arguments={"unexpected": 123},
+        )
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=mini_app), base_url="http://testserver") as client:
+            with patch.object(self.orig_mcp_store, "get_tool", return_value=spec), patch.object(
+                self.orig_mcp_store, "call_tool", side_effect=AssertionError("should not execute")
+            ):
+                bad_res = await client.post(f"/api/tools/approvals/{bad_appr['id']}/approve")
+            self.assertEqual(bad_res.status_code, 200)
+            self.assertFalse(bad_res.json()["ok"])
+            self.assertEqual(bad_res.json()["approval"]["status"], "failed")
+
+            # 2. Unhandled crash during call_tool finalizes approval as 'failed' instead of leaving 'executing'
+            with self.assertRaises(RuntimeError):
+                with patch.object(self.orig_mcp_store, "get_tool", return_value=spec), patch.object(
+                    self.orig_mcp_store, "call_tool", side_effect=RuntimeError("worker crashed")
+                ):
+                    await client.post(f"/api/tools/approvals/{appr['id']}/approve")
+
+        rec = self.isolated_store.get_tool_approval(appr["id"])
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "failed")
+        self.assertIn("worker crashed", rec["error"] or "")
+
+        # 3. Startup sweep recovers any row left in 'executing'
+        stale = self.isolated_store.create_tool_approval(
+            session_id=sid,
+            server_id="lab_notes",
+            tool_name="lab_notes__write_lab_note",
+            mcp_name="write_lab_note",
+            arguments={"filename": "stale.md", "content": "x"},
+        )
+        status_claim, _ = self.isolated_store.claim_tool_approval(stale["id"])
+        self.assertEqual(status_claim, "claimed")
+        swept = self.isolated_store.sweep_stale_executing_tool_approvals()
+        self.assertEqual(swept, 1)
+        stale_after = self.isolated_store.get_tool_approval(stale["id"])
+        self.assertEqual(stale_after["status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()
