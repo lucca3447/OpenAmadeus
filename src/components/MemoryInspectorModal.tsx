@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
 import { CoreMemorySnapshot, MemoryItem, PersonaProfile } from '../types/amadeus';
 import { MemoryService } from '../services/memoryService';
@@ -58,6 +58,8 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   // Bitemporal Beliefs state
   const [includeHistory, setIncludeHistory] = useState(false);
   const [historyMemories, setHistoryMemories] = useState<MemoryItem[] | null>(null);
+  const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
+  const [addError, setAddError] = useState<string | null>(null);
   const [historyChains, setHistoryChains] = useState<Record<string, MemoryItem[]>>({});
   const [loadingChainId, setLoadingChainId] = useState<string | null>(null);
   const [confirmClearLearned, setConfirmClearLearned] = useState(false);
@@ -144,7 +146,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, backendAvailable, filterSource, includeHistory]);
+  }, [isOpen, backendAvailable, filterSource, includeHistory, historyRefreshTick]);
 
   if (!isOpen) return null;
 
@@ -157,13 +159,14 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
       const updated = val
         ? await BackendService.updateCoreMemory({ [blockKey]: val })
         : await BackendService.deleteCoreMemoryBlock(blockKey);
+      if (!mountedRef.current) return;
       setCoreSnapshot(updated);
       setCoreDrafts((prev) => ({ ...prev, [blockKey]: updated.blocks[blockKey]?.content || '' }));
       setCoreStatusMsg(val ? t.coreMemorySec.savedNotice : t.coreMemorySec.clearedNotice);
     } catch {
-      setCoreStatusMsg(t.coreMemorySec.errorNotice);
+      if (mountedRef.current) setCoreStatusMsg(t.coreMemorySec.errorNotice);
     } finally {
-      setCoreBusyKey(null);
+      if (mountedRef.current) setCoreBusyKey(null);
     }
   };
 
@@ -173,13 +176,14 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     setCoreStatusMsg(null);
     try {
       const updated = await BackendService.deleteCoreMemoryBlock(blockKey);
+      if (!mountedRef.current) return;
       setCoreSnapshot(updated);
       setCoreDrafts((prev) => ({ ...prev, [blockKey]: '' }));
       setCoreStatusMsg(t.coreMemorySec.clearedNotice);
     } catch {
-      setCoreStatusMsg(t.coreMemorySec.errorNotice);
+      if (mountedRef.current) setCoreStatusMsg(t.coreMemorySec.errorNotice);
     } finally {
-      setCoreBusyKey(null);
+      if (mountedRef.current) setCoreBusyKey(null);
     }
   };
 
@@ -207,42 +211,47 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   const handleAddMemory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || !newContent.trim()) return;
+    setAddError(null);
 
     const keywords = newKeywords
       .split(',')
       .map((k) => k.trim())
       .filter(Boolean);
 
-    let savedOnBackend = false;
     if (backendAvailable) {
       try {
         const created = await BackendService.addMemory({
-          title: newTitle.trim(),
+          title: newTitle.trim().slice(0, 80),
           category: newCategory,
-          content: newContent.trim(),
+          content: newContent.trim().slice(0, 280),
           triggerKeywords: keywords,
-          emotionalWeight: newEmotion.trim() || 'Factual / Neutro',
+          emotionalWeight: (newEmotion.trim() || 'Factual / Neutro').slice(0, 80),
           source: 'custom',
         });
-        savedOnBackend = Boolean(created);
+        if (!created) {
+          if (mountedRef.current) setAddError('Falha ao salvar memória no servidor (verifique tamanho máx. 80/280).');
+          return;
+        }
       } catch (err) {
-        console.warn('Backend add failed, saving to LocalStorage:', err);
+        if (mountedRef.current) {
+          setAddError(err instanceof Error ? err.message : 'Erro ao salvar memória no servidor.');
+        }
+        return;
       }
-    }
-
-    if (!savedOnBackend) {
+    } else {
       MemoryService.addMemory(persona.id, {
-        title: newTitle.trim(),
+        title: newTitle.trim().slice(0, 80),
         category: newCategory,
         triggerKeywords: keywords,
-        content: newContent.trim(),
-        emotionalWeight: newEmotion.trim() || 'Neutro / Factual',
+        content: newContent.trim().slice(0, 280),
+        emotionalWeight: (newEmotion.trim() || 'Neutro / Factual').slice(0, 80),
         source: 'custom',
       });
     }
 
     if (!mountedRef.current) return;
     setHistoryChains({});
+    setHistoryRefreshTick((n) => n + 1);
     setNewTitle('');
     setNewKeywords('');
     setNewContent('');
@@ -253,8 +262,12 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
 
   const handleDeleteMemory = async (memoryId: string) => {
     if (backendAvailable) {
-      const ok = await BackendService.deleteMemory(memoryId);
-      if (!ok) {
+      try {
+        const ok = await BackendService.deleteMemory(memoryId);
+        if (!ok) {
+          MemoryService.deleteMemory(persona.id, memoryId);
+        }
+      } catch {
         MemoryService.deleteMemory(persona.id, memoryId);
       }
     } else {
@@ -262,18 +275,24 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     }
     if (!mountedRef.current) return;
     setHistoryChains({});
+    setHistoryRefreshTick((n) => n + 1);
     onMemoryAdded?.();
   };
 
   const handleClearLearned = async () => {
     setConfirmClearLearned(false);
     if (backendAvailable) {
-      await BackendService.clearLearnedMemories();
+      try {
+        await BackendService.clearLearnedMemories();
+      } catch {
+        // fallback local clear below if needed
+      }
     } else {
       MemoryService.clearLearnedMemories(persona.id);
     }
     if (!mountedRef.current) return;
     setHistoryChains({});
+    setHistoryRefreshTick((n) => n + 1);
     onMemoryAdded?.();
   };
 
@@ -343,24 +362,42 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     e.target.value = '';
   };
 
-  const filteredMemories = persona.memories.filter((mem) => {
-    if (filterSource === 'canonical') return mem.source === 'canonical' || !mem.source;
-    if (filterSource === 'learned') return mem.source === 'learned';
-    if (filterSource === 'custom') return mem.source === 'custom';
-    return true;
-  });
+  const { filteredMemories, learnedCount, canonicalCount, customCount, beliefItems } = useMemo(() => {
+    let learned = 0;
+    let canonical = 0;
+    let custom = 0;
+    const learnedList: MemoryItem[] = [];
+    const filtered: MemoryItem[] = [];
+    for (const mem of persona.memories) {
+      if (mem.source === 'learned') {
+        learned += 1;
+        learnedList.push(mem);
+      } else if (mem.source === 'custom') {
+        custom += 1;
+      } else {
+        canonical += 1;
+      }
+      if (
+        filterSource === 'all' ||
+        (filterSource === 'canonical' && (mem.source === 'canonical' || !mem.source)) ||
+        (filterSource === 'learned' && mem.source === 'learned') ||
+        (filterSource === 'custom' && mem.source === 'custom')
+      ) {
+        filtered.push(mem);
+      }
+    }
+    return {
+      filteredMemories: filtered,
+      learnedCount: learned,
+      canonicalCount: canonical,
+      customCount: custom,
+      beliefItems: includeHistory && historyMemories ? historyMemories : learnedList,
+    };
+  }, [persona.memories, filterSource, includeHistory, historyMemories]);
 
-  const learnedCount = persona.memories.filter((m) => m.source === 'learned').length;
-  const canonicalCount = persona.memories.filter(
-    (m) => m.source === 'canonical' || !m.source
-  ).length;
-  const customCount = persona.memories.filter((m) => m.source === 'custom').length;
-
+  const recalledMemorySet = useMemo(() => new Set(recalledMemoryIds), [recalledMemoryIds]);
   const coreBlocksCount = Object.keys(coreSnapshot?.blocks || {}).length;
   const maxCoreChars = coreSnapshot?.maxBlockChars || 400;
-  const beliefItems = includeHistory && historyMemories
-    ? historyMemories
-    : persona.memories.filter((m) => m.source === 'learned');
 
   const filterCapsules: { id: InspectorTab; label: string; count: number; icon: React.FC<{ className?: string }> }[] = [
     { id: 'all', label: t.filters.all, count: persona.memories.length, icon: Layers },
@@ -652,6 +689,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                     id="memory-new-title"
                     type="text"
                     required
+                    maxLength={80}
                     placeholder={t.titlePlaceholder}
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
@@ -683,6 +721,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                     <input
                       id="memory-new-emotion"
                       type="text"
+                      maxLength={80}
                       placeholder={t.emotionPlaceholder}
                       value={newEmotion}
                       onChange={(e) => setNewEmotion(e.target.value)}
@@ -713,11 +752,15 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                     id="memory-new-content"
                     required
                     rows={3}
+                    maxLength={280}
                     placeholder={t.contentPlaceholder}
                     value={newContent}
                     onChange={(e) => setNewContent(e.target.value)}
                     className="w-full p-3 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none resize-none font-sans"
                   />
+                  {addError && (
+                    <p className="mt-1.5 text-[11px] text-rose-400 font-sans">{addError}</p>
+                  )}
                 </div>
 
                 <div className="flex justify-end pt-1">
@@ -991,7 +1034,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </div>
               ) : (
                 filteredMemories.map((mem) => {
-                  const isRecalled = recalledMemoryIds.includes(mem.id);
+                  const isRecalled = recalledMemorySet.has(mem.id);
                   const isLearned = mem.source === 'learned';
                   const isCustom = mem.source === 'custom';
 

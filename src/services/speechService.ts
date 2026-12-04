@@ -1,90 +1,30 @@
 import { BackendService, BACKEND_URL } from './backendService';
-import { stripSpeechMarkdownAndBold } from './frontendParsers.ts';
 import type { MicVAD } from '@ricky0123/vad-web';
 import { isVoiced } from './vadGate';
-import type { AffectState, AudioTurnMetrics, MouthState } from '../types/amadeus';
+import type { AudioTurnMetrics, MouthState } from '../types/amadeus';
+import {
+  applyAffectProsody,
+  formatEdgeRatePercent,
+  formatEdgePitchHz,
+  classifyFormantMouth,
+  normalizeForSpeech,
+  normalizeTranscriptLore,
+  encodePcm16Wav,
+} from './speechDsp';
+
+export {
+  applyAffectProsody,
+  formatEdgeRatePercent,
+  formatEdgePitchHz,
+  classifyFormantMouth,
+  normalizeForSpeech,
+  normalizeTranscriptLore,
+  encodePcm16Wav,
+};
 
 export type SpeechCallback = (text: string) => void;
 export type SpeechStateCallback = (isListening: boolean) => void;
 export type LipSyncCallback = (isOpen: boolean, amplitude: number, mouthState?: MouthState) => void;
-
-/**
- * Pure opt-in bounded PAD cadence modulation (default OFF).
- * Never alters Qwen3 instruct or RVC pitch/protect; forces pitchDelta=0 when useRvc is true.
- */
-export function applyAffectProsody(
-  baseRate: number,
-  basePitch: number,
-  affectState: Pick<AffectState, 'pleasure' | 'arousal'> | null | undefined,
-  opts?: { enabled?: boolean; useRvc?: boolean }
-): { rate: number; pitch: number } {
-  const safeRate = Number.isFinite(baseRate) ? baseRate : 1.05;
-  const safePitch = Number.isFinite(basePitch) ? basePitch : 1.15;
-  if (!opts?.enabled || !affectState) {
-    return { rate: safeRate, pitch: safePitch };
-  }
-  const arousal = Number.isFinite(affectState.arousal) ? affectState.arousal : 0;
-  const pleasure = Number.isFinite(affectState.pleasure) ? affectState.pleasure : 0;
-  const rateDelta = Math.max(-0.05, Math.min(0.05, arousal * 0.05));
-  const rate = Math.max(0.88, Math.min(1.16, Number((safeRate + rateDelta).toFixed(3))));
-  const pitchDelta = opts.useRvc
-    ? 0
-    : Math.max(-0.05, Math.min(0.05, pleasure * 0.02 + arousal * 0.03));
-  const pitch = Math.max(0.8, Math.min(1.6, Number((safePitch + pitchDelta).toFixed(3))));
-  return { rate, pitch };
-}
-
-/** Integer-safe signed percentage formatter required by edge-tts (e.g. '+4%', '-3%'). */
-export function formatEdgeRatePercent(rate?: number): string {
-  if (typeof rate !== 'number' || !Number.isFinite(rate)) return '+4%';
-  const pct = Math.max(-25, Math.min(25, Math.round((rate - 1) * 100)));
-  return `${pct >= 0 ? '+' : ''}${pct}%`;
-}
-
-/** Integer-safe signed Hz formatter required by edge-tts (e.g. '+10Hz', '-2Hz'). */
-export function formatEdgePitchHz(pitch?: number): string {
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch)) return '+10Hz';
-  const hz = Math.max(-25, Math.min(25, Math.round((pitch - 1) * 20)));
-  return `${hz >= 0 ? '+' : ''}${hz}Hz`;
-}
-
-/**
- * Classifies vowel openness from Web Audio FFT bins using F1/F2 formant band ratios:
- * - F1 low (250-550 Hz): close/mid vowels (I, U, Ê, Ô) and voiced consonants -> 'half' (01)
- * - F1 high (600-950 Hz): open jaw vowels (A, É, Ó) -> 'open' (02)
- * - F2 (950-2500 Hz): vocal tract confirmation to reject low hum or pure high sibilants (>3000 Hz)
- */
-export function classifyFormantMouth(
-  bins: Uint8Array,
-  sampleRate = 24000
-): { mouth: MouthState; amplitude: number } {
-  const n = bins.length;
-  if (!n) return { mouth: 'closed', amplitude: 0 };
-  const binHz = sampleRate / (n * 2);
-  const bandMean = (loHz: number, hiHz: number): number => {
-    const i0 = Math.max(1, Math.floor(loHz / binHz));
-    const i1 = Math.min(n - 1, Math.ceil(hiHz / binHz));
-    if (i1 < i0) return 0;
-    let sum = 0;
-    for (let i = i0; i <= i1; i++) sum += bins[i];
-    return sum / (i1 - i0 + 1);
-  };
-
-  const f1Close = bandMean(250, 550);
-  const f1Open = bandMean(600, 950);
-  const f2Band = bandMean(950, 2500);
-  const vocalAvg = f1Close * 0.35 + f1Open * 0.4 + f2Band * 0.25;
-  const amplitude = Math.min(1.0, vocalAvg / 82.0);
-
-  if (amplitude < 0.14) {
-    return { mouth: 'closed', amplitude: 0 };
-  }
-  const openNorm = f1Open / 255.0;
-  if (openNorm > 0.26 && f1Open >= f1Close * 0.88) {
-    return { mouth: 'open', amplitude };
-  }
-  return { mouth: 'half', amplitude };
-}
 
 // TypeScript declaration for webkitSpeechRecognition
 declare global {
@@ -137,118 +77,8 @@ export interface SpeakOptions {
   onMetrics?: (metrics: AudioTurnMetrics) => void;
 }
 
-/**
- * Normalizes text for natural-sounding speech synthesis in Portuguese:
- * - Inserts natural breathing pauses into stutters (tsundere persona)
- * - Transcribes acronyms and Steins;Gate lore terms into fluent phonetic Portuguese
- * - Removes markdown formatting and internal tags
- */
-export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): string {
-  let text = stripSpeechMarkdownAndBold(rawText);
-
-  const normLang = (lang || 'pt-BR').toLowerCase();
-  if (normLang.startsWith('ja')) {
-    text = text.replace(/\bSteins;Gate\b/gi, 'シュタインズ・ゲート');
-    text = text.replace(/@channel\b/gi, 'アットちゃんねる');
-  } else if (normLang.startsWith('en')) {
-    text = text.replace(/@channel\b/gi, 'at channel');
-    text = text.replace(/\bSteins;Gate\b/gi, 'Steins Gate');
-    text = text.replace(/\bDr\b\.?\s*Pepper\b/gi, 'Doctor Pepper');
-  } else {
-    // 4. Steins;Gate Lore & Tech Acronym Pronunciations (PT-BR)
-    text = text.replace(/\bSERN\b/g, 'Sérn');
-    text = text.replace(/\bLHC\b/g, 'éle agá cê');
-    text = text.replace(/@channel\b/gi, 'at channel');
-    text = text.replace(/\bchanneler\b/gi, 'channeler');
-    text = text.replace(/\bIBN\s*5100\b/gi, 'I B N cinco mil e cem');
-    text = text.replace(/\bDr\b\.?\s*Pepper\b/gi, 'Doutor Pepper');
-    text = text.replace(/\bSteins;Gate\b/gi, 'Steins Gate');
-    text = text.replace(/\bViktor\s*Chondria\b/gi, 'Víktor Chôndria');
-    text = text.replace(/\bNullpo\b/gi, 'Núlpo');
-    text = text.replace(/\bNurupo\b/gi, 'Nurúpo');
-    text = text.replace(/\bKurigohan\b/gi, 'Kúrigohan');
-    text = text.replace(/\bKamehameha\b/gi, 'Kamehamêha');
-    text = text.replace(/\bHououin\s*Kyouma\b/gi, 'Houôin Kyouma');
-    text = text.replace(/\bLabMem\b/gi, 'Lab Mem');
-    text = text.replace(/\bReading\s*Steiner\b/gi, 'Ríding Stáiner');
-  }
-
-  // 5. Clean up multiple punctuation and whitespace
-  text = text.replace(/\.{4,}/g, '...');
-  text = text.replace(/\s+/g, ' ').trim();
-
-  return text;
-}
-
-const WHISPER_HALLUCINATION_RE =
-  /^(?:obrigad[oa](?:\s+por\s+assistir)?|legendas?\s+pela\s+comunidade.*|inscreva-se(?:\s+no\s+canal)?|amara\.org.*|subtitles\s+by.*|thank\s+you\s+for\s+watching.*|you|ご視聴ありがとうございました[。.]*|チャンネル登録.*|字幕.*|おやすみなさい[。.]*|\.+|,|\?+|!+|\s*)$/i;
-
-/**
- * Filters silence hallucinations and fixes phonetic PT-BR STT transcriptions for lore/tech terms
- */
-export function normalizeTranscriptLore(rawText: string): string {
-  const trimmed = (rawText || '').trim();
-  if (!trimmed || WHISPER_HALLUCINATION_RE.test(trimmed.replace(/[.!?,]+$/g, '').trim())) {
-    return '';
-  }
-
-  return trimmed
-    .replace(/\b(?:makise\s+)?(?:curisso|kurisso|curisu|crisu)\b/gi, 'Kurisu')
-    .replace(/\b(?:ocabe|okabi|ocabi)\b/gi, 'Okabe')
-    .replace(/\b(?:estains?\s*gate|steins?\s*gate|stains?\s*gate|steins\s*gueite)\b/gi, 'Steins;Gate')
-    .replace(/\b(?:amadeu)\b/gi, 'Amadeus')
-    .replace(/\b(?:nulpo|nurupo|nupo)\b/gi, 'Nullpo')
-    .replace(/\b(?:v[ií]ctor\s+c[oô]ndria|viktor\s+condria)\b/gi, 'Viktor Chondria')
-    .replace(/\b(?:croma\s*d\s*b|chroma\s*d\s*b)\b/gi, 'ChromaDB')
-    .replace(/\b(?:iofine|lo\s+fi|lofi)\b/gi, 'lo-fi')
-    .replace(/([a-zA-Z0-9_-]+)\s+ponto\s+m\s*d\b/gi, '$1.md')
-    .replace(/\b(?:s[oó]\s+vou\s+(?:uma\s+|a\s+)?anota|s[oó]\s+vou\s+(?:uma\s+|a\s+)?nota|salva\s+anota)\b/gi, 'salva a nota')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 const PRE_ROLL_MAX_SAMPLES = 7200; // 450ms @ 16 kHz
 const SPEECH_MAX_SAMPLES = 480000; // 30s safety cap @ 16 kHz
-
-/** Encodes mono PCM16 chunks at sampleRate Hz into a standard 44-byte RIFF/WAVE Blob. */
-export function encodePcm16Wav(chunks: Int16Array[], totalSamples: number, sampleRate = 16000): Blob {
-  const safeSamples = Math.max(0, totalSamples);
-  const dataBytes = safeSamples * 2;
-  const buffer = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buffer);
-  const writeAscii = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i++) {
-      view.setUint8(offset + i, text.charCodeAt(i));
-    }
-  };
-
-  writeAscii(0, 'RIFF');
-  view.setUint32(4, 36 + dataBytes, true);
-  writeAscii(8, 'WAVE');
-  writeAscii(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM subchunk size
-  view.setUint16(20, 1, true); // AudioFormat = PCM
-  view.setUint16(22, 1, true); // NumChannels = 1 (mono)
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // ByteRate = sampleRate * 1 * 16/8
-  view.setUint16(32, 2, true); // BlockAlign
-  view.setUint16(34, 16, true); // BitsPerSample
-  writeAscii(36, 'data');
-  view.setUint32(40, dataBytes, true);
-
-  let offset = 44;
-  let written = 0;
-  for (const chunk of chunks) {
-    if (written >= safeSamples) break;
-    const take = Math.min(chunk.length, safeSamples - written);
-    for (let i = 0; i < take; i++) {
-      view.setInt16(offset, chunk[i], true);
-      offset += 2;
-    }
-    written += take;
-  }
-  return new Blob([buffer], { type: 'audio/wav' });
-}
 
 export class SpeechService {
   private static recognition: any = null;
@@ -630,10 +460,14 @@ export class SpeechService {
       if (ctrl.signal.aborted) return;
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
-          this.groqApiKey = '';
-          try {
-            localStorage.removeItem('amadeus_groq_stt_key');
-          } catch {}
+          if (this.sttKeyMode === 'separate') {
+            this.separateGroqSttKey = '';
+            try {
+              localStorage.removeItem('amadeus_groq_stt_key');
+            } catch {}
+          } else {
+            this.groqApiKey = '';
+          }
         }
         throw new Error(`Groq Whisper HTTP ${res.status}`);
       }
@@ -1108,14 +942,19 @@ export class SpeechService {
   }
 
   static startPushToTalk(): void {
-    if (this.isListening) return;
+    if (this.isListening || this.isHoldingPtt) return;
     this.isHoldingPtt = true;
     this.startListening();
   }
 
   static stopPushToTalk(): void {
     this.isHoldingPtt = false;
-    if (!this.isListening || this.micMode !== 'ptt') return;
+    if (this.micMode !== 'ptt') return;
+    if (!this.isListening) {
+      // Cancel any in-flight getUserMedia / startListening before it resolves
+      this.listenEpoch += 1;
+      return;
+    }
     this.stopListening(false);
   }
 
@@ -1203,6 +1042,13 @@ export class SpeechService {
   /**
    * Registers a subscriber for real-time lip-sync events (mouth open / close + amplitude)
    */
+  private static lastLipMouth: MouthState = 'closed';
+  private static lastLipAmpBucket = -1;
+
+  static isAcousticPlaybackActive(): boolean {
+    return this.isSpeakingAudio && this.analyser !== null;
+  }
+
   static addLipSyncListener(cb: LipSyncCallback): () => void {
     this.lipSyncListeners.add(cb);
     return () => {
@@ -1212,9 +1058,16 @@ export class SpeechService {
 
   private static notifyLipSync(isOpen: boolean, amplitude: number, mouthState?: MouthState): void {
     const resolvedMouth: MouthState = mouthState ?? (!isOpen ? 'closed' : amplitude > 0.45 ? 'open' : 'half');
+    const quantizedAmp = isOpen ? Math.round(Math.min(1, amplitude) * 10) / 10 : 0;
+    const ampBucket = Math.round(quantizedAmp * 10);
+    if (resolvedMouth === this.lastLipMouth && ampBucket === this.lastLipAmpBucket) {
+      return;
+    }
+    this.lastLipMouth = resolvedMouth;
+    this.lastLipAmpBucket = ampBucket;
     this.lipSyncListeners.forEach((cb) => {
       try {
-        cb(isOpen, amplitude, resolvedMouth);
+        cb(isOpen, quantizedAmp, resolvedMouth);
       } catch {}
     });
   }
@@ -1395,6 +1248,7 @@ export class SpeechService {
     if (timeline?.primed) {
       await this.waitUntilAudioTime(timeline.next, signal);
     }
+    if (signal.aborted) return;
     const blob = await res.blob();
     if (signal.aborted) return;
     const audioUrl = URL.createObjectURL(blob);
@@ -1422,10 +1276,18 @@ export class SpeechService {
     }
 
     return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        detachHandlers();
+        URL.revokeObjectURL(audioUrl);
+        if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
+        resolve();
+      };
+
       const detachHandlers = () => {
         audio.onplay = null;
         audio.onended = null;
         audio.onerror = null;
+        signal.removeEventListener('abort', onAbort);
       };
 
       audio.onplay = () => {
@@ -1458,16 +1320,7 @@ export class SpeechService {
         reject(e);
       };
 
-      signal.addEventListener(
-        'abort',
-        () => {
-          detachHandlers();
-          URL.revokeObjectURL(audioUrl);
-          if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
-          resolve();
-        },
-        { once: true }
-      );
+      signal.addEventListener('abort', onAbort, { once: true });
 
       audio.play().catch((err) => {
         detachHandlers();
@@ -1496,7 +1349,15 @@ export class SpeechService {
     masterGain.gain.setValueAtTime(options.volume ?? 1.0, ctx.currentTime);
 
     const reader = body.getReader();
-    signal.addEventListener('abort', () => { reader.cancel().catch(() => {}); }, { once: true });
+    const onReaderAbort = () => { reader.cancel().catch(() => {}); };
+    signal.addEventListener('abort', onReaderAbort, { once: true });
+    let revealTimer: number | null = null;
+    const onRevealAbort = () => {
+      if (revealTimer !== null) {
+        window.clearTimeout(revealTimer);
+        revealTimer = null;
+      }
+    };
     let remainder: Uint8Array | null = null;
     let nextStartTime = 0;
     const JITTER_BUFFER_SEC = 0.24; // 240ms initial jitter buffer to protect against remote tunnel packet latency spikes
@@ -1577,8 +1438,12 @@ export class SpeechService {
           if (timeline) {
             // Reveal (subtitle/state) when this sentence is actually audible, not when it is scheduled
             const audibleInMs = Math.max(0, (nextStartTime - now) * 1000);
-            const revealTimer = window.setTimeout(() => { if (!signal.aborted) options.onStart?.(); }, audibleInMs);
-            signal.addEventListener('abort', () => window.clearTimeout(revealTimer), { once: true });
+            revealTimer = window.setTimeout(() => {
+              revealTimer = null;
+              signal.removeEventListener('abort', onRevealAbort);
+              if (!signal.aborted) options.onStart?.();
+            }, audibleInMs);
+            signal.addEventListener('abort', onRevealAbort, { once: true });
           } else {
             options.onStart?.();
           }
@@ -1613,6 +1478,7 @@ export class SpeechService {
         }
       }
     } finally {
+      signal.removeEventListener('abort', onReaderAbort);
       reader.releaseLock();
       if (hasStarted && !timeline && !signal.aborted) {
         this.isSpeakingAudio = false;

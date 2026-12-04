@@ -483,6 +483,20 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
     return m;
   }, [pendingApprovals]);
 
+  const orphanApprovals = useMemo(() => {
+    if (pendingApprovals.length === 0) return EMPTY_APPROVALS;
+    const renderedIds = new Set<string>();
+    for (const m of messages) {
+      for (const a of m.pendingApprovals || []) renderedIds.add(a.id);
+    }
+    return pendingApprovals.filter(
+      (a) =>
+        a.status === 'pending' &&
+        (!a.session_id || !activeSessionId || a.session_id === activeSessionId) &&
+        !renderedIds.has(a.id)
+    );
+  }, [messages, pendingApprovals, activeSessionId]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isProcessing, errorNotice, modelNotice]);
@@ -536,10 +550,16 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
         </div>
       ) : (
         messages.map((msg) => {
-          const liveApprovals =
-            msg.pendingApprovals && msg.pendingApprovals.length > 0
+          let liveApprovals = EMPTY_APPROVALS;
+          if (msg.pendingApprovals && msg.pendingApprovals.length > 0) {
+            const hasOverride = msg.pendingApprovals.some((appr) => {
+              const live = pendingApprovalsMap.get(appr.id);
+              return live !== undefined && live !== appr;
+            });
+            liveApprovals = hasOverride
               ? msg.pendingApprovals.map((appr) => pendingApprovalsMap.get(appr.id) || appr)
-              : EMPTY_APPROVALS;
+              : msg.pendingApprovals;
+          }
           const rowCopiedCodeId = copiedCodeId && copiedCodeId.startsWith(`${msg.id}_code_`) ? copiedCodeId : null;
           return (
             <ChatMessageRow
@@ -565,35 +585,20 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
       )}
 
       {/* Orphan Session-Level Pending HITL Approvals (e.g. hydrated after reload) */}
-      {onApproveTool &&
-        onRejectTool &&
-        (() => {
-          const renderedIds = new Set<string>();
-          for (const m of messages) {
-            for (const a of m.pendingApprovals || []) renderedIds.add(a.id);
-          }
-          const orphanApprovals = pendingApprovals.filter(
-            (a) =>
-              a.status === 'pending' &&
-              (!a.session_id || !activeSessionId || a.session_id === activeSessionId) &&
-              !renderedIds.has(a.id)
-          );
-          if (orphanApprovals.length === 0) return null;
-          return (
-            <div className="max-w-3xl mr-auto space-y-2">
-              {orphanApprovals.map((appr) => (
-                <ToolApprovalCard
-                  key={appr.id}
-                  approval={appr}
-                  onApprove={onApproveTool}
-                  onReject={onRejectTool}
-                  onDismiss={onDismissApproval}
-                  lang={lang}
-                />
-              ))}
-            </div>
-          );
-        })()}
+      {onApproveTool && onRejectTool && orphanApprovals.length > 0 && (
+        <div className="max-w-3xl mr-auto space-y-2">
+          {orphanApprovals.map((appr) => (
+            <ToolApprovalCard
+              key={appr.id}
+              approval={appr}
+              onApprove={onApproveTool}
+              onReject={onRejectTool}
+              onDismiss={onDismissApproval}
+              lang={lang}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Processing / Generating Indicator */}
       {isProcessing && (

@@ -81,44 +81,59 @@ export interface ChatStreamHandlers {
 export class BackendService {
   private static chatStreamCtrl: AbortController | null = null;
   private static isAvailable: boolean | null = null;
+  private static cachedHealth: BackendHealth | null = null;
+  private static inflightHealthCheck: Promise<BackendHealth | null> | null = null;
   private static lastCheckTime = 0;
   private static CHECK_INTERVAL_MS = 15000; // Check health every 15s
 
   /**
-   * Probes if the local FastAPI Python backend (SQLite + ChromaDB) is running
+   * Probes if the local FastAPI Python backend (SQLite + ChromaDB) is running.
+   * Caches both online and offline results for 15s unless `force` is true.
    */
-  static async checkHealth(): Promise<BackendHealth | null> {
+  static async checkHealth(force = false): Promise<BackendHealth | null> {
     const now = Date.now();
-    if (this.isAvailable !== null && now - this.lastCheckTime < this.CHECK_INTERVAL_MS) {
-      if (!this.isAvailable) return null;
+    if (!force && this.isAvailable !== null && now - this.lastCheckTime < this.CHECK_INTERVAL_MS) {
+      return this.isAvailable ? this.cachedHealth : null;
+    }
+    if (!force && this.inflightHealthCheck) {
+      return this.inflightHealthCheck;
     }
 
-    try {
+    const probe = (async (): Promise<BackendHealth | null> => {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 2000);
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/health`, {
+          signal: controller.signal,
+        });
 
-      const res = await fetch(`${BACKEND_URL}/api/health`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data = await res.json();
-        this.isAvailable = true;
-        this.lastCheckTime = now;
-        return data as BackendHealth;
+        if (res.ok) {
+          const data = (await res.json()) as BackendHealth;
+          this.isAvailable = true;
+          this.cachedHealth = data;
+          this.lastCheckTime = Date.now();
+          return data;
+        }
+      } catch {
+        // Backend not running
+      } finally {
+        clearTimeout(timeoutId);
       }
-    } catch {
-      // Backend not running
+
+      this.isAvailable = false;
+      this.cachedHealth = null;
+      this.lastCheckTime = Date.now();
+      return null;
+    })();
+
+    this.inflightHealthCheck = probe;
+    try {
+      return await probe;
+    } finally {
+      if (this.inflightHealthCheck === probe) {
+        this.inflightHealthCheck = null;
+      }
     }
-
-    this.isAvailable = false;
-    this.lastCheckTime = now;
-    return null;
-  }
-
-  static getIsAvailableCached(): boolean {
-    return this.isAvailable === true;
   }
 
   /**
@@ -223,6 +238,7 @@ export class BackendService {
     const streamedApprovals: PendingToolApproval[] = [];
     let lastMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null = null;
     let finalResponse: BackendChatResponse | null = null;
+    let streamError: string | undefined;
     let timedOut = false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let idleTimer: number | null = null;
@@ -270,7 +286,8 @@ export class BackendService {
       } else if (ev.event === 'done') {
         finalResponse = ev.response as BackendChatResponse;
       } else if (ev.event === 'error') {
-        console.warn('[OpenAmadeus] Chat stream cut by provider:', ev.message);
+        streamError = typeof ev.message === 'string' && ev.message.trim() ? ev.message.trim() : 'Stream interrupted by provider';
+        console.warn('[OpenAmadeus] Chat stream cut by provider:', streamError);
       }
     };
 
@@ -340,6 +357,7 @@ export class BackendService {
       toolEvents: streamedToolEvents,
       pendingApprovals: streamedApprovals,
       aborted: ctrl.signal.aborted || undefined,
+      error: streamError,
     };
   }
 
@@ -588,16 +606,6 @@ export class BackendService {
     const res = await fetch(`${BACKEND_URL}/api/sessions`);
     if (!res.ok) return [];
     return res.json();
-  }
-
-  /**
-   * Creates a new session in SQLite
-   */
-  static async createSession(): Promise<string> {
-    const res = await fetch(`${BACKEND_URL}/api/sessions/new`, { method: 'POST' });
-    if (!res.ok) throw new Error('Falha ao criar sessão');
-    const data = await res.json();
-    return data.sessionId;
   }
 
   /**

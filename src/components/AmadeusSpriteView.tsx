@@ -41,7 +41,7 @@ const POSE_LABELS: Record<'auto' | CharacterPose, string> = {
   backview: 'POSE: BACKVIEW',
 };
 
-export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
+export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
   emotion,
   pose = 'default',
   camera,
@@ -57,24 +57,53 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
 }) => {
   const t = getUiText(lang).sprite;
   const [mouthState, setMouthState] = useState<MouthState>('closed');
-  const [voiceAmplitude, setVoiceAmplitude] = useState<number>(0);
   const [isBlinking, setIsBlinking] = useState(false);
   const [idleGazeOverride, setIdleGazeOverride] = useState<Emotion | null>(null);
 
   const [uncontrolledCameraMode, setUncontrolledCameraMode] = useState<CameraMode>(() => {
-    const saved = localStorage.getItem('amadeus_default_camera');
-    return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'auto';
+    try {
+      const saved = localStorage.getItem('amadeus_default_camera');
+      return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'auto';
+    } catch {
+      return 'auto';
+    }
   });
   const cameraMode = controlledCameraMode ?? uncontrolledCameraMode;
 
   const [poseOverride, setPoseOverride] = useState<'auto' | CharacterPose>(() => {
-    const saved = localStorage.getItem('amadeus_pose_override');
-    return saved === 'default' || saved === 'crossed_arms' || saved === 'backview' ? saved : 'auto';
+    try {
+      const saved = localStorage.getItem('amadeus_pose_override');
+      return saved === 'default' || saved === 'crossed_arms' || saved === 'backview' ? saved : 'auto';
+    } catch {
+      return 'auto';
+    }
   });
 
-  // Parallax state (-1..1 normalized mouse coords)
+  // High-frequency parallax & voice amplitude driven directly via DOM refs (zero 60 FPS React re-renders)
   const mouseRafRef = useRef<number | null>(null);
-  const [parallax, setParallax] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const parallaxRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const voiceAmpRef = useRef<number>(0);
+  const ringStageRef = useRef<HTMLDivElement | null>(null);
+  const spriteStageRef = useRef<HTMLDivElement | null>(null);
+  const spriteImgRef = useRef<HTMLImageElement | null>(null);
+
+  const applyStageVisuals = useRef(() => {}).current;
+  const syncStageDom = (speaking: boolean, listening: boolean) => {
+    const { x, y } = parallaxRef.current;
+    const amp = speaking ? voiceAmpRef.current : 0;
+    const voiceBounceY = speaking ? -Math.round(amp * 2.5) : listening ? -1 : 0;
+    if (ringStageRef.current) {
+      ringStageRef.current.style.transform = `translate3d(${(-x * 6).toFixed(1)}px, ${(-y * 6).toFixed(1)}px, 0)`;
+    }
+    if (spriteStageRef.current) {
+      spriteStageRef.current.style.transform = `translate3d(${(x * 3.5).toFixed(1)}px, ${(y * 2 + voiceBounceY).toFixed(1)}px, 0)`;
+    }
+    if (spriteImgRef.current) {
+      const glowAlpha = (0.24 + amp * 0.38).toFixed(2);
+      spriteImgRef.current.style.filter = `drop-shadow(0 0 ${Math.round(28 + amp * 18)}px rgba(249, 115, 22, ${glowAlpha}))`;
+    }
+  };
+  void applyStageVisuals;
 
   // Transition & cognitive glitch states
   const [prevFrameUrl, setPrevFrameUrl] = useState<string | null>(null);
@@ -202,7 +231,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
         lipFlapIntervalRef.current = null;
       }
       setMouthState('closed');
-      setVoiceAmplitude(0);
+      voiceAmpRef.current = 0;
+      syncStageDom(false, isListening);
       return;
     }
 
@@ -211,13 +241,15 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
     const unsubscribe = SpeechService.addLipSyncListener((isOpen, amplitude, formantMouth) => {
       if (!isSpeaking) {
         setMouthState('closed');
-        setVoiceAmplitude(0);
+        voiceAmpRef.current = 0;
+        syncStageDom(false, isListening);
         return;
       }
       if (isOpen || amplitude > 0.05) {
         lastAcousticTimestamp = Date.now();
       }
-      setVoiceAmplitude(isOpen ? Math.min(1, amplitude) : 0);
+      voiceAmpRef.current = isOpen ? Math.min(1, amplitude) : 0;
+      syncStageDom(true, isListening);
 
       if (formantMouth) {
         setMouthState(formantMouth);
@@ -233,12 +265,13 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
     let flapStep = 0;
     lipFlapIntervalRef.current = window.setInterval(() => {
       if (!isSpeaking) return;
-      if (!SpeechService.getAnalyser() && Date.now() - lastAcousticTimestamp > 300) {
+      if (!SpeechService.isAcousticPlaybackActive() && Date.now() - lastAcousticTimestamp > 300) {
         flapStep = (flapStep + 1) % 4;
         const states: MouthState[] = ['closed', 'half', 'open', 'half'];
         const amps = [0.05, 0.3, 0.65, 0.25];
         setMouthState(states[flapStep]);
-        setVoiceAmplitude(amps[flapStep]);
+        voiceAmpRef.current = amps[flapStep];
+        syncStageDom(true, isListening);
       }
     }, 120);
 
@@ -249,7 +282,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
         lipFlapIntervalRef.current = null;
       }
       setMouthState('closed');
-      setVoiceAmplitude(0);
+      voiceAmpRef.current = 0;
+      syncStageDom(false, isListening);
     };
   }, [isSpeaking]);
 
@@ -325,8 +359,6 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
     canonicalEmotion === 'holding_back_tears';
 
   const breatheClass = isAgitated ? 'animate-amadeus-breathe-fast' : 'animate-amadeus-breathe';
-  const voiceBounceY = isSpeaking ? -Math.round(voiceAmplitude * 2.5) : isListening ? -1 : 0;
-  const glowAlpha = (0.24 + voiceAmplitude * 0.38).toFixed(2);
 
   return (
     <div
@@ -337,7 +369,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
         const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
         const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
         mouseRafRef.current = requestAnimationFrame(() => {
-          setParallax({ x: nx, y: ny });
+          parallaxRef.current = { x: nx, y: ny };
+          syncStageDom(isSpeaking, isListening);
           mouseRafRef.current = null;
         });
       }}
@@ -346,7 +379,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
           cancelAnimationFrame(mouseRafRef.current);
           mouseRafRef.current = null;
         }
-        setParallax({ x: 0, y: 0 });
+        parallaxRef.current = { x: 0, y: 0 };
+        syncStageDom(isSpeaking, isListening);
       }}
     >
       {/* Corner Optical Reticles (+) */}
@@ -386,10 +420,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
 
       {/* Concentric Clockwork Astrolabe Rings behind Kurisu (centered) */}
       <div
+        ref={ringStageRef}
         className="absolute inset-0 flex items-center justify-center pointer-events-none transition-transform duration-300 ease-out"
-        style={{
-          transform: `translate3d(${(-parallax.x * 6).toFixed(1)}px, ${(-parallax.y * 6).toFixed(1)}px, 0)`,
-        }}
       >
         <svg className="w-72 h-72 md:w-80 md:h-80 spin-cw-slow opacity-25" viewBox="0 0 260 260">
           <circle cx="130" cy="130" r="120" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="8 4" />
@@ -403,10 +435,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
 
       {/* Centered Character Sprite Stage */}
       <div
+        ref={spriteStageRef}
         className="relative z-10 w-full h-full flex items-center justify-center pointer-events-none pt-11 pb-2 px-2 transition-transform duration-150 ease-out"
-        style={{
-          transform: `translate3d(${(parallax.x * 3.5).toFixed(1)}px, ${(parallax.y * 2 + voiceBounceY).toFixed(1)}px, 0)`,
-        }}
       >
         {!imageError ? (
           <div
@@ -425,11 +455,12 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
             )}
 
             <img
+              ref={spriteImgRef}
               src={currentFrameUrl}
               alt="OpenAmadeus Companion Sprite"
               className="mx-auto my-auto max-h-full max-w-full w-auto h-auto object-contain object-center transition-opacity duration-150"
               style={{
-                filter: `drop-shadow(0 0 ${Math.round(28 + voiceAmplitude * 18)}px rgba(249, 115, 22, ${glowAlpha}))`,
+                filter: 'drop-shadow(0 0 28px rgba(249, 115, 22, 0.24))',
               }}
               draggable={false}
               onError={() => setImageError(true)}
@@ -490,4 +521,4 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = ({
       <div className="absolute inset-0 pointer-events-none z-20 shadow-[inset_0_0_85px_rgba(0,0,0,0.88)]" />
     </div>
   );
-};
+});
