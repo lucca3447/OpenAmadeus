@@ -72,7 +72,8 @@ def create_memory(req: AddMemoryRequest):
             title=req.title,
             content=req.content,
             emotional_weight=req.emotionalWeight or "Factual",
-            source=req.source or "custom"
+            source=req.source or "custom",
+            keywords=" ".join(req.triggerKeywords or []),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

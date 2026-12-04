@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 import socket
@@ -120,3 +121,24 @@ def validate_ssrf_url(
             pass
 
     return True, parsed.geturl().rstrip("/") if require_root_path else parsed.geturl()
+
+
+async def validate_ssrf_url_async(
+    url: object,
+    *,
+    allow_http_local: bool = False,
+    allowed_local_port: Optional[int] = None,
+    allow_local_bridge: bool = False,
+    allowed_hosts: Optional[Iterable[str]] = None,
+    require_root_path: bool = False,
+) -> Tuple[bool, str]:
+    """Non-blocking wrapper around validate_ssrf_url (offloads DNS getaddrinfo off the event loop)."""
+    return await asyncio.to_thread(
+        validate_ssrf_url,
+        url,
+        allow_http_local=allow_http_local,
+        allowed_local_port=allowed_local_port,
+        allow_local_bridge=allow_local_bridge,
+        allowed_hosts=allowed_hosts,
+        require_root_path=require_root_path,
+    )

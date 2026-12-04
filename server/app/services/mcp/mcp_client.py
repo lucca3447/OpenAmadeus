@@ -93,7 +93,6 @@ class StdioMCPTransport:
         self._env = {str(k): str(v) for k, v in (env or {}).items()}
         self._cwd = str(cwd or SERVER_DIR)
         self._proc: Optional[subprocess.Popen] = None
-        self._lock = asyncio.Lock()
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending: Dict[int, Tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
@@ -425,7 +424,7 @@ class HttpMCPTransport:
         sid = res.headers.get("mcp-session-id")
         if sid:
             self._session_id = sid
-        if res.status_code >= 400:
+        if res.status_code >= 300:
             raise MCPError(f"MCP HTTP {res.status_code}: {res.text[:240]}")
 
         ctype = (res.headers.get("content-type") or "").lower()
@@ -445,7 +444,10 @@ class HttpMCPTransport:
                     msg = parsed
                     break
         else:
-            parsed = res.json()
+            try:
+                parsed = res.json()
+            except ValueError as exc:
+                raise MCPError(f"Invalid JSON in MCP HTTP response: {exc}") from exc
             if isinstance(parsed, dict):
                 msg = parsed
 
@@ -649,7 +651,8 @@ class MCPRegistry:
             try:
                 if transport_kind == "http":
                     allowed_hosts = cfg.get("allowed_http_hosts") if isinstance(cfg.get("allowed_http_hosts"), list) else None
-                    transport = HttpMCPTransport(
+                    transport = await asyncio.to_thread(
+                        HttpMCPTransport,
                         url=str(cfg.get("url") or ""),
                         headers=cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None,
                         allowed_hosts=allowed_hosts,

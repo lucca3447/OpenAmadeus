@@ -146,7 +146,7 @@ def _build_system_event_prompt(
 ) -> str:
     last_user = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), "")
     last_asst = next((t["content"] for t in reversed(history_turns) if t["role"] != "user"), "")
-    clean_last_asst = last_asst.split("<!--")[0].strip()
+    clean_last_asst = re.sub(r"<!--[\s\S]*?-->", "", last_asst).strip()
     lc = (lang or "pt").strip().lower()[:2]
 
     if lc == "en":

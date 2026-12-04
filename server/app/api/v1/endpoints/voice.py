@@ -13,7 +13,7 @@ from app.schemas.voice import (
 )
 from app.services.filler_service import get_cached_filler, warm_filler_cache
 from app.services.voice_service import synthesize_speech
-from app.services.qwen_tts.qwen_manager import QwenTTSManager
+from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.turn_detector import (
@@ -86,8 +86,8 @@ async def get_voice_status(remote_url: Optional[str] = None):
     - Kokoro-TTS local availability
     - RVC available models
     """
-    target_remote = (remote_url or QwenTTSManager.resolve_target_url(qwen_mode="remote")).strip().rstrip("/")
-    local_url = "http://127.0.0.1:8005"
+    target_remote = (remote_url or await QwenTTSManager.resolve_target_url_async(qwen_mode="remote")).strip().rstrip("/")
+    local_url = QWEN_LOCAL_URL
     if target_remote == local_url:
         local_status = await QwenTTSManager.ping_worker(target_url=local_url)
         remote_status = dict(local_status)

@@ -134,6 +134,46 @@ class TestLLMProvidersAndVision(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raw, "[NO_COMMENT]")
         self.assertEqual(used_model, "model-b (Groq LPU)")
 
+    def test_idle_stage_1_strips_leading_emotion_tag_instead_of_blanking(self):
+        from app.services.llm.prompts import _build_system_event_prompt
+
+        history = [
+            {"role": "user", "content": "Você gosta de café?"},
+            {"role": "assistant", "content": "<!--emotion:smile,pose:default,camera:closeup--> Prefiro Dr. Pepper."},
+        ]
+        prompt = _build_system_event_prompt("idle_stage_1", history, 120.0, "", lang="pt")
+        self.assertIn("Prefiro Dr. Pepper.", prompt)
+        self.assertNotIn("<!--emotion:", prompt)
+
+    async def test_gemini_empty_reply_falls_back_to_next_candidate(self):
+        calls = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            calls.append(str(req.url))
+            if "model-empty" in str(req.url):
+                return httpx.Response(200, json={"candidates": [{"content": {"parts": []}}]})
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "<!--emotion:neutral--> Olá."}]}}]},
+            )
+
+        cache = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            raw, used_model, _, fallbacks, _ = await complete_chat(
+                client,
+                "gemini",
+                "AIza_test_key_1234",
+                "SYS",
+                [],
+                "oi",
+                ["model-empty", "model-ok"],
+                True,
+                cache,
+            )
+        self.assertEqual(fallbacks, 1)
+        self.assertEqual(used_model, "model-ok")
+        self.assertIn("Olá.", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -344,6 +344,12 @@ async def complete_chat(
             candidate = (data.get("candidates") or [{}])[0]
             parts = (candidate.get("content") or {}).get("parts") or []
             raw_reply = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            if not raw_reply:
+                if not allow_fallback:
+                    raise GeminiError(502, f"[MODO FIXO GEMINI • {candidate_model}] Resposta vazia.")
+                last_err = GeminiError(502, f"[GEMINI • {candidate_model}] Resposta vazia.")
+                fallback_attempts += 1
+                continue
             model_cache[api_key[-8:]] = candidate_model
             llm_ms = (time.perf_counter() - t0) * 1000.0
             return raw_reply, candidate_model, candidate_model, fallback_attempts, llm_ms
