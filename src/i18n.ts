@@ -387,32 +387,11 @@ export const UI_TEXT = {
       closeModalAria: 'Fechar modal',
     },
     settingsModal: {
-      tabs: {
-        cortex: {
-          label: 'CÓRTEX LLM',
-          sub: 'API Key, Provedor & Resiliência',
-        },
-        audio: {
-          label: 'SÍNTESE VOCAL',
-          sub: 'Qwen3-TTS, RVC v2, Kokoro & Idioma',
-        },
-        mic: {
-          label: 'MICROFONE & STT',
-          sub: 'Push-to-Talk, VAD & Groq Whisper',
-        },
-        display: {
-          label: 'TERMINAL & CÂMERA',
-          sub: 'Enquadramento, CRT & Diagnóstico',
-        },
-      },
-      headerTitle: 'PAINEL DE ENGENHARIA // AMADEUS SYSTEM',
-      saveCloseBtn: 'SALVAR & APLICAR',
       langSectionTitle: 'IDIOMA DE CONVERSAÇÃO, INTERFACE & DUBLAGEM CANÔNICA',
       uiLangLabel: 'Idioma da Interface (Menus, Modais e Botões):',
       uiLangDesc: 'Define o idioma visual da aplicação (rótulos, painéis, modais e avisos).',
       convLangLabel: 'Idioma da Conversa (Diálogo, Voz e STT):',
       convLangDesc: 'Define o idioma no qual a Makise Kurisu escuta pelo microfone, raciocina e responde.',
-      langLabel: 'Idioma Principal (Interface, Chat e Síntese):',
       langOptions: {
         pt: 'Português (PT-BR) — Interface & Diálogo em Português',
         en: 'English (EN-US) — Interface & Dialogue in English',
@@ -905,32 +884,11 @@ export const UI_TEXT = {
       closeModalAria: 'Close modal',
     },
     settingsModal: {
-      tabs: {
-        cortex: {
-          label: 'LLM CORTEX',
-          sub: 'API Key, Provider & Resilience',
-        },
-        audio: {
-          label: 'VOICE SYNTHESIS',
-          sub: 'Qwen3-TTS, RVC v2, Kokoro & Language',
-        },
-        mic: {
-          label: 'MICROPHONE & STT',
-          sub: 'Push-to-Talk, VAD & Groq Whisper',
-        },
-        display: {
-          label: 'TERMINAL & CAMERA',
-          sub: 'Framing, CRT & Diagnostics',
-        },
-      },
-      headerTitle: 'ENGINEERING PANEL // AMADEUS SYSTEM',
-      saveCloseBtn: 'SAVE & APPLY',
       langSectionTitle: 'CONVERSATION LANGUAGE, UI & CANONICAL DUBBING',
       uiLangLabel: 'Interface Language (Menus, Modals & Buttons):',
       uiLangDesc: 'Controls the display language of labels, panels, modals, and system alerts.',
       convLangLabel: 'Conversation Language (Dialogue, Voice & STT):',
       convLangDesc: 'Controls the language Makise Kurisu listens to, reasons with, and speaks.',
-      langLabel: 'Primary Language (UI, Chat & Speech):',
       langOptions: {
         pt: 'Português (PT-BR) — Interface & Diálogo em Português',
         en: 'English (EN-US) — Interface & Dialogue in English',
@@ -1423,32 +1381,11 @@ export const UI_TEXT = {
       closeModalAria: 'モーダルを閉じる',
     },
     settingsModal: {
-      tabs: {
-        cortex: {
-          label: 'LLM コルテックス',
-          sub: 'APIキー・プロバイダー・フォールバック',
-        },
-        audio: {
-          label: '音声合成エンジン',
-          sub: 'Qwen3-TTS・RVC v2・Kokoro・言語設定',
-        },
-        mic: {
-          label: 'マイク & STT認識',
-          sub: 'Push-to-Talk・VAD・Groq Whisper',
-        },
-        display: {
-          label: '端末表示 & カメラ',
-          sub: 'フレーミング・CRT効果・診断',
-        },
-      },
-      headerTitle: 'エンジニアリングパネル // AMADEUS SYSTEM',
-      saveCloseBtn: '保存して適用',
       langSectionTitle: '対話・表示言語およびカノニカル日本語吹替モード',
       uiLangLabel: '表示言語（UI・メニュー・モーダル）:',
       uiLangDesc: 'ラベル、パネル、モーダル、システム通知の表示言語を設定します。',
       convLangLabel: '対話言語（会話・音声・音声認識）:',
       convLangDesc: '牧瀬紅莉栖が聞き取り、思考し、発話する対話言語を設定します。',
-      langLabel: 'メイン言語（UI・チャット・音声合成）:',
       langOptions: {
         pt: 'Português (PT-BR) — ポルトガル語（UI・対話）',
         en: 'English (EN-US) — 英語（UI・対話）',

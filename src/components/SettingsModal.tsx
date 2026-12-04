@@ -35,6 +35,8 @@ import { SpeechService } from '../services/speechService';
 import { AIService } from '../services/aiService';
 import { BackendService, BackendHealth } from '../services/backendService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
+import { DEFAULT_TTS_FALLBACKS } from '../hooks/usePersistedSettings';
+import { EngravedToggleRow } from './settings/EngravedToggleRow';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -208,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const remoteUrl = voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl;
     const [m, h, v, tools, aff] = await Promise.all([
       BackendService.getMetrics(),
-      BackendService.checkHealth(),
+      BackendService.checkHealth(true),
       BackendService.getVoiceStatus(remoteUrl),
       BackendService.listTools(),
       BackendService.getAffectState(currentUiLang),
@@ -383,39 +385,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ? 'こんにちは！神経接続および音声合成テスト完了。'
             : t.voiceSec.testPhraseDefault;
 
-    await SpeechService.speak(sampleText, {
-      lang: currentConvLang,
-      voiceURI: voiceSettings.voiceURI,
-      rate: voiceSettings.rate,
-      pitch: voiceSettings.pitch,
-      volume: voiceSettings.volume,
-      engine: voiceSettings.engine || 'qwen3',
-      qwenMode: voiceSettings.qwenMode || 'remote',
-      qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl,
-      emotion: 'neutral',
-      stream: (voiceSettings.engine || 'qwen3') === 'qwen3' ? Boolean(voiceSettings.stream) : false,
-      useNeural: voiceSettings.useNeural !== false,
-      neuralVoice: voiceSettings.neuralVoice || 'pt-BR-FranciscaNeural',
-      useRvc: Boolean(voiceSettings.useRvc),
-      rvcModel: voiceSettings.rvcModel || 'KurisuRVCv147',
-      rvcPitch: voiceSettings.rvcPitch ?? 0,
-      rvcIndexRate: voiceSettings.rvcIndexRate ?? 0.75,
-      rvcProtect: voiceSettings.rvcProtect ?? 0.33,
-      allowTtsFallback: voiceSettings.allowTtsFallback !== false,
-      allowedTtsFallbacks: voiceSettings.allowedTtsFallbacks || ['qwen_local', 'kokoro', 'edge_rvc', 'web_speech'],
-      onEnd: () => {
-        if (mountedRef.current) setIsTestingVoice(false);
-      },
-      onError: (err) => {
-        if (!mountedRef.current) return;
-        setIsTestingVoice(false);
-        setVoiceTestError(err);
-      },
-    });
+    try {
+      await SpeechService.speak(sampleText, {
+        lang: getBcp47Lang(currentConvLang),
+        voiceURI: voiceSettings.voiceURI,
+        rate: voiceSettings.rate,
+        pitch: voiceSettings.pitch,
+        volume: voiceSettings.volume,
+        engine: voiceSettings.engine || 'qwen3',
+        qwenMode: voiceSettings.qwenMode || 'remote',
+        qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl,
+        emotion: 'neutral',
+        stream: (voiceSettings.engine || 'qwen3') === 'qwen3' ? Boolean(voiceSettings.stream) : false,
+        useNeural: voiceSettings.useNeural !== false,
+        neuralVoice: voiceSettings.neuralVoice || 'pt-BR-FranciscaNeural',
+        useRvc: Boolean(voiceSettings.useRvc),
+        rvcModel: voiceSettings.rvcModel || 'KurisuRVCv147',
+        rvcPitch: voiceSettings.rvcPitch ?? 0,
+        rvcIndexRate: voiceSettings.rvcIndexRate ?? 0.75,
+        rvcProtect: voiceSettings.rvcProtect ?? 0.33,
+        allowTtsFallback: voiceSettings.allowTtsFallback !== false,
+        allowedTtsFallbacks: voiceSettings.allowedTtsFallbacks || DEFAULT_TTS_FALLBACKS,
+        onEnd: () => {
+          if (mountedRef.current) setIsTestingVoice(false);
+        },
+        onError: (err) => {
+          if (!mountedRef.current) return;
+          setIsTestingVoice(false);
+          setVoiceTestError(err);
+        },
+      });
+    } finally {
+      if (mountedRef.current) setIsTestingVoice(false);
+    }
   };
 
   const toggleFallbackEngine = (engineId: TtsFallbackEngine) => {
-    const current = voiceSettings.allowedTtsFallbacks || ['qwen_local', 'kokoro', 'edge_rvc', 'web_speech'];
+    const current = voiceSettings.allowedTtsFallbacks || DEFAULT_TTS_FALLBACKS;
     const exists = current.includes(engineId);
     const next = exists ? current.filter((item) => item !== engineId) : [...current, engineId];
     onSaveVoiceSettings({ ...voiceSettings, allowedTtsFallbacks: next });
@@ -626,79 +632,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                {/* Engraved Toggle 1: Strict Model Lock */}
-                <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.cortexSec.strictModelLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.allowModelFallback === false}
-                        onClick={() =>
-                          onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: false })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.allowModelFallback !== false}
-                        onClick={() =>
-                          onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: true })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.cortexSec.strictModelDesc}
-                  </p>
-                </div>
+                <EngravedToggleRow
+                  className="space-y-1.5 pt-3 border-t border-amber-900/30"
+                  label={t.cortexSec.strictModelLabel}
+                  description={t.cortexSec.strictModelDesc}
+                  active={llmSettings.allowModelFallback === false}
+                  onChange={(locked) => onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: !locked })}
+                />
 
-                {/* Engraved Toggle 2: Block Silent Offline Simulator */}
-                <div className="space-y-1.5 pt-2">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.cortexSec.blockOfflineSimLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.allowOfflineSimulatorFallback === false}
-                        onClick={() =>
-                          onSaveLlmSettings?.({
-                            ...llmSettings,
-                            allowOfflineSimulatorFallback: false,
-                          })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.allowOfflineSimulatorFallback !== false}
-                        onClick={() =>
-                          onSaveLlmSettings?.({
-                            ...llmSettings,
-                            allowOfflineSimulatorFallback: true,
-                          })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.cortexSec.blockOfflineSimDesc}
-                  </p>
-                </div>
+                <EngravedToggleRow
+                  label={t.cortexSec.blockOfflineSimLabel}
+                  description={t.cortexSec.blockOfflineSimDesc}
+                  active={llmSettings.allowOfflineSimulatorFallback === false}
+                  onChange={(blocked) =>
+                    onSaveLlmSettings?.({ ...llmSettings, allowOfflineSimulatorFallback: !blocked })
+                  }
+                />
 
                 {/* Spontaneous Initiative & Impatience Mode */}
                 <div className="space-y-2 pt-3 border-t border-amber-900/30">
@@ -834,45 +783,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   {/* 3. Canonical Voice Toggle (only when conversation language is not Japanese) */}
                   {currentConvLang !== 'ja' && (
-                    <div className="pt-3 border-t border-amber-900/40 space-y-2">
-                      <div className="flex items-baseline justify-between">
-                        <span className="engraved-label text-xs">
-                          {t.canonicalJpTitle}
-                        </span>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            className="engraved-toggle"
-                            data-active={Boolean(voiceSettings.canonicalJpVoice)}
-                            onClick={() =>
-                              onSaveVoiceSettings({
-                                ...voiceSettings,
-                                canonicalJpVoice: true,
-                              })
-                            }
-                          >
-                            ON
-                          </button>
-                          <span className="text-zinc-600 font-serif">/</span>
-                          <button
-                            type="button"
-                            className="engraved-toggle"
-                            data-active={!voiceSettings.canonicalJpVoice}
-                            onClick={() =>
-                              onSaveVoiceSettings({
-                                ...voiceSettings,
-                                canonicalJpVoice: false,
-                              })
-                            }
-                          >
-                            OFF
-                          </button>
-                        </div>
-                      </div>
-                      <p className="text-[11px] text-zinc-400 font-sans leading-relaxed">
-                        {t.canonicalJpDesc}
-                      </p>
-                    </div>
+                    <EngravedToggleRow
+                      className="pt-3 border-t border-amber-900/40 space-y-2"
+                      label={t.canonicalJpTitle}
+                      description={t.canonicalJpDesc}
+                      active={Boolean(voiceSettings.canonicalJpVoice)}
+                      onChange={(canonicalJpVoice) => onSaveVoiceSettings({ ...voiceSettings, canonicalJpVoice })}
+                    />
                   )}
                 </div>
 
@@ -922,63 +839,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* QWEN3-TTS SPECIFIC WORKBENCH */}
                 {(voiceSettings.engine || 'qwen3') === 'qwen3' && (
                   <div className="p-4 border border-amber-900/50 bg-black/55 space-y-4">
-                    {/* Execution Mode: Remote vs Local */}
-                    <div className="flex items-baseline">
-                      <span className="engraved-label">{t.voiceSec.qwenTopologyLabel}</span>
-                      <div className="dotted-leader" />
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={(voiceSettings.qwenMode || 'remote') === 'remote'}
-                          onClick={() => {
-                            if ((voiceSettings.qwenMode || 'remote') !== 'remote') {
-                              onSaveVoiceSettings({ ...voiceSettings, qwenMode: 'remote' });
-                            }
-                          }}
-                        >
-                          {t.voiceSec.qwenColabToggle}
-                        </button>
-                        <span className="text-zinc-600 font-serif">/</span>
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={voiceSettings.qwenMode === 'local'}
-                          onClick={() => {
-                            if (voiceSettings.qwenMode !== 'local') {
-                              onSaveVoiceSettings({ ...voiceSettings, qwenMode: 'local' });
-                            }
-                          }}
-                        >
-                          {t.voiceSec.qwenCudaToggle}
-                        </button>
-                      </div>
-                    </div>
+                    <EngravedToggleRow
+                      className=""
+                      label={t.voiceSec.qwenTopologyLabel}
+                      onLabel={t.voiceSec.qwenColabToggle}
+                      offLabel={t.voiceSec.qwenCudaToggle}
+                      active={(voiceSettings.qwenMode || 'remote') === 'remote'}
+                      onChange={(isRemote) => {
+                        const nextMode = isRemote ? 'remote' : 'local';
+                        if ((voiceSettings.qwenMode || 'remote') !== nextMode) {
+                          onSaveVoiceSettings({ ...voiceSettings, qwenMode: nextMode });
+                        }
+                      }}
+                    />
 
-                    {/* Audio Delivery: Streaming vs Complete WAV */}
-                    <div className="flex items-baseline">
-                      <span className="engraved-label">{t.voiceSec.deliveryProtocolLabel}</span>
-                      <div className="dotted-leader" />
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={Boolean(voiceSettings.stream)}
-                          onClick={() => onSaveVoiceSettings({ ...voiceSettings, stream: true })}
-                        >
-                          {t.voiceSec.streamToggle}
-                        </button>
-                        <span className="text-zinc-600 font-serif">/</span>
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={!voiceSettings.stream}
-                          onClick={() => onSaveVoiceSettings({ ...voiceSettings, stream: false })}
-                        >
-                          {t.voiceSec.wavToggle}
-                        </button>
-                      </div>
-                    </div>
+                    <EngravedToggleRow
+                      className=""
+                      label={t.voiceSec.deliveryProtocolLabel}
+                      onLabel={t.voiceSec.streamToggle}
+                      offLabel={t.voiceSec.wavToggle}
+                      active={Boolean(voiceSettings.stream)}
+                      onChange={(stream) => onSaveVoiceSettings({ ...voiceSettings, stream })}
+                    />
 
                     {/* Remote Cloudflare Tunnel URL or Local Loopback */}
                     {(voiceSettings.qwenMode || 'remote') === 'remote' ? (
@@ -1058,29 +940,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* KOKORO-TTS SPECIFIC WORKBENCH */}
                 {voiceSettings.engine === 'kokoro' && (
                   <div className="p-4 border border-amber-900/50 bg-black/55 space-y-4">
-                    <div className="flex items-baseline">
-                      <span className="engraved-label">{t.voiceSec.kokoroRvcLabel}</span>
-                      <div className="dotted-leader" />
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={Boolean(voiceSettings.useRvc)}
-                          onClick={() => onSaveVoiceSettings({ ...voiceSettings, useRvc: true })}
-                        >
-                          ON
-                        </button>
-                        <span className="text-zinc-600 font-serif">/</span>
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={!voiceSettings.useRvc}
-                          onClick={() => onSaveVoiceSettings({ ...voiceSettings, useRvc: false })}
-                        >
-                          OFF
-                        </button>
-                      </div>
-                    </div>
+                    <EngravedToggleRow
+                      className=""
+                      label={t.voiceSec.kokoroRvcLabel}
+                      active={Boolean(voiceSettings.useRvc)}
+                      onChange={(useRvc) => onSaveVoiceSettings({ ...voiceSettings, useRvc })}
+                    />
 
                     {voiceSettings.useRvc && (
                       <div className="flex items-center justify-between gap-4 pt-2 border-t border-amber-900/30">
@@ -1106,29 +971,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* EDGE-TTS + RVC SPECIFIC WORKBENCH */}
                 {voiceSettings.engine === 'edge_rvc' && (
                   <div className="p-4 border border-amber-900/50 bg-black/55 space-y-4">
-                    <div className="flex items-baseline">
-                      <span className="engraved-label">{t.voiceSec.baseVoiceSourceLabel}</span>
-                      <div className="dotted-leader" />
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={voiceSettings.useNeural !== false}
-                          onClick={() => onSaveVoiceSettings({ ...voiceSettings, useNeural: true })}
-                        >
-                          {t.voiceSec.edgeNeuralToggle}
-                        </button>
-                        <span className="text-zinc-600 font-serif">/</span>
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={voiceSettings.useNeural === false}
-                          onClick={() => onSaveVoiceSettings({ ...voiceSettings, useNeural: false })}
-                        >
-                          {t.voiceSec.browserVoiceToggle}
-                        </button>
-                      </div>
-                    </div>
+                    <EngravedToggleRow
+                      className=""
+                      label={t.voiceSec.baseVoiceSourceLabel}
+                      onLabel={t.voiceSec.edgeNeuralToggle}
+                      offLabel={t.voiceSec.browserVoiceToggle}
+                      active={voiceSettings.useNeural !== false}
+                      onChange={(useNeural) => onSaveVoiceSettings({ ...voiceSettings, useNeural })}
+                    />
 
                     {voiceSettings.useNeural !== false ? (
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1168,32 +1018,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     )}
 
-                    {/* RVC Toggle */}
-                    <div className="flex items-baseline pt-2 border-t border-amber-900/30">
-                      <span className="engraved-label">{t.voiceSec.rvcCloningLabel}</span>
-                      <div className="dotted-leader" />
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={Boolean(voiceSettings.useRvc)}
-                          onClick={() =>
-                            onSaveVoiceSettings({ ...voiceSettings, useRvc: true, useNeural: true })
-                          }
-                        >
-                          ON
-                        </button>
-                        <span className="text-zinc-600 font-serif">/</span>
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={!voiceSettings.useRvc}
-                          onClick={() => onSaveVoiceSettings({ ...voiceSettings, useRvc: false })}
-                        >
-                          OFF
-                        </button>
-                      </div>
-                    </div>
+                    <EngravedToggleRow
+                      className="pt-2 border-t border-amber-900/30"
+                      label={t.voiceSec.rvcCloningLabel}
+                      active={Boolean(voiceSettings.useRvc)}
+                      onChange={(useRvc) =>
+                        onSaveVoiceSettings(
+                          useRvc ? { ...voiceSettings, useRvc: true, useNeural: true } : { ...voiceSettings, useRvc: false }
+                        )
+                      }
+                    />
 
                     {voiceSettings.useRvc && (
                       <div className="space-y-4 pt-2">
@@ -1256,36 +1090,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {/* STRICT TTS FALLBACK CONTROL */}
                 <div className="space-y-3 pt-3 border-t border-amber-900/40">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.voiceSec.strictTtsLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={voiceSettings.allowTtsFallback === false}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, allowTtsFallback: false })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={voiceSettings.allowTtsFallback !== false}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, allowTtsFallback: true })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.voiceSec.strictTtsDesc}
-                  </p>
+                  <EngravedToggleRow
+                    className="space-y-1.5"
+                    label={t.voiceSec.strictTtsLabel}
+                    description={t.voiceSec.strictTtsDesc}
+                    active={voiceSettings.allowTtsFallback === false}
+                    onChange={(strict) => onSaveVoiceSettings({ ...voiceSettings, allowTtsFallback: !strict })}
+                  />
 
                   {/* Allowed Fallback Queue when Cascade is permitted */}
                   {voiceSettings.allowTtsFallback !== false && (
@@ -1295,12 +1106,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </span>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {DEFAULT_FALLBACK_ENGINES.map((item) => {
-                          const currentList = voiceSettings.allowedTtsFallbacks || [
-                            'qwen_local',
-                            'kokoro',
-                            'edge_rvc',
-                            'web_speech',
-                          ];
+                          const currentList = voiceSettings.allowedTtsFallbacks || DEFAULT_TTS_FALLBACKS;
                           const isAllowed = currentList.includes(item.id);
                           return (
                             <button
@@ -1325,98 +1131,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                {/* Auto-Speak Engraved Toggle */}
-                <div className="flex items-baseline pt-2 border-t border-amber-900/30">
-                  <span className="engraved-label">{t.voiceSec.autoSpeakLabel}</span>
-                  <div className="dotted-leader" />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={voiceSettings.autoSpeak}
-                      onClick={() => onSaveVoiceSettings({ ...voiceSettings, autoSpeak: true })}
-                    >
-                      ON
-                    </button>
-                    <span className="text-zinc-600 font-serif">/</span>
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={!voiceSettings.autoSpeak}
-                      onClick={() => onSaveVoiceSettings({ ...voiceSettings, autoSpeak: false })}
-                    >
-                      OFF
-                    </button>
-                  </div>
-                </div>
+                <EngravedToggleRow
+                  className="pt-2 border-t border-amber-900/30"
+                  label={t.voiceSec.autoSpeakLabel}
+                  active={voiceSettings.autoSpeak}
+                  onChange={(autoSpeak) => onSaveVoiceSettings({ ...voiceSettings, autoSpeak })}
+                />
 
-                {/* Opt-in PAD Prosody Modulation Toggle (default OFF) */}
-                <div className="space-y-1.5 pt-2 border-t border-amber-900/30">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.voiceSec.prosodyFromAffectLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={Boolean(voiceSettings.prosodyFromAffect)}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, prosodyFromAffect: true })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={!voiceSettings.prosodyFromAffect}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, prosodyFromAffect: false })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.voiceSec.prosodyFromAffectDesc}
-                  </p>
-                </div>
+                <EngravedToggleRow
+                  className="space-y-1.5 pt-2 border-t border-amber-900/30"
+                  label={t.voiceSec.prosodyFromAffectLabel}
+                  description={t.voiceSec.prosodyFromAffectDesc}
+                  active={Boolean(voiceSettings.prosodyFromAffect)}
+                  onChange={(prosodyFromAffect) => onSaveVoiceSettings({ ...voiceSettings, prosodyFromAffect })}
+                />
 
-                {/* Opt-in Cached Micro-Fillers Toggle (default OFF) */}
-                <div className="space-y-1.5 pt-2 border-t border-amber-900/30">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.voiceSec.microFillersLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={Boolean(voiceSettings.microFillersEnabled)}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, microFillersEnabled: true })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={!voiceSettings.microFillersEnabled}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, microFillersEnabled: false })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.voiceSec.microFillersDesc}
-                  </p>
-                </div>
+                <EngravedToggleRow
+                  className="space-y-1.5 pt-2 border-t border-amber-900/30"
+                  label={t.voiceSec.microFillersLabel}
+                  description={t.voiceSec.microFillersDesc}
+                  active={Boolean(voiceSettings.microFillersEnabled)}
+                  onChange={(microFillersEnabled) => onSaveVoiceSettings({ ...voiceSettings, microFillersEnabled })}
+                />
 
                 {/* Prosody Plasma Meters: Rate & Pitch */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-2">
@@ -1471,38 +1207,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* ==================== SECTION 3: WHISPER STT & VAD ==================== */}
             {activeSection === 'whisper' && (
               <div className="space-y-6">
-                {/* Whisper Key Mode: Unified vs Separate */}
                 <div className="space-y-2">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.whisperSec.whisperKeyLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={sttMode === 'unified'}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, sttKeyMode: 'unified' })
-                        }
-                      >
-                        UNIFIED
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={sttMode === 'separate'}
-                        onClick={() =>
-                          onSaveVoiceSettings({ ...voiceSettings, sttKeyMode: 'separate' })
-                        }
-                      >
-                        DEDICATED
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.whisperSec.whisperKeyDesc}
-                  </p>
+                  <EngravedToggleRow
+                    className="space-y-1.5"
+                    label={t.whisperSec.whisperKeyLabel}
+                    description={t.whisperSec.whisperKeyDesc}
+                    onLabel="UNIFIED"
+                    offLabel="DEDICATED"
+                    active={sttMode === 'unified'}
+                    onChange={(isUnified) =>
+                      onSaveVoiceSettings({ ...voiceSettings, sttKeyMode: isUnified ? 'unified' : 'separate' })
+                    }
+                  />
 
                   {sttMode === 'unified' && !isMainKeyGroq && (
                     <div className="flex items-start gap-2 p-2.5 border border-amber-500/50 bg-amber-950/30 text-amber-200 text-[11px] font-sans">
@@ -1541,32 +1257,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                {/* Capture Mode: PTT vs Hands-Free VAD */}
-                <div className="flex items-baseline pt-3 border-t border-amber-900/30">
-                  <span className="engraved-label">{t.whisperSec.micOperationLabel}</span>
-                  <div className="dotted-leader" />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={(voiceSettings.micMode || 'ptt') === 'ptt'}
-                      onClick={() => onSaveVoiceSettings({ ...voiceSettings, micMode: 'ptt' })}
-                    >
-                      PUSH-TO-TALK
-                    </button>
-                    <span className="text-zinc-600 font-serif">/</span>
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={voiceSettings.micMode === 'hands_free'}
-                      onClick={() =>
-                        onSaveVoiceSettings({ ...voiceSettings, micMode: 'hands_free' })
-                      }
-                    >
-                      HANDS-FREE (VAD)
-                    </button>
-                  </div>
-                </div>
+                <EngravedToggleRow
+                  className="pt-3 border-t border-amber-900/30"
+                  label={t.whisperSec.micOperationLabel}
+                  onLabel="PUSH-TO-TALK"
+                  offLabel="HANDS-FREE (VAD)"
+                  active={(voiceSettings.micMode || 'ptt') === 'ptt'}
+                  onChange={(isPtt) =>
+                    onSaveVoiceSettings({ ...voiceSettings, micMode: isPtt ? 'ptt' : 'hands_free' })
+                  }
+                />
 
                 {/* VAD Gate Sensitivity Plasma Meter */}
                 <PlasmaMeter
@@ -1581,146 +1281,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 />
 
-                {/* Web Speech Fallback Toggle */}
-                <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.whisperSec.webSpeechFallbackLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={voiceSettings.allowSttWebSpeechFallback !== false}
-                        onClick={() =>
-                          onSaveVoiceSettings({
-                            ...voiceSettings,
-                            allowSttWebSpeechFallback: true,
-                          })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={voiceSettings.allowSttWebSpeechFallback === false}
-                        onClick={() =>
-                          onSaveVoiceSettings({
-                            ...voiceSettings,
-                            allowSttWebSpeechFallback: false,
-                          })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.whisperSec.webSpeechFallbackDesc}
-                  </p>
-                </div>
+                <EngravedToggleRow
+                  className="space-y-1.5 pt-3 border-t border-amber-900/30"
+                  label={t.whisperSec.webSpeechFallbackLabel}
+                  description={t.whisperSec.webSpeechFallbackDesc}
+                  active={voiceSettings.allowSttWebSpeechFallback !== false}
+                  onChange={(allowSttWebSpeechFallback) =>
+                    onSaveVoiceSettings({ ...voiceSettings, allowSttWebSpeechFallback })
+                  }
+                />
 
-                {/* Smart Turn v3 Semantic End-of-Turn Toggle */}
-                <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
-                  <div className="flex items-baseline">
-                    <span className="engraved-label">{t.whisperSec.smartTurnLabel}</span>
-                    <div className="dotted-leader" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={voiceSettings.smartTurnEnabled !== false}
-                        onClick={() =>
-                          onSaveVoiceSettings({
-                            ...voiceSettings,
-                            smartTurnEnabled: true,
-                          })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={voiceSettings.smartTurnEnabled === false}
-                        onClick={() =>
-                          onSaveVoiceSettings({
-                            ...voiceSettings,
-                            smartTurnEnabled: false,
-                          })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 font-sans">
-                    {t.whisperSec.smartTurnDesc}
-                  </p>
-                </div>
+                <EngravedToggleRow
+                  className="space-y-1.5 pt-3 border-t border-amber-900/30"
+                  label={t.whisperSec.smartTurnLabel}
+                  description={t.whisperSec.smartTurnDesc}
+                  active={voiceSettings.smartTurnEnabled !== false}
+                  onChange={(smartTurnEnabled) =>
+                    onSaveVoiceSettings({ ...voiceSettings, smartTurnEnabled })
+                  }
+                />
               </div>
             )}
 
             {/* ==================== SECTION 4: DISPLAY ==================== */}
             {activeSection === 'display' && (
               <div className="space-y-6">
-                {/* CRT Scanlines Toggle */}
-                <div className="flex items-baseline">
-                  <span className="engraved-label">{t.displaySec.scanlinesLabel}</span>
-                  <div className="dotted-leader" />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={scanlines}
-                      onClick={() => !scanlines && onToggleScanlines(true)}
-                    >
-                      ON
-                    </button>
-                    <span className="text-zinc-600 font-serif">/</span>
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={!scanlines}
-                      onClick={() => scanlines && onToggleScanlines(false)}
-                    >
-                      OFF
-                    </button>
-                  </div>
-                </div>
+                <EngravedToggleRow
+                  className=""
+                  label={t.displaySec.scanlinesLabel}
+                  active={scanlines}
+                  onChange={(next) => {
+                    if (next !== scanlines) onToggleScanlines(next);
+                  }}
+                />
 
-                {/* Emotion HUD Telemetry Toggle */}
                 {onToggleEmotionHud && (
-                  <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
-                    <div className="flex items-baseline">
-                      <span className="engraved-label">{t.displaySec.emotionHudLabel}</span>
-                      <div className="dotted-leader" />
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={showEmotionHud}
-                          onClick={() => onToggleEmotionHud(true)}
-                        >
-                          ON
-                        </button>
-                        <span className="text-zinc-600 font-serif">/</span>
-                        <button
-                          type="button"
-                          className="engraved-toggle"
-                          data-active={!showEmotionHud}
-                          onClick={() => onToggleEmotionHud(false)}
-                        >
-                          OFF
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-zinc-400 font-sans">
-                      {t.displaySec.emotionHudDesc}
-                    </p>
-                  </div>
+                  <EngravedToggleRow
+                    className="space-y-1.5 pt-3 border-t border-amber-900/30"
+                    label={t.displaySec.emotionHudLabel}
+                    description={t.displaySec.emotionHudDesc}
+                    active={showEmotionHud}
+                    onChange={(next) => onToggleEmotionHud(next)}
+                  />
                 )}
 
                 {/* Default Camera Framing */}
