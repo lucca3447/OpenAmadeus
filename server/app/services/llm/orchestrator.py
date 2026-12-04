@@ -14,7 +14,6 @@ from app.schemas.chat import ChatRequest, ChatResponse
 from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona
 from app.services.affect_engine import (
-    format_affect_prompt,
     pad_distance_from_baseline,
     update_affect,
 )
@@ -22,14 +21,10 @@ from app.services.emotion_service import (
     infer_lead_expression,
     infer_pose_and_camera,
     infer_sentence_shift,
-    is_scratchpad_or_reasoning,
     parse_tags,
-    sanitize_repetitive_openers,
-    strip_thinking_tags,
 )
 from app.services.offline_simulator import offline_simulator
 from app.services.metrics import metrics_registry
-from app.services.cognitive_worker import cognitive_worker
 from app.services.mcp.mcp_client import mcp_registry
 from app.services.mcp.tool_runner import (
     append_gemini_tool_exchange,

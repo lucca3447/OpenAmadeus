@@ -108,16 +108,7 @@ async def approve_tool_execution(approval_id: str, lang: str = Query(default="pt
                     result_preview=res.get("raw_preview"),
                     error=res.get("error"),
                 )
-                sid = record.get("session_id")
-                if sid:
-                    state = memory_store.get_session_consolidation_state(sid)
-                    if state.get("exists"):
-                        memory_store.save_message(
-                            sid,
-                            sender="amadeus",
-                            content=conf["message"],
-                            emotion=conf["emotion"],
-                        )
+                _save_approval_confirmation_message(record, conf)
                 return updated
 
         finalized = await asyncio.to_thread(_finalize)
@@ -154,6 +145,17 @@ async def approve_tool_execution(approval_id: str, lang: str = Query(default="pt
     )
 
 
+def _save_approval_confirmation_message(record: dict, conf: dict) -> None:
+    sid = record.get("session_id")
+    if sid and memory_store.session_exists(sid):
+        memory_store.save_message(
+            sid,
+            sender="amadeus",
+            content=conf["message"],
+            emotion=conf["emotion"],
+        )
+
+
 @router.post("/tools/approvals/{approval_id}/reject", response_model=ApprovalDecisionResponse)
 async def reject_tool_execution(approval_id: str, lang: str = Query(default="pt")):
     def _reject():
@@ -171,17 +173,8 @@ async def reject_tool_execution(approval_id: str, lang: str = Query(default="pt"
     conf = build_approval_resolution_reply(record, action="reject", ok=True, lang=lang)
 
     def _save_reject_msg():
-        sid = record.get("session_id")
-        if sid:
-            with memory_store.connection_scope():
-                state = memory_store.get_session_consolidation_state(sid)
-                if state.get("exists"):
-                    memory_store.save_message(
-                        sid,
-                        sender="amadeus",
-                        content=conf["message"],
-                        emotion=conf["emotion"],
-                    )
+        with memory_store.connection_scope():
+            _save_approval_confirmation_message(record, conf)
 
     await asyncio.to_thread(_save_reject_msg)
     metrics_registry.record_tool_event(

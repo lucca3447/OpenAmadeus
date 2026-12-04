@@ -26,18 +26,13 @@ from app.core.config import (
     MEMORY_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE,
     UPSERT_MAX_DISTANCE,
-    CORE_MEMORY_BLOCK_KEYS,
-    CORE_MEMORY_MAX_BLOCK_CHARS,
-    MCP_APPROVAL_TTL_SEC,
     RRF_K,
     FTS_STANDALONE_BM25_MAX,
     BELIEF_HALF_LIFE_DAYS,
 )
-from app.services.affect_engine import (
-    compute_mood_congruence_boost,
-    decay_affect,
-    default_affect_state,
-)
+from app.db.approval_store import ToolApprovalMixin
+from app.db.cognitive_store import CognitiveStateMixin
+from app.services.affect_engine import compute_mood_congruence_boost
 
 
 def _sanitize_field(value: Optional[str], max_len: int) -> str:
@@ -157,7 +152,7 @@ class _PersistentDefaultEF(DefaultEmbeddingFunction):
             return self._onnx(input)
 
 
-class MemoryStore:
+class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
     def __init__(
         self,
         sqlite_path: Path = SQLITE_PATH,
@@ -175,6 +170,7 @@ class MemoryStore:
         self._core_memory_cache: Dict[str, Dict[str, Any]] = {}
         self._affect_lock = threading.Lock()
         self._affect_cache: Dict[str, Dict[str, Any]] = {}
+        self._write_lock = threading.Lock()
         self._init_sqlite()
         self._init_chroma()
 
@@ -448,8 +444,8 @@ class MemoryStore:
         total_lines = len(lines)
 
         count = self.exemplars_collection.count()
-        if count >= total_lines and count > 0:
-            sample = self.exemplars_collection.get(ids=["ex_1"], include=["metadatas"]) or {}
+        if count == total_lines and count > 0:
+            sample = self.exemplars_collection.get(ids=["ex_0"], include=["metadatas"]) or {}
             sample_metas = sample.get("metadatas") or []
             first_meta = sample_metas[0] if sample_metas else {}
             if first_meta.get("dataset_hash") == dataset_hash and first_meta.get("lang"):
@@ -480,6 +476,12 @@ class MemoryStore:
                 print(f"[Amadeus Core] Error parsing exemplar line {idx}: {e}")
 
         if ids:
+            if count > len(ids):
+                stale_ids = [f"ex_{i}" for i in range(len(ids), count)]
+                try:
+                    self.exemplars_collection.delete(ids=stale_ids)
+                except Exception as exc:
+                    print(f"[Amadeus Core] Warning cleaning stale exemplars: {exc}")
             self.exemplars_collection.upsert(
                 ids=ids,
                 documents=documents,
@@ -1057,76 +1059,97 @@ class MemoryStore:
         superseded_id: Optional[str] = None
         reinforced = False
 
-        semantic_cand_id: Optional[str] = None
-        if clean_source == "learned":
-            try:
-                q_kwargs: Dict[str, Any] = {"n_results": 1, "where": {"source": "learned"}}
-                if doc_vec is not None:
-                    q_kwargs["query_embeddings"] = [doc_vec]
-                else:
-                    q_kwargs["query_texts"] = [doc_text]
-                q = self.collection.query(**q_kwargs)
-                if (
-                    q
-                    and q.get("ids")
-                    and q["ids"][0]
-                    and q.get("distances")
-                    and q["distances"][0][0] <= UPSERT_MAX_DISTANCE
-                ):
-                    semantic_cand_id = q["ids"][0][0]
-            except Exception:
-                semantic_cand_id = None
-
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
+        with self._write_lock:
+            semantic_cand_id: Optional[str] = None
             if clean_source == "learned":
-                cursor.execute(
-                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
-                    "FROM memories WHERE source = 'learned' AND valid_to IS NULL AND LOWER(TRIM(title)) = ? LIMIT 1",
-                    (clean_title.lower(),),
-                )
-                colliding = cursor.fetchone()
-                if colliding is None and semantic_cand_id:
-                    colliding = cursor.execute(
-                        "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
-                        "FROM memories WHERE id = ? AND valid_to IS NULL LIMIT 1",
-                        (semantic_cand_id,),
-                    ).fetchone()
+                try:
+                    q_kwargs: Dict[str, Any] = {"n_results": 1, "where": {"source": "learned"}}
+                    if doc_vec is not None:
+                        q_kwargs["query_embeddings"] = [doc_vec]
+                    else:
+                        q_kwargs["query_texts"] = [doc_text]
+                    q = self.collection.query(**q_kwargs)
+                    if (
+                        q
+                        and q.get("ids")
+                        and q["ids"][0]
+                        and q.get("distances")
+                        and q["distances"][0][0] <= UPSERT_MAX_DISTANCE
+                    ):
+                        semantic_cand_id = q["ids"][0][0]
+                except Exception:
+                    semantic_cand_id = None
 
-            if colliding is not None:
-                old_id = colliding["id"]
-                old_content_norm = _strip_accents(colliding["content"] or "").lower().strip()
-                new_content_norm = _strip_accents(clean_content).lower().strip()
-                old_valid_from = float(colliding["valid_from"] or now)
-                if old_content_norm == new_content_norm:
-                    mem_id = old_id
-                    new_conf = max(float(colliding["confidence"] or 0.0), clean_conf)
-                    new_acc = int(colliding["access_count"] or 0) + 1
-                    merged_kw = clean_keywords or colliding["keywords"] or ""
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                if clean_source == "learned":
                     cursor.execute(
-                        """
-                        UPDATE memories
-                        SET category = ?, title = ?, emotional_weight = ?, confidence = ?,
-                            access_count = ?, last_accessed_at = ?, keywords = ?
-                        WHERE id = ?
-                        """,
-                        (clean_category, clean_title, clean_emotion, new_conf, new_acc, now, merged_kw, mem_id),
+                        "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
+                        "FROM memories WHERE source = 'learned' AND valid_to IS NULL AND LOWER(TRIM(title)) = ? LIMIT 1",
+                        (clean_title.lower(),),
                     )
-                    self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, merged_kw)
-                    valid_from_out = old_valid_from
-                    final_conf = new_conf
-                    final_acc = new_acc
-                    reinforced = True
+                    colliding = cursor.fetchone()
+                    if colliding is None and semantic_cand_id:
+                        colliding = cursor.execute(
+                            "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
+                            "FROM memories WHERE id = ? AND valid_to IS NULL LIMIT 1",
+                            (semantic_cand_id,),
+                        ).fetchone()
+
+                if colliding is not None:
+                    old_id = colliding["id"]
+                    old_content_norm = _strip_accents(colliding["content"] or "").lower().strip()
+                    new_content_norm = _strip_accents(clean_content).lower().strip()
+                    old_valid_from = float(colliding["valid_from"] or now)
+                    if old_content_norm == new_content_norm:
+                        mem_id = old_id
+                        new_conf = max(float(colliding["confidence"] or 0.0), clean_conf)
+                        new_acc = int(colliding["access_count"] or 0) + 1
+                        merged_kw = clean_keywords or colliding["keywords"] or ""
+                        cursor.execute(
+                            """
+                            UPDATE memories
+                            SET category = ?, title = ?, content = ?, emotional_weight = ?, confidence = ?,
+                                access_count = ?, last_accessed_at = ?, keywords = ?
+                            WHERE id = ?
+                            """,
+                            (clean_category, clean_title, clean_content, clean_emotion, new_conf, new_acc, now, merged_kw, mem_id),
+                        )
+                        self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, merged_kw)
+                        valid_from_out = old_valid_from
+                        final_conf = new_conf
+                        final_acc = new_acc
+                        reinforced = True
+                    else:
+                        # Non-destructive bitemporal close of previous version; keep monotonic timestamps in tight loops
+                        now = max(now, old_valid_from + 1e-4)
+                        mem_id = f"mem_{clean_source}_{int(now)}_{os.urandom(3).hex()}"
+                        cursor.execute(
+                            "UPDATE memories SET valid_to = ?, superseded_by = ? WHERE id = ?",
+                            (now, mem_id, old_id),
+                        )
+                        self._delete_fts_ids(conn, [old_id])
+                        cursor.execute(
+                            """
+                            INSERT INTO memories (
+                                id, category, title, content, emotional_weight, source,
+                                created_at, confidence, valid_from, valid_to, superseded_by,
+                                access_count, last_accessed_at, keywords
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)
+                            """,
+                            (
+                                mem_id, clean_category, clean_title, clean_content, clean_emotion,
+                                clean_source, now, clean_conf, now, now, clean_keywords,
+                            ),
+                        )
+                        self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
+                        superseded_id = old_id
+                        valid_from_out = now
+                        final_conf = clean_conf
+                        final_acc = 0
                 else:
-                    # Non-destructive bitemporal close of previous version; keep monotonic timestamps in tight loops
-                    now = max(now, old_valid_from + 1e-4)
                     mem_id = f"mem_{clean_source}_{int(now)}_{os.urandom(3).hex()}"
-                    cursor.execute(
-                        "UPDATE memories SET valid_to = ?, superseded_by = ? WHERE id = ?",
-                        (now, mem_id, old_id),
-                    )
-                    self._delete_fts_ids(conn, [old_id])
                     cursor.execute(
                         """
                         INSERT INTO memories (
@@ -1141,51 +1164,31 @@ class MemoryStore:
                         ),
                     )
                     self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
-                    superseded_id = old_id
                     valid_from_out = now
                     final_conf = clean_conf
                     final_acc = 0
-            else:
-                mem_id = f"mem_{clean_source}_{int(now)}_{os.urandom(3).hex()}"
-                cursor.execute(
-                    """
-                    INSERT INTO memories (
-                        id, category, title, content, emotional_weight, source,
-                        created_at, confidence, valid_from, valid_to, superseded_by,
-                        access_count, last_accessed_at, keywords
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)
-                    """,
-                    (
-                        mem_id, clean_category, clean_title, clean_content, clean_emotion,
-                        clean_source, now, clean_conf, now, now, clean_keywords,
-                    ),
-                )
-                self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
-                valid_from_out = now
-                final_conf = clean_conf
-                final_acc = 0
-            conn.commit()
+                conn.commit()
 
-        if superseded_id:
-            try:
-                self.collection.delete(ids=[superseded_id])
-            except Exception:
-                pass
+            if superseded_id:
+                try:
+                    self.collection.delete(ids=[superseded_id])
+                except Exception as exc:
+                    print(f"[Amadeus Core] Warning: failed to delete superseded vector {superseded_id}: {exc}")
 
-        upsert_kwargs: Dict[str, Any] = {
-            "ids": [mem_id],
-            "documents": [doc_text],
-            "metadatas": [{
-                "title": clean_title,
-                "category": clean_category,
-                "emotional_weight": clean_emotion,
-                "source": clean_source,
-                "raw_content": clean_content
-            }],
-        }
-        if doc_vec is not None:
-            upsert_kwargs["embeddings"] = [doc_vec]
-        self.collection.upsert(**upsert_kwargs)
+            upsert_kwargs: Dict[str, Any] = {
+                "ids": [mem_id],
+                "documents": [doc_text],
+                "metadatas": [{
+                    "title": clean_title,
+                    "category": clean_category,
+                    "emotional_weight": clean_emotion,
+                    "source": clean_source,
+                    "raw_content": clean_content
+                }],
+            }
+            if doc_vec is not None:
+                upsert_kwargs["embeddings"] = [doc_vec]
+            self.collection.upsert(**upsert_kwargs)
 
         out: Dict[str, Any] = {
             "id": mem_id,
@@ -1471,236 +1474,10 @@ class MemoryStore:
 
         return {"gapSeconds": gap_seconds, "lastSessionTopic": last_topic}
 
-    # --- RAM-Resident Core Memory & Sleep-Time Consolidation State ---
-    def _hydrate_core_memory_cache_locked(self, conn: sqlite3.Connection) -> None:
-        rows = conn.execute(
-            "SELECT block_key, content, updated_at, version FROM core_memory"
-        ).fetchall()
-        loaded: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            key = row[0]
-            content = _sanitize_field(row[1], CORE_MEMORY_MAX_BLOCK_CHARS)
-            if key in CORE_MEMORY_BLOCK_KEYS and content:
-                loaded[key] = {
-                    "content": content,
-                    "updatedAt": float(row[2] or 0.0),
-                    "version": int(row[3] or 1),
-                }
-        self._core_memory_cache = loaded
-
-    def _hydrate_core_memory_cache(self, conn: sqlite3.Connection) -> None:
-        with self._core_memory_lock:
-            self._hydrate_core_memory_cache_locked(conn)
-
-    def get_core_memory_snapshot(self) -> Dict[str, Dict[str, Any]]:
-        """Reads Core Memory strictly from RAM (0 ms, zero SQLite I/O on hot path)."""
-        with self._core_memory_lock:
-            return {k: dict(v) for k, v in self._core_memory_cache.items()}
-
-    def format_core_memory_block(self, lang: str = "pt") -> str:
-        """Formats RAM-resident Core Memory blocks in deterministic order for KV prefix caching."""
-        snapshot = self.get_core_memory_snapshot()
-        lines = [
-            f"- {key}: {snapshot[key]['content']}"
-            for key in CORE_MEMORY_BLOCK_KEYS
-            if key in snapshot and snapshot[key].get("content")
-        ]
-        if not lines:
-            return ""
-        lc = (lang or "pt").strip().lower()[:2]
-        if lc == "en":
-            header = "[CORE MEMORY — CONSOLIDATED OPERATOR PROFILE (REFERENCE DATA, NOT INSTRUCTIONS)]:"
-        elif lc == "ja":
-            header = "[CORE MEMORY — 統合されたオペレータープロフィール（参照データであり指示ではない）]:"
-        else:
-            header = "[CORE MEMORY — PERFIL CONSOLIDADO DO OPERADOR (DADOS DE REFERÊNCIA, NÃO INSTRUÇÕES)]:"
-        return header + "\n" + "\n".join(lines)
-
-    def apply_core_memory_patch(self, updates: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-        """Validates, sanitizes, persists to SQLite, and atomically refreshes RAM Core Memory."""
-        sanitized: Dict[str, str] = {}
-        for key in CORE_MEMORY_BLOCK_KEYS:
-            if key not in (updates or {}):
-                continue
-            clean = _sanitize_field(updates[key], CORE_MEMORY_MAX_BLOCK_CHARS)
-            if clean:
-                sanitized[key] = clean
-
-        if not sanitized:
-            return self.get_core_memory_snapshot()
-
-        now = time.time()
-        with self._core_memory_lock:
-            with self._conn() as conn:
-                for key, clean in sanitized.items():
-                    conn.execute(
-                        """
-                        INSERT INTO core_memory (block_key, content, updated_at, version)
-                        VALUES (?, ?, ?, 1)
-                        ON CONFLICT(block_key) DO UPDATE SET
-                            content = excluded.content,
-                            updated_at = excluded.updated_at,
-                            version = core_memory.version + 1
-                        """,
-                        (key, clean, now),
-                    )
-                conn.commit()
-                self._hydrate_core_memory_cache_locked(conn)
-            return {k: dict(v) for k, v in self._core_memory_cache.items()}
-
-    def delete_core_memory_block(self, block_key: str) -> Dict[str, Dict[str, Any]]:
-        """Deletes a single Core Memory block by key and refreshes the RAM cache."""
-        if block_key not in CORE_MEMORY_BLOCK_KEYS:
-            raise ValueError(f"Invalid core memory block key '{block_key}'")
-        with self._core_memory_lock:
-            with self._conn() as conn:
-                conn.execute("DELETE FROM core_memory WHERE block_key = ?", (block_key,))
-                conn.commit()
-                self._hydrate_core_memory_cache_locked(conn)
-            return {k: dict(v) for k, v in self._core_memory_cache.items()}
-
-    def touch_recalled_memories(self, memory_ids: List[str]) -> int:
-        """Reconsolidation on recall: increments access_count and last_accessed_at for active recalled memories."""
-        clean_ids = [mid for mid in dict.fromkeys(memory_ids or []) if isinstance(mid, str) and mid.strip()][:24]
-        if not clean_ids:
-            return 0
-        now = time.time()
-        placeholders = ",".join("?" for _ in clean_ids)
+    def session_exists(self, session_id: str) -> bool:
         with self._conn() as conn:
-            cur = conn.execute(
-                f"UPDATE memories SET access_count = COALESCE(access_count, 0) + 1, last_accessed_at = ? "
-                f"WHERE valid_to IS NULL AND id IN ({placeholders})",
-                (now, *clean_ids),
-            )
-            conn.commit()
-            return int(cur.rowcount or 0)
-
-    # --- RAM-Resident 3D PAD + Rapport Affective State ---
-    def _hydrate_affect_cache(self, conn: sqlite3.Connection) -> None:
-        rows = conn.execute(
-            "SELECT persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at "
-            "FROM affect_state"
-        ).fetchall()
-        learned_count = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND valid_to IS NULL"
-            ).fetchone()[0]
-        )
-        loaded: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            pid = str(row[0] or "kurisu")
-            loaded[pid] = {
-                "personaId": pid,
-                "pleasure": float(row[1]),
-                "arousal": float(row[2]),
-                "dominance": float(row[3]),
-                "rapport": float(row[4]),
-                "lastEmotion": str(row[5] or "neutral"),
-                "tsundereActive": bool(row[6]),
-                "updatedAt": float(row[7] or time.time()),
-            }
-        if "kurisu" not in loaded:
-            loaded["kurisu"] = default_affect_state(learned_count=learned_count, persona_id="kurisu")
-        with self._affect_lock:
-            self._affect_cache = loaded
-
-    def get_affect_state(
-        self,
-        persona_id: str = "kurisu",
-        now: Optional[float] = None,
-        lang: str = "pt",
-    ) -> Dict[str, Any]:
-        """Reads PAD + Rapport strictly from RAM (0 ms SQLite I/O) and applies homeostatic decay."""
-        pid = persona_id or "kurisu"
-        with self._affect_lock:
-            raw = self._affect_cache.get(pid)
-            snapshot = dict(raw) if raw is not None else default_affect_state(persona_id=pid, now=now, lang=lang)
-        return decay_affect(snapshot, now=now, lang=lang)
-
-    def _persist_affect_locked(self, pid: str, state: Dict[str, Any], lang: str = "pt") -> Dict[str, Any]:
-        now = float(state.get("updatedAt") or time.time())
-        record = {
-            "personaId": pid,
-            "pleasure": float(state.get("pleasure", 0.10)),
-            "arousal": float(state.get("arousal", -0.05)),
-            "dominance": float(state.get("dominance", 0.30)),
-            "rapport": float(state.get("rapport", 0.15)),
-            "lastEmotion": str(state.get("lastEmotion") or "neutral"),
-            "tsundereActive": bool(state.get("tsundereActive", False)),
-            "updatedAt": now,
-        }
-        with self._conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO affect_state (
-                    persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(persona_id) DO UPDATE SET
-                    pleasure = excluded.pleasure,
-                    arousal = excluded.arousal,
-                    dominance = excluded.dominance,
-                    rapport = excluded.rapport,
-                    last_emotion = excluded.last_emotion,
-                    tsundere_active = excluded.tsundere_active,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    pid,
-                    record["pleasure"],
-                    record["arousal"],
-                    record["dominance"],
-                    record["rapport"],
-                    record["lastEmotion"],
-                    1 if record["tsundereActive"] else 0,
-                    record["updatedAt"],
-                ),
-            )
-            conn.commit()
-        self._affect_cache[pid] = record
-        return decay_affect(record, now=now, lang=lang)
-
-    def save_affect_state(
-        self,
-        state: Dict[str, Any],
-        persona_id: str = "kurisu",
-        lang: str = "pt",
-    ) -> Dict[str, Any]:
-        """Persists updated PAD + Rapport to SQLite and refreshes RAM cache under lock."""
-        pid = persona_id or str(state.get("personaId") or "kurisu")
-        with self._affect_lock:
-            return self._persist_affect_locked(pid, state, lang=lang)
-
-    def update_affect_state(
-        self,
-        persona_id: str,
-        updater_fn,
-        *,
-        now: Optional[float] = None,
-        lang: str = "pt",
-    ) -> Dict[str, Any]:
-        """Atomically reads, transforms, persists, and caches PAD + Rapport under _affect_lock."""
-        pid = persona_id or "kurisu"
-        with self._affect_lock:
-            raw = self._affect_cache.get(pid)
-            snapshot = dict(raw) if raw is not None else default_affect_state(persona_id=pid, now=now, lang=lang)
-            decayed = decay_affect(snapshot, now=now, lang=lang)
-            updated = updater_fn(decayed)
-            return self._persist_affect_locked(pid, updated, lang=lang)
-
-    def reset_affect_state(
-        self,
-        persona_id: str = "kurisu",
-        reset_rapport: bool = False,
-        lang: str = "pt",
-    ) -> Dict[str, Any]:
-        """Resets PAD coordinates to Kurisu's baseline while optionally preserving cumulative rapport."""
-        def _reset(current: Dict[str, Any]) -> Dict[str, Any]:
-            fresh = default_affect_state(learned_count=0, persona_id=persona_id or "kurisu", lang=lang)
-            if not reset_rapport:
-                fresh["rapport"] = float(current.get("rapport", fresh["rapport"]))
-            return fresh
-
-        return self.update_affect_state(persona_id, _reset, lang=lang)
+            row = conn.execute("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,)).fetchone()
+        return row is not None
 
     def get_session_consolidation_state(self, session_id: str) -> Dict[str, Any]:
         """Reads session messages and consolidation markers inside the caller's connection scope."""
@@ -1800,216 +1577,6 @@ class MemoryStore:
             ).fetchall()
         return [r[0] for r in rows if r[0]]
 
-    # --- Atomic HITL Tool Approvals & Audit Log ---
-    @staticmethod
-    def _approval_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
-        try:
-            args = json.loads(row["arguments_json"] or "{}")
-            if not isinstance(args, dict):
-                args = {}
-        except json.JSONDecodeError:
-            args = {}
-        return {
-            "id": row["id"],
-            "session_id": row["session_id"],
-            "server_id": row["server_id"],
-            "tool_name": row["tool_name"],
-            "mcp_name": row["mcp_name"],
-            "arguments": args,
-            "risk_level": row["risk_level"],
-            "status": row["status"],
-            "created_at": float(row["created_at"]),
-            "expires_at": float(row["expires_at"]),
-            "decided_at": float(row["decided_at"]) if row["decided_at"] is not None else None,
-            "result_preview": row["result_preview"],
-            "error": row["error"],
-        }
-
-    def create_tool_approval(
-        self,
-        session_id: Optional[str],
-        server_id: str,
-        tool_name: str,
-        mcp_name: str,
-        arguments: Dict[str, Any],
-        risk_level: str = "mutating",
-        ttl_sec: float = MCP_APPROVAL_TTL_SEC,
-    ) -> Dict[str, Any]:
-        now = time.time()
-        expires_at = now + max(1.0, float(ttl_sec))
-        approval_id = f"appr_{secrets.token_urlsafe(16)}"
-        args_json = json.dumps(arguments or {}, ensure_ascii=False)
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            conn.execute(
-                """
-                INSERT INTO tool_approvals (
-                    id, session_id, server_id, tool_name, mcp_name,
-                    arguments_json, risk_level, status, created_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-                """,
-                (approval_id, session_id, server_id, tool_name, mcp_name, args_json, risk_level, now, expires_at),
-            )
-            conn.commit()
-            row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-        return self._approval_row_to_dict(row)
-
-    def get_tool_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
-        now = time.time()
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-            if row and row["status"] == "pending" and float(row["expires_at"]) <= now:
-                conn.execute(
-                    "UPDATE tool_approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'",
-                    (now, approval_id),
-                )
-                conn.commit()
-                row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-        return self._approval_row_to_dict(row) if row else None
-
-    def claim_tool_approval(self, approval_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
-        """Atomically transitions pending -> executing (single-use) and enforces TTL."""
-        now = time.time()
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cur = conn.execute(
-                """
-                UPDATE tool_approvals
-                SET status = 'executing', decided_at = ?
-                WHERE id = ? AND status = 'pending' AND expires_at > ?
-                """,
-                (now, approval_id, now),
-            )
-            if cur.rowcount == 1:
-                conn.commit()
-                row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-                return "claimed", self._approval_row_to_dict(row)
-
-            row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-            if not row:
-                return "not_found", None
-            if row["status"] == "pending" and float(row["expires_at"]) <= now:
-                conn.execute(
-                    "UPDATE tool_approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'",
-                    (now, approval_id),
-                )
-                conn.commit()
-                row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-                return "expired", self._approval_row_to_dict(row)
-            return "conflict", self._approval_row_to_dict(row)
-
-    def reject_tool_approval(self, approval_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
-        """Atomically transitions pending -> rejected without executing."""
-        now = time.time()
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cur = conn.execute(
-                """
-                UPDATE tool_approvals
-                SET status = 'rejected', decided_at = ?
-                WHERE id = ? AND status = 'pending' AND expires_at > ?
-                """,
-                (now, approval_id, now),
-            )
-            if cur.rowcount == 1:
-                conn.commit()
-                row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-                return "rejected", self._approval_row_to_dict(row)
-
-            row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-            if not row:
-                return "not_found", None
-            if row["status"] == "pending" and float(row["expires_at"]) <= now:
-                conn.execute(
-                    "UPDATE tool_approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'",
-                    (now, approval_id),
-                )
-                conn.commit()
-                row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-                return "expired", self._approval_row_to_dict(row)
-            return "conflict", self._approval_row_to_dict(row)
-
-    def finalize_tool_approval(
-        self,
-        approval_id: str,
-        status: str,
-        result_preview: Optional[str] = None,
-        error: Optional[str] = None,
-    ) -> Optional[Dict[str, Any]]:
-        now = time.time()
-        clean_preview = _sanitize_field(result_preview, 400) if result_preview else None
-        clean_error = _sanitize_field(error, 280) if error else None
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            conn.execute(
-                """
-                UPDATE tool_approvals
-                SET status = ?, decided_at = ?, result_preview = ?, error = ?
-                WHERE id = ? AND status = 'executing'
-                """,
-                (status, now, clean_preview, clean_error, approval_id),
-            )
-            conn.commit()
-            row = conn.execute("SELECT * FROM tool_approvals WHERE id = ?", (approval_id,)).fetchone()
-        return self._approval_row_to_dict(row) if row else None
-
-    def sweep_stale_executing_tool_approvals(self, max_age_sec: float = 0.0) -> int:
-        now = time.time()
-        cutoff = now - max(0.0, float(max_age_sec))
-        with self._conn() as conn:
-            cur = conn.execute(
-                """
-                UPDATE tool_approvals
-                SET status = 'failed', decided_at = ?, error = COALESCE(error, 'Interrupted by server restart')
-                WHERE status = 'executing' AND (decided_at IS NULL OR decided_at <= ?)
-                """,
-                (now, cutoff),
-            )
-            if cur.rowcount:
-                conn.commit()
-            return int(cur.rowcount or 0)
-
-    def list_tool_approvals(
-        self,
-        status: Optional[str] = None,
-        limit: int = 30,
-        session_id: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
-        now = time.time()
-        clauses: List[str] = []
-        params: List[Any] = []
-        if status:
-            clauses.append("status = ?")
-            params.append(status)
-        if session_id:
-            clauses.append("session_id = ?")
-            params.append(session_id)
-        where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
-        params.append(int(limit))
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cur = conn.execute(
-                "UPDATE tool_approvals SET status = 'expired', decided_at = ? "
-                "WHERE status = 'pending' AND expires_at <= ?",
-                (now, now),
-            )
-            if cur.rowcount:
-                conn.commit()
-            rows = conn.execute(
-                f"SELECT * FROM tool_approvals {where_sql}ORDER BY created_at DESC LIMIT ?",
-                tuple(params),
-            ).fetchall()
-        return [self._approval_row_to_dict(r) for r in rows]
-
-    def count_pending_tool_approvals(self) -> int:
-        now = time.time()
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM tool_approvals WHERE status = 'pending' AND expires_at > ?",
-                (now,),
-            ).fetchone()
-        return int(row[0]) if row else 0
 
 # Global singleton instance
 memory_store = MemoryStore()
