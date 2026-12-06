@@ -224,7 +224,9 @@ python scripts/setup_sprites.py
 ```
 
 
-## 🚀 Quick Start Guide
+## 🚀 Quick Start Guide (Native — Recommended)
+
+> **Recommended:** Running OpenAmadeus natively is the primary, best-supported setup — especially for local NVIDIA GPU workloads (Qwen3-TTS, RVC v2, and local LLMs) with zero container passthrough overhead. Docker is available below only as an optional CPU/Cloud-mode convenience.
 
 ### Prerequisites
 - **Node.js**: v18.0.0+ (v20+ recommended)
@@ -297,9 +299,9 @@ The `server/training/` directory ships with a complete persona alignment toolkit
   ```
 - **15-Minute Unsloth LoRA Fine-Tuning**: Use `server/training/unsloth_finetuning.py` on a free Google Colab T4 GPU to train and export custom GGUF weights.
 
-## 🐳 Docker Deployment
+## 🐳 Docker Deployment (Optional — CPU / Cloud Mode)
 
-Spin up the full-stack **CPU / Zero-VRAM** environment (`amadeus-frontend` on Nginx `:5173` + `amadeus-backend` on [FastAPI](https://fastapi.tiangolo.com/) `:8000` with SQLite, ChromaDB, Cloud LLMs, Remote Colab Qwen3-TTS, and Edge-TTS) with persistent volumes:
+> **Optional alternative:** Docker is provided only as a convenience for **CPU / Zero-VRAM** setups (`amadeus-frontend` on Nginx `:5173` + `amadeus-backend` on [FastAPI](https://fastapi.tiangolo.com/) `:8000` with SQLite, ChromaDB, Cloud LLMs, Remote Colab Qwen3-TTS, and Edge-TTS). For local GPU acceleration (Qwen3-TTS / RVC v2), use the **Native Quick Start** above.
 
 ```bash
 docker compose up --build -d
