@@ -1,4 +1,5 @@
 import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
+import { OFFLINE_MODEL_ID, type AIResult } from './llmCatalog';
 import {
   AffectState,
   ApprovalDecisionResponse,
@@ -14,11 +15,25 @@ import {
   MemoryItem,
   CallSession,
   PendingToolApproval,
+  PersonaProfile,
   QwenWorkerStatus,
   ToolExecutionEvent,
   TurnCheckResult,
   VoiceEngineStatus,
 } from '../types/amadeus';
+
+/** Lightweight UI placeholder before GET /api/personas/kurisu responds (or while backend is offline). */
+export const DEFAULT_PERSONA_STUB: PersonaProfile = {
+  id: 'kurisu',
+  name: 'Makise Kurisu',
+  codeName: 'Amadeus Kurisu',
+  title: 'Pesquisadora em Neurociência',
+  affiliation: 'Viktor Chondria University - Lab 304',
+  description: 'Mente digitalizada de Makise Kurisu no sistema OpenAmadeus.',
+  avatarPrefix: 'CRS_JLD_',
+  systemPrompt: '',
+  memories: [],
+};
 
 export const BACKEND_URL =
   (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL || 'http://localhost:8000';
@@ -369,6 +384,166 @@ export class BackendService {
         ...(m as unknown as MemoryItem),
         triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
       }));
+  }
+
+  /**
+   * Fetches the canonical persona profile from the FastAPI backend (`server/personas/{id}.json`).
+   */
+  static async getPersona(personaId = 'kurisu'): Promise<PersonaProfile | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}`);
+      if (!res.ok) return null;
+      const data = (await res.json()) as Partial<PersonaProfile>;
+      return {
+        ...DEFAULT_PERSONA_STUB,
+        ...data,
+        memories: this.normalizeMemoryItems(Array.isArray(data?.memories) ? data.memories : []),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Single-source-of-truth turn dispatch through the FastAPI backend (streaming SSE, non-streaming,
+   * autonomous events, and backend offline simulator). Returns a clear backendOffline error when :8000 is down.
+   */
+  static async queryTurn(params: {
+    message: string;
+    sessionId: string | null;
+    apiKey?: string;
+    history?: ChatMessage[];
+    selectedModel?: string;
+    allowModelFallback?: boolean;
+    allowOfflineSimulatorFallback?: boolean;
+    allowAutoOpenMedia?: boolean;
+    systemEvent?: AutonomousEventType;
+    lang?: string;
+    canonicalVoice?: boolean;
+    stream?: ChatStreamHandlers;
+    offlineMessage?: string;
+  }): Promise<AIResult> {
+    const key = params.apiKey?.trim() || '';
+    const history = params.history || [];
+    const selectedModel = params.selectedModel || undefined;
+    const allowModelFallback = params.allowModelFallback !== false;
+    const allowOfflineFallback = params.allowOfflineSimulatorFallback !== false;
+    const allowAutoOpenMedia = Boolean(params.allowAutoOpenMedia);
+    const offlineMsg =
+      params.offlineMessage ||
+      `[BACKEND OFFLINE] Servidor FastAPI (${BACKEND_URL}) indisponível. Inicie o backend local para conversar.`;
+
+    const health = await this.checkHealth();
+    if (!health) {
+      return {
+        response: offlineMsg,
+        emotion: 'worried',
+        pose: 'default',
+        status: { kind: 'error', message: offlineMsg },
+        isError: true,
+        backendOffline: true,
+      };
+    }
+
+    try {
+      const backendRes = params.stream
+        ? await this.queryChatStream(
+            params.message,
+            params.sessionId,
+            key,
+            history,
+            selectedModel,
+            allowModelFallback,
+            allowOfflineFallback,
+            params.systemEvent,
+            params.stream,
+            params.lang,
+            params.canonicalVoice,
+            allowAutoOpenMedia
+          ).catch((streamErr) => {
+            if (streamErr?.name === 'AbortError') {
+              return { response: '', emotion: 'neutral' as Emotion, recalledMemories: [], aborted: true };
+            }
+            console.warn('[OpenAmadeus] /chat/stream failed before the first sentence, using /chat:', streamErr);
+            return this.queryChat(
+              params.message,
+              params.sessionId,
+              key,
+              history,
+              selectedModel,
+              allowModelFallback,
+              allowOfflineFallback,
+              params.systemEvent,
+              params.lang,
+              params.canonicalVoice,
+              allowAutoOpenMedia
+            );
+          })
+        : await this.queryChat(
+            params.message,
+            params.sessionId,
+            key,
+            history,
+            selectedModel,
+            allowModelFallback,
+            allowOfflineFallback,
+            params.systemEvent,
+            params.lang,
+            params.canonicalVoice,
+            allowAutoOpenMedia
+          );
+
+      const isOfflineSim =
+        backendRes.metrics?.provider === 'offline' || selectedModel === OFFLINE_MODEL_ID;
+      return {
+        aborted: backendRes.aborted,
+        response: backendRes.response,
+        ttsResponse: backendRes.ttsResponse,
+        emotion: backendRes.emotion,
+        pose: backendRes.pose,
+        camera: backendRes.camera,
+        leadEmotion: backendRes.leadEmotion,
+        leadPose: backendRes.leadPose,
+        recalledMemories: backendRes.recalledMemories || [],
+        status: backendRes.error
+          ? { kind: 'error', message: backendRes.error }
+          : isOfflineSim
+            ? { kind: 'offline' }
+            : { kind: 'online', model: backendRes.model || 'ChromaDB + SQLite (Python)' },
+        isError: Boolean(backendRes.error && !backendRes.response),
+        streamError: backendRes.error && backendRes.response ? backendRes.error : undefined,
+        learnedMemory: backendRes.learnedMemory,
+        sessionId: backendRes.sessionId,
+        fallbackModel: backendRes.fallbackModel,
+        metrics: backendRes.metrics,
+        affectState: backendRes.affectState,
+        toolEvents: backendRes.toolEvents,
+        pendingApprovals: backendRes.pendingApprovals,
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || String(err);
+      const isHttpError = typeof errMsg === 'string' && errMsg.startsWith('[Backend ');
+      if (!isHttpError) {
+        this.isAvailable = false;
+        this.cachedHealth = null;
+        this.lastCheckTime = Date.now();
+        return {
+          response: offlineMsg,
+          emotion: 'worried',
+          pose: 'default',
+          status: { kind: 'error', message: offlineMsg },
+          isError: true,
+          backendOffline: true,
+        };
+      }
+      return {
+        response: errMsg,
+        emotion: 'worried',
+        pose: 'default',
+        status: { kind: 'error', message: errMsg },
+        isError: true,
+      };
+    }
   }
 
   /**
