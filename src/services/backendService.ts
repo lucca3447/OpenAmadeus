@@ -51,6 +51,7 @@ export interface BackendChatResponse {
   recalledMemories: string[];
   sessionId?: string;
   model?: string;
+  fallbackModel?: string;
   learnedMemory?: {
     id?: string;
     title: string;

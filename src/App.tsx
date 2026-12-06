@@ -509,14 +509,14 @@ export const App: React.FC = () => {
                   const partialMsg: ChatMessage = {
                     id: aiMsgId,
                     sender: 'amadeus',
-                    content: streamDone && existing ? existing.content : (fullStreamResponse || subtitleText),
+                    content: streamDone ? (fullStreamResponse || subtitleText) : subtitleText,
                     timestamp: existing?.timestamp ?? Date.now(),
                     emotion: streamDone && existing ? existing.emotion : currentMeta.emotion,
                     pose: streamDone && existing ? existing.pose : currentMeta.pose,
                     camera: streamDone && existing ? existing.camera : currentMeta.camera,
                     recalledMemories: currentMeta.recalledIds ?? matched.map((m: MemoryItem) => m.id),
                     ttsResponse:
-                      streamDone && existing ? existing.ttsResponse : (fullStreamTts || accumulatedTtsText || undefined),
+                      streamDone ? (fullStreamTts || accumulatedTtsText || undefined) : (accumulatedTtsText || undefined),
                     toolEvents: mergedToolEvents,
                     pendingApprovals: mergedApprovals,
                   };
@@ -552,7 +552,9 @@ export const App: React.FC = () => {
         return;
       }
 
-      streamDone = true;
+      if (!speaker) {
+        streamDone = true;
+      }
       if (result.toolEvents && result.toolEvents.length > 0) streamedToolEvents = result.toolEvents;
       if (result.pendingApprovals && result.pendingApprovals.length > 0) streamedApprovals = result.pendingApprovals;
 
@@ -611,7 +613,11 @@ export const App: React.FC = () => {
       }
 
       if (result.decommissionNotice) setModelNotice(result.decommissionNotice);
-      if (result.fallbackModel && result.fallbackModel !== currentModel) {
+      if (
+        result.fallbackModel &&
+        result.fallbackModel !== currentModel &&
+        modelOptions.some((m) => m.id === result.fallbackModel)
+      ) {
         setCurrentModel(result.fallbackModel);
         try {
           localStorage.setItem('amadeus_selected_model', result.fallbackModel);
@@ -665,35 +671,49 @@ export const App: React.FC = () => {
           camera: result.camera,
           recalledIds: finalRecalledIds,
         };
-        if (fullStreamResponse) {
-          setHistory((prev) => {
-            if (!isTurnActive()) return prev;
-            const existing = prev.find((m) => m.id === aiMsgId);
-            const finalMsg: ChatMessage = {
-              id: aiMsgId,
-              sender: 'amadeus',
-              content: fullStreamResponse,
-              timestamp: existing?.timestamp ?? Date.now(),
-              emotion: result.emotion,
-              pose: result.pose,
-              camera: result.camera,
-              recalledMemories: finalRecalledIds,
-              ttsResponse: fullStreamTts || undefined,
-              toolEvents:
-                result.toolEvents && result.toolEvents.length > 0
-                  ? result.toolEvents
-                  : existing?.toolEvents,
-              pendingApprovals: mergeApprovals(existing?.pendingApprovals, streamedApprovals),
-            };
-            const syncedHistory = existing
-              ? prev.map((m) => (m.id === aiMsgId ? finalMsg : m))
-              : [...prev, finalMsg];
-            MemoryService.saveActiveSession(turnSessionId, syncedHistory);
-            return syncedHistory;
-          });
+        const finalizeStreamedTurn = () => {
+          streamDone = true;
+          if (!mountedRef.current || sessionIdRef.current !== turnSessionId) return;
+          if (activeTurnIdRef.current === turnId) {
+            setCurrentEmotion(result.emotion);
+            if (result.pose) setCurrentPose(result.pose);
+            if (result.camera) setCurrentCamera(result.camera);
+            if (fullStreamResponse) setCurrentSubtitle(fullStreamResponse);
+          }
+          if (fullStreamResponse) {
+            setHistory((prev) => {
+              if (!mountedRef.current || sessionIdRef.current !== turnSessionId) return prev;
+              const existing = prev.find((m) => m.id === aiMsgId);
+              const finalMsg: ChatMessage = {
+                id: aiMsgId,
+                sender: 'amadeus',
+                content: fullStreamResponse,
+                timestamp: existing?.timestamp ?? Date.now(),
+                emotion: result.emotion,
+                pose: result.pose,
+                camera: result.camera,
+                recalledMemories: finalRecalledIds,
+                ttsResponse: fullStreamTts || undefined,
+                toolEvents:
+                  result.toolEvents && result.toolEvents.length > 0
+                    ? result.toolEvents
+                    : existing?.toolEvents,
+                pendingApprovals: mergeApprovals(existing?.pendingApprovals, streamedApprovals),
+              };
+              const syncedHistory = existing
+                ? prev.map((m) => (m.id === aiMsgId ? finalMsg : m))
+                : [...prev, finalMsg];
+              MemoryService.saveActiveSession(turnSessionId, syncedHistory);
+              return syncedHistory;
+            });
+          }
+          setSessions(MemoryService.getSessionLogs());
+        };
+        if (speaker) {
+          speaker.end(finalizeStreamedTurn);
+        } else {
+          finalizeStreamedTurn();
         }
-        setSessions(MemoryService.getSessionLogs());
-        speaker?.end();
       } else {
         speaker?.cancel();
         const aiMessage: ChatMessage = {

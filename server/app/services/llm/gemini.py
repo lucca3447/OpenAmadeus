@@ -5,18 +5,49 @@ import httpx
 from app.core.config import API_BASE_GEMINI, PREFERRED_GEMINI_MODELS
 
 MODEL_LIST_TTL_SEC = 600.0
+MODEL_COOLDOWN_SEC = 180.0
 _gemini_usable_cache: Dict[str, Tuple[float, List[str]]] = {}
+_model_cooldown_until: Dict[str, float] = {}
 
 
 def clear_gemini_model_cache() -> None:
     _gemini_usable_cache.clear()
+    _model_cooldown_until.clear()
+
+
+def mark_model_cooldown(model: str, ttl_sec: float = MODEL_COOLDOWN_SEC) -> None:
+    if model:
+        _model_cooldown_until[model] = time.monotonic() + ttl_sec
+
+
+def clear_model_cooldown(model: str) -> None:
+    if model:
+        _model_cooldown_until.pop(model, None)
+
+
+def partition_cooled_models(candidates: List[str]) -> List[str]:
+    """Moves models currently in failure cooldown to the tail so healthy models try first."""
+    if not _model_cooldown_until or len(candidates) <= 1:
+        return candidates
+    now = time.monotonic()
+    healthy: List[str] = []
+    cooled: List[str] = []
+    for m in candidates:
+        exp = _model_cooldown_until.get(m)
+        if exp is not None and exp > now:
+            cooled.append(m)
+        else:
+            if exp is not None:
+                _model_cooldown_until.pop(m, None)
+            healthy.append(m)
+    return healthy + cooled
 
 
 def build_gemini_generation_config(
     model: str = "",
     *,
     temperature: float = 0.85,
-    max_output_tokens: int = 2048,
+    max_output_tokens: int = 4096,
 ) -> Dict[str, Any]:
     # Active Gemini aliases (flash-latest / 3.x) reject presence/frequency penalties with HTTP 400.
     return {

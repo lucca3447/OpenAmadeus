@@ -130,6 +130,7 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
     # 2. Parse emotion tag (isolated <!--emotion:...--> or composite <!--emotion:tsundere,pose:...-->)
     emotion = "neutral"
     emotion_match = None
+    found_emotions: list[str] = []
     comment_matches = re.findall(r"<!--([\s\S]*?)(?:-->|-+>|>+|$)", clean, re.IGNORECASE)
     for c in comment_matches:
         if re.match(r"(?i)^remember(?:\s*:|\s)", c.strip()):
@@ -140,9 +141,22 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
             tokens = re.split(r"[\s|,;/]+", raw_emo_val)
             for tok in tokens:
                 if tok in VALID_EMOTIONS:
-                    emotion = tok
+                    found_emotions.append(tok)
                     emotion_match = emo_m
                     break
+
+    if found_emotions:
+        # Preserve an expressive opening reaction when a multi-sentence reply ends on a generic follow-up tag
+        first_emo = found_emotions[0]
+        last_emo = found_emotions[-1]
+        if (
+            len(found_emotions) >= 2
+            and last_emo in ("analytical", "neutral", "thinking", "serious")
+            and first_emo not in ("analytical", "neutral", "thinking", "serious")
+        ):
+            emotion = first_emo
+        else:
+            emotion = last_emo
 
     # Infallible removal of all comment tags (including malformed >> or unclosed trailing <!--) so zero metadata leaks into speech
     clean = re.sub(r"<!--[\s\S]*?(?:-->|-+>|>+|$)", "", clean)
@@ -430,17 +444,17 @@ def infer_sentence_shift(
         return {"emotion": next_emo, "pose": "default", "camera": "closeup"}
 
     # 4. Concrete example / open explanation pivot -> uncross arms to pose:default
-    if pose == "crossed_arms" and (
-        re.search(r"\b(por exemplo|imagine|na pr[áa]tica|pense bem|ou seja|basicamente|em outras palavras|veja bem|for example|imagine|in practice|basically|in other words)\b|たとえば|例えば|つまり|要するに", low)
-        or index % 2 == 1
+    if pose == "crossed_arms" and re.search(
+        r"\b(por exemplo|imagine|na pr[áa]tica|pense bem|ou seja|basicamente|em outras palavras|veja bem|for example|imagine|in practice|basically|in other words)\b|たとえば|例えば|つまり|要するに",
+        low,
     ):
         next_emo = "thinking" if emotion == "analytical" else ("neutral" if emotion == "stern" else emotion)
         return {"emotion": next_emo, "pose": "default", "camera": "closeup"}
 
     # 5. Deep theoretical / analytical pivot from default pose -> cross arms for that point
-    if pose == "default" and (
-        re.search(r"\b(entretanto|por[ée]m|contudo|por outro lado|matematicamente|fisicamente|equa[çc][ãa]o|m[ée]trica|tensor|entropia|hip[óo]tese|however|nevertheless|on the other hand|mathematically|physically|equation|entropy|hypothesis)\b|しかし|ただし|数学的に|物理的に|仮説", low)
-        or (index % 2 == 1 and emotion in ("thinking", "analytical", "annoyed", "stern"))
+    if pose == "default" and re.search(
+        r"\b(entretanto|por[ée]m|contudo|por outro lado|matematicamente|fisicamente|equa[çc][ãa]o|m[ée]trica|tensor|entropia|hip[óo]tese|however|nevertheless|on the other hand|mathematically|physically|equation|entropy|hypothesis)\b|しかし|ただし|数学的に|物理的に|仮説",
+        low,
     ):
         next_emo = "analytical" if emotion in ("thinking", "neutral") else emotion
         return {"emotion": next_emo, "pose": "crossed_arms", "camera": "medium"}

@@ -45,8 +45,8 @@ export interface SentenceSpeaker {
   enqueue(text: string, onAudible?: () => void, emotion?: string, overrideOpts?: Partial<SpeakOptions>): void;
   /** Plays a pre-fetched/cached Response (such as a micro-filler) onto the shared timeline without interrupting anything. */
   enqueueCachedResponse(res: Response, onAudible?: () => void): void;
-  /** No more sentences: resolves options.onEnd after the last audio finishes. */
-  end(): void;
+  /** No more sentences: resolves options.onEnd (and optional onSettled) after the last audio finishes or aborts. */
+  end(onSettled?: () => void): void;
   cancel(): void;
 }
 
@@ -1651,15 +1651,14 @@ export class SpeechService {
           }
         });
       },
-      end: () => {
+      end: (onSettled?: () => void) => {
         chain = chain.then(async () => {
           await this.waitUntilAudioTime(timeline.next, signal);
-          if (signal.aborted) {
-            finishOnce();
-            return;
+          if (!signal.aborted) {
+            this.isSpeakingAudio = false;
+            this.notifyLipSync(false, 0);
           }
-          this.isSpeakingAudio = false;
-          this.notifyLipSync(false, 0);
+          onSettled?.();
           finishOnce();
         });
       },

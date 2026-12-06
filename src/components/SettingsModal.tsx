@@ -205,23 +205,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (affectState) setLocalAffect(affectState);
   }, [affectState]);
 
-  const handleRunDiagnostics = async () => {
+  const handleRunDiagnostics = async (force = true) => {
     setIsRunningDiag(true);
     const remoteUrl = voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl;
-    const [m, h, v, tools, aff] = await Promise.all([
+
+    // 1. Fast local telemetry & MCP tools (<10ms) — never blocked by remote/local TTS worker pings
+    const fastPromise = Promise.all([
       BackendService.getMetrics(),
-      BackendService.checkHealth(true),
-      BackendService.getVoiceStatus(remoteUrl),
+      BackendService.checkHealth(force),
       BackendService.listTools(),
       BackendService.getAffectState(currentUiLang),
-    ]);
-    if (!mountedRef.current) return;
-    setBackendMetrics(m);
-    setDiagHealth(h);
-    setDiagVoice(v);
-    setDiagTools(tools);
-    if (aff) setLocalAffect(aff);
-    setIsRunningDiag(false);
+    ]).then(([m, h, tools, aff]) => {
+      if (!mountedRef.current) return;
+      setBackendMetrics(m);
+      setDiagHealth(h);
+      setDiagTools(tools);
+      if (aff) setLocalAffect(aff);
+    });
+
+    // 2. Slower voice sub-engine ping runs independently without delaying MCP/Telemetry UI
+    const voicePromise = BackendService.getVoiceStatus(remoteUrl).then((v) => {
+      if (!mountedRef.current) return;
+      setDiagVoice(v);
+    });
+
+    await Promise.allSettled([fastPromise, voicePromise]);
+    if (mountedRef.current) setIsRunningDiag(false);
   };
 
   const handleResetAffectPad = async () => {
@@ -246,7 +255,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (isOpen && activeSection === 'system') {
-      void handleRunDiagnostics();
+      void handleRunDiagnostics(false);
     }
   }, [isOpen, activeSection]);
 
@@ -1372,7 +1381,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={handleRunDiagnostics}
+                        onClick={() => handleRunDiagnostics(true)}
                         disabled={isRunningDiag}
                         className="copper-capsule px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-bold text-amber-200 hover:text-white disabled:opacity-50"
                       >
@@ -1502,9 +1511,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
 
-                  {/* Cognitive Core, MCP Tools & PAD Affect Telemetry (v0.4.0) */}
-                  {(backendMetrics?.cognitive || backendMetrics?.tools || localAffect) && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-amber-900/30 text-[10px] font-mono">
+                  {/* Cognitive Core, MCP Tools & PAD Affect Telemetry (v0.4.0) — always rendered immediately */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-amber-900/30 text-[10px] font-mono">
                       {backendMetrics?.cognitive && (
                         <div className="p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
@@ -1535,20 +1543,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                       )}
 
-                      {backendMetrics?.tools && (
-                        <div className="p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-1.5">
-                          <div className="engraved-serif text-[10px] font-bold text-amber-200">
-                            {t.systemSec.mcpTitle}
-                          </div>
-                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-zinc-300">
-                            <span>{t.systemSec.mcpServersLabel}: <strong className="text-emerald-300">{backendMetrics.tools.active_servers}</strong></span>
-                            <span>{t.systemSec.mcpToolsLabel}: <strong className="text-amber-300">{backendMetrics.tools.registered_tools}</strong></span>
-                            <span>{t.systemSec.mcpApprovalsLabel}: <strong className={backendMetrics.tools.pending_approvals > 0 ? 'text-orange-400' : 'text-zinc-400'}>{backendMetrics.tools.pending_approvals}</strong></span>
-                          </div>
-                          <details className="amadeus-details pt-0.5">
-                            <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
-                              <span>{t.systemSec.mcpToolsSummary} ({diagTools?.tools.length ?? backendMetrics.tools.registered_tools})</span>
-                            </summary>
+                      <div className="p-2.5 bg-zinc-950/90 border border-zinc-800 space-y-1.5">
+                        <div className="engraved-serif text-[10px] font-bold text-amber-200">
+                          {t.systemSec.mcpTitle}
+                        </div>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-zinc-300">
+                          <span>{t.systemSec.mcpServersLabel}: <strong className="text-emerald-300">{backendMetrics?.tools?.active_servers ?? diagTools?.servers.length ?? '—'}</strong></span>
+                          <span>{t.systemSec.mcpToolsLabel}: <strong className="text-amber-300">{backendMetrics?.tools?.registered_tools ?? diagTools?.tools.length ?? '—'}</strong></span>
+                          <span>{t.systemSec.mcpApprovalsLabel}: <strong className={(backendMetrics?.tools?.pending_approvals ?? 0) > 0 ? 'text-orange-400' : 'text-zinc-400'}>{backendMetrics?.tools?.pending_approvals ?? 0}</strong></span>
+                        </div>
+                        <details className="amadeus-details pt-0.5">
+                          <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
+                            <span>{t.systemSec.mcpToolsSummary} ({diagTools?.tools.length ?? backendMetrics?.tools?.registered_tools ?? 0})</span>
+                          </summary>
                             <div className="mt-1.5 space-y-1 max-h-28 overflow-y-auto pr-1">
                               {!diagTools || diagTools.tools.length === 0 ? (
                                 <div className="text-zinc-500">{t.systemSec.mcpNoTools}</div>
@@ -1608,8 +1615,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </p>
                             </div>
                           )}
-                        </div>
-                      )}
+                      </div>
 
                       {backendMetrics?.turn_taking && (
                         <div className="md:col-span-2 px-2.5 py-1.5 bg-zinc-950/90 border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-[10px]">
@@ -1652,8 +1658,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           )}
                         </div>
                       )}
-                    </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* Active Runtime Architecture Spec Ledger */}

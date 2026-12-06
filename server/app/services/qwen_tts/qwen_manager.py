@@ -186,7 +186,8 @@ class QwenTTSManager:
         t0 = time.perf_counter()
         try:
             client = cls.get_client()
-            res = await client.get(f"{url}/health", timeout=4.0)
+            probe_timeout = 3.5 if cls.is_remote_url(url) else 0.75
+            res = await client.get(f"{url}/health", timeout=probe_timeout)
             ping_ms = round((time.perf_counter() - t0) * 1000, 1)
             if res.status_code == 200:
                 data = res.json()

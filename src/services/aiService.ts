@@ -56,7 +56,9 @@ export const OPENROUTER_DEFAULT_MODELS: ModelOption[] = [
 ];
 
 export const GEMINI_DEFAULT_MODELS: ModelOption[] = [
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'gemini', isRecommended: true },
+  { id: 'gemini-flash-latest', label: 'Gemini Flash (Latest)', provider: 'gemini', isRecommended: true },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite (Latest)', provider: 'gemini' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'gemini' },
   { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite', provider: 'gemini' },
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', provider: 'gemini' },
 ];
@@ -1078,6 +1080,7 @@ export class AIService {
           streamError: backendRes.error && backendRes.response ? backendRes.error : undefined,
           learnedMemory: backendRes.learnedMemory,
           sessionId: backendRes.sessionId,
+          fallbackModel: backendRes.fallbackModel,
           metrics: backendRes.metrics,
           affectState: backendRes.affectState,
           toolEvents: backendRes.toolEvents,

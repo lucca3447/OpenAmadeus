@@ -11,9 +11,12 @@ from app.services.emotion_service import is_scratchpad_or_reasoning, sanitize_re
 from app.services.llm.gemini import (
     GeminiError,
     build_gemini_generation_config,
+    clear_model_cooldown,
     gemini_request,
     get_candidate_models,
     is_gemini_retryable_400,
+    mark_model_cooldown,
+    partition_cooled_models,
 )
 from app.services.llm.groq import get_groq_candidate_models
 
@@ -31,15 +34,18 @@ def detect_provider(api_key: str) -> str:
 
 
 def resolve_api_keys(req: Any) -> List[str]:
-    if (getattr(req, "selectedModel", None) or "").strip().lower() == "offline":
+    sel = (getattr(req, "selectedModel", None) or "").strip().lower()
+    if sel == "offline":
         return []
     explicit = (getattr(req, "apiKey", None) or "").strip()
     if explicit:
         return [explicit]
-    keys = [
-        os.environ.get(env_name, "").strip()
-        for env_name in ("GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY")
-    ]
+    env_order = ["GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"]
+    if sel.startswith("gemini"):
+        env_order = ["GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"]
+    elif ":free" in sel or "/" in sel and not sel.startswith(("openai/gpt-oss", "qwen/", "meta-llama/")):
+        env_order = ["OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY"]
+    keys = [os.environ.get(env_name, "").strip() for env_name in env_order]
     return [k for k in keys if k]
 
 
@@ -182,7 +188,8 @@ async def discover_candidates(
         disc_ms = (time.perf_counter() - t0) * 1000.0
         ordered = order_candidates(cands, None, preferred)
 
-    return filter_vision_candidates(provider, ordered, require_vision=require_vision), disc_ms
+    vision_filtered = filter_vision_candidates(provider, ordered, require_vision=require_vision)
+    return partition_cooled_models(vision_filtered), disc_ms
 
 
 async def _complete_openai_compat(
@@ -241,6 +248,7 @@ async def _complete_openai_compat(
                     or "rate limit" in err_low
                 )
                 if is_retryable:
+                    mark_model_cooldown(candidate)
                     last_err = GeminiError(res.status_code, err_body)
                     fallback_attempts += 1
                     print(f"[OpenAmadeus Core] {label} model {candidate} returned {res.status_code}, trying next...")
@@ -266,11 +274,13 @@ async def _complete_openai_compat(
             if not clean_candidate or is_scratchpad_or_reasoning(clean_candidate):
                 if not allow_fallback:
                     raise GeminiError(502, f"[MODO FIXO {label} • {candidate}] Resposta vazia ou raciocínio interno sem diálogo.")
+                mark_model_cooldown(candidate)
                 last_err = GeminiError(502, f"[{label} • {candidate}] Resposta vazia ou raciocínio interno.")
                 fallback_attempts += 1
                 print(f"[OpenAmadeus Core] {label} model {candidate} returned empty/reasoning, trying next candidate...")
                 continue
 
+            clear_model_cooldown(candidate)
             if is_groq:
                 model_cache[fp] = candidate
             used = f"{candidate if is_groq else candidate.replace(':free', '')} {suffix}"
@@ -347,21 +357,25 @@ async def complete_chat(
             if not raw_reply:
                 if not allow_fallback:
                     raise GeminiError(502, f"[MODO FIXO GEMINI • {candidate_model}] Resposta vazia.")
+                mark_model_cooldown(candidate_model)
                 last_err = GeminiError(502, f"[GEMINI • {candidate_model}] Resposta vazia.")
                 fallback_attempts += 1
                 continue
+            clear_model_cooldown(candidate_model)
             model_cache[api_key[-8:]] = candidate_model
             llm_ms = (time.perf_counter() - t0) * 1000.0
             return raw_reply, candidate_model, candidate_model, fallback_attempts, llm_ms
         except httpx.HTTPError as http_err:
             last_err = GeminiError(0, f"Erro de conexão (GEMINI): {type(http_err).__name__}: {http_err}")
             if allow_fallback:
+                mark_model_cooldown(candidate_model)
                 fallback_attempts += 1
                 continue
             raise last_err
         except GeminiError as e:
             last_err = e
             if allow_fallback and (e.code in (0, 503, 429, 404) or is_gemini_retryable_400(e.code, e.message)):
+                mark_model_cooldown(candidate_model)
                 fallback_attempts += 1
                 print(f"[OpenAmadeus Core] Model {candidate_model} returned {e.code}, trying next...")
                 continue

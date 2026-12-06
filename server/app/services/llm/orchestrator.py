@@ -753,6 +753,7 @@ class LLMOrchestrator:
             max_loop_steps = MCP_MAX_TOOL_STEPS if tools_active else 0
             is_groq = False
             is_openrouter = False
+            final_locked_raw_model: Optional[str] = None
 
             async with self._llm_client(35.0) as client:
                 for prov_idx, current_key in enumerate(active_keys):
@@ -852,6 +853,7 @@ class LLMOrchestrator:
                                     continue
                                 if kind == "model":
                                     locked_raw_model = val
+                                    final_locked_raw_model = val
                                     used_model = f"{val} (Groq LPU)" if is_groq else (
                                         f"{val.replace(':free', '')} (OpenRouter)" if is_openrouter else val)
                                     if is_groq:
@@ -961,6 +963,8 @@ class LLMOrchestrator:
                 req, raw, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals),
             )
+            if allow_fallback and preferred and final_locked_raw_model and final_locked_raw_model != preferred:
+                response.fallbackModel = final_locked_raw_model
             response.toolEvents = tool_events
             response.pendingApprovals = pending_approvals
             response.metrics = _record_stream("ok")
