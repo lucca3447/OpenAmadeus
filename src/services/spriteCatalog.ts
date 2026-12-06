@@ -160,14 +160,15 @@ export function preloadEmotionSprites(
 }
 
 /**
- * Preloads active camera sprites on demand without causing a 70MB network waterfall.
+ * Preloads active camera sprites in two tiers: neutral lip-sync frames immediately,
+ * and secondary emotions on idle so HTTP/1.1 dev pools and WebView boot stay responsive.
  */
 export function preloadPrimarySprites(camera: CameraFraming = 'closeup'): void {
   if (typeof window === 'undefined' || preloadedCameras.has(camera)) return;
   preloadedCameras.add(camera);
 
   const camCode = CAMERA_PREFIX[camera] || 'JL';
-  const loadImg = (url: string, priority: 'high' | 'auto' = 'auto') => {
+  const loadImg = (url: string, priority: 'high' | 'low' | 'auto' = 'auto') => {
     const img = new Image() as HTMLImageElement & { fetchPriority?: string };
     if ('fetchPriority' in img) {
       img.fetchPriority = priority;
@@ -175,25 +176,35 @@ export function preloadPrimarySprites(camera: CameraFraming = 'closeup'): void {
     img.src = url;
   };
 
-  // Immediate priority: baseline neutral mouth flap frames
+  // Tier 1 (immediate): baseline neutral mouth flap frames
   loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000100.png`, 'high');
   loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000101.png`, 'high');
   loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000102.png`, 'high');
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000a00.png`, 'auto'); // blink
 
-  // High priority for happy/smile (the most common greeting expression)
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000600.png`, 'high');
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000601.png`, 'high');
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000602.png`, 'high');
+  // Tier 2 (idle): blink, greeting smile, and other core emotions
+  const deferredUrls = [
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000a00.png`, // blink
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000600.png`, // happy/smile
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000601.png`,
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000602.png`,
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000900.png`, // thinking (calculating)
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000b00.png`, // surprised (wide eyes)
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000500.png`, // sad (hurt downcast)
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000700.png`, // stern / determined
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000800.png`, // blushing / tsundere
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000300.png`, // annoyed / jitome
+    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000400.png`, // worried / empathetic
+    `${SPRITE_BASE_PATH}/CRS_${camCode}E_40000100.png`, // crossed arms analytical
+    `${SPRITE_BASE_PATH}/CRS_${camCode}E_40000400.png`, // crossed arms disdain
+  ];
 
-  // Baseline closed frames for other core emotions
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000900.png`, 'auto'); // thinking (calculating)
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000b00.png`, 'auto'); // surprised (wide eyes)
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000500.png`, 'auto'); // sad (hurt downcast)
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000700.png`, 'auto'); // stern / determined
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000800.png`, 'auto'); // blushing / tsundere
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000300.png`, 'auto'); // annoyed / jitome
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000400.png`, 'auto'); // worried / empathetic
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}E_40000100.png`, 'auto'); // crossed arms analytical
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}E_40000400.png`, 'auto'); // crossed arms disdain
+  const loadDeferred = () => {
+    deferredUrls.forEach((url) => loadImg(url, 'low'));
+  };
+
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(loadDeferred, { timeout: 1500 });
+  } else {
+    window.setTimeout(loadDeferred, 400);
+  }
 }

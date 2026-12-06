@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
 import { CoreMemorySnapshot, MemoryItem, PersonaProfile } from '../types/amadeus';
-import { BackendService } from '../services/backendService';
+import { BackendService, type BackendHealth } from '../services/backendService';
 import { getUiText } from '../i18n';
 import {
   Brain,
@@ -32,8 +32,12 @@ interface MemoryInspectorModalProps {
   persona: PersonaProfile;
   recalledMemoryIds?: string[];
   onMemoryAdded?: () => void;
+  backendHealth?: BackendHealth | null;
   lang?: string;
 }
+
+const formatBackendDetails = (health: BackendHealth): string =>
+  `ChromaDB (${health.chromaCount}) + SQLite (${health.totalSessions})`;
 
 export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   isOpen,
@@ -41,13 +45,16 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   persona,
   recalledMemoryIds = [],
   onMemoryAdded,
+  backendHealth = null,
   lang,
 }) => {
   const t = getUiText(lang).memoryModal;
   const [filterSource, setFilterSource] = useState<InspectorTab>('all');
   const [showAddForm, setShowAddForm] = useState(false);
-  const [backendAvailable, setBackendAvailable] = useState<boolean>(false);
-  const [backendDetails, setBackendDetails] = useState<string>('');
+  const [backendAvailable, setBackendAvailable] = useState<boolean>(Boolean(backendHealth));
+  const [backendDetails, setBackendDetails] = useState<string>(() =>
+    backendHealth ? formatBackendDetails(backendHealth) : ''
+  );
 
   // Core Memory RAM editor state
   const [coreSnapshot, setCoreSnapshot] = useState<CoreMemorySnapshot | null>(null);
@@ -111,11 +118,17 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     setConfirmClearLearned(false);
     setInspectorNotice(null);
     setCoreStatusMsg(null);
+    if (backendHealth) {
+      setBackendAvailable(true);
+      setBackendDetails(formatBackendDetails(backendHealth));
+      void loadCoreMemory();
+      return;
+    }
     BackendService.checkHealth().then((health) => {
       if (cancelled || !mountedRef.current) return;
       if (health) {
         setBackendAvailable(true);
-        setBackendDetails(`ChromaDB (${health.chromaCount}) + SQLite (${health.totalSessions})`);
+        setBackendDetails(formatBackendDetails(health));
         void loadCoreMemory();
       } else {
         setBackendAvailable(false);
@@ -125,7 +138,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
+  }, [isOpen, backendHealth]);
 
   useEffect(() => {
     if (!isOpen || !backendAvailable || filterSource !== 'beliefs') return;

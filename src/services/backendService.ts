@@ -100,15 +100,17 @@ export class BackendService {
   private static cachedHealth: BackendHealth | null = null;
   private static inflightHealthCheck: Promise<BackendHealth | null> | null = null;
   private static lastCheckTime = 0;
-  private static CHECK_INTERVAL_MS = 15000; // Check health every 15s
+  private static ONLINE_CHECK_INTERVAL_MS = 15000;
+  private static OFFLINE_CHECK_INTERVAL_MS = 2000; // Short negative TTL so local sidecar cold-start recovers quickly
 
   /**
    * Probes if the local FastAPI Python backend (SQLite + ChromaDB) is running.
-   * Caches both online and offline results for 15s unless `force` is true.
+   * Caches online results for 15s and offline results for 2s unless `force` is true.
    */
   static async checkHealth(force = false): Promise<BackendHealth | null> {
     const now = Date.now();
-    if (!force && this.isAvailable !== null && now - this.lastCheckTime < this.CHECK_INTERVAL_MS) {
+    const ttl = this.isAvailable ? this.ONLINE_CHECK_INTERVAL_MS : this.OFFLINE_CHECK_INTERVAL_MS;
+    if (!force && this.isAvailable !== null && now - this.lastCheckTime < ttl) {
       return this.isAvailable ? this.cachedHealth : null;
     }
     if (!force && this.inflightHealthCheck) {

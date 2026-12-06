@@ -34,15 +34,12 @@ import { useIdleInitiative } from './hooks/useIdleInitiative';
 import { useVoiceInput } from './hooks/useVoiceInput';
 import { useChatTurn } from './hooks/useChatTurn';
 
-const MemoryInspectorModal = React.lazy(() =>
-  import('./components/MemoryInspectorModal').then((m) => ({ default: m.MemoryInspectorModal }))
-);
-const SettingsModal = React.lazy(() =>
-  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
-);
-const LegalNoticeModal = React.lazy(() =>
-  import('./components/LegalNoticeModal').then((m) => ({ default: m.LegalNoticeModal }))
-);
+import { MemoryInspectorModal } from './components/MemoryInspectorModal';
+import { SettingsModal } from './components/SettingsModal';
+import { LegalNoticeModal } from './components/LegalNoticeModal';
+
+// Bounded cold-start retries for local FastAPI/Tauri sidecar boot (non-blocking)
+const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
 
 export const App: React.FC = () => {
   const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
@@ -52,6 +49,7 @@ export const App: React.FC = () => {
   const leadTransitionTimerRef = useRef<number | null>(null);
   const idleStageRef = useRef<number>(0);
   const idleTimerRef = useRef<number | null>(null);
+  const bootRetryTimerRef = useRef<number | null>(null);
 
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
   const [backendChecked, setBackendChecked] = useState<boolean>(false);
@@ -236,6 +234,10 @@ export const App: React.FC = () => {
   }, []);
 
   const handleRetryBackend = useCallback(async () => {
+    if (bootRetryTimerRef.current !== null) {
+      window.clearTimeout(bootRetryTimerRef.current);
+      bootRetryTimerRef.current = null;
+    }
     const health = await BackendService.checkHealth(true);
     if (!mountedRef.current) return;
     setBackendHealth(health);
@@ -253,31 +255,47 @@ export const App: React.FC = () => {
     }
   }, [refreshPersonaMemories, hydrateCognitiveState, uiLang, t.appNotices.backendOffline]);
 
-  // Boot health check, sprite preload & session sync
+  // Boot health check (with bounded local-sidecar cold-start retry), sprite preload & session sync
   useEffect(() => {
     mountedRef.current = true;
     let cancelled = false;
     preloadPrimarySprites('closeup');
-    BackendService.checkHealth().then((health) => {
-      if (cancelled || !mountedRef.current) return;
-      setBackendHealth(health);
-      setBackendChecked(true);
-      if (health) {
-        const bootSessionId = sessionIdRef.current;
-        void refreshPersonaMemories(health);
-        let bootLang = 'pt';
-        try {
-          bootLang = localStorage.getItem('amadeus_ui_lang') || 'pt';
-        } catch {}
-        void hydrateCognitiveState(normalizeAppLang(bootLang), bootSessionId);
-        BackendService.listSessions().then((remoteSessions) => {
-          if (cancelled || !mountedRef.current) return;
-          if (remoteSessions && remoteSessions.length > 0) {
-            setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
+
+    const probeBackend = (attempt: number) => {
+      BackendService.checkHealth(attempt > 0).then((health) => {
+        if (cancelled || !mountedRef.current) return;
+        setBackendHealth(health);
+        setBackendChecked(true);
+        if (health) {
+          if (bootRetryTimerRef.current !== null) {
+            window.clearTimeout(bootRetryTimerRef.current);
+            bootRetryTimerRef.current = null;
           }
-        });
-      }
-    });
+          const bootSessionId = sessionIdRef.current;
+          void refreshPersonaMemories(health);
+          let bootLang = 'pt';
+          try {
+            bootLang = localStorage.getItem('amadeus_ui_lang') || 'pt';
+          } catch {}
+          void hydrateCognitiveState(normalizeAppLang(bootLang), bootSessionId);
+          BackendService.listSessions().then((remoteSessions) => {
+            if (cancelled || !mountedRef.current) return;
+            if (remoteSessions && remoteSessions.length > 0) {
+              setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
+            }
+          });
+        } else if (attempt < BOOT_RETRY_DELAYS_MS.length) {
+          bootRetryTimerRef.current = window.setTimeout(() => {
+            bootRetryTimerRef.current = null;
+            if (!cancelled && mountedRef.current) {
+              probeBackend(attempt + 1);
+            }
+          }, BOOT_RETRY_DELAYS_MS[attempt]);
+        }
+      });
+    };
+
+    probeBackend(0);
     return () => {
       cancelled = true;
       mountedRef.current = false;
@@ -285,6 +303,10 @@ export const App: React.FC = () => {
       BackendService.cancelChatStream();
       SpeechService.stopSpeaking();
       SpeechService.stopListening(true);
+      if (bootRetryTimerRef.current !== null) {
+        window.clearTimeout(bootRetryTimerRef.current);
+        bootRetryTimerRef.current = null;
+      }
       if (leadTransitionTimerRef.current !== null) {
         window.clearTimeout(leadTransitionTimerRef.current);
         leadTransitionTimerRef.current = null;
@@ -742,54 +764,53 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      <React.Suspense fallback={null}>
-        {isMemoryModalOpen && (
-          <MemoryInspectorModal
-            lang={uiLang}
-            isOpen={isMemoryModalOpen}
-            onClose={() => setIsMemoryModalOpen(false)}
-            persona={persona}
-            recalledMemoryIds={recalledMemoryIds}
-            onMemoryAdded={refreshPersonaMemories}
-          />
-        )}
+      {isMemoryModalOpen && (
+        <MemoryInspectorModal
+          lang={uiLang}
+          isOpen={isMemoryModalOpen}
+          onClose={() => setIsMemoryModalOpen(false)}
+          persona={persona}
+          recalledMemoryIds={recalledMemoryIds}
+          onMemoryAdded={refreshPersonaMemories}
+          backendHealth={backendHealth}
+        />
+      )}
 
-        {isSettingsModalOpen && (
-          <SettingsModal
-            lang={uiLang}
-            uiLang={uiLang}
-            onChangeUiLang={handleSelectUiLang}
-            isOpen={isSettingsModalOpen}
-            onClose={() => setIsSettingsModalOpen(false)}
-            initialSection={settingsSection}
-            apiKey={apiKey}
-            onSaveApiKey={handleSaveApiKey}
-            serverLlmProvider={serverLlmProvider}
-            voiceSettings={voiceSettings}
-            onSaveVoiceSettings={handleSaveVoiceSettings}
-            llmSettings={llmSettings}
-            onSaveLlmSettings={handleSaveLlmSettings}
-            scanlines={scanlines}
-            onToggleScanlines={handleToggleScanlines}
-            showEmotionHud={showEmotionHud}
-            onToggleEmotionHud={(val) => handleToggleEmotionHud(val)}
-            defaultCamera={defaultCamera}
-            onSaveDefaultCamera={handleSaveDefaultCamera}
-            lastTurnTelemetry={lastTurnTelemetry}
-            turnTelemetryHistory={turnTelemetryHistory}
-            affectState={affectState}
-            onAffectReset={setAffectState}
-          />
-        )}
+      {isSettingsModalOpen && (
+        <SettingsModal
+          lang={uiLang}
+          uiLang={uiLang}
+          onChangeUiLang={handleSelectUiLang}
+          isOpen={isSettingsModalOpen}
+          onClose={() => setIsSettingsModalOpen(false)}
+          initialSection={settingsSection}
+          apiKey={apiKey}
+          onSaveApiKey={handleSaveApiKey}
+          serverLlmProvider={serverLlmProvider}
+          voiceSettings={voiceSettings}
+          onSaveVoiceSettings={handleSaveVoiceSettings}
+          llmSettings={llmSettings}
+          onSaveLlmSettings={handleSaveLlmSettings}
+          scanlines={scanlines}
+          onToggleScanlines={handleToggleScanlines}
+          showEmotionHud={showEmotionHud}
+          onToggleEmotionHud={(val) => handleToggleEmotionHud(val)}
+          defaultCamera={defaultCamera}
+          onSaveDefaultCamera={handleSaveDefaultCamera}
+          lastTurnTelemetry={lastTurnTelemetry}
+          turnTelemetryHistory={turnTelemetryHistory}
+          affectState={affectState}
+          onAffectReset={setAffectState}
+        />
+      )}
 
-        {isLegalModalOpen && (
-          <LegalNoticeModal
-            lang={uiLang}
-            isOpen={isLegalModalOpen}
-            onClose={() => setIsLegalModalOpen(false)}
-          />
-        )}
-      </React.Suspense>
+      {isLegalModalOpen && (
+        <LegalNoticeModal
+          lang={uiLang}
+          isOpen={isLegalModalOpen}
+          onClose={() => setIsLegalModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

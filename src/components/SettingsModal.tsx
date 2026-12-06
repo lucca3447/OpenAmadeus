@@ -231,7 +231,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || activeSection !== 'voice') return;
     let cancelled = false;
     BackendService.getVoiceModels().then((data) => {
       if (!cancelled && mountedRef.current && data?.rvc_models && data.rvc_models.length > 0) {
@@ -244,9 +244,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, voiceSettings.engine, voiceSettings.qwenMode]);
+  }, [isOpen, activeSection, voiceSettings.engine, voiceSettings.qwenMode]);
 
   useEffect(() => {
+    if (!isOpen || activeSection !== 'voice' || availableVoices.length > 0) return;
     let cancelled = false;
     SpeechService.getAvailableVoices().then((voices) => {
       if (!cancelled && mountedRef.current) {
@@ -256,7 +257,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isOpen, activeSection, availableVoices.length]);
 
   const commitKeys = () => {
     const trimmedMain = tempApiKey.trim();
