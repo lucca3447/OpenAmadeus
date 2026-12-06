@@ -1,0 +1,40 @@
+# Dependencies & virtual environments
+node_modules/
+server/rvc_env/
+server/qwen_env/
+qwen_env/
+venv/
+.venv/
+**/__pycache__/
+**/.pytest_cache/
+
+# Build outputs, local runtime data, weights & media assets
+dist/
+dist-ssr/
+server/data/
+server/weights/
+server/kurisurvc/
+server/rvc_assets/
+public/assets/sprites/
+public/vad/
+assets/
+scratch/
+videosteste/
+temp_test_audio*/
+logs/
+
+# Large datasets, binaries, databases, lockfiles & secrets
+server/training/*.jsonl
+*.wav
+*.mp4
+*.pth
+*.safetensors
+*.onnx
+*.db
+*.db-*
+*.sqlite*
+*.log
+package-lock.json
+.env
+.env.*
+server/mcp_servers.json
