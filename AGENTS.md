@@ -15,7 +15,7 @@
 - `src/App.tsx`: Top-level UI shell and turn orchestration.
 - `src/hooks/`: Focused state hooks (`usePersistedSettings`, `useToolApprovals`, `useIdleInitiative`, `useVoiceInput`, `useModalDialog`).
 - `src/components/`: HUD, modals (`SettingsModal`, `MemoryInspectorModal`, `settings/`).
-- `src/services/`: Backend HTTP/SSE (`backendService`), audio/VAD (`speechService`, `speechDsp`, `vadGate`), parsers (`frontendParsers`), client fallback (`aiService`, `memoryService`).
+- `src/services/`: Backend HTTP/SSE (`backendService`), audio/VAD (`speechService`, `speech/`, `speechDsp`, `vadGate`), parsers (`frontendParsers`), model catalog/key test (`llmCatalog`), session cache (`sessionCache`).
 - `src/i18n*`: Trilingual UI strings (`pt`, `en`, `ja`).
 - `server/app/api/v1/endpoints/`: FastAPI routes (`chat`, `voice`, `memory`, `tools`, `health`, `persona`).
 - `server/app/db/`: SQLite+FTS5+ChromaDB store (`memory_store`, `cognitive_store`, `approval_store`, `temporal_backend`).
