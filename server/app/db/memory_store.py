@@ -1,6 +1,6 @@
 from collections import OrderedDict
 import hashlib
-import math
+import logging
 import os
 import re
 import json
@@ -8,10 +8,9 @@ import secrets
 import sqlite3
 import threading
 import time
-import unicodedata
 from pathlib import Path
 from contextlib import contextmanager
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional
 
 import chromadb
 import numpy as np
@@ -26,74 +25,31 @@ from app.core.config import (
     MEMORY_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE,
     UPSERT_MAX_DISTANCE,
-    RRF_K,
-    FTS_STANDALONE_BM25_MAX,
-    BELIEF_HALF_LIFE_DAYS,
 )
 from app.db.approval_store import ToolApprovalMixin
 from app.db.cognitive_store import CognitiveStateMixin
-from app.services.affect_engine import compute_mood_congruence_boost
+from app.db.hybrid_search import (
+    HybridSearchMixin,
+    _compute_actr_boost,
+    _count_term_hits,
+    _extract_fts_terms,
+    _strip_accents,
+)
+from app.db.schema import (
+    delete_fts_ids,
+    init_sqlite_schema,
+    rebuild_fts,
+    sync_fts_row,
+)
+from app.db.session_store import SessionStoreMixin
+
+logger = logging.getLogger(__name__)
 
 
 def _sanitize_field(value: Optional[str], max_len: int) -> str:
     clean = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
     clean = re.sub(r"\s+", " ", clean).strip()
     return clean[:max_len]
-
-
-def _strip_accents(text: str) -> str:
-    return "".join(
-        ch for ch in unicodedata.normalize("NFKD", text or "") if not unicodedata.combining(ch)
-    )
-
-
-_FTS_STOPWORDS = frozenset({
-    "qual", "quais", "como", "para", "onde", "quem", "que", "por", "porque", "com", "sem",
-    "uma", "uns", "umas", "seu", "sua", "seus", "suas", "meu", "minha", "meus", "minhas",
-    "isso", "isto", "esta", "este", "esse", "essa", "sobre", "fazer", "tudo", "bem", "voce",
-    "voces", "bom", "boa", "dia", "noite", "tarde", "ola", "amanha", "hoje", "agora", "aqui",
-    "ali", "melhor", "pior", "mais", "menos", "muito", "muita", "pouco", "explica", "explique",
-    "descreva", "fale", "diga", "favor", "nao", "sim", "estao", "sao", "era", "foi", "ser",
-    "ter", "tem", "pode", "entre", "costuma", "algum", "alguma", "quanto", "vai", "kurisu",
-    "makise", "the", "and", "for", "with", "about", "what", "where", "when", "why", "how",
-    "who", "which", "are", "was", "were", "you", "your", "this", "that", "from", "into",
-})
-
-
-def _extract_fts_terms(query: str) -> List[str]:
-    folded = _strip_accents(query or "").lower()
-    raw_tokens = re.findall(r"[a-z0-9]{3,}", folded)
-    terms: List[str] = []
-    for tok in raw_tokens:
-        if tok in _FTS_STOPWORDS or tok.isdigit():
-            continue
-        if tok not in terms:
-            terms.append(tok)
-    return terms[:8]
-
-
-def _count_term_hits(terms: List[str], haystack: str) -> int:
-    folded = _strip_accents(haystack or "").lower()
-    hits = 0
-    for term in terms:
-        pat = rf"\b{re.escape(term)}" if len(term) >= 5 else rf"\b{re.escape(term)}\b"
-        if re.search(pat, folded):
-            hits += 1
-    return hits
-
-
-def _compute_actr_boost(
-    confidence: Optional[float],
-    valid_from: Optional[float],
-    access_count: Optional[int],
-    now: float,
-) -> float:
-    """Bounded ACT-R activation tie-breaker blending belief confidence, recency, and reinforcement."""
-    conf = max(0.0, min(1.0, float(confidence if confidence is not None else 0.85)))
-    age_days = max(0.0, (now - float(valid_from or now)) / 86400.0)
-    decay = 0.5 + 0.5 * (2.0 ** (-age_days / max(1.0, BELIEF_HALF_LIFE_DAYS)))
-    rehearsal = 1.0 + 0.15 * math.log1p(max(0, int(access_count or 0)))
-    return 0.004 * conf * decay * rehearsal
 
 
 class _PersistentDefaultEF(DefaultEmbeddingFunction):
@@ -152,7 +108,7 @@ class _PersistentDefaultEF(DefaultEmbeddingFunction):
             return self._onnx(input)
 
 
-class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
+class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, ToolApprovalMixin):
     def __init__(
         self,
         sqlite_path: Path = SQLITE_PATH,
@@ -246,141 +202,7 @@ class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
 
     def _init_sqlite(self):
         with self._conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL;")
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id TEXT PRIMARY KEY,
-                    started_at REAL,
-                    ended_at REAL,
-                    summary TEXT,
-                    context_summary TEXT
-                )
-            """)
-            # Ensure incremental schema columns exist on pre-existing databases
-            cursor.execute("PRAGMA table_info(sessions)")
-            cols = {row[1] for row in cursor.fetchall()}
-            if "context_summary" not in cols:
-                cursor.execute("ALTER TABLE sessions ADD COLUMN context_summary TEXT")
-            if "consolidated_at" not in cols:
-                cursor.execute("ALTER TABLE sessions ADD COLUMN consolidated_at REAL")
-            if "last_consolidated_msg_id" not in cols:
-                cursor.execute("ALTER TABLE sessions ADD COLUMN last_consolidated_msg_id TEXT")
-
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS core_memory (
-                    block_key TEXT PRIMARY KEY,
-                    content TEXT NOT NULL,
-                    updated_at REAL NOT NULL,
-                    version INTEGER NOT NULL DEFAULT 1
-                )
-            """)
-
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS messages (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT,
-                    sender TEXT,
-                    content TEXT,
-                    emotion TEXT,
-                    recalled_memories TEXT,
-                    timestamp REAL,
-                    FOREIGN KEY (session_id) REFERENCES sessions (id)
-                )
-            """)
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS memories (
-                    id TEXT PRIMARY KEY,
-                    category TEXT,
-                    title TEXT,
-                    content TEXT,
-                    emotional_weight TEXT,
-                    source TEXT,
-                    created_at REAL,
-                    confidence REAL DEFAULT 0.85,
-                    valid_from REAL,
-                    valid_to REAL,
-                    superseded_by TEXT,
-                    access_count INTEGER DEFAULT 0,
-                    last_accessed_at REAL,
-                    keywords TEXT DEFAULT ''
-                )
-            """)
-            cursor.execute("PRAGMA table_info(memories)")
-            mem_cols = {row[1] for row in cursor.fetchall()}
-            for col_name, col_ddl in (
-                ("confidence", "REAL DEFAULT 0.85"),
-                ("valid_from", "REAL"),
-                ("valid_to", "REAL"),
-                ("superseded_by", "TEXT"),
-                ("access_count", "INTEGER DEFAULT 0"),
-                ("last_accessed_at", "REAL"),
-                ("keywords", "TEXT DEFAULT ''"),
-            ):
-                if col_name not in mem_cols:
-                    cursor.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_ddl}")
-            cursor.execute(
-                """
-                UPDATE memories
-                SET valid_from = COALESCE(valid_from, created_at),
-                    confidence = COALESCE(confidence, 0.85),
-                    access_count = COALESCE(access_count, 0),
-                    keywords = COALESCE(keywords, '')
-                WHERE valid_from IS NULL OR confidence IS NULL OR access_count IS NULL OR keywords IS NULL
-                """
-            )
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(source, valid_to)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_superseded ON memories(superseded_by)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_ts ON messages(session_id, timestamp)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_sender_ts ON messages(sender, timestamp)")
-            cursor.execute(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-                    memory_id UNINDEXED,
-                    source UNINDEXED,
-                    title,
-                    content,
-                    keywords,
-                    tokenize='unicode61 remove_diacritics 2'
-                )
-                """
-            )
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS tool_approvals (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT,
-                    server_id TEXT NOT NULL,
-                    tool_name TEXT NOT NULL,
-                    mcp_name TEXT NOT NULL,
-                    arguments_json TEXT NOT NULL,
-                    risk_level TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    expires_at REAL NOT NULL,
-                    decided_at REAL,
-                    result_preview TEXT,
-                    error TEXT
-                )
-            """)
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS affect_state (
-                    persona_id TEXT PRIMARY KEY,
-                    pleasure REAL NOT NULL,
-                    arousal REAL NOT NULL,
-                    dominance REAL NOT NULL,
-                    rapport REAL NOT NULL,
-                    last_emotion TEXT DEFAULT 'neutral',
-                    tsundere_active INTEGER DEFAULT 0,
-                    updated_at REAL NOT NULL
-                )
-            """)
-            active_count = int(
-                cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL").fetchone()[0]
-            )
-            fts_count = int(cursor.execute("SELECT COUNT(*) FROM memories_fts").fetchone()[0])
-            if fts_count != active_count:
-                self._rebuild_fts(conn)
-            conn.commit()
+            init_sqlite_schema(conn)
             self._hydrate_core_memory_cache(conn)
             self._hydrate_affect_cache(conn)
 
@@ -393,28 +215,15 @@ class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
         content: str,
         keywords: str = "",
     ) -> None:
-        conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (mem_id,))
-        conn.execute(
-            "INSERT INTO memories_fts (memory_id, source, title, content, keywords) VALUES (?, ?, ?, ?, ?)",
-            (mem_id, source, title, content, keywords or ""),
-        )
+        sync_fts_row(conn, mem_id, source, title, content, keywords)
 
     @staticmethod
     def _delete_fts_ids(conn: sqlite3.Connection, ids: List[str]) -> None:
-        for mem_id in ids:
-            conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (mem_id,))
+        delete_fts_ids(conn, ids)
 
     @staticmethod
     def _rebuild_fts(conn: sqlite3.Connection) -> None:
-        conn.execute("DELETE FROM memories_fts")
-        rows = conn.execute(
-            "SELECT id, source, title, content, COALESCE(keywords, '') FROM memories WHERE valid_to IS NULL"
-        ).fetchall()
-        for row in rows:
-            conn.execute(
-                "INSERT INTO memories_fts (memory_id, source, title, content, keywords) VALUES (?, ?, ?, ?, ?)",
-                (row[0], row[1] or "canonical", row[2] or "", row[3] or "", row[4] or ""),
-            )
+        rebuild_fts(conn)
 
     def _init_chroma(self):
         # Persistent ChromaDB client saving to local directory
@@ -473,7 +282,7 @@ class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
                         "dataset_hash": dataset_hash,
                     })
             except Exception as e:
-                print(f"[Amadeus Core] Error parsing exemplar line {idx}: {e}")
+                logger.warning("[Amadeus Core] Error parsing exemplar line %s: %s", idx, e)
 
         if ids:
             if count > len(ids):
@@ -481,13 +290,13 @@ class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
                 try:
                     self.exemplars_collection.delete(ids=stale_ids)
                 except Exception as exc:
-                    print(f"[Amadeus Core] Warning cleaning stale exemplars: {exc}")
+                    logger.warning("[Amadeus Core] Warning cleaning stale exemplars: %s", exc)
             self.exemplars_collection.upsert(
                 ids=ids,
                 documents=documents,
                 metadatas=metadatas
             )
-            print(f"[Amadeus Core] ChromaDB seeded with {len(ids)} Kurisu fine-tuning exemplars.")
+            logger.info("[Amadeus Core] ChromaDB seeded with %d Kurisu fine-tuning exemplars.", len(ids))
 
     def search_exemplars(
         self,
@@ -664,309 +473,6 @@ class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
                 for m in changed_memories
             ]
             self.collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
-
-    def _query_memory_group(
-        self,
-        query: str,
-        where_filter: Dict[str, Any],
-        group_limit: int,
-        max_distance: float,
-        query_embedding: Optional[List[float]] = None,
-    ) -> List[Dict[str, Any]]:
-        if group_limit <= 0:
-            return []
-
-        q_kwargs: Dict[str, Any] = {
-            "n_results": group_limit,
-            "where": where_filter,
-        }
-        if query_embedding is not None:
-            q_kwargs["query_embeddings"] = [query_embedding]
-        else:
-            q_kwargs["query_texts"] = [query]
-        try:
-            results = self.collection.query(**q_kwargs)
-        except Exception:
-            return []
-
-        matched: List[Dict[str, Any]] = []
-        if results and results.get("ids") and len(results["ids"]) > 0:
-            ids = results["ids"][0]
-            metadatas = results["metadatas"][0] if results.get("metadatas") else []
-            distances = results["distances"][0] if results.get("distances") else []
-
-            for i, mem_id in enumerate(ids):
-                dist = distances[i] if i < len(distances) else 999.0
-                if dist > max_distance:
-                    continue
-                meta = metadatas[i] if i < len(metadatas) else {}
-                matched.append({
-                    "id": mem_id,
-                    "title": meta.get("title", ""),
-                    "category": meta.get("category", "biography"),
-                    "content": meta.get("raw_content", ""),
-                    "emotionalWeight": meta.get("emotional_weight", "Factual"),
-                    "source": meta.get("source", "canonical"),
-                    "distance": dist
-                })
-        return matched
-
-    def _fts_search_group(
-        self,
-        terms: List[str],
-        is_learned: bool,
-        limit: int,
-    ) -> List[Dict[str, Any]]:
-        if not terms or limit <= 0:
-            return []
-
-        match_expr = " OR ".join(f'"{t}"*' if len(t) >= 5 else f'"{t}"' for t in terms)
-        src_clause = "m.source = 'learned'" if is_learned else "m.source != 'learned'"
-        fetch_limit = max(int(limit) * 3, 6)
-        sql = f"""
-            SELECT m.id, m.category, m.title, m.content, m.emotional_weight, m.source,
-                   m.confidence, m.valid_from, m.access_count, COALESCE(m.keywords, '') AS keywords,
-                   bm25(memories_fts, 0.0, 0.0, 3.0, 1.0, 2.5) AS bm25_score
-            FROM memories_fts
-            JOIN memories m ON m.id = memories_fts.memory_id
-            WHERE memories_fts MATCH ? AND m.valid_to IS NULL AND {src_clause}
-            ORDER BY bm25_score ASC
-            LIMIT ?
-        """
-        try:
-            with self._conn() as conn:
-                conn.row_factory = sqlite3.Row
-                rows = conn.execute(sql, (match_expr, fetch_limit)).fetchall()
-        except sqlite3.OperationalError:
-            return []
-
-        out: List[Dict[str, Any]] = []
-        for r in rows:
-            title = r["title"] or ""
-            content = r["content"] or ""
-            keywords = r["keywords"] or ""
-            bm25_val = float(r["bm25_score"] or 0.0)
-            distinct_hits = _count_term_hits(terms, f"{title} {content} {keywords}")
-            title_kw_hits = _count_term_hits(terms, f"{title} {keywords}")
-            out.append({
-                "id": r["id"],
-                "title": title,
-                "category": r["category"] or "biography",
-                "content": content,
-                "emotionalWeight": r["emotional_weight"] or "Factual",
-                "source": r["source"] or "canonical",
-                "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
-                "validFrom": r["valid_from"],
-                "accessCount": int(r["access_count"] or 0),
-                "bm25": bm25_val,
-                "distinctHits": distinct_hits,
-                "titleKwHits": title_kw_hits,
-                "distance": round(min(0.99, max(0.35, 0.85 + bm25_val * 0.03)), 4),
-            })
-        return out
-
-    def _load_memory_meta_map(self, mem_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-        if not mem_ids:
-            return {}
-        placeholders = ",".join("?" for _ in mem_ids)
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                f"SELECT id, confidence, valid_from, valid_to, access_count FROM memories WHERE id IN ({placeholders})",
-                tuple(mem_ids),
-            ).fetchall()
-        return {
-            r["id"]: {
-                "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
-                "valid_from": r["valid_from"],
-                "valid_to": r["valid_to"],
-                "access_count": int(r["access_count"] or 0),
-            }
-            for r in rows
-        }
-
-    def _fuse_hybrid_group(
-        self,
-        vec_matches: List[Dict[str, Any]],
-        fts_matches: List[Dict[str, Any]],
-        group_limit: int,
-        meta_by_id: Dict[str, Dict[str, Any]],
-        now: float,
-        affect_state: Optional[Dict[str, Any]] = None,
-    ) -> List[Dict[str, Any]]:
-        if group_limit <= 0:
-            return []
-
-        vec_rank: Dict[str, Tuple[int, Dict[str, Any]]] = {}
-        for idx, item in enumerate(vec_matches, start=1):
-            mid = item["id"]
-            meta = meta_by_id.get(mid)
-            if meta is not None and meta.get("valid_to") is not None:
-                continue
-            vec_rank[mid] = (idx, item)
-
-        fts_rank: Dict[str, Tuple[int, Dict[str, Any]]] = {}
-        for idx, item in enumerate(fts_matches, start=1):
-            fts_rank[item["id"]] = (idx, item)
-
-        fused: List[Dict[str, Any]] = []
-        all_ids = list(dict.fromkeys([*vec_rank.keys(), *fts_rank.keys()]))
-        for mid in all_ids:
-            v_entry = vec_rank.get(mid)
-            f_entry = fts_rank.get(mid)
-            if v_entry is None and f_entry is not None:
-                f_item = f_entry[1]
-                # Gate standalone FTS hits so casual greetings/OOD never leak into prompt context
-                if not (
-                    f_item["distinctHits"] >= 2
-                    or (f_item["titleKwHits"] >= 1 and f_item["bm25"] <= FTS_STANDALONE_BM25_MAX)
-                ):
-                    continue
-
-            base = dict(v_entry[1]) if v_entry is not None else dict(f_entry[1])  # type: ignore[index]
-            meta = meta_by_id.get(mid) or {}
-            conf = float(base.get("confidence", meta.get("confidence", 0.85)))
-            v_from = base.get("validFrom", meta.get("valid_from"))
-            acc = int(base.get("accessCount", meta.get("access_count", 0)))
-
-            rrf = 0.0
-            if v_entry is not None:
-                rrf += 1.0 / (RRF_K + v_entry[0])
-            if f_entry is not None:
-                rrf += 1.0 / (RRF_K + f_entry[0])
-            rrf += _compute_actr_boost(conf, v_from, acc, now)
-            if affect_state is not None:
-                rrf += compute_mood_congruence_boost(affect_state, base.get("emotionalWeight"))
-
-            if v_entry is not None and f_entry is not None:
-                ret_src = "hybrid"
-            elif v_entry is not None:
-                ret_src = "vector"
-            else:
-                ret_src = "fts"
-
-            base["confidence"] = round(conf, 4)
-            base["validFrom"] = v_from
-            base["accessCount"] = acc
-            base["rrfScore"] = round(rrf, 6)
-            base["retrievalSource"] = ret_src
-            base.pop("bm25", None)
-            base.pop("distinctHits", None)
-            base.pop("titleKwHits", None)
-            fused.append(base)
-
-        fused.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
-        return fused[:group_limit]
-
-    def _search_memories_as_of(
-        self,
-        query: str,
-        max_kurisu: int,
-        max_learned: int,
-        as_of: float,
-    ) -> List[Dict[str, Any]]:
-        terms = _extract_fts_terms(query)
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT id, category, title, content, emotional_weight, source, created_at,
-                       confidence, valid_from, valid_to, superseded_by, access_count, COALESCE(keywords, '') AS keywords
-                FROM memories
-                WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
-                """,
-                (as_of, as_of),
-            ).fetchall()
-
-        kurisu_cand: List[Dict[str, Any]] = []
-        learned_cand: List[Dict[str, Any]] = []
-        for r in rows:
-            title = r["title"] or ""
-            content = r["content"] or ""
-            keywords = r["keywords"] or ""
-            tk_hits = _count_term_hits(terms, f"{title} {keywords}") if terms else 0
-            c_hits = _count_term_hits(terms, content) if terms else 0
-            if terms and (tk_hits + c_hits) == 0:
-                continue
-            conf = float(r["confidence"] if r["confidence"] is not None else 0.85)
-            score = (tk_hits * 2.0) + c_hits + _compute_actr_boost(conf, r["valid_from"], r["access_count"], as_of)
-            item = {
-                "id": r["id"],
-                "title": title,
-                "category": r["category"] or "biography",
-                "content": content,
-                "emotionalWeight": r["emotional_weight"] or "Factual",
-                "source": r["source"] or "canonical",
-                "distance": round(max(0.25, 0.9 - 0.15 * (tk_hits + c_hits)), 4),
-                "confidence": round(conf, 4),
-                "validFrom": r["valid_from"],
-                "validTo": r["valid_to"],
-                "supersededBy": r["superseded_by"],
-                "rrfScore": round(score, 6),
-                "retrievalSource": "bitemporal_as_of",
-            }
-            if (r["source"] or "") == "learned":
-                learned_cand.append(item)
-            else:
-                kurisu_cand.append(item)
-
-        kurisu_cand.sort(key=lambda m: (-m["rrfScore"], -(m["validFrom"] or 0.0)))
-        learned_cand.sort(key=lambda m: (-m["rrfScore"], -(m["validFrom"] or 0.0)))
-        combined = kurisu_cand[:max_kurisu] + learned_cand[:max_learned]
-        combined.sort(key=lambda m: (-m["rrfScore"], m["distance"]))
-        return combined
-
-    def search_memories(
-        self,
-        query: str,
-        max_kurisu: int = 2,
-        max_learned: int = 2,
-        max_distance: float = MEMORY_MAX_DISTANCE,
-        n_results: Optional[int] = None,
-        as_of: Optional[float] = None,
-        affect_state: Optional[Dict[str, Any]] = None,
-    ) -> List[Dict[str, Any]]:
-        """
-        Performs stratified Hybrid RRF search combining ChromaDB vector similarity,
-        SQLite FTS5 BM25 lexical matching, and ACT-R belief weighting (active memories only,
-        or point-in-time snapshot when `as_of` is supplied).
-        """
-        if n_results is not None:
-            max_kurisu = n_results
-            max_learned = n_results
-
-        if as_of is not None:
-            return self._search_memories_as_of(query, max_kurisu, max_learned, float(as_of))
-
-        if self.collection.count() == 0:
-            return []
-
-        now = time.time()
-        # Keep recall strictly read-only on hot path (access_count updates on reinforcement writes)
-        query_vec = self._embed_query(query)
-        terms = _extract_fts_terms(query)
-
-        vec_k_limit = max(max_kurisu, 4) if max_kurisu > 0 else 0
-        vec_l_limit = max(max_learned, 4) if max_learned > 0 else 0
-
-        kurisu_vec = self._query_memory_group(query, {"source": {"$ne": "learned"}}, vec_k_limit, max_distance, query_embedding=query_vec)
-        learned_vec = self._query_memory_group(query, {"source": "learned"}, vec_l_limit, max_distance, query_embedding=query_vec)
-
-        vec_ids = list({m["id"] for m in (*kurisu_vec, *learned_vec)})
-        if terms or vec_ids:
-            with self.connection_scope():
-                kurisu_fts = self._fts_search_group(terms, is_learned=False, limit=max_kurisu) if terms else []
-                learned_fts = self._fts_search_group(terms, is_learned=True, limit=max_learned) if terms else []
-                meta_by_id = self._load_memory_meta_map(vec_ids)
-        else:
-            kurisu_fts, learned_fts, meta_by_id = [], [], {}
-
-        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_fts, max_kurisu, meta_by_id, now, affect_state=affect_state)
-        learned_fused = self._fuse_hybrid_group(learned_vec, learned_fts, max_learned, meta_by_id, now, affect_state=affect_state)
-
-        combined = kurisu_fused + learned_fused
-        combined.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
-        return combined
 
     def get_learned_context(
         self,
@@ -1173,7 +679,7 @@ class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
                 try:
                     self.collection.delete(ids=[superseded_id])
                 except Exception as exc:
-                    print(f"[Amadeus Core] Warning: failed to delete superseded vector {superseded_id}: {exc}")
+                    logger.warning("[Amadeus Core] Failed to delete superseded vector %s: %s", superseded_id, exc)
 
             upsert_kwargs: Dict[str, Any] = {
                 "ids": [mem_id],
@@ -1306,277 +812,6 @@ class MemoryStore(CognitiveStateMixin, ToolApprovalMixin):
                 chain.append(self._memory_row_to_dict(row))
                 next_id = row["superseded_by"]
             return chain
-
-    # --- SQLite Sessions & History ---
-    def create_session(self) -> str:
-        session_id = f"sess_{int(time.time())}_{os.urandom(3).hex()}"
-        with self._conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT INTO sessions (id, started_at) VALUES (?, ?)",
-                (session_id, time.time())
-            )
-            conn.commit()
-        return session_id
-
-    def get_session_context_summary(self, session_id: str) -> str:
-        with self._conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT context_summary FROM sessions WHERE id = ?", (session_id,))
-            row = cursor.fetchone()
-            return (row[0] or "") if row else ""
-
-    def update_session_context_summary(self, session_id: str, context_summary: str) -> None:
-        clean = _sanitize_field(context_summary, 600)
-        if not clean:
-            return
-        with self._conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute("UPDATE sessions SET context_summary = ? WHERE id = ?", (clean, session_id))
-            conn.commit()
-
-    def close_session(self, session_id: str) -> str:
-        """Single-pass episodic summary upon call hangup / session close (zero per-turn LLM overhead)."""
-        if not session_id:
-            return ""
-        msgs = self.get_session_messages(session_id)
-        user_turns = [
-            _sanitize_field(m["content"], 140)
-            for m in msgs
-            if m.get("sender") == "user" and not m.get("content", "").startswith("[")
-        ]
-        amadeus_turns = [m for m in msgs if m.get("sender") != "user" and m.get("content")]
-        summary = ""
-        if user_turns:
-            topics = " / ".join(dict.fromkeys([user_turns[0], *user_turns[-2:]]))
-            last_ai = _sanitize_field(amadeus_turns[-1]["content"], 180) if amadeus_turns else ""
-            last_emo = amadeus_turns[-1].get("emotion", "neutral") if amadeus_turns else "neutral"
-            summary = _sanitize_field(
-                f"{topics} — Kurisu ({last_emo}): {last_ai}",
-                600,
-            )
-        now = time.time()
-        with self._conn() as conn:
-            conn.execute(
-                "UPDATE sessions SET ended_at = ?, context_summary = COALESCE(NULLIF(?, ''), context_summary) WHERE id = ?",
-                (now, summary, session_id),
-            )
-            conn.commit()
-        return summary
-
-    def save_message(self, session_id: str, sender: str, content: str, emotion: Optional[str] = None, recalled: Optional[List[str]] = None) -> str:
-        msg_id = f"msg_{int(time.time() * 1000)}_{os.urandom(2).hex()}"
-        with self._conn() as conn:
-            cursor = conn.cursor()
-            # Ensure session exists
-            cursor.execute("SELECT id FROM sessions WHERE id = ?", (session_id,))
-            if not cursor.fetchone():
-                cursor.execute("INSERT INTO sessions (id, started_at) VALUES (?, ?)", (session_id, time.time()))
-
-            if sender == "user":
-                clean_summary = content.strip()[:60] + ("..." if len(content.strip()) > 60 else "")
-                cursor.execute(
-                    "UPDATE sessions SET summary = ? WHERE id = ? AND (summary IS NULL OR summary = '')",
-                    (clean_summary, session_id)
-                )
-
-            cursor.execute(
-                "INSERT INTO messages (id, session_id, sender, content, emotion, recalled_memories, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (msg_id, session_id, sender, content, emotion or "neutral", json.dumps(recalled or []), time.time())
-            )
-            conn.commit()
-        return msg_id
-
-    def delete_session(self, session_id: str) -> bool:
-        with self._conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-            cursor.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-            conn.commit()
-        return True
-
-    def get_session_messages(self, session_id: str) -> List[Dict[str, Any]]:
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC, rowid ASC", (session_id,))
-            rows = cursor.fetchall()
-            return [
-                {
-                    "id": row["id"],
-                    "sender": row["sender"],
-                    "content": row["content"],
-                    "emotion": row["emotion"],
-                    "recalledMemories": json.loads(row["recalled_memories"] or "[]"),
-                    "timestamp": int(row["timestamp"] * 1000)
-                }
-                for row in rows
-            ]
-
-    def list_sessions(self) -> List[Dict[str, Any]]:
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT s.id, s.started_at, s.ended_at, s.summary, s.context_summary, COUNT(m.id) as message_count
-                FROM sessions s
-                LEFT JOIN messages m ON s.id = m.session_id
-                GROUP BY s.id
-                ORDER BY s.started_at DESC
-            """)
-            rows = cursor.fetchall()
-            return [
-                {
-                    "id": row["id"],
-                    "startedAt": int(row["started_at"] * 1000) if row["started_at"] else 0,
-                    "endedAt": int(row["ended_at"] * 1000) if row["ended_at"] else None,
-                    "summary": row["summary"],
-                    "contextSummary": row["context_summary"],
-                    "messageCount": row["message_count"]
-                }
-                for row in rows
-            ]
-
-    def get_temporal_and_episodic_context(self, current_session_id: str, is_system_event: bool = False) -> Dict[str, Any]:
-        """
-        Returns elapsed seconds since the operator's previous message and the summary
-        of the most recent prior session for cross-session continuity.
-        """
-        now = time.time()
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT timestamp, session_id FROM messages WHERE sender = 'user' ORDER BY timestamp DESC LIMIT 2"
-            )
-            user_rows = cursor.fetchall()
-            if is_system_event:
-                prev_row = user_rows[0] if len(user_rows) >= 1 else None
-            else:
-                prev_row = user_rows[1] if len(user_rows) >= 2 else None
-            gap_seconds = max(0.0, now - float(prev_row["timestamp"])) if prev_row and prev_row["timestamp"] else None
-
-            cursor.execute(
-                """
-                SELECT id, context_summary, summary FROM sessions
-                WHERE id != ? AND (context_summary IS NOT NULL OR summary IS NOT NULL)
-                ORDER BY started_at DESC LIMIT 1
-                """,
-                (current_session_id or "",),
-            )
-            sess_row = cursor.fetchone()
-
-        if sess_row and not sess_row["context_summary"]:
-            auto_summary = self.close_session(sess_row["id"])
-            last_topic = (auto_summary or sess_row["summary"] or "").strip()
-        else:
-            last_topic = (sess_row["context_summary"] or sess_row["summary"] or "").strip() if sess_row else ""
-
-        return {"gapSeconds": gap_seconds, "lastSessionTopic": last_topic}
-
-    def session_exists(self, session_id: str) -> bool:
-        with self._conn() as conn:
-            row = conn.execute("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,)).fetchone()
-        return row is not None
-
-    def get_session_consolidation_state(self, session_id: str) -> Dict[str, Any]:
-        """Reads session messages and consolidation markers inside the caller's connection scope."""
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            sess = conn.execute(
-                "SELECT id, consolidated_at, last_consolidated_msg_id, context_summary "
-                "FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if not sess:
-                return {
-                    "exists": False,
-                    "sessionId": session_id,
-                    "consolidatedAt": None,
-                    "lastConsolidatedMsgId": None,
-                    "contextSummary": "",
-                    "messages": [],
-                    "latestMsgId": None,
-                    "latestMsgTs": None,
-                }
-            rows = conn.execute(
-                "SELECT id, sender, content, emotion, timestamp "
-                "FROM messages WHERE session_id = ? ORDER BY timestamp ASC, rowid ASC",
-                (session_id,),
-            ).fetchall()
-
-        messages = [
-            {
-                "id": r["id"],
-                "sender": r["sender"],
-                "content": r["content"],
-                "emotion": r["emotion"],
-                "timestamp": float(r["timestamp"] or 0.0),
-            }
-            for r in rows
-        ]
-        latest = messages[-1] if messages else None
-        return {
-            "exists": True,
-            "sessionId": session_id,
-            "consolidatedAt": sess["consolidated_at"],
-            "lastConsolidatedMsgId": sess["last_consolidated_msg_id"],
-            "contextSummary": sess["context_summary"] or "",
-            "messages": messages,
-            "latestMsgId": latest["id"] if latest else None,
-            "latestMsgTs": latest["timestamp"] if latest else None,
-        }
-
-    def mark_session_consolidated(
-        self,
-        session_id: str,
-        last_msg_id: str,
-        summary: Optional[str] = None,
-    ) -> None:
-        now = time.time()
-        clean_summary = _sanitize_field(summary, 600) if summary else ""
-        with self._conn() as conn:
-            conn.execute(
-                """
-                UPDATE sessions
-                SET consolidated_at = ?,
-                    last_consolidated_msg_id = ?,
-                    context_summary = COALESCE(NULLIF(?, ''), context_summary)
-                WHERE id = ?
-                """,
-                (now, last_msg_id, clean_summary, session_id),
-            )
-            conn.commit()
-
-    def list_idle_unconsolidated_sessions(self, idle_seconds: float, limit: int = 8) -> List[str]:
-        """Returns session IDs with >= 2 dialogue messages whose last activity exceeds idle_seconds."""
-        cutoff = time.time() - max(0.0, float(idle_seconds))
-        with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT s.id
-                FROM sessions s
-                JOIN messages m ON m.session_id = s.id
-                WHERE m.sender IN ('user', 'amadeus')
-                GROUP BY s.id
-                HAVING COUNT(m.id) >= 2
-                   AND MAX(m.timestamp) <= ?
-                   AND (
-                       s.last_consolidated_msg_id IS NULL
-                       OR s.last_consolidated_msg_id != (
-                           SELECT m2.id FROM messages m2
-                           WHERE m2.session_id = s.id
-                           ORDER BY m2.timestamp DESC, m2.rowid DESC
-                           LIMIT 1
-                       )
-                   )
-                ORDER BY MAX(m.timestamp) DESC
-                LIMIT ?
-                """,
-                (cutoff, int(limit)),
-            ).fetchall()
-        return [r[0] for r in rows if r[0]]
-
 
 # Global singleton instance
 memory_store = MemoryStore()
