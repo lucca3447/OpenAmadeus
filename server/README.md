@@ -85,15 +85,15 @@ The backend operates as a decoupled, fault-tolerant multi-service pipeline:
 ```powershell
 # Windows (PowerShell):
 cd server
-python -m venv rvc_env
-.\rvc_env\Scripts\Activate.ps1
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python main.py  # or: python -m uvicorn main:app --reload --port 8000
 
 # Linux / macOS:
 cd server
-python3 -m venv rvc_env
-source rvc_env/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 python main.py  # or: python -m uvicorn main:app --reload --port 8000
 ```
@@ -109,18 +109,19 @@ Interactive OpenAPI / Swagger docs are available at `http://localhost:8000/docs`
 3. Configure the public URL in OpenAmadeus Settings (⚙️) or set `QWEN_REMOTE_URL` in `server/.env`.
 
 #### Option B: Local NVIDIA GPU Worker (`:8005`)
+> Isolated in `.venv-qwen` because `faster-qwen3-tts` pins `transformers==5.15.1` (override via `QWEN_PYTHON`; optional isolated RVC via `.venv-rvc` or `RVC_PYTHON`).
 ```powershell
 # Windows (PowerShell):
 cd server
-python -m venv qwen_env
-.\qwen_env\Scripts\Activate.ps1
+python -m venv .venv-qwen
+.\.venv-qwen\Scripts\Activate.ps1
 pip install -r requirements-qwen.txt
 python -m app.services.qwen_tts.qwen_worker
 
 # Linux:
 cd server
-python3 -m venv qwen_env
-source qwen_env/bin/activate
+python3 -m venv .venv-qwen
+source .venv-qwen/bin/activate
 pip install -r requirements-qwen.txt
 python -m app.services.qwen_tts.qwen_worker
 ```

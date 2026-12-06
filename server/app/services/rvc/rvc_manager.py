@@ -8,8 +8,15 @@ import httpx
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", ".."))
 CANDIDATE_RVC_PYTHONS = [
+    os.environ.get("RVC_PYTHON", ""),
+    os.path.join(SERVER_DIR, ".venv-rvc", "Scripts", "python.exe"),
+    os.path.join(SERVER_DIR, ".venv-rvc", "bin", "python"),
     os.path.join(SERVER_DIR, "rvc_env", "Scripts", "python.exe"),
     os.path.join(SERVER_DIR, "rvc_env", "bin", "python"),
+    os.path.join(SERVER_DIR, ".venv", "Scripts", "python.exe"),
+    os.path.join(SERVER_DIR, ".venv", "bin", "python"),
+    os.path.join(SERVER_DIR, "venv", "Scripts", "python.exe"),
+    os.path.join(SERVER_DIR, "venv", "bin", "python"),
     sys.executable,
 ]
 WORKER_SCRIPT = os.path.join(CURRENT_DIR, "rvc_worker.py")
