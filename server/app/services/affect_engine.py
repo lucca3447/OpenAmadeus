@@ -233,7 +233,7 @@ def decay_affect(
         rapport=r,
         last_emotion=str(state.get("lastEmotion") or "neutral"),
         tsundere_active=tsundere_active,
-        updated_at=prev_ts,
+        updated_at=ts,
         lang=lang,
     )
 

@@ -1,12 +1,12 @@
 import os
 import sys
-import ipaddress
 import subprocess
 import asyncio
 from typing import Optional, Tuple, AsyncGenerator
 from urllib.parse import urlparse
 import httpx
 
+from app.core.ssrf import validate_ssrf_url
 from .emotion_mapper import resolve_acoustic_instruct
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -54,19 +54,23 @@ def is_port_in_use(port: Optional[int] = None) -> bool:
 
 
 def kill_process_on_port(port: Optional[int] = None):
-    """Kills any stale/orphaned process binding the target port to prevent EADDRINUSE collisions."""
+    """Kills any stale/orphaned process binding the exact target port to prevent EADDRINUSE collisions."""
     target_port = port if port is not None else WORKER_PORT
     if sys.platform != "win32":
         return
     try:
-        cmd = f'netstat -ano | findstr :{target_port}'
-        out = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
-        for line in out.strip().splitlines():
-            if "LISTENING" in line:
-                parts = line.strip().split()
-                pid = parts[-1]
-                if pid and pid != "0":
-                    subprocess.run(f'taskkill /F /PID {pid}', shell=True, capture_output=True)
+        res = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0:
+            return
+        port_suffix = f":{target_port}"
+        killed_pids = set()
+        for line in res.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[3] == "LISTENING" and parts[1].endswith(port_suffix):
+                pid = parts[4]
+                if pid.isdigit() and pid != "0" and pid not in killed_pids:
+                    killed_pids.add(pid)
+                    subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True, timeout=5)
                     print(f"[Qwen3 Manager] Terminated stale process on port {target_port} (PID {pid}).")
     except Exception:
         pass
@@ -80,6 +84,7 @@ class QwenTTSManager:
             _client = httpx.AsyncClient(
                 timeout=httpx.Timeout(90.0, connect=5.0, read=90.0),
                 limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+                follow_redirects=False,
             )
         return _client
 
@@ -99,23 +104,14 @@ class QwenTTSManager:
         env_remote = os.environ.get("QWEN_REMOTE_URL", "").strip().rstrip("/")
         if env_remote and cleaned == env_remote:
             return True
-        try:
-            parsed = urlparse(cleaned)
-        except Exception:
-            return False
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return False
-        host = parsed.hostname.lower()
-        if host in ("127.0.0.1", "localhost", "::1"):
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            return port == WORKER_PORT
-        try:
-            ip = ipaddress.ip_address(host)
-        except ValueError:
-            return parsed.scheme == "https"
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-            return False
-        return parsed.scheme == "https"
+        ok, _ = validate_ssrf_url(
+            cleaned,
+            allow_http_local=True,
+            allowed_local_port=WORKER_PORT,
+            allow_local_bridge=False,
+            require_root_path=True,
+        )
+        return ok
 
     @classmethod
     def resolve_target_url(
@@ -151,8 +147,23 @@ class QwenTTSManager:
 
     @classmethod
     def is_remote_url(cls, url: str) -> bool:
-        norm = url.lower()
-        return not ("127.0.0.1" in norm or "localhost" in norm)
+        try:
+            host = (urlparse((url or "").strip()).hostname or "").lower().strip("[]")
+        except ValueError:
+            return True
+        return host not in ("127.0.0.1", "localhost", "::1")
+
+    @classmethod
+    async def is_allowed_worker_url_async(cls, url: str) -> bool:
+        return await asyncio.to_thread(cls.is_allowed_worker_url, url)
+
+    @classmethod
+    async def resolve_target_url_async(
+        cls,
+        qwen_mode: Optional[str] = None,
+        custom_url: Optional[str] = None,
+    ) -> str:
+        return await asyncio.to_thread(cls.resolve_target_url, qwen_mode, custom_url)
 
     @classmethod
     async def ping_worker(cls, target_url: Optional[str] = None) -> dict:
@@ -160,8 +171,8 @@ class QwenTTSManager:
         Probes the target worker /health endpoint, returning status, device telemetry,
         and latency in milliseconds.
         """
-        url = (target_url or cls.resolve_target_url()).strip().rstrip("/")
-        if not cls.is_allowed_worker_url(url):
+        url = (target_url or await cls.resolve_target_url_async()).strip().rstrip("/")
+        if not await cls.is_allowed_worker_url_async(url):
             return {
                 "status": "error",
                 "device": None,
@@ -175,7 +186,8 @@ class QwenTTSManager:
         t0 = time.perf_counter()
         try:
             client = cls.get_client()
-            res = await client.get(f"{url}/health", timeout=4.0)
+            probe_timeout = 3.5 if cls.is_remote_url(url) else 0.75
+            res = await client.get(f"{url}/health", timeout=probe_timeout)
             ping_ms = round((time.perf_counter() - t0) * 1000, 1)
             if res.status_code == 200:
                 data = res.json()
@@ -245,6 +257,8 @@ class QwenTTSManager:
             os.makedirs(os.path.dirname(log_file), exist_ok=True)
 
             env = os.environ.copy()
+            for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
+                env.pop(secret_key, None)
             env["PYTHONUNBUFFERED"] = "1"
             env["QWEN_WORKER_PORT"] = str(WORKER_PORT)
             env["HF_HUB_OFFLINE"] = "1"
@@ -274,12 +288,14 @@ class QwenTTSManager:
                 pass
         _client = None
         if _worker_process is not None and _worker_process.poll() is None:
+            proc = _worker_process
             try:
-                _worker_process.terminate()
-                _worker_process.wait(timeout=3.0)
+                proc.terminate()
+                await asyncio.to_thread(proc.wait, 3.0)
             except Exception:
                 try:
-                    _worker_process.kill()
+                    proc.kill()
+                    await asyncio.to_thread(proc.wait, 2.0)
                 except Exception:
                     pass
         _worker_process = None
@@ -313,13 +329,13 @@ class QwenTTSManager:
                 return True
 
             status = None
-            if is_port_in_use(WORKER_PORT):
+            if await asyncio.to_thread(is_port_in_use, WORKER_PORT):
                 status = await cls.get_worker_status(url)
                 if status == "ready":
                     return True
                 if status != "initializing":
                     print(f"[Qwen3 Manager] Port {WORKER_PORT} occupied by unresponsive process. Clearing stale port...")
-                    kill_process_on_port(WORKER_PORT)
+                    await asyncio.to_thread(kill_process_on_port, WORKER_PORT)
                     await asyncio.sleep(0.5)
 
             if status != "initializing" and not cls.start_worker_process():
@@ -355,7 +371,7 @@ class QwenTTSManager:
         Synthesizes speech using the Qwen3-TTS worker (either remote Colab/tunnel or local GPU).
         Returns WAV audio bytes, or None if worker is offline or fails (allowing graceful fallback).
         """
-        target_url = cls.resolve_target_url(qwen_mode=qwen_mode, custom_url=qwen_remote_url)
+        target_url = await cls.resolve_target_url_async(qwen_mode=qwen_mode, custom_url=qwen_remote_url)
         is_remote = cls.is_remote_url(target_url)
 
         print(f"[Qwen3 Manager] Selected target: {target_url} (mode: {'remote' if is_remote else 'local'})")
@@ -418,7 +434,7 @@ class QwenTTSManager:
         Synthesizes speech using streaming chunked transfer from Qwen3-TTS worker.
         Yields raw PCM16 (audio/L16;rate=24000) chunks as they are generated by CUDA graphs.
         """
-        target_url = cls.resolve_target_url(qwen_mode=qwen_mode, custom_url=qwen_remote_url)
+        target_url = await cls.resolve_target_url_async(qwen_mode=qwen_mode, custom_url=qwen_remote_url)
         is_remote = cls.is_remote_url(target_url)
 
         print(f"[Qwen3 Manager] Selected streaming target: {target_url} (mode: {'remote' if is_remote else 'local'})")
@@ -464,6 +480,7 @@ class QwenTTSManager:
                         yield chunk
             except Exception as stream_err:
                 print(f"[Qwen3 Manager] In-flight stream interrupted: {stream_err}")
+                raise
             finally:
                 await res.aclose()
 

@@ -49,6 +49,8 @@ class RVCManager:
     @classmethod
     def start_worker_process(cls) -> bool:
         global _worker_process
+        if _worker_process is not None and _worker_process.poll() is None:
+            return True
         py_exe = cls.get_python_executable()
         if not py_exe or not os.path.exists(WORKER_SCRIPT):
             print(f"[RVC Manager] Cannot start worker: python or script missing ({py_exe})")
@@ -61,12 +63,17 @@ class RVCManager:
             if sys.platform == "win32":
                 creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
+            env = os.environ.copy()
+            for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
+                env.pop(secret_key, None)
+
             _worker_process = subprocess.Popen(
                 [py_exe, WORKER_SCRIPT],
                 cwd=CURRENT_DIR,
                 creationflags=creationflags,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=env,
             )
             return True
         except Exception as e:
@@ -83,6 +90,7 @@ class RVCManager:
             except Exception:
                 try:
                     _worker_process.kill()
+                    _worker_process.wait(timeout=2.0)
                 except Exception:
                     pass
         _worker_process = None

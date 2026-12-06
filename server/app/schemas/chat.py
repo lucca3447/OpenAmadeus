@@ -36,6 +36,7 @@ class ChatResponse(BaseModel):
     recalledMemories: List[str]
     sessionId: Optional[str] = None
     model: Optional[str] = None
+    fallbackModel: Optional[str] = None
     learnedMemory: Optional[LearnedMemoryInfo] = None
     error: Optional[str] = None
     metrics: Optional[Dict[str, Any]] = None

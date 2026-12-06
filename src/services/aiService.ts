@@ -1,6 +1,7 @@
 import { AffectState, AutonomousEventType, CameraFraming, CharacterPose, ChatMessage, ChatTurnMetrics, Emotion, MemoryItem, PendingToolApproval, PersonaProfile, ToolExecutionEvent } from '../types/amadeus';
 import { KURISU_PERSONA } from '../data/personas/kurisu';
 import { BackendService, type ChatStreamHandlers } from './backendService';
+import { stripThinkingTagsText } from './frontendParsers.ts';
 import { MemoryService } from './memoryService';
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -55,7 +56,9 @@ export const OPENROUTER_DEFAULT_MODELS: ModelOption[] = [
 ];
 
 export const GEMINI_DEFAULT_MODELS: ModelOption[] = [
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'gemini', isRecommended: true },
+  { id: 'gemini-flash-latest', label: 'Gemini Flash (Latest)', provider: 'gemini', isRecommended: true },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite (Latest)', provider: 'gemini' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'gemini' },
   { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite', provider: 'gemini' },
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', provider: 'gemini' },
 ];
@@ -208,6 +211,8 @@ export interface AIResult {
   status: AIStatus;
   /** true when the response is an error report, not something Amadeus "said" */
   isError: boolean;
+  /** non-fatal warning when a stream cut off mid-response after partial text */
+  streamError?: string;
   learnedMemory?: LearnedMemoryInfo;
   sessionId?: string;
   fallbackModel?: string;
@@ -356,7 +361,7 @@ export class AIService {
       if (res.ok) {
         const data = await res.json();
         const models = (data.data || [])
-          .filter((m: any) => typeof m?.id === 'string' && m?.active !== false && !/whisper|tts|audio|embed|guard/i.test(m.id))
+          .filter((m: any) => typeof m?.id === 'string' && m?.active !== false && !/whisper|tts|audio|embed|guard|orpheus|safeguard/i.test(m.id))
           .map((m: any) => m.id as string);
 
         if (models.length > 0) {
@@ -565,6 +570,7 @@ export class AIService {
               msg.toLowerCase().includes('rate limit');
 
             if (isRetryable) {
+              lastErr = new GeminiError(res.status, msg);
               console.warn(`[Amadeus] Groq model ${model} returned ${res.status} (${msg}), testing next...`);
               continue;
             }
@@ -627,6 +633,7 @@ export class AIService {
               msg.toLowerCase().includes('rate-limited');
 
             if (isRetryable) {
+              lastErr = new GeminiError(res.status, msg);
               console.warn(`[Amadeus] OpenRouter model ${model} returned ${res.status}, testing next...`);
               continue;
             }
@@ -1043,6 +1050,9 @@ export class AIService {
               userMessage, sessionId, key || '', history, selectedModel,
               allowModelFallback, allowOfflineFallback, systemEvent, streamHandlers, lang, canonicalVoice, allowAutoOpenMedia
             ).catch((streamErr) => {
+              if (streamErr?.name === 'AbortError') {
+                return { response: '', emotion: 'neutral' as Emotion, recalledMemories: [], aborted: true };
+              }
               console.warn('[OpenAmadeus] /chat/stream failed before the first sentence, using /chat:', streamErr);
               return BackendService.queryChat(
                 userMessage, sessionId, key || '', history, selectedModel,
@@ -1066,9 +1076,11 @@ export class AIService {
           status: backendRes.error
             ? { kind: 'error', message: backendRes.error }
             : { kind: 'online', model: backendRes.model || 'ChromaDB + SQLite (Python)' },
-          isError: Boolean(backendRes.error),
+          isError: Boolean(backendRes.error && !backendRes.response),
+          streamError: backendRes.error && backendRes.response ? backendRes.error : undefined,
           learnedMemory: backendRes.learnedMemory,
           sessionId: backendRes.sessionId,
+          fallbackModel: backendRes.fallbackModel,
           metrics: backendRes.metrics,
           affectState: backendRes.affectState,
           toolEvents: backendRes.toolEvents,
@@ -1091,11 +1103,23 @@ export class AIService {
       return { ...offline, status: { kind: 'offline' }, isError: false };
     }
 
-    // 3. Browser-Mode: Groq Cloud (Ultra-fast LPU)
-    if (isGroqKey(key)) {
+    // 3 & 4. Browser-Mode: Unified OpenAI-compatible path (Groq Cloud or OpenRouter)
+    if (isGroqKey(key) || isOpenRouterKey(key)) {
+      const providerKind = isGroqKey(key) ? 'groq' : 'openrouter';
       try {
         const { response, ttsResponse, emotion, pose, camera, leadEmotion, leadPose, model, learnedMemory, fallbackModel, decommissionNotice } =
-          await this.queryGroq(effectiveMessage, persona, recalledMemories, key, history, selectedModel, allowModelFallback, lang, canonicalVoice);
+          await this.queryOpenAICompat(
+            providerKind,
+            effectiveMessage,
+            persona,
+            recalledMemories,
+            key,
+            history,
+            selectedModel,
+            allowModelFallback,
+            lang,
+            canonicalVoice
+          );
         return {
           response,
           ttsResponse,
@@ -1111,35 +1135,7 @@ export class AIService {
           decommissionNotice,
         };
       } catch (err) {
-        console.error('[OpenAmadeus] Groq call failed:', err);
-        const message = err instanceof GeminiError
-          ? `[ERRO ${err.code || 'REDE'}] ${err.friendly}`
-          : `[ERRO] ${String(err)}`;
-        return { response: message, emotion: 'serious', status: { kind: 'error', message }, isError: true };
-      }
-    }
-
-    // 4. Browser-Mode: OpenRouter
-    if (isOpenRouterKey(key)) {
-      try {
-        const { response, ttsResponse, emotion, pose, camera, leadEmotion, leadPose, model, learnedMemory, fallbackModel, decommissionNotice } =
-          await this.queryOpenRouter(effectiveMessage, persona, recalledMemories, key, history, selectedModel, allowModelFallback, lang, canonicalVoice);
-        return {
-          response,
-          ttsResponse,
-          emotion,
-          pose,
-          camera,
-          leadEmotion,
-          leadPose,
-          status: { kind: 'online', model },
-          isError: false,
-          learnedMemory: systemEvent ? undefined : learnedMemory,
-          fallbackModel,
-          decommissionNotice,
-        };
-      } catch (err) {
-        console.error('[OpenAmadeus] OpenRouter call failed:', err);
+        console.error(`[OpenAmadeus] ${providerKind} call failed:`, err);
         const message = err instanceof GeminiError
           ? `[ERRO ${err.code || 'REDE'}] ${err.friendly}`
           : `[ERRO] ${String(err)}`;
@@ -1283,7 +1279,8 @@ export class AIService {
     return suffix;
   }
 
-  private static async queryGroq(
+  private static async queryOpenAICompat(
+    provider: 'groq' | 'openrouter',
     userMessage: string,
     persona: PersonaProfile,
     recalledMemories: MemoryItem[],
@@ -1307,69 +1304,88 @@ export class AIService {
     fallbackModel?: string;
     decommissionNotice?: string;
   }> {
+    const isGroq = provider === 'groq';
     const memoryContext = this.formatMemoryContext(recalledMemories, persona, history.length, history, lang);
     const systemPrompt = `${persona.systemPrompt}${memoryContext}${this.buildLanguagePromptSuffix(lang, canonicalVoice, persona)}`;
 
     const messages = [
       { role: 'system', content: systemPrompt },
-      ...history.slice(-MAX_HISTORY_MESSAGES).map((msg) => ({
-        role: msg.sender === 'user' ? 'user' : 'assistant',
-        content: msg.emotion ? `<!--emotion:${msg.emotion},pose:${msg.pose || 'default'}--> ${msg.content}` : msg.content,
-      })),
+      ...history
+        .slice(-MAX_HISTORY_MESSAGES)
+        .filter((msg) => msg.sender !== 'system')
+        .map((msg) => ({
+          role: msg.sender === 'user' ? 'user' : 'assistant',
+          content: msg.emotion ? `<!--emotion:${msg.emotion},pose:${msg.pose || 'default'}--> ${msg.content}` : msg.content,
+        })),
       { role: 'user', content: userMessage },
     ];
 
+    const cacheKey = isGroq ? 'amadeus_groq_model' : 'amadeus_openrouter_model';
     const validPreferred = preferredModel && preferredModel !== OFFLINE_MODEL_ID ? preferredModel : null;
     let candidates: string[];
     if (!allowModelFallback && validPreferred) {
       candidates = [validPreferred];
     } else {
-      const liveCandidates = await this.getCandidateGroqModels(apiKey);
-      const cachedModel = localStorage.getItem('amadeus_groq_model');
+      const liveCandidates = isGroq
+        ? await this.getCandidateGroqModels(apiKey)
+        : await this.getCandidateOpenRouterModels(apiKey);
+      let cachedModel: string | null = null;
+      try {
+        cachedModel = localStorage.getItem(cacheKey);
+      } catch {}
+      const validCache = isGroq
+        ? (cachedModel && liveCandidates.includes(cachedModel) ? cachedModel : null)
+        : (cachedModel && !cachedModel.includes('nemotron') && !cachedModel.includes('super') ? cachedModel : null);
       candidates = [
         ...(validPreferred ? [validPreferred] : []),
-        ...(cachedModel && liveCandidates.includes(cachedModel) ? [cachedModel] : []),
+        ...(validCache ? [validCache] : []),
         ...liveCandidates,
       ].filter((v, i, a) => a.indexOf(v) === i);
     }
+
+    const endpoint = isGroq
+      ? 'https://api.groq.com/openai/v1/chat/completions'
+      : 'https://openrouter.ai/api/v1/chat/completions';
+    const headers: Record<string, string> = isGroq
+      ? { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` }
+      : {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': 'http://localhost:5173',
+          'X-Title': 'OpenAmadeus',
+        };
 
     let lastErr: any = null;
     let decommissionedTarget: string | null = null;
 
     for (const model of candidates) {
       try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        const body: Record<string, unknown> = { model, messages, temperature: 0.85, max_tokens: 1024 };
+        if (!isGroq) body.include_reasoning = false;
+        const res = await fetch(endpoint, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            messages,
-            temperature: 0.85,
-            max_tokens: 1024,
-          }),
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(35_000),
         });
 
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          const msg = errData?.error?.message || res.statusText || 'Erro Groq';
+          const msg = errData?.error?.message || res.statusText || (isGroq ? 'Erro Groq' : 'Erro OpenRouter');
           if (!allowModelFallback) {
             throw new GeminiError(res.status, `[MODO FIXO • ${model}] ${msg}`);
           }
           const isDecommissioned =
-            res.status === 400 &&
+            (res.status === 400 || res.status === 404) &&
             /decommissioned|deprecated|not found|model_not_found|does not exist/i.test(msg);
 
           if (isDecommissioned) {
-            console.warn(`[OpenAmadeus] Groq model ${model} is decommissioned/deprecated: ${msg}`);
-            if (model === validPreferred) {
-              decommissionedTarget = model;
-            }
-            this.markModelDecommissioned('groq', model);
+            console.warn(`[OpenAmadeus] ${provider} model ${model} is decommissioned/deprecated: ${msg}`);
+            if (model === validPreferred) decommissionedTarget = model;
+            this.markModelDecommissioned(provider, model);
           }
 
+          const lowerMsg = msg.toLowerCase();
           const isRetryable =
             res.status === 400 ||
             res.status === 404 ||
@@ -1377,11 +1393,14 @@ export class AIService {
             res.status === 502 ||
             res.status === 503 ||
             isDecommissioned ||
-            msg.toLowerCase().includes('rate_limit') ||
-            msg.toLowerCase().includes('rate limit');
+            lowerMsg.includes('rate_limit') ||
+            lowerMsg.includes('rate limit') ||
+            lowerMsg.includes('rate-limited') ||
+            lowerMsg.includes('unavailable for free');
 
           if (isRetryable) {
-            console.warn(`[OpenAmadeus] Groq model ${model} returned ${res.status} (${msg}), trying next candidate...`);
+            lastErr = new GeminiError(res.status, msg);
+            console.warn(`[OpenAmadeus] ${provider} model ${model} returned ${res.status} (${msg}), trying next candidate...`);
             continue;
           }
           throw new GeminiError(res.status, msg);
@@ -1396,11 +1415,14 @@ export class AIService {
           if (!allowModelFallback) {
             throw new GeminiError(502, `[MODO FIXO • ${model}] Resposta vazia ou raciocínio interno sem diálogo.`);
           }
-          console.warn(`[OpenAmadeus] Groq model ${model} returned empty/reasoning, trying next candidate...`);
+          lastErr = new GeminiError(502, `[${model}] Resposta vazia ou raciocínio interno.`);
+          console.warn(`[OpenAmadeus] ${provider} model ${model} returned empty/reasoning, trying next candidate...`);
           continue;
         }
 
-        localStorage.setItem('amadeus_groq_model', model);
+        try {
+          localStorage.setItem(cacheKey, model);
+        } catch {}
 
         let decommissionNotice: string | undefined;
         let fallbackModel: string | undefined;
@@ -1409,9 +1431,10 @@ export class AIService {
           fallbackModel = model;
         }
 
+        const displayModel = isGroq ? `${model} (Groq LPU)` : `${model.replace(':free', '')} (OpenRouter)`;
         return {
           ...this.parseResponseTags(cleanContent, userMessage),
-          model: `${model} (Groq LPU)`,
+          model: displayModel,
           fallbackModel,
           decommissionNotice,
         };
@@ -1423,155 +1446,10 @@ export class AIService {
     }
 
     if (lastErr) throw lastErr;
-    throw new GeminiError(404, 'Nenhum modelo ativo do Groq Cloud respondeu.');
-  }
-
-  private static async queryOpenRouter(
-    userMessage: string,
-    persona: PersonaProfile,
-    recalledMemories: MemoryItem[],
-    apiKey: string,
-    history: ChatMessage[],
-    preferredModel?: string,
-    allowModelFallback: boolean = true,
-    lang?: string,
-    canonicalVoice?: boolean
-  ): Promise<{
-    response: string;
-    ttsResponse?: string;
-    emotion: Emotion;
-    pose?: CharacterPose;
-    camera?: CameraFraming;
-    leadEmotion?: Emotion;
-    leadPose?: CharacterPose;
-    recalledMemories?: string[];
-    model: string;
-    learnedMemory?: LearnedMemoryInfo;
-    fallbackModel?: string;
-    decommissionNotice?: string;
-  }> {
-    const memoryContext = this.formatMemoryContext(recalledMemories, persona, history.length, history, lang);
-    const systemPrompt = `${persona.systemPrompt}${memoryContext}${this.buildLanguagePromptSuffix(lang, canonicalVoice, persona)}`;
-
-    const messages = [
-      { role: 'system', content: systemPrompt },
-      ...history.slice(-MAX_HISTORY_MESSAGES).map((msg) => ({
-        role: msg.sender === 'user' ? 'user' : 'assistant',
-        content: msg.emotion ? `<!--emotion:${msg.emotion},pose:${msg.pose || 'default'}--> ${msg.content}` : msg.content,
-      })),
-      { role: 'user', content: userMessage },
-    ];
-
-    const validPreferred = preferredModel && preferredModel !== OFFLINE_MODEL_ID ? preferredModel : null;
-    let candidates: string[];
-    if (!allowModelFallback && validPreferred) {
-      candidates = [validPreferred];
-    } else {
-      const liveCandidates = await this.getCandidateOpenRouterModels(apiKey);
-      const cachedModel = localStorage.getItem('amadeus_openrouter_model');
-      const validCache = cachedModel && !cachedModel.includes('nemotron') && !cachedModel.includes('super') ? cachedModel : null;
-      candidates = [
-        ...(validPreferred ? [validPreferred] : []),
-        ...(validCache ? [validCache] : []),
-        ...liveCandidates,
-      ].filter((v, i, a) => a.indexOf(v) === i);
-    }
-
-    let lastErr: any = null;
-    let decommissionedTarget: string | null = null;
-
-    for (const model of candidates) {
-      try {
-        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey}`,
-            'HTTP-Referer': 'http://localhost:5173',
-            'X-Title': 'OpenAmadeus',
-          },
-          body: JSON.stringify({
-            model,
-            messages,
-            temperature: 0.85,
-            max_tokens: 1024,
-            include_reasoning: false,
-          }),
-        });
-
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          const msg = errData?.error?.message || res.statusText || 'Erro OpenRouter';
-          if (!allowModelFallback) {
-            throw new GeminiError(res.status, `[MODO FIXO • ${model}] ${msg}`);
-          }
-          const isDecommissioned =
-            res.status === 400 &&
-            /decommissioned|deprecated|not found|model_not_found|does not exist/i.test(msg);
-
-          if (isDecommissioned) {
-            console.warn(`[OpenAmadeus] OpenRouter model ${model} is decommissioned/deprecated: ${msg}`);
-            if (model === validPreferred) {
-              decommissionedTarget = model;
-            }
-            this.markModelDecommissioned('openrouter', model);
-          }
-
-          const isRetryable =
-            res.status === 400 ||
-            res.status === 404 ||
-            res.status === 429 ||
-            res.status === 502 ||
-            res.status === 503 ||
-            isDecommissioned ||
-            msg.toLowerCase().includes('unavailable for free') ||
-            msg.toLowerCase().includes('rate-limited');
-
-          if (isRetryable) {
-            console.warn(`[OpenAmadeus] OpenRouter model ${model} returned ${res.status}, trying next candidate...`);
-            continue;
-          }
-          throw new GeminiError(res.status, msg);
-        }
-
-        const data = await res.json();
-        const choiceMsg = data.choices?.[0]?.message;
-        const contentVal = choiceMsg?.content;
-        const cleanContent = this.stripThinkingTags(typeof contentVal === 'string' ? contentVal : '');
-
-        if (!cleanContent || this.isScratchpadOrReasoning(cleanContent)) {
-          if (!allowModelFallback) {
-            throw new GeminiError(502, `[MODO FIXO • ${model}] Resposta vazia ou raciocínio interno.`);
-          }
-          console.warn(`[OpenAmadeus] OpenRouter model ${model} returned empty/reasoning, trying next candidate...`);
-          continue;
-        }
-
-        localStorage.setItem('amadeus_openrouter_model', model);
-        const cleanName = model.replace(':free', '');
-
-        let decommissionNotice: string | undefined;
-        let fallbackModel: string | undefined;
-        if (decommissionedTarget && model !== decommissionedTarget) {
-          decommissionNotice = `O modelo "${decommissionedTarget}" foi descontinuado pelo OpenRouter. Migrado automaticamente para "${model}".`;
-          fallbackModel = model;
-        }
-
-        return {
-          ...this.parseResponseTags(cleanContent, userMessage),
-          model: `${cleanName} (OpenRouter)`,
-          fallbackModel,
-          decommissionNotice,
-        };
-      } catch (err: any) {
-        lastErr = err;
-        if (allowModelFallback && err instanceof GeminiError && (err.code === 400 || err.code === 404 || err.code === 429 || err.code === 502 || err.code === 503)) continue;
-        throw err;
-      }
-    }
-
-    if (lastErr) throw lastErr;
-    throw new GeminiError(404, 'Nenhum modelo gratuito do OpenRouter respondeu.');
+    throw new GeminiError(
+      502,
+      isGroq ? 'Nenhum modelo ativo do Groq Cloud respondeu.' : 'Nenhum modelo gratuito do OpenRouter respondeu.'
+    );
   }
 
   private static buildContents(history: ChatMessage[], userMessage: string) {
@@ -1594,7 +1472,12 @@ export class AIService {
 
     while (turns.length > 0 && turns[0].role === 'model') turns.shift();
 
-    turns.push({ role: 'user', text: userMessage });
+    const tail = turns[turns.length - 1];
+    if (tail && tail.role === 'user') {
+      tail.text += `\n${userMessage}`;
+    } else {
+      turns.push({ role: 'user', text: userMessage });
+    }
     return turns.map((t) => ({ role: t.role, parts: [{ text: t.text }] }));
   }
 
@@ -1771,17 +1654,7 @@ export class AIService {
    * Strips internal chain-of-thought blocks such as <think>, <thought>, or unclosed thinking
    */
   public static stripThinkingTags(rawText: string | null | undefined): string {
-    if (!rawText) return '';
-    let text = rawText;
-    text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)>[\s\S]*?<\/\1>/gi, '');
-    text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)>[\s\S]*$/gi, '');
-    text = text.replace(/\*{0,2}(?:thinking(?:\s+process)?|racioc[íi]nio|pensamento):\*{0,2}[\s\S]*?\n\n/gi, '');
-
-    if (this.isScratchpadOrReasoning(text)) {
-      return '';
-    }
-
-    return text.trim();
+    return stripThinkingTagsText(rawText, (text) => this.isScratchpadOrReasoning(text));
   }
 
   /**
@@ -1900,7 +1773,7 @@ export class AIService {
         else if (/desd[ée]m|t[ée]dio|disdain|sigh|呆/.test(aLow)) emotion = 'disdain';
       }
     }
-    cleanText = cleanText.replace(/\*[^*]+\*/g, '');
+    cleanText = cleanText.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '');
 
     // 5. Context-aware inference from user intent (PT / EN / JA)
     const uLow = (userMessage || '').toLowerCase();

@@ -8,11 +8,12 @@ assert.equal(isVoiced({ ...base, rms: 0.05 }), true, 'no Silero -> loud RMS is v
 assert.equal(isVoiced({ ...base, rms: 0.01 }), false, 'no Silero -> quiet RMS is silence');
 assert.equal(isVoiced({ ...base, prob: 0.1, rms: 0.2 }), false, 'loud keyboard, low prob -> silence');
 assert.equal(isVoiced({ ...base, prob: 0.8 }), true, 'speech prob -> voice even if quiet');
-assert.equal(isVoiced({ ...base, prob: 0.4 }), false, 'onset needs > 0.5');
-assert.equal(isVoiced({ ...base, prob: 0.4, active: true }), true, 'sustain hysteresis at 0.35');
+assert.equal(isVoiced({ ...base, prob: 0.4 }), false, 'onset needs > 0.42');
+assert.equal(isVoiced({ ...base, prob: 0.4, active: true }), true, 'sustain hysteresis at 0.30');
 assert.equal(isVoiced({ ...base, prob: 0.9, speaking: true, rms: 0.01 }), false, 'quiet speaker echo never barges in');
 assert.equal(isVoiced({ ...base, prob: 0.9, speaking: true, rms: 0.05 }), true, 'loud user speech barges in');
 assert.equal(isVoiced({ ...base, prob: 0.3, sensitivity: 2 }), true, 'high sensitivity lowers threshold');
-assert.equal(isVoiced({ ...base, prob: 0.85, sensitivity: 0.5 }), false, 'low sensitivity caps at 0.9');
+assert.equal(isVoiced({ ...base, prob: 0.80, sensitivity: 0.5 }), false, 'low sensitivity raises onset to 0.84');
+assert.equal(isVoiced({ ...base, prob: 0.85, speaking: true, rms: 0.05, sensitivity: 0.5 }), false, 'speaking threshold caps at 0.9');
 
 console.log('vadGate: all checks passed');

@@ -23,7 +23,6 @@ interface CallHeaderProps {
   onSwitchViewMode?: (mode: 'terminal' | 'call') => void;
   scanlines?: boolean;
   onToggleScanlines?: () => void;
-  isSidebarOpen?: boolean;
   onToggleSidebar?: () => void;
   isCalling: boolean;
   aiStatus: AIStatus;
@@ -39,7 +38,6 @@ interface CallHeaderProps {
   lang?: string;
   uiLang?: AppLanguage;
   convLang?: AppLanguage;
-  onChangeLang?: (lang: AppLanguage) => void;
   onChangeUiLang?: (lang: AppLanguage) => void;
   onChangeConvLang?: (lang: AppLanguage) => void;
   onToggleCanonicalJp?: () => void;
@@ -50,7 +48,6 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   onSwitchViewMode,
   scanlines = false,
   onToggleScanlines,
-  isSidebarOpen = true,
   onToggleSidebar,
   isCalling,
   aiStatus,
@@ -66,7 +63,6 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   lang,
   uiLang,
   convLang,
-  onChangeLang,
   onChangeUiLang,
   onChangeConvLang,
   onToggleCanonicalJp,
@@ -121,8 +117,10 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
       <div className="flex items-center gap-3">
         {onToggleSidebar && viewMode === 'terminal' && (
           <button
+            type="button"
             onClick={onToggleSidebar}
             title={t.sidebarToggleTitle}
+            aria-label={t.sidebarToggleTitle}
             className="p-1.5 rounded border border-zinc-800 bg-zinc-900/90 text-orange-400 hover:text-white hover:border-orange-500 transition-colors"
           >
             <Menu className="w-4 h-4" />
@@ -155,6 +153,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         {onSwitchViewMode && (
           <div className="flex items-center p-0.5 rounded border border-amber-900/50 bg-[#080706]">
             <button
+              type="button"
               onClick={() => onSwitchViewMode('terminal')}
               title={t.viewTerminalTitle}
               className={`px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all ${
@@ -167,6 +166,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
               <span className="hidden sm:inline">{t.viewTerminal}</span>
             </button>
             <button
+              type="button"
               onClick={() => onSwitchViewMode('call')}
               title={t.viewCallTitle}
               className={`px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all ${
@@ -205,23 +205,25 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         </button>
 
         {/* TTS Subsystem Pill */}
-        <button
-          type="button"
-          onClick={() => onOpenSettingsWithSection?.('voice')}
-          title={t.openAudioTitle}
-          className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors"
-        >
-          <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-          <span className="text-[11px] text-zinc-200 font-medium">{activeEngineLabel}</span>
-          <span
-            className={`text-[9px] px-1.5 py-0.2 rounded border uppercase ${
-              isTtsStrict
-                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                : 'bg-zinc-800 text-zinc-400 border-zinc-700'
-            }`}
+        <div className="hidden xl:flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors">
+          <button
+            type="button"
+            onClick={() => onOpenSettingsWithSection?.('voice')}
+            title={t.openAudioTitle}
+            className="flex items-center gap-1.5"
           >
-            {isTtsStrict ? 'Estrito' : 'Cascata'}
-          </span>
+            <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+            <span className="text-[11px] text-zinc-200 font-medium">{activeEngineLabel}</span>
+            <span
+              className={`text-[9px] px-1.5 py-0.2 rounded border uppercase ${
+                isTtsStrict
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+              }`}
+            >
+              {isTtsStrict ? 'Estrito' : 'Cascata'}
+            </span>
+          </button>
           {ttfaMs != null && (() => {
             const b = lastTurnTelemetry?.backend;
             const a = lastTurnTelemetry?.audio;
@@ -241,28 +243,19 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
               a?.underruns ? `Underruns ${a.underruns}` : null,
             ].filter(Boolean);
             return (
-              <span
-                role="button"
-                tabIndex={0}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenSettingsWithSection?.('system');
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.stopPropagation();
-                    onOpenSettingsWithSection?.('system');
-                  }
-                }}
+              <button
+                type="button"
+                onClick={() => onOpenSettingsWithSection?.('system')}
                 title={parts.join(' • ')}
+                aria-label={`${t.ttfaTitle}: ${ttfaMs}ms`}
                 className={`text-[9px] px-1.5 py-0.2 rounded border inline-flex items-center gap-1 hover:brightness-125 ${tone}`}
               >
                 <Activity className="w-2.5 h-2.5" />
                 {ttfaMs}ms
-              </span>
+              </button>
             );
           })()}
-        </button>
+        </div>
 
         {/* Whisper STT Subsystem Pill */}
         <button
@@ -296,7 +289,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         )}
 
         {/* Dual Language selectors: UI & Conversation */}
-        {onChangeUiLang ? (
+        {onChangeUiLang && (
           <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-800 hover:border-amber-500/50 rounded px-1.5 py-1 transition-colors">
             <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase select-none">{t.badgeUi || 'UI'}:</span>
             <select
@@ -311,19 +304,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
               <option value="ja" className="bg-zinc-900 text-zinc-100">JA</option>
             </select>
           </div>
-        ) : onChangeLang ? (
-          <select
-            value={effectiveUiLang}
-            onChange={(e) => onChangeLang(e.target.value as AppLanguage)}
-            title={t.langSelectorTitle}
-            aria-label={t.langSelectorTitle}
-            className="bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 text-[11px] font-bold text-amber-200 rounded px-1.5 py-1 focus:outline-none"
-          >
-            <option value="pt">PT-BR</option>
-            <option value="en">EN</option>
-            <option value="ja">JA</option>
-          </select>
-        ) : null}
+        )}
 
         {onChangeConvLang && (
           <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 rounded px-1.5 py-1 transition-colors">

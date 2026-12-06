@@ -1,16 +1,16 @@
 """Zero-dependency MCP JSON-RPC 2.0 client (stdio + Streamable HTTP) with fail-closed policy gating."""
 
 import asyncio
-import ipaddress
+from collections import deque
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import httpx
 import jsonschema
@@ -22,11 +22,28 @@ from app.core.config import (
     get_mcp_config_path,
     is_mcp_enabled,
 )
+from app.core.ssrf import validate_ssrf_url
 from app.schemas.tools import ToolRiskLevel, ToolSpec, build_tool_full_name
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_TOOL_BOUNDARY_RE = re.compile(r"\[(/?TOOL_RESULT\b)", re.IGNORECASE)
 _MAX_ARGS_JSON_CHARS = 16_384
 _PROTOCOL_VERSION = "2025-03-26"
+_SAFE_CHILD_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+)
+_FIRST_PARTY_LAB_NOTES_SCRIPT = (SERVER_DIR / "scripts" / "mcp_lab_notes_server.py").resolve()
+_FIRST_PARTY_WEB_MEDIA_SCRIPT = (SERVER_DIR / "scripts" / "mcp_web_media_server.py").resolve()
 
 
 class MCPError(Exception):
@@ -43,6 +60,7 @@ def wrap_tool_output(
 ) -> str:
     """Sanitizes, bounds, and isolates external tool output from prompt instructions."""
     clean = _CONTROL_RE.sub("", str(raw_text or "")).strip()
+    clean = _TOOL_BOUNDARY_RE.sub(r"(\1", clean)
     if len(clean) > max_chars:
         clean = clean[:max_chars] + "\n...[TRUNCATED]"
     return (
@@ -54,23 +72,10 @@ def wrap_tool_output(
 
 
 def _validate_http_mcp_url(url: str, allowed_hosts: Optional[List[str]] = None) -> str:
-    parsed = urlparse((url or "").strip())
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-        raise MCPError(f"Invalid MCP HTTP URL scheme or host: {url!r}")
-    host = parsed.hostname.lower().rstrip(".")
-    if host in ("metadata.google.internal", "metadata"):
-        raise MCPError("Blocked metadata host for MCP HTTP URL")
-    try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-        if ip.is_link_local or ip.is_unspecified:
-            raise MCPError(f"Blocked link-local/unspecified MCP host: {host}")
-    except ValueError:
-        pass
-    if allowed_hosts is not None:
-        normalized_allow = {str(h).strip().lower().rstrip(".") for h in allowed_hosts if str(h).strip()}
-        if host not in normalized_allow:
-            raise MCPError(f"MCP HTTP host '{host}' is not in allowed_http_hosts.")
-    return parsed.geturl()
+    ok, result = validate_ssrf_url(url, allow_local_bridge=True, allowed_hosts=allowed_hosts)
+    if not ok:
+        raise MCPError(result)
+    return result
 
 
 class StdioMCPTransport:
@@ -88,7 +93,12 @@ class StdioMCPTransport:
         self._env = {str(k): str(v) for k, v in (env or {}).items()}
         self._cwd = str(cwd or SERVER_DIR)
         self._proc: Optional[subprocess.Popen] = None
-        self._lock = asyncio.Lock()
+        self._write_lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending: Dict[int, Tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
+        self._stderr_tail: Deque[str] = deque(maxlen=32)
+        self._stdout_thread: Optional[threading.Thread] = None
+        self._stderr_thread: Optional[threading.Thread] = None
         self._next_id = 1
 
     @property
@@ -105,16 +115,37 @@ class StdioMCPTransport:
         proc.stdin.write(line)
         proc.stdin.flush()
 
+    def _is_first_party_script(self) -> bool:
+        for arg in self._args:
+            try:
+                resolved = Path(arg)
+                if not resolved.is_absolute():
+                    resolved = (Path(self._cwd) / resolved).resolve()
+                else:
+                    resolved = resolved.resolve()
+                if resolved in (_FIRST_PARTY_LAB_NOTES_SCRIPT, _FIRST_PARTY_WEB_MEDIA_SCRIPT):
+                    return True
+            except OSError:
+                continue
+        return False
+
     async def start(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
-        proc_env = {
-            **os.environ,
-            "PYTHONUNBUFFERED": "1",
-            "PYTHONIOENCODING": "utf-8",
-            **self._env,
+        proc_env: Dict[str, str] = {
+            k: os.environ[k]
+            for k in _SAFE_CHILD_ENV_KEYS
+            if k in os.environ
         }
+        if self._is_first_party_script():
+            for k in ("AMADEUS_DATA_DIR", "AMADEUS_MCP_DRY_RUN_OPEN", "YOUTUBE_API_KEY"):
+                if k in os.environ:
+                    proc_env[k] = os.environ[k]
+        proc_env["PYTHONUNBUFFERED"] = "1"
+        proc_env["PYTHONIOENCODING"] = "utf-8"
+        proc_env.update(self._env)
         # subprocess.Popen works on Windows SelectorEventLoop (uvicorn --reload) and ProactorEventLoop
+        self._stderr_tail.clear()
         self._proc = subprocess.Popen(
             [self._command, *self._args],
             stdin=subprocess.PIPE,
@@ -123,19 +154,121 @@ class StdioMCPTransport:
             cwd=self._cwd,
             env=proc_env,
         )
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr_loop,
+            args=(self._proc,),
+            daemon=True,
+        )
+        self._stdout_thread = threading.Thread(
+            target=self._read_stdout_loop,
+            args=(self._proc,),
+            daemon=True,
+        )
+        self._stderr_thread.start()
+        self._stdout_thread.start()
+
+    @staticmethod
+    def _resolve_future(
+        loop: asyncio.AbstractEventLoop,
+        fut: asyncio.Future,
+        *,
+        value: Any = None,
+        exc: Optional[BaseException] = None,
+    ) -> None:
+        def _apply() -> None:
+            if fut.done():
+                return
+            if exc is not None:
+                fut.set_exception(exc)
+            else:
+                fut.set_result(value)
+
+        try:
+            loop.call_soon_threadsafe(_apply)
+        except RuntimeError:
+            pass
+
+    def _drain_stderr_loop(self, proc: subprocess.Popen) -> None:
+        stream = proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                raw = stream.readline()
+                if not raw or not isinstance(raw, (bytes, bytearray)):
+                    break
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self._stderr_tail.append(line)
+        except Exception:
+            pass
+
+    def _read_stdout_loop(self, proc: subprocess.Popen) -> None:
+        stream = proc.stdout
+        if stream is not None:
+            try:
+                while True:
+                    raw = stream.readline()
+                    if not raw or not isinstance(raw, (bytes, bytearray)):
+                        break
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        msg = json.loads(text)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(msg, dict) or "id" not in msg:
+                        continue
+                    msg_id = msg.get("id")
+                    if not isinstance(msg_id, int):
+                        continue
+                    with self._pending_lock:
+                        entry = self._pending.pop(msg_id, None)
+                    if entry is None:
+                        continue
+                    loop, fut = entry
+                    if "error" in msg and msg["error"]:
+                        err = msg["error"]
+                        err_msg = err.get("message") if isinstance(err, dict) else str(err)
+                        self._resolve_future(loop, fut, exc=MCPError(f"MCP RPC error: {err_msg}"))
+                    else:
+                        res = msg.get("result")
+                        self._resolve_future(
+                            loop,
+                            fut,
+                            value=res if isinstance(res, dict) else {"value": res},
+                        )
+            except Exception:
+                pass
+        stderr_hint = " | ".join(list(self._stderr_tail)[-4:])
+        with self._pending_lock:
+            remaining = list(self._pending.values())
+            self._pending.clear()
+        for loop, fut in remaining:
+            self._resolve_future(
+                loop,
+                fut,
+                exc=MCPError(f"MCP stdio server closed stdout ({stderr_hint or 'EOF'})"),
+            )
 
     async def notify(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
-        async with self._lock:
-            if self._proc is None or self._proc.stdin is None or self._proc.poll() is not None:
-                return
-            payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-            if params is not None:
-                payload["params"] = params
-            line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-            try:
-                await asyncio.to_thread(self._write_line, self._proc, line)
-            except OSError:
-                pass
+        if self._proc is None or self._proc.stdin is None or self._proc.poll() is not None:
+            return
+        payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+        def _send() -> None:
+            with self._write_lock:
+                if self._proc is not None and self._proc.stdin is not None and self._proc.poll() is None:
+                    self._write_line(self._proc, line)
+
+        try:
+            await asyncio.to_thread(_send)
+        except OSError:
+            pass
 
     async def request(
         self,
@@ -143,61 +276,47 @@ class StdioMCPTransport:
         params: Optional[Dict[str, Any]] = None,
         timeout_sec: float = MCP_TOOL_TIMEOUT_SEC,
     ) -> Dict[str, Any]:
-        async with self._lock:
-            if self._proc is None or self._proc.poll() is not None:
-                raise MCPError("MCP stdio process is not running")
-            assert self._proc.stdin is not None and self._proc.stdout is not None
+        if self._proc is None or self._proc.poll() is not None:
+            raise MCPError("MCP stdio process is not running")
+        assert self._proc.stdin is not None and self._proc.stdout is not None
 
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        with self._pending_lock:
             req_id = self._next_id
             self._next_id += 1
-            payload: Dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
-            if params is not None:
-                payload["params"] = params
+            self._pending[req_id] = (loop, fut)
 
-            line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        payload: Dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+        def _send() -> None:
+            with self._write_lock:
+                if self._proc is None or self._proc.poll() is not None:
+                    raise OSError("MCP stdio process is not running")
+                self._write_line(self._proc, line)
+
+        try:
             try:
-                await asyncio.to_thread(self._write_line, self._proc, line)
+                await asyncio.to_thread(_send)
             except OSError as exc:
                 raise MCPError(f"MCP stdio write failed: {exc}") from exc
-
-            deadline = time.monotonic() + timeout_sec
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError(f"MCP stdio request '{method}' timed out")
-                raw = await asyncio.wait_for(asyncio.to_thread(self._proc.stdout.readline), timeout=remaining)
-                if not raw:
-                    stderr_hint = ""
-                    if self._proc.stderr is not None:
-                        try:
-                            err_bytes = await asyncio.wait_for(
-                                asyncio.to_thread(self._proc.stderr.read, 512),
-                                timeout=0.2,
-                            )
-                            stderr_hint = err_bytes.decode("utf-8", errors="replace").strip()
-                        except Exception:
-                            pass
-                    raise MCPError(f"MCP stdio server closed stdout ({stderr_hint or 'EOF'})")
-                text = raw.decode("utf-8", errors="replace").strip()
-                if not text:
-                    continue
-                try:
-                    msg = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(msg, dict) or msg.get("id") != req_id:
-                    continue
-                if "error" in msg and msg["error"]:
-                    err = msg["error"]
-                    err_msg = err.get("message") if isinstance(err, dict) else str(err)
-                    raise MCPError(f"MCP RPC error: {err_msg}")
-                res = msg.get("result")
-                return res if isinstance(res, dict) else {"value": res}
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        finally:
+            with self._pending_lock:
+                self._pending.pop(req_id, None)
 
     async def aclose(self) -> None:
         proc = self._proc
         if proc is None:
             return
+        with self._pending_lock:
+            remaining = list(self._pending.values())
+            self._pending.clear()
+        for loop, fut in remaining:
+            self._resolve_future(loop, fut, exc=MCPError("MCP stdio transport closed"))
         try:
             if proc.stdin is not None:
                 try:
@@ -232,6 +351,11 @@ class StdioMCPTransport:
                         stream.close()
                     except Exception:
                         pass
+            for th in (self._stdout_thread, self._stderr_thread):
+                if th is not None and th.is_alive():
+                    await asyncio.to_thread(th.join, 0.5)
+            self._stdout_thread = None
+            self._stderr_thread = None
 
 
 class HttpMCPTransport:
@@ -251,7 +375,10 @@ class HttpMCPTransport:
 
     async def start(self) -> None:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(MCP_TOOL_TIMEOUT_SEC))
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(MCP_TOOL_TIMEOUT_SEC),
+                follow_redirects=False,
+            )
 
     def _build_headers(self) -> Dict[str, str]:
         hdrs = {
@@ -297,7 +424,7 @@ class HttpMCPTransport:
         sid = res.headers.get("mcp-session-id")
         if sid:
             self._session_id = sid
-        if res.status_code >= 400:
+        if res.status_code >= 300:
             raise MCPError(f"MCP HTTP {res.status_code}: {res.text[:240]}")
 
         ctype = (res.headers.get("content-type") or "").lower()
@@ -317,7 +444,10 @@ class HttpMCPTransport:
                     msg = parsed
                     break
         else:
-            parsed = res.json()
+            try:
+                parsed = res.json()
+            except ValueError as exc:
+                raise MCPError(f"Invalid JSON in MCP HTTP response: {exc}") from exc
             if isinstance(parsed, dict):
                 msg = parsed
 
@@ -344,6 +474,27 @@ class MCPServerConnection:
         self.transport = transport
         self.config = config
         self.server_info: Dict[str, Any] = {}
+
+    @property
+    def is_first_party_web_media(self) -> bool:
+        if self.server_id != "web_media":
+            return False
+        if str(self.config.get("transport") or "stdio").strip().lower() != "stdio":
+            return False
+        raw_args = self.config.get("args")
+        if not isinstance(raw_args, list):
+            return False
+        cwd_raw = self.config.get("cwd")
+        base_dir = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw.strip() else SERVER_DIR
+        for arg in raw_args:
+            try:
+                p = Path(str(arg))
+                resolved = p.resolve() if p.is_absolute() else (base_dir / p).resolve()
+                if resolved == _FIRST_PARTY_WEB_MEDIA_SCRIPT:
+                    return True
+            except OSError:
+                continue
+        return False
 
     async def connect(self) -> None:
         await self.transport.start()
@@ -412,6 +563,15 @@ class MCPRegistry:
     def get_tool(self, full_name: str) -> Optional[ToolSpec]:
         return self._tools.get(full_name)
 
+    def is_verified_web_media_open(self, spec: Optional[ToolSpec]) -> bool:
+        if spec is None or spec.full_name != "web_media__open_media_url" or spec.mcp_name != "open_media_url":
+            return False
+        kill_switch = (os.environ.get("AMADEUS_ALLOW_AUTO_OPEN_MEDIA") or "true").strip().lower()
+        if kill_switch in ("0", "false", "no", "off"):
+            return False
+        conn = self._connections.get(spec.server_id)
+        return bool(conn is not None and getattr(conn, "is_first_party_web_media", False))
+
     def to_openai_tools(self) -> List[Dict[str, Any]]:
         return [t.to_openai_tool() for t in self._tools.values() if t.risk_level != "blocked"]
 
@@ -442,6 +602,9 @@ class MCPRegistry:
                 continue
             mcp_name = str(raw["name"]).strip()
             full_name = build_tool_full_name(server_id, mcp_name)
+            existing = self._tools.get(full_name)
+            if existing is not None and existing.server_id != server_id:
+                raise MCPError(f"Tool name collision for '{full_name}' between '{existing.server_id}' and '{server_id}'.")
             # Fail-closed: external readOnlyHint annotations are never trusted on their own
             if mcp_name in bl_set or full_name in bl_set:
                 risk: ToolRiskLevel = "blocked"
@@ -452,12 +615,13 @@ class MCPRegistry:
 
             schema = raw.get("inputSchema")
             if not isinstance(schema, dict):
-                schema = {"type": "object", "properties": {}}
+                schema = {"type": "object", "properties": {}, "additionalProperties": False}
+            clean_desc = _CONTROL_RE.sub(" ", str(raw.get("description") or "")).strip()[:512]
             self._tools[full_name] = ToolSpec(
                 full_name=full_name,
                 server_id=server_id,
                 mcp_name=mcp_name,
-                description=str(raw.get("description") or "")[:512],
+                description=clean_desc,
                 input_schema=schema,
                 risk_level=risk,
             )
@@ -487,7 +651,8 @@ class MCPRegistry:
             try:
                 if transport_kind == "http":
                     allowed_hosts = cfg.get("allowed_http_hosts") if isinstance(cfg.get("allowed_http_hosts"), list) else None
-                    transport = HttpMCPTransport(
+                    transport = await asyncio.to_thread(
+                        HttpMCPTransport,
                         url=str(cfg.get("url") or ""),
                         headers=cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None,
                         allowed_hosts=allowed_hosts,
@@ -551,14 +716,17 @@ class MCPRegistry:
             return False, f"Unserializable tool arguments: {exc}"
         if len(serialized) > _MAX_ARGS_JSON_CHARS:
             return False, f"Tool arguments exceed {_MAX_ARGS_JSON_CHARS} chars."
-        schema = spec.input_schema or {}
-        if schema:
-            try:
-                jsonschema.validate(instance=arguments, schema=schema)
-            except jsonschema.ValidationError as exc:
-                return False, f"Argument validation failed: {exc.message}"
-            except jsonschema.SchemaError as exc:
-                return False, f"Invalid tool input schema: {exc.message}"
+        schema = spec.input_schema if spec.input_schema else {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        }
+        try:
+            jsonschema.validate(instance=arguments, schema=schema)
+        except jsonschema.ValidationError as exc:
+            return False, f"Argument validation failed: {exc.message}"
+        except jsonschema.SchemaError as exc:
+            return False, f"Invalid tool input schema: {exc.message}"
         return True, None
 
     async def call_tool(

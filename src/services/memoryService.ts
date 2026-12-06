@@ -2,9 +2,10 @@ import { MemoryItem, PersonaProfile, ChatMessage, CallSession, MemorySource } fr
 import { KURISU_PERSONA } from '../data/personas/kurisu';
 
 const STORAGE_CUSTOM_MEMORIES = 'amadeus_custom_memories_';
-const STORAGE_CUSTOM_PERSONAS = 'amadeus_custom_personas';
 const STORAGE_ACTIVE_SESSION = 'amadeus_active_session';
 const STORAGE_SESSIONS_LOG = 'amadeus_sessions_log';
+const STORAGE_SESSION_CACHE_PREFIX = 'amadeus_session_cache_';
+const MAX_LOCAL_SESSION_MESSAGES = 80;
 
 // Common Portuguese and English stop words to ignore when scoring relevance
 const STOP_WORDS = new Set([
@@ -38,10 +39,11 @@ function isMeaningfulToken(t: string): boolean {
 /**
  * Normalizes string by stripping diacritics, punctuation and normalizing whitespace (preserving CJK)
  */
-function normalizeText(text: string): string {
+export function normalizeText(text: string): string {
   return text
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '') // remove accents
+    .replace(/[\u0300-\u036f]/g, '') // strip Latin combining accents only
+    .normalize('NFC') // recompose kana dakuten/handakuten (e.g. が, ド, ペ) before punctuation cleanup
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ') // remove punctuation while keeping Unicode letters/CJK/numbers
     .replace(/\s+/g, ' ')
@@ -67,18 +69,6 @@ export class MemoryService {
         }
       }
       return KURISU_PERSONA;
-    }
-
-    // Check custom personas
-    const storedPersonas = localStorage.getItem(STORAGE_CUSTOM_PERSONAS);
-    if (storedPersonas) {
-      try {
-        const personas: PersonaProfile[] = JSON.parse(storedPersonas);
-        const found = personas.find((p) => p.id === personaId);
-        if (found) return found;
-      } catch (e) {
-        console.error('Failed to parse custom personas:', e);
-      }
     }
 
     return KURISU_PERSONA;
@@ -121,8 +111,8 @@ export class MemoryService {
         }
       });
 
-      // 4. Boost learned facts about the user so Kurisu references them promptly
-      if (mem.source === 'learned') {
+      // 4. Boost learned facts about the user ONLY when there is already a lexical match
+      if (mem.source === 'learned' && score > 0) {
         score += 1.5;
       }
 
@@ -134,6 +124,14 @@ export class MemoryService {
     // Sort descending by relevance score and pick top 4
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, 4).map((item) => item.memory);
+  }
+
+  private static safeSetItem(key: string, value: string): void {
+    try {
+      localStorage.setItem(key, value);
+    } catch (e) {
+      console.warn(`localStorage.setItem failed for key "${key}":`, e);
+    }
   }
 
   /**
@@ -162,7 +160,7 @@ export class MemoryService {
       }
     }
     list.push(newMemory);
-    localStorage.setItem(key, JSON.stringify(list));
+    this.safeSetItem(key, JSON.stringify(list));
 
     return newMemory;
   }
@@ -178,7 +176,7 @@ export class MemoryService {
     try {
       const list: MemoryItem[] = JSON.parse(existing);
       const filtered = list.filter((m) => m.id !== memoryId);
-      localStorage.setItem(key, JSON.stringify(filtered));
+      this.safeSetItem(key, JSON.stringify(filtered));
       return true;
     } catch {
       return false;
@@ -196,7 +194,7 @@ export class MemoryService {
     try {
       const list: MemoryItem[] = JSON.parse(existing);
       const kept = list.filter((m) => m.source !== 'learned');
-      localStorage.setItem(key, JSON.stringify(kept));
+      this.safeSetItem(key, JSON.stringify(kept));
     } catch (e) {
       console.error(e);
     }
@@ -222,24 +220,6 @@ export class MemoryService {
     return { title, content, emotionalWeight };
   }
 
-  /**
-   * Auto-extracts memory from tags like <!--remember:Title|Content|Emotion--> or heuristic
-   */
-  static extractAndSaveLearnedMemory(personaId: string, rawText: string): MemoryItem | null {
-    const parsed = this.parseRememberTag(rawText);
-    if (parsed) {
-      return this.addMemory(personaId, {
-        category: 'user',
-        title: parsed.title,
-        triggerKeywords: [parsed.title.toLowerCase()],
-        content: parsed.content,
-        emotionalWeight: parsed.emotionalWeight,
-        source: 'learned',
-      });
-    }
-    return null;
-  }
-
   // --- Session Management (LocalStorage) ---
 
   static getActiveSession(): { sessionId: string; messages: ChatMessage[] } {
@@ -256,23 +236,25 @@ export class MemoryService {
     }
     const newSessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const initial = { sessionId: newSessionId, messages: [] };
-    localStorage.setItem(STORAGE_ACTIVE_SESSION, JSON.stringify(initial));
+    this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify(initial));
     return initial;
   }
 
   static saveActiveSession(sessionId: string, messages: ChatMessage[], touchInteraction = true): void {
-    localStorage.setItem(
+    const capped = messages.length > MAX_LOCAL_SESSION_MESSAGES
+      ? messages.slice(-MAX_LOCAL_SESSION_MESSAGES)
+      : messages;
+    this.safeSetItem(
       STORAGE_ACTIVE_SESSION,
-      JSON.stringify({ sessionId, messages })
+      JSON.stringify({ sessionId, messages: capped })
     );
 
-    // Keep sessions log synchronized so ongoing chats show in the sidebar ordered by last interaction
+    // Keep sessions log lightweight (metadata only — avoids serializing 30 full histories on every sentence)
     if (messages.length > 0) {
       const logs = this.getSessionLogs();
       const existingIdx = logs.findIndex((s) => s.id === sessionId);
       const existingSession = existingIdx >= 0 ? logs[existingIdx] : undefined;
 
-      // Intelligent title: extract first real user message or fallback to clean description
       const userMsg = messages.find((m) => m.sender === 'user');
       const summary = userMsg
         ? (userMsg.content.length > 55 ? userMsg.content.slice(0, 55) + '...' : userMsg.content)
@@ -290,38 +272,40 @@ export class MemoryService {
         endedAt,
         summary,
         messageCount: messages.length,
-        messages,
       };
 
+      const sanitizedLogs = logs.map(({ messages: _legacyMsgs, ...meta }) => meta as CallSession);
       if (existingIdx >= 0) {
         if (touchInteraction) {
-          logs.splice(existingIdx, 1);
-          logs.unshift(sessionItem);
+          sanitizedLogs.splice(existingIdx, 1);
+          sanitizedLogs.unshift(sessionItem);
         } else {
-          // Update cached messages in place without changing sidebar order
-          logs[existingIdx] = sessionItem;
+          sanitizedLogs[existingIdx] = sessionItem;
         }
       } else if (touchInteraction) {
-        logs.unshift(sessionItem);
+        sanitizedLogs.unshift(sessionItem);
       } else {
-        logs.push(sessionItem);
-        logs.sort((a, b) => (b.endedAt || b.startedAt || 0) - (a.endedAt || a.startedAt || 0));
+        sanitizedLogs.push(sessionItem);
+        sanitizedLogs.sort((a, b) => (b.endedAt || b.startedAt || 0) - (a.endedAt || a.startedAt || 0));
       }
 
-      // Keep up to 30 past sessions
-      localStorage.setItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs.slice(0, 30)));
+      // Keep up to 30 past sessions in lightweight index
+      this.safeSetItem(STORAGE_SESSIONS_LOG, JSON.stringify(sanitizedLogs.slice(0, 30)));
     }
   }
 
-  static archiveAndStartNewSession(currentMessages: ChatMessage[]): string {
+  static archiveAndStartNewSession(currentMessages: ChatMessage[], skipArchive: boolean = false): string {
     const active = this.getActiveSession();
-    if (currentMessages.length > 0) {
-      // Preserve existing last-interaction timestamp of the previous session
+    if (!skipArchive && currentMessages.length > 0) {
       this.saveActiveSession(active.sessionId, currentMessages, false);
+      const capped = currentMessages.length > MAX_LOCAL_SESSION_MESSAGES
+        ? currentMessages.slice(-MAX_LOCAL_SESSION_MESSAGES)
+        : currentMessages;
+      this.safeSetItem(`${STORAGE_SESSION_CACHE_PREFIX}${active.sessionId}`, JSON.stringify(capped));
     }
 
     const newId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    localStorage.setItem(
+    this.safeSetItem(
       STORAGE_ACTIVE_SESSION,
       JSON.stringify({ sessionId: newId, messages: [] })
     );
@@ -339,10 +323,26 @@ export class MemoryService {
   }
 
   static loadSession(sessionId: string): ChatMessage[] | null {
+    const active = this.getActiveSession();
+    if (active.sessionId === sessionId && active.messages.length > 0) {
+      return active.messages;
+    }
+    const perSessionRaw = localStorage.getItem(`${STORAGE_SESSION_CACHE_PREFIX}${sessionId}`);
+    if (perSessionRaw) {
+      try {
+        const parsed: ChatMessage[] = JSON.parse(perSessionRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify({ sessionId, messages: parsed }));
+          return parsed;
+        }
+      } catch {
+        // fallback below
+      }
+    }
     const logs = this.getSessionLogs();
     const found = logs.find((s) => s.id === sessionId);
     if (found && found.messages && found.messages.length > 0) {
-      localStorage.setItem(
+      this.safeSetItem(
         STORAGE_ACTIVE_SESSION,
         JSON.stringify({ sessionId: found.id, messages: found.messages })
       );
@@ -353,7 +353,10 @@ export class MemoryService {
 
   static deleteSession(sessionId: string): void {
     const logs = this.getSessionLogs().filter((s) => s.id !== sessionId);
-    localStorage.setItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs));
+    this.safeSetItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs));
+    try {
+      localStorage.removeItem(`${STORAGE_SESSION_CACHE_PREFIX}${sessionId}`);
+    } catch {}
   }
 
   // --- Export / Import ---
@@ -371,7 +374,7 @@ export class MemoryService {
       // Filter only custom/learned items (canonical are protected)
       const importedCustom = parsed.filter((m) => m.source !== 'canonical');
       const key = `${STORAGE_CUSTOM_MEMORIES}${personaId}`;
-      localStorage.setItem(key, JSON.stringify(importedCustom));
+      this.safeSetItem(key, JSON.stringify(importedCustom));
 
       return { success: true, count: importedCustom.length };
     } catch (e) {

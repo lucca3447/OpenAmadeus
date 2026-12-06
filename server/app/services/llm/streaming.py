@@ -9,7 +9,7 @@ from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from app.core.config import API_BASE_GEMINI
-from app.services.llm.gemini import GeminiError
+from app.services.llm.gemini import GeminiError, clear_model_cooldown, mark_model_cooldown
 
 Event = Tuple[str, Any]
 
@@ -179,6 +179,7 @@ async def stream_candidates(
                         retry_check is not None and retry_check(res.status_code, err_body)
                     )
                     if allow_fallback and is_retryable:
+                        mark_model_cooldown(model)
                         last_err = err
                         yield ("fallback", f"{model}:{res.status_code}")
                         continue
@@ -187,12 +188,14 @@ async def stream_candidates(
                     if collect_tool_calls and _collect_chunk_tool_calls(chunk, openai_tc_acc, gemini_fc_acc):
                         if not started:
                             started = True
+                            clear_model_cooldown(model)
                             yield ("model", model)
                     text = delta_of(chunk)
                     if not text:
                         continue
                     if not started:
                         started = True
+                        clear_model_cooldown(model)
                         yield ("model", model)
                     yield ("delta", text)
             collected_tools = (
@@ -208,6 +211,7 @@ async def stream_candidates(
             last_err = GeminiError(502, f"[{label} • {model}] Resposta vazia.")
             if not allow_fallback:
                 raise last_err
+            mark_model_cooldown(model)
             yield ("fallback", f"{model}:empty")
         except httpx.HTTPError as e:
             if started:
@@ -215,6 +219,7 @@ async def stream_candidates(
             last_err = GeminiError(0, f"Sem conexão com o provedor: {e}")
             if not allow_fallback:
                 raise last_err
+            mark_model_cooldown(model)
             yield ("fallback", f"{model}:network")
     if last_err:
         raise last_err

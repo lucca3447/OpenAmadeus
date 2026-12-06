@@ -184,6 +184,15 @@ class TestBitemporalAndHybridRAG(unittest.TestCase):
                 built = build_temporal_backend(store)
                 self.assertIsInstance(built, GraphitiHttpBackend)
 
+            for unsafe_graph_url in (
+                "http://169.254.169.254/graph",
+                "http://[::ffff:169.254.169.254]/graph",
+                "http://0.0.0.0:8088",
+                "http://2852039166/graph",
+            ):
+                with self.assertRaises(ValueError, msg=f"Should reject {unsafe_graph_url}"):
+                    GraphitiHttpBackend(unsafe_graph_url, fallback=sqlite_b)
+
         # 2. REST endpoints /api/memories?include_history=true, ?as_of= and /api/memories/{id}/history
         orig_learned = [m for m in memory_store.get_all_memories(include_history=True) if m["source"] == "learned"]
         m1 = memory_store.add_memory("user", "Ferramenta Teste Bitemporal", "Usa Jest para testes unitários.", confidence=0.80)

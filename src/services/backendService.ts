@@ -1,3 +1,4 @@
+import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import {
   AffectState,
   ApprovalDecisionResponse,
@@ -20,7 +21,7 @@ import {
 } from '../types/amadeus';
 
 export const BACKEND_URL =
-  ((import.meta as any).env?.VITE_API_URL as string) || 'http://localhost:8000';
+  (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL || 'http://localhost:8000';
 
 export interface BackendHealth {
   status: string;
@@ -50,6 +51,7 @@ export interface BackendChatResponse {
   recalledMemories: string[];
   sessionId?: string;
   model?: string;
+  fallbackModel?: string;
   learnedMemory?: {
     id?: string;
     title: string;
@@ -80,44 +82,59 @@ export interface ChatStreamHandlers {
 export class BackendService {
   private static chatStreamCtrl: AbortController | null = null;
   private static isAvailable: boolean | null = null;
+  private static cachedHealth: BackendHealth | null = null;
+  private static inflightHealthCheck: Promise<BackendHealth | null> | null = null;
   private static lastCheckTime = 0;
   private static CHECK_INTERVAL_MS = 15000; // Check health every 15s
 
   /**
-   * Probes if the local FastAPI Python backend (SQLite + ChromaDB) is running
+   * Probes if the local FastAPI Python backend (SQLite + ChromaDB) is running.
+   * Caches both online and offline results for 15s unless `force` is true.
    */
-  static async checkHealth(): Promise<BackendHealth | null> {
+  static async checkHealth(force = false): Promise<BackendHealth | null> {
     const now = Date.now();
-    if (this.isAvailable !== null && now - this.lastCheckTime < this.CHECK_INTERVAL_MS) {
-      if (!this.isAvailable) return null;
+    if (!force && this.isAvailable !== null && now - this.lastCheckTime < this.CHECK_INTERVAL_MS) {
+      return this.isAvailable ? this.cachedHealth : null;
+    }
+    if (!force && this.inflightHealthCheck) {
+      return this.inflightHealthCheck;
     }
 
-    try {
+    const probe = (async (): Promise<BackendHealth | null> => {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 2000);
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/health`, {
+          signal: controller.signal,
+        });
 
-      const res = await fetch(`${BACKEND_URL}/api/health`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data = await res.json();
-        this.isAvailable = true;
-        this.lastCheckTime = now;
-        return data as BackendHealth;
+        if (res.ok) {
+          const data = (await res.json()) as BackendHealth;
+          this.isAvailable = true;
+          this.cachedHealth = data;
+          this.lastCheckTime = Date.now();
+          return data;
+        }
+      } catch {
+        // Backend not running
+      } finally {
+        clearTimeout(timeoutId);
       }
-    } catch {
-      // Backend not running
+
+      this.isAvailable = false;
+      this.cachedHealth = null;
+      this.lastCheckTime = Date.now();
+      return null;
+    })();
+
+    this.inflightHealthCheck = probe;
+    try {
+      return await probe;
+    } finally {
+      if (this.inflightHealthCheck === probe) {
+        this.inflightHealthCheck = null;
+      }
     }
-
-    this.isAvailable = false;
-    this.lastCheckTime = now;
-    return null;
-  }
-
-  static getIsAvailableCached(): boolean {
-    return this.isAvailable === true;
   }
 
   /**
@@ -171,11 +188,13 @@ export class BackendService {
     systemEvent?: AutonomousEventType,
     lang?: string,
     canonicalVoice?: boolean,
-    allowAutoOpenMedia: boolean = false
+    allowAutoOpenMedia: boolean = false,
+    signal?: AbortSignal
   ): Promise<BackendChatResponse> {
     const res = await fetch(`${BACKEND_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia),
     });
 
@@ -220,8 +239,61 @@ export class BackendService {
     const streamedApprovals: PendingToolApproval[] = [];
     let lastMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null = null;
     let finalResponse: BackendChatResponse | null = null;
+    let streamError: string | undefined;
+    let timedOut = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let idleTimer: number | null = null;
+    const IDLE_TIMEOUT_MS = 45000;
+
+    const resetIdleTimer = () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, IDLE_TIMEOUT_MS);
+    };
+
+    const processSseBlock = (block: string) => {
+      const ev = parseSseJsonBlock(block);
+      if (!ev) return;
+      if (ev.event === 'meta') {
+        lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
+        handlers.onMeta?.(lastMeta);
+      } else if (ev.event === 'sentence') {
+        spoken.push(ev.text);
+        const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
+          ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
+          : lastMeta ?? undefined;
+        if (visual) lastMeta = visual;
+        handlers.onSentence?.(ev.text, ev.index, visual, typeof ev.ttsText === 'string' ? ev.ttsText : undefined);
+      } else if (ev.event === 'tool_status') {
+        const toolEv: ToolExecutionEvent = {
+          tool_name: String(ev.tool_name || ''),
+          server_id: String(ev.server_id || ''),
+          mcp_name: String(ev.mcp_name || ''),
+          risk_level: ev.risk_level || 'mutating',
+          status: ev.status || 'executed',
+          latency_ms: ev.latency_ms ?? null,
+          approval_id: ev.approval_id ?? null,
+          preview: ev.preview ?? null,
+          error: ev.error ?? null,
+        };
+        streamedToolEvents.push(toolEv);
+        handlers.onToolStatus?.(toolEv);
+      } else if (ev.event === 'tool_approval_required' && ev.approval) {
+        const appr = ev.approval as PendingToolApproval;
+        streamedApprovals.push(appr);
+        handlers.onToolApprovalRequired?.(appr);
+      } else if (ev.event === 'done') {
+        finalResponse = ev.response as BackendChatResponse;
+      } else if (ev.event === 'error') {
+        streamError = typeof ev.message === 'string' && ev.message.trim() ? ev.message.trim() : 'Stream interrupted by provider';
+        console.warn('[OpenAmadeus] Chat stream cut by provider:', streamError);
+      }
+    };
 
     try {
+      resetIdleTimer();
       const res = await fetch(`${BACKEND_URL}/api/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -233,76 +305,70 @@ export class BackendService {
         throw new Error(`[Backend ${res.status}] ${errorText}`);
       }
 
-      const reader = res.body.getReader();
+      reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let sep: number;
-        while ((sep = buf.indexOf('\n\n')) !== -1) {
-          const block = buf.slice(0, sep);
-          buf = buf.slice(sep + 2);
-          const line = block.split('\n').find((l) => l.startsWith('data:'));
-          if (!line) continue;
-          const ev = JSON.parse(line.slice(5));
-          if (ev.event === 'meta') {
-            lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
-            handlers.onMeta?.(lastMeta);
-          } else if (ev.event === 'sentence') {
-            spoken.push(ev.text);
-            const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
-              ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
-              : lastMeta ?? undefined;
-            if (visual) lastMeta = visual;
-            handlers.onSentence?.(ev.text, ev.index, visual, typeof ev.ttsText === 'string' ? ev.ttsText : undefined);
-          } else if (ev.event === 'tool_status') {
-            const toolEv: ToolExecutionEvent = {
-              tool_name: String(ev.tool_name || ''),
-              server_id: String(ev.server_id || ''),
-              mcp_name: String(ev.mcp_name || ''),
-              risk_level: ev.risk_level || 'mutating',
-              status: ev.status || 'executed',
-              latency_ms: ev.latency_ms ?? null,
-              approval_id: ev.approval_id ?? null,
-              preview: ev.preview ?? null,
-              error: ev.error ?? null,
-            };
-            streamedToolEvents.push(toolEv);
-            handlers.onToolStatus?.(toolEv);
-          } else if (ev.event === 'tool_approval_required' && ev.approval) {
-            const appr = ev.approval as PendingToolApproval;
-            streamedApprovals.push(appr);
-            handlers.onToolApprovalRequired?.(appr);
-          } else if (ev.event === 'done') {
-            finalResponse = ev.response as BackendChatResponse;
-          } else if (ev.event === 'error') {
-            console.warn('[OpenAmadeus] Chat stream cut by provider:', ev.message);
+        if (done) {
+          buf += decoder.decode();
+          const { blocks } = splitSseBlocks(buf, true);
+          for (const block of blocks) {
+            processSseBlock(block);
           }
+          break;
+        }
+        resetIdleTimer();
+        buf += decoder.decode(value, { stream: true });
+        const { blocks, rest } = splitSseBlocks(buf, false);
+        buf = rest;
+        for (const block of blocks) {
+          processSseBlock(block);
         }
       }
     } catch (err) {
-      if (!ctrl.signal.aborted && spoken.length === 0) throw err;
-      if (!ctrl.signal.aborted) console.warn('[OpenAmadeus] Chat stream interrupted:', err);
+      if (timedOut) {
+        if (spoken.length === 0) throw new Error('[Backend] Timeout no stream de chat (45s sem resposta)');
+        console.warn('[OpenAmadeus] Chat stream idle timeout after partial sentences.');
+      } else if (!ctrl.signal.aborted && spoken.length === 0) {
+        throw err;
+      } else if (!ctrl.signal.aborted) {
+        console.warn('[OpenAmadeus] Chat stream interrupted:', err);
+      }
     } finally {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      try {
+        reader?.releaseLock();
+      } catch {}
       if (this.chatStreamCtrl === ctrl) this.chatStreamCtrl = null;
     }
 
     if (finalResponse) return finalResponse;
     if (spoken.length === 0) {
-      if (ctrl.signal.aborted) return { response: '', emotion: 'neutral', recalledMemories: [], aborted: true };
+      if (ctrl.signal.aborted && !timedOut) return { response: '', emotion: 'neutral', recalledMemories: [], aborted: true };
       throw new Error('[Backend] Stream de chat vazio');
     }
+    const resolvedMeta = lastMeta as { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null;
     return {
       response: spoken.join(' '),
-      emotion: lastMeta?.emotion ?? 'neutral',
-      pose: lastMeta?.pose,
-      camera: lastMeta?.camera,
+      emotion: resolvedMeta?.emotion ?? 'neutral',
+      pose: resolvedMeta?.pose,
+      camera: resolvedMeta?.camera,
       recalledMemories: [],
       toolEvents: streamedToolEvents,
       pendingApprovals: streamedApprovals,
+      aborted: ctrl.signal.aborted || undefined,
+      error: streamError,
     };
+  }
+
+  private static normalizeMemoryItems(rawList: unknown[]): MemoryItem[] {
+    return rawList
+      .filter((m): m is Partial<MemoryItem> & Record<string, unknown> => typeof m === 'object' && m !== null)
+      .map((m) => ({
+        ...(m as unknown as MemoryItem),
+        triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
+      }));
   }
 
   /**
@@ -315,11 +381,8 @@ export class BackendService {
     const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await fetch(`${BACKEND_URL}/api/memories${qs}`);
     if (!res.ok) throw new Error('Falha ao buscar memórias do servidor');
-    const data = await res.json();
-    return (Array.isArray(data) ? data : []).map((m: any) => ({
-      ...m,
-      triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
-    }));
+    const data: unknown = await res.json();
+    return this.normalizeMemoryItems(Array.isArray(data) ? data : []);
   }
 
   /**
@@ -328,12 +391,9 @@ export class BackendService {
   static async getMemoryHistory(memoryId: string): Promise<MemoryItem[]> {
     const res = await fetch(`${BACKEND_URL}/api/memories/${encodeURIComponent(memoryId)}/history`);
     if (!res.ok) return [];
-    const data = await res.json();
-    const list = Array.isArray(data?.history) ? data.history : [];
-    return list.map((m: any) => ({
-      ...m,
-      triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
-    }));
+    const data = (await res.json()) as { chain?: unknown[]; history?: unknown[] };
+    const list = Array.isArray(data?.chain) ? data.chain : Array.isArray(data?.history) ? data.history : [];
+    return this.normalizeMemoryItems(list);
   }
 
   /**
@@ -355,7 +415,7 @@ export class BackendService {
   static async updateCoreMemory(patch: Record<string, string>): Promise<CoreMemorySnapshot> {
     const res = await fetch(`${BACKEND_URL}/api/core-memory`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
       body: JSON.stringify(patch),
     });
     if (!res.ok) {
@@ -371,6 +431,7 @@ export class BackendService {
   static async deleteCoreMemoryBlock(blockKey: string): Promise<CoreMemorySnapshot> {
     const res = await fetch(`${BACKEND_URL}/api/core-memory/${encodeURIComponent(blockKey)}`, {
       method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const text = await res.text().catch(() => 'Falha ao remover bloco do Core Memory');
@@ -399,7 +460,7 @@ export class BackendService {
     try {
       const res = await fetch(`${BACKEND_URL}/api/affect/reset`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
         body: JSON.stringify({ resetRapport, lang }),
       });
       if (res.ok) {
@@ -468,6 +529,7 @@ export class BackendService {
     const q = lang ? `?lang=${encodeURIComponent(lang)}` : '';
     const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/approve${q}`, {
       method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
@@ -485,6 +547,7 @@ export class BackendService {
     const q = lang ? `?lang=${encodeURIComponent(lang)}` : '';
     const res = await fetch(`${BACKEND_URL}/api/tools/approvals/${encodeURIComponent(approvalId)}/reject${q}`, {
       method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
@@ -502,6 +565,7 @@ export class BackendService {
     category: string;
     title: string;
     content: string;
+    triggerKeywords?: string[];
     emotionalWeight?: string;
     source?: string;
   }): Promise<MemoryItem> {
@@ -520,6 +584,7 @@ export class BackendService {
   static async deleteMemory(memoryId: string): Promise<boolean> {
     const res = await fetch(`${BACKEND_URL}/api/memories/${encodeURIComponent(memoryId)}`, {
       method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     return res.ok;
   }
@@ -530,6 +595,7 @@ export class BackendService {
   static async clearLearnedMemories(): Promise<boolean> {
     const res = await fetch(`${BACKEND_URL}/api/memories`, {
       method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     return res.ok;
   }
@@ -541,16 +607,6 @@ export class BackendService {
     const res = await fetch(`${BACKEND_URL}/api/sessions`);
     if (!res.ok) return [];
     return res.json();
-  }
-
-  /**
-   * Creates a new session in SQLite
-   */
-  static async createSession(): Promise<string> {
-    const res = await fetch(`${BACKEND_URL}/api/sessions/new`, { method: 'POST' });
-    if (!res.ok) throw new Error('Falha ao criar sessão');
-    const data = await res.json();
-    return data.sessionId;
   }
 
   /**
@@ -569,6 +625,7 @@ export class BackendService {
     try {
       const res = await fetch(`${BACKEND_URL}/api/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
+        headers: { 'X-Amadeus-Request': '1' },
       });
       return res.ok;
     } catch {}
@@ -583,6 +640,7 @@ export class BackendService {
     try {
       const res = await fetch(`${BACKEND_URL}/api/sessions/${encodeURIComponent(sessionId)}/close`, {
         method: 'POST',
+        headers: { 'X-Amadeus-Request': '1' },
         keepalive: true,
       });
       return res.ok;
@@ -616,10 +674,16 @@ export class BackendService {
   /**
    * Classifies trailing 16 kHz PCM16LE mono audio for semantic end-of-turn completion.
    */
-  static async checkTurnEnd(pcm16leBuffer: ArrayBuffer, timeoutMs = 350): Promise<TurnCheckResult | null> {
-    if (!pcm16leBuffer || pcm16leBuffer.byteLength < 2) return null;
+  static async checkTurnEnd(
+    pcm16leBuffer: ArrayBuffer,
+    timeoutMs = 350,
+    externalSignal?: AbortSignal,
+  ): Promise<TurnCheckResult | null> {
+    if (!pcm16leBuffer || pcm16leBuffer.byteLength < 2 || externalSignal?.aborted) return null;
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    const onExternalAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     try {
       const res = await fetch(`${BACKEND_URL}/api/voice/turn-check`, {
         method: 'POST',
@@ -631,9 +695,10 @@ export class BackendService {
         return (await res.json()) as TurnCheckResult;
       }
     } catch {
-      // ignore timeout or offline backend; caller falls back to committing the turn
+      // ignore timeout, cancellation, or offline backend; caller falls back to committing the turn
     } finally {
       window.clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
     return null;
   }
@@ -686,7 +751,10 @@ export class BackendService {
 
   static async resetMetrics(): Promise<boolean> {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/metrics/reset`, { method: 'POST' });
+      const res = await fetch(`${BACKEND_URL}/api/metrics/reset`, {
+        method: 'POST',
+        headers: { 'X-Amadeus-Request': '1' },
+      });
       return res.ok;
     } catch {
       return false;

@@ -1,7 +1,8 @@
 import os
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import APP_TITLE, APP_VERSION, APP_DESCRIPTION
 from app.core.lifespan import lifespan
@@ -16,6 +17,35 @@ app = FastAPI(
 
 DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://tauri.localhost,tauri://localhost"
 allowed_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",") if o.strip()]
+_SIMPLE_FORM_PREFIXES = ("application/x-www-form-urlencoded", "multipart/form-data", "text/plain")
+_CSRF_ACTION_PREFIXES = (
+    "/api/tools/approvals/",
+    "/tools/approvals/",
+    "/api/affect/reset",
+    "/affect/reset",
+    "/api/metrics/reset",
+    "/metrics/reset",
+    "/api/sessions/",
+    "/sessions/",
+)
+
+
+@app.middleware("http")
+async def csrf_origin_guard(request: Request, call_next):
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        origin = (request.headers.get("origin") or "").strip().rstrip("/")
+        if origin and origin not in allowed_origins:
+            return JSONResponse(status_code=403, content={"detail": "Untrusted Origin blocked."})
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "same-site", "none"):
+            return JSONResponse(status_code=403, content={"detail": "Cross-site mutation blocked."})
+        path = request.url.path
+        if any(path.startswith(p) for p in _CSRF_ACTION_PREFIXES):
+            ctype = (request.headers.get("content-type") or "").strip().lower()
+            if any(ctype.startswith(prefix) for prefix in _SIMPLE_FORM_PREFIXES):
+                return JSONResponse(status_code=403, content={"detail": "Simple-form Content-Type blocked."})
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,

@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
-from app.core.config import MCP_MAX_TOOL_STEPS, MCP_TOOL_TIMEOUT_SEC, OPENROUTER_FREE_MODELS
-from app.core.media_policy import detect_media_source, validate_allowed_media_url
+from app.core.config import MCP_MAX_TOOL_STEPS, MCP_TOOL_TIMEOUT_SEC
+from app.core.media_policy import validate_allowed_media_url
 from app.db.memory_store import memory_store
 from app.schemas.tools import ToolCallRequest, ToolExecutionEvent
 from app.services.emotion_service import is_scratchpad_or_reasoning, strip_thinking_tags
@@ -15,10 +16,12 @@ from app.services.llm.gemini import (
     GeminiError,
     build_gemini_generation_config,
     gemini_request,
-    get_candidate_models,
     is_gemini_retryable_400,
 )
-from app.services.llm.groq import get_groq_candidate_models
+from app.services.mcp.approval_copy import (  # noqa: F401 - re-exported for callers/tests
+    build_approval_prompt_reply,
+    build_approval_resolution_reply,
+)
 from app.services.mcp.mcp_client import MCPRegistry, mcp_registry
 from app.services.metrics import MetricsRegistry, metrics_registry
 
@@ -34,214 +37,6 @@ def _tools_metrics_state() -> Dict[str, int]:
 
 
 metrics_registry.set_tools_state_provider(_tools_metrics_state)
-
-
-_SOURCE_LABELS = {
-    "youtube": "YouTube",
-    "youtube_music": "YouTube Music",
-    "spotify": "Spotify",
-    "apple_music": "Apple Music",
-    "wikipedia": "Wikipedia",
-}
-
-
-def _describe_open_media_target(args: Dict[str, Any], lang: str = "pt") -> Tuple[str, str]:
-    title = str(args.get("title") or "").strip()[:100]
-    url = str(args.get("url") or "").strip()
-    raw_src = str(args.get("source") or "").strip().lower()
-    src_key = raw_src if raw_src in _SOURCE_LABELS else detect_media_source(url)
-    platform = _SOURCE_LABELS.get(src_key) or ("navegador" if lang == "pt" else ("ブラウザ" if lang == "ja" else "browser"))
-    return title, platform
-
-
-def _describe_approval_action(record: Dict[str, Any], lang: str = "pt") -> str:
-    lc = (lang or "pt").strip().lower()[:2]
-    mcp_name = str(record.get("mcp_name") or record.get("tool_name") or "").split("__")[-1].strip()
-    args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
-    filename = args.get("filename")
-    if mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip():
-        clean_fn = filename.strip()
-        if lc == "en":
-            return f'the note "{clean_fn}"'
-        if lc == "ja":
-            return f'ノート「{clean_fn}」'
-        return f'a nota "{clean_fn}"'
-    if mcp_name == "open_media_url":
-        title, platform = _describe_open_media_target(args, lc)
-        if title:
-            if lc == "en":
-                return f'"{title}" on {platform}'
-            if lc == "ja":
-                return f'{platform}の「{title}」'
-            return f'"{title}" no {platform}'
-        if lc == "en":
-            return f"the {platform} link"
-        if lc == "ja":
-            return f"{platform}のリンク"
-        return f"o link do {platform}"
-    human = mcp_name.replace("_", " ").strip()
-    if human:
-        return human
-    return {"en": "this action", "ja": "この操作"}.get(lc, "esta ação")
-
-
-def build_approval_prompt_reply(
-    pending_approvals: List[Dict[str, Any]],
-    lang: str = "pt",
-    *,
-    with_tag: bool = True,
-    canonical_voice: bool = False,
-) -> str:
-    lc = (lang or "pt").strip().lower()[:2]
-    if len(pending_approvals) == 1:
-        appr = pending_approvals[0]
-        mcp_name = str(appr.get("mcp_name") or appr.get("tool_name") or "").split("__")[-1].strip()
-        args = appr.get("arguments") if isinstance(appr.get("arguments"), dict) else {}
-        filename = args.get("filename")
-        if mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip():
-            clean_fn = filename.strip()
-            ja_text = f'ノート「{clean_fn}」を保存する準備ができたわ。書き込む前に下のボタンで確認してちょうだい。'
-            if lc == "en":
-                text = f'I have the note "{clean_fn}" ready to save — please confirm below before I write it.'
-            elif lc == "ja":
-                text = ja_text
-            else:
-                text = f'Preparei a nota "{clean_fn}" para gravação, mas preciso da sua confirmação aqui embaixo antes de salvar.'
-        elif mcp_name == "open_media_url":
-            title, platform = _describe_open_media_target(args, lc)
-            ja_title, ja_platform = _describe_open_media_target(args, "ja")
-            ja_target = f"{ja_platform}で「{ja_title}」" if ja_title else f"{ja_platform}のリンク"
-            ja_text = f"{ja_target}を見つけたわ。ブラウザで開くなら下のボタンで確認してね。"
-            if lc == "en":
-                target = f'"{title}" on {platform}' if title else f"this {platform} link"
-                text = f"I found {target} — confirm below if you want me to open it in your browser."
-            elif lc == "ja":
-                text = ja_text
-            else:
-                target = f'"{title}" no {platform}' if title else f"esse link no {platform}"
-                text = f"Encontrei {target} — confirme aqui embaixo se quiser que eu abra no navegador."
-        else:
-            desc = _describe_approval_action(appr, lc)
-            desc_ja = _describe_approval_action(appr, "ja")
-            ja_text = f"「{desc_ja}」を実行する前に、下のボタンで確認をお願いね。"
-            if lc == "en":
-                text = f"I need your confirmation below before I run {desc}."
-            elif lc == "ja":
-                text = ja_text
-            else:
-                text = f"Preciso da sua confirmação aqui embaixo antes de executar {desc}."
-    else:
-        descs = ", ".join(_describe_approval_action(a, lc) for a in pending_approvals)
-        descs_ja = "、".join(_describe_approval_action(a, "ja") for a in pending_approvals)
-        ja_text = f"いくつかの操作（{descs_ja}）を準備したわ。実行する前に下のボタンで確認してね。"
-        if lc == "en":
-            text = f"I prepared these actions ({descs}), and I need your confirmation below before running them."
-        elif lc == "ja":
-            text = ja_text
-        else:
-            text = f"Separei essas ações ({descs}) e preciso da sua confirmação aqui embaixo antes de executar."
-
-    spoken = f"<!--ja:{ja_text}--> {text}" if (canonical_voice and lc != "ja") else text
-    if with_tag:
-        return f"<!--emotion:serious,pose:crossed_arms,camera:medium--> {spoken}"
-    return spoken
-
-
-def build_approval_resolution_reply(
-    record: Dict[str, Any],
-    *,
-    action: str,
-    ok: bool = True,
-    lang: str = "pt",
-) -> Dict[str, str]:
-    lc = (lang or "pt").strip().lower()[:2]
-    mcp_name = str(record.get("mcp_name") or record.get("tool_name") or "").split("__")[-1].strip()
-    args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
-    filename = args.get("filename")
-    is_note = mcp_name == "write_lab_note" and isinstance(filename, str) and filename.strip()
-    is_media = mcp_name == "open_media_url"
-    clean_fn = filename.strip() if is_note else ""
-    media_title, _media_platform = _describe_open_media_target(args, lc) if is_media else ("", "")
-
-    if action == "reject":
-        if is_note:
-            ja_msg = f"了解、ノート「{clean_fn}」の保存はキャンセルしたわ。何も変更していないから安心して。"
-        elif is_media:
-            ja_msg = "了解、リンクはまだ開かずにそのままにしておくわ。"
-        else:
-            ja_msg = "了解、操作はキャンセルしたわ。何も変更していないから安心して。"
-        if lc == "en":
-            if is_note:
-                msg = f'Understood — I cancelled saving the note "{clean_fn}". Nothing was modified.'
-            elif is_media:
-                msg = "Understood — I left that link closed for now."
-            else:
-                msg = "Understood — I cancelled the operation and didn't change anything."
-        elif lc == "ja":
-            msg = ja_msg
-        else:
-            if is_note:
-                msg = f'Certo, cancelei a gravação da nota "{clean_fn}" — nada foi alterado.'
-            elif is_media:
-                msg = "Certo, deixei o link fechado por enquanto."
-            else:
-                msg = "Certo, cancelei a operação — nada foi alterado."
-        return {"message": msg, "tts_ja": ja_msg, "emotion": "neutral"}
-
-    if ok:
-        desc_ja = _describe_approval_action(record, "ja")
-        if is_note:
-            ja_msg = f"完了よ。ノート「{clean_fn}」をしっかり保存しておいたわ。"
-        elif is_media:
-            ja_msg = f"「{media_title}」をブラウザで開いたわよ。" if media_title else "リンクをブラウザで開いたわよ。"
-        else:
-            ja_msg = f"{desc_ja}の実行が完了したわ。"
-        if lc == "en":
-            desc_en = _describe_approval_action(record, "en")
-            if is_note:
-                msg = f'Done — I saved the note "{clean_fn}" for you.'
-            elif is_media:
-                msg = f'Done — I opened "{media_title}" in your browser.' if media_title else "Done — I opened the link in your browser."
-            else:
-                msg = f"Done — {desc_en} completed successfully."
-        elif lc == "ja":
-            msg = ja_msg
-        else:
-            desc_pt = _describe_approval_action(record, "pt")
-            if is_note:
-                msg = f'Pronto, já deixei a nota "{clean_fn}" salva nos registros.'
-            elif is_media:
-                msg = f'Pronto, abri "{media_title}" no seu navegador.' if media_title else "Pronto, abri o link no seu navegador."
-            else:
-                msg = f"Pronto, concluí a execução de {desc_pt} sem erros."
-        return {"message": msg, "tts_ja": ja_msg, "emotion": "smile"}
-
-    desc_ja = _describe_approval_action(record, "ja")
-    if is_note:
-        ja_msg = f"ノート「{clean_fn}」を保存しようとしたけれど、エラーが発生したわ。"
-    elif is_media:
-        ja_msg = "リンクを開こうとしたけれど、ブラウザで開けなかったわ。"
-    else:
-        ja_msg = f"{desc_ja}の実行中にエラーが発生したわ。"
-    if lc == "en":
-        desc_en = _describe_approval_action(record, "en")
-        if is_note:
-            msg = f'I tried to save "{clean_fn}", but the execution failed.'
-        elif is_media:
-            msg = f'I tried to open "{media_title}", but could not launch the link.' if media_title else "I could not open that link in the browser."
-        else:
-            msg = f"I tried to run {desc_en}, but an error occurred."
-    elif lc == "ja":
-        msg = ja_msg
-    else:
-        desc_pt = _describe_approval_action(record, "pt")
-        if is_note:
-            msg = f'Tentei gravar a nota "{clean_fn}", mas ocorreu um erro na execução.'
-        elif is_media:
-            msg = f'Tentei abrir "{media_title}", mas não foi possível abrir o link.' if media_title else "Tentei abrir o link, mas ocorreu um erro no navegador."
-        else:
-            msg = f"Tentei executar {desc_pt}, mas ocorreu um erro."
-    return {"message": msg, "tts_ja": ja_msg, "emotion": "worried"}
 
 
 def _normalize_tool_call(raw: Any, fallback_idx: int) -> ToolCallRequest:
@@ -324,7 +119,7 @@ async def execute_tool_batch(
             continue
 
         is_allowlisted_media_open = False
-        if spec.full_name == "web_media__open_media_url":
+        if registry.is_verified_web_media_open(spec):
             url_ok, url_reason = validate_allowed_media_url(tc.arguments.get("url"))
             if not url_ok:
                 err = f"Media URL blocked by security allowlist: {url_reason}"
@@ -485,6 +280,181 @@ def _extract_openai_tool_calls(choice_msg: Dict[str, Any]) -> List[Dict[str, Any
     return out
 
 
+_LEAKED_CALL_PREFIX_RE = re.compile(r"(?i)<call:(?:default_api:)?([A-Za-z0-9_.-]+)\s*\{")
+_LEAKED_KEY_RE = re.compile(r'(?:^|,)\s*("?[A-Za-z_][A-Za-z0-9_]*"?)\s*:')
+
+
+def _find_matching_brace(text: str, open_idx: int) -> int:
+    """Finds the matching '}' for a '{' at open_idx, ignoring braces inside quotes or Gemma <|\"|> delimiters."""
+    depth = 0
+    in_dq = False
+    in_gemma_q = False
+    escaped = False
+    i = open_idx
+    n = len(text)
+    while i < n:
+        if not in_dq and text.startswith('<|"|>', i):
+            in_gemma_q = not in_gemma_q
+            i += 5
+            continue
+        ch = text[i]
+        if in_dq:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_dq = False
+        elif not in_gemma_q:
+            if ch == '"':
+                in_dq = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i
+        i += 1
+    return -1
+
+
+def strip_leaked_text_tool_calls(text: str) -> str:
+    """Removes leaked Gemini/Gemma `<call:...>` blocks from assistant text."""
+    if not text or "<call:" not in text.lower():
+        return text or ""
+    out: List[str] = []
+    pos = 0
+    low = text.lower()
+    while True:
+        idx = low.find("<call:", pos)
+        if idx == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:idx])
+        brace_idx = text.find("{", idx)
+        if brace_idx == -1:
+            break  # unclosed trailing <call:...
+        end_brace = _find_matching_brace(text, brace_idx)
+        if end_brace == -1:
+            break  # truncated <call:...{...
+        after = end_brace + 1
+        while after < len(text) and text[after].isspace():
+            after += 1
+        if after < len(text) and text[after] == ">":
+            after += 1
+        elif low.startswith("</call>", after):
+            after += 7
+        pos = after
+    return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip()
+
+
+def _resolve_registered_tool(raw_name: str, registry: MCPRegistry):
+    spec = registry.get_tool(raw_name)
+    if spec is not None:
+        return spec
+    if "__" not in raw_name:
+        matches = [t for t in registry.list_tools() if t.mcp_name == raw_name]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def _coerce_leaked_arg_value(raw_val: str, prop_schema: Dict[str, Any]) -> Any:
+    val = raw_val.strip()
+    if val.startswith('<|"|>') and val.endswith('<|"|>') and len(val) >= 10:
+        val = val[5:-5]
+    elif len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1]
+    expected_type = prop_schema.get("type") if isinstance(prop_schema, dict) else None
+    if expected_type == "boolean":
+        low = val.lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
+    elif expected_type == "integer":
+        try:
+            return int(val)
+        except ValueError:
+            pass
+    elif expected_type == "number":
+        try:
+            return float(val)
+        except ValueError:
+            pass
+    return val
+
+
+def _parse_leaked_call_args(raw_args_body: str, spec: Any) -> Tuple[Dict[str, Any], Optional[str]]:
+    normalized = raw_args_body.replace('<|"|>', '"').strip()
+    try:
+        parsed = json.loads(normalized)
+        if isinstance(parsed, dict):
+            return parsed, None
+    except json.JSONDecodeError:
+        pass
+
+    inner = raw_args_body.strip()
+    if inner.startswith("{") and inner.endswith("}"):
+        inner = inner[1:-1].strip()
+    if not inner:
+        return {}, None
+
+    props = (spec.input_schema or {}).get("properties") if getattr(spec, "input_schema", None) else {}
+    if not isinstance(props, dict):
+        props = {}
+    known_keys = set(props.keys())
+
+    candidates = list(_LEAKED_KEY_RE.finditer(inner))
+    if known_keys:
+        matched = [m for m in candidates if m.group(1).strip('"') in known_keys]
+    else:
+        matched = candidates
+
+    if not matched:
+        return {}, "Could not parse leaked tool call arguments."
+
+    result: Dict[str, Any] = {}
+    for idx, m in enumerate(matched):
+        key = m.group(1).strip('"')
+        val_start = m.end()
+        val_end = matched[idx + 1].start() if idx + 1 < len(matched) else len(inner)
+        raw_val = inner[val_start:val_end]
+        result[key] = _coerce_leaked_arg_value(raw_val, props.get(key) or {})
+    return result, None
+
+
+def extract_leaked_text_tool_calls(text: str, registry: MCPRegistry) -> List[Dict[str, Any]]:
+    """Recovers registered tool calls leaked as `<call:default_api:name{...}>` text by Flash-Lite/Gemma."""
+    if not text or "<call:" not in text.lower() or not registry.has_tools():
+        return []
+    out: List[Dict[str, Any]] = []
+    pos = 0
+    while True:
+        m = _LEAKED_CALL_PREFIX_RE.search(text, pos)
+        if not m:
+            break
+        brace_start = m.end() - 1
+        brace_end = _find_matching_brace(text, brace_start)
+        if brace_end == -1:
+            break
+        pos = brace_end + 1
+        spec = _resolve_registered_tool(m.group(1), registry)
+        if spec is None:
+            continue
+        raw_args = text[brace_start : brace_end + 1]
+        args, parse_err = _parse_leaked_call_args(raw_args, spec)
+        out.append(
+            {
+                "id": f"call_leaked_{len(out)}",
+                "name": spec.full_name,
+                "arguments": args,
+                "parse_error": parse_err,
+            }
+        )
+    return out
+
+
 def _extract_gemini_function_calls(parts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for part in parts:
@@ -575,7 +545,14 @@ async def run_non_streaming_tool_loop(
                         body["tools"] = openai_tools
                         body["tool_choice"] = "auto"
 
-                    res = await client.post(url, headers=headers, json=body)
+                    try:
+                        res = await client.post(url, headers=headers, json=body)
+                    except httpx.HTTPError as http_err:
+                        last_err = GeminiError(0, f"Erro de conexão ({candidate}): {type(http_err).__name__}: {http_err}")
+                        if allow_fallback:
+                            fallback_attempts += 1
+                            continue
+                        raise last_err
                     if res.status_code != 200:
                         err_body = res.text
                         if not allow_fallback:
@@ -592,15 +569,26 @@ async def run_non_streaming_tool_loop(
                             continue
                         raise GeminiError(res.status_code, err_body)
 
-                    data = res.json()
+                    try:
+                        data = res.json()
+                    except ValueError as json_err:
+                        last_err = GeminiError(502, f"JSON inválido ({candidate}): {json_err}")
+                        if allow_fallback:
+                            fallback_attempts += 1
+                            continue
+                        raise last_err
                     choice_msg = (data.get("choices") or [{}])[0].get("message") or {}
                     step_tool_calls = _extract_openai_tool_calls(choice_msg) if include_tools else []
                     raw_content = choice_msg.get("content")
-                    step_text = strip_thinking_tags(raw_content if isinstance(raw_content, str) else "")
+                    raw_str = raw_content if isinstance(raw_content, str) else ""
+                    if include_tools and not step_tool_calls and raw_str:
+                        step_tool_calls = extract_leaked_text_tool_calls(raw_str, registry)
+                    step_text = strip_thinking_tags(strip_leaked_text_tool_calls(raw_str))
 
                     if not step_tool_calls and (not step_text or is_scratchpad_or_reasoning(step_text)):
                         if not allow_fallback:
                             raise GeminiError(502, f"[MODO FIXO • {candidate}] Resposta vazia ou raciocínio interno.")
+                        last_err = GeminiError(502, f"[{candidate}] Resposta vazia ou raciocínio interno.")
                         fallback_attempts += 1
                         continue
 
@@ -632,12 +620,16 @@ async def run_non_streaming_tool_loop(
                     cand = (data.get("candidates") or [{}])[0]
                     parts = (cand.get("content") or {}).get("parts") or []
                     step_tool_calls = _extract_gemini_function_calls(parts) if include_tools else []
-                    step_text = "".join(
+                    raw_gemini_text = "".join(
                         p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
                     ).strip()
+                    if include_tools and not step_tool_calls and raw_gemini_text:
+                        step_tool_calls = extract_leaked_text_tool_calls(raw_gemini_text, registry)
+                    step_text = strip_leaked_text_tool_calls(raw_gemini_text)
                     if not step_tool_calls and not step_text:
                         if not allow_fallback:
                             raise GeminiError(502, f"[MODO FIXO GEMINI • {candidate}] Resposta vazia.")
+                        last_err = GeminiError(502, f"[GEMINI • {candidate}] Resposta vazia.")
                         fallback_attempts += 1
                         continue
 

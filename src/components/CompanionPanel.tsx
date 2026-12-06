@@ -9,6 +9,8 @@ interface CompanionPanelProps {
   emotion: Emotion;
   pose?: CharacterPose;
   camera?: CameraFraming;
+  cameraMode?: 'auto' | CameraFraming;
+  onChangeCameraMode?: (mode: 'auto' | CameraFraming) => void;
   isSpeaking: boolean;
   isListening: boolean;
   isProcessing?: boolean;
@@ -25,6 +27,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   emotion,
   pose = 'default',
   camera,
+  cameraMode,
+  onChangeCameraMode,
   isSpeaking,
   isListening,
   isProcessing = false,
@@ -65,6 +69,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           emotion={emotion}
           pose={pose}
           camera={camera}
+          cameraMode={cameraMode}
+          onChangeCameraMode={onChangeCameraMode}
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}

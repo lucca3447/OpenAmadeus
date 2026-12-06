@@ -192,4 +192,4 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
      - Remote Free Colab / Cloud APIs (0 GB VRAM required).
      - Local Mainstream GPU Models (for RTX 3060 12GB / 4060 8GB / 5060 8GB).
      - Local Ultra-Lightweight CPU Mode (Kokoro 82M).
-3. **Full GPU-Orchestrated Docker Release**: One-line container deployment.
+3. **Optional Docker Setup (CPU / Cloud Mode)**: Maintained as a secondary convenience option; native execution remains the primary recommended path for local GPU workloads.

@@ -75,6 +75,13 @@ class TestAffectAndSlice5(unittest.TestCase):
         self.assertLess(long_gap["rapport"], 0.60)
         self.assertGreaterEqual(long_gap["rapport"], 0.10)
 
+        # Chaining decay_affect -> update_affect at the same timestamp must NOT decay twice
+        self.assertEqual(half["updatedAt"], t0 + 7200.0)
+        chained = update_affect(half, "", "neutral", is_system_event=True, now=t0 + 7200.0)
+        direct = update_affect(state, "", "neutral", is_system_event=True, now=t0 + 7200.0)
+        self.assertAlmostEqual(chained["pleasure"], direct["pleasure"], places=4)
+        self.assertAlmostEqual(chained["pleasure"], half["pleasure"] * 0.55 + EMOTION_PAD_VECTORS["neutral"][0] * 0.45, places=3)
+
     def test_02_inertia_and_tsundere_paradox_activation(self):
         t0 = time.time()
         state = default_affect_state(learned_count=8, now=t0)  # rapport starts at 0.45

@@ -123,6 +123,7 @@ def clean_speech_text(text: str) -> str:
     clean_text = re.sub(r"<!--[\s\S]*?(?:-->|-+>|>+|$)", "", text, flags=re.IGNORECASE)
     clean_text = re.sub(r"<!--\s*remember:[^>]*-->", "", clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r"<!--\s*pose:[^>]*-->", "", clean_text, flags=re.IGNORECASE)
+    clean_text = re.sub(r"\*\*([^*]+)\*\*", r"\1", clean_text)
     clean_text = re.sub(r"\*[^*]+\*", "", clean_text)
     clean_text = re.sub(r"[:;]-?[)(DPpOdD]", "", clean_text)
     clean_text = re.sub(r"[*_~`#\"'«»]", "", clean_text)
@@ -294,7 +295,7 @@ async def synthesize_speech(
         is_stream: bool,
     ) -> Tuple[str, AsyncGenerator[bytes, None]]:
         handshake_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        fallback_used = bool(fallback_chain) or (engine_used != requested_engine)
+        fallback_used = bool(fallback_chain)
         meta: Dict[str, Any] = {
             "requested_engine": requested_engine,
             "engine_used": engine_used,
@@ -335,6 +336,8 @@ async def synthesize_speech(
     # =========================================================================
     if active_engine == "qwen3":
         qwen_text = clean_text_for_tts(text, lang=eff_lang_code)
+        if not qwen_text:
+            _fail(400, "Texto não pode ser vazio para síntese de voz.", "qwen3", qwen_mode or "remote")
         primary_err = None
         eff_qwen_mode = qwen_mode or "remote"
         print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 Synthesis (lang: {qwen_lang}, mode: {qwen_mode}, stream: {stream}, strict: {not allow_fallback}) | Emotion: '{emotion or 'neutral'}'")
@@ -519,6 +522,13 @@ async def synthesize_speech(
     # =========================================================================
     # STEP 3: Edge-TTS (Cloud Neural)
     # =========================================================================
+    if not check_edge_tts_available():
+        _fail(
+            503,
+            "edge-tts não está instalado. Instale no servidor com: pip install edge-tts",
+            "edge_rvc" if use_rvc else "edge",
+            "cloud",
+        )
     if (not voice or voice == "pt-BR-FranciscaNeural") and eff_lang_code != "pt":
         voice = "ja-JP-NanamiNeural" if eff_lang_code == "ja" else "en-US-JennyNeural"
     print(f"[{_ts()}] [OpenAmadeus Voice] Edge-TTS Synthesis (RVC: {use_rvc}, voice: {voice}) | Text: \"{clean_text}\"")

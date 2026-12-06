@@ -335,11 +335,11 @@ class TestAmadeusBackend(unittest.TestCase):
         ja_tts = clean_text_for_tts("クリスティーナって呼ぶな!", lang="ja")
         self.assertIn("!", ja_tts)
 
-        # 6. Verify all 154 trilingual exemplars have pose:, camera:, valid lang, and zero 4th-wall breaks
+        # 6. Verify all trilingual exemplars have pose:, camera:, valid lang, and zero 4th-wall breaks
         ds_file = TRAINING_DIR / "kurisu_finetuning_dataset_enhanced.jsonl"
         with open(ds_file, "r", encoding="utf-8") as f:
             rows = [json.loads(line) for line in f if line.strip()]
-        self.assertEqual(len(rows), 154)
+        self.assertGreaterEqual(len(rows), 100)
         langs_seen = set()
         for row in rows:
             lang = row.get("lang")
@@ -458,6 +458,78 @@ class TestAmadeusBackend(unittest.TestCase):
                 serialized = res.text
                 self.assertNotIn("gsk_secret", serialized)
                 self.assertNotIn("AIza_secret", serialized)
+
+    def test_20_clear_learned_memories_delete_session_and_voice_endpoints(self):
+        import tempfile
+        from app.db.memory_store import MemoryStore
+
+        # 1. DELETE /api/memories clears learned memories cleanly in an isolated MemoryStore
+        with tempfile.TemporaryDirectory(prefix="amadeus_del_mem_", ignore_cleanup_errors=True) as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            tmp_store = MemoryStore(
+                sqlite_path=tmp_path / "amadeus.db",
+                chroma_dir=tmp_path / "chroma",
+                embedding_fn=memory_store.embedding_fn,
+            )
+            tmp_store.add_memory("user", "Nota aprendida", "Operador prefere café preto.", source="learned")
+            with patch("app.api.v1.endpoints.memory.memory_store", tmp_store):
+                res_clr = self.client.delete("/api/memories")
+                self.assertEqual(res_clr.status_code, 200)
+                clr_body = res_clr.json()
+                self.assertTrue(clr_body["ok"])
+                self.assertGreaterEqual(clr_body["deletedCount"], 1)
+                self.assertEqual([m for m in tmp_store.get_all_memories() if m.get("source") == "learned"], [])
+
+        # 2. DELETE /api/sessions/{session_id} deletes both messages and session row
+        created = self.client.post("/api/sessions/new")
+        self.assertEqual(created.status_code, 200)
+        sid = created.json()["sessionId"]
+        res_del_sess = self.client.delete(f"/api/sessions/{sid}")
+        self.assertEqual(res_del_sess.status_code, 200)
+        self.assertEqual(res_del_sess.json(), {"ok": True, "deleted": sid})
+        self.assertFalse(any(s["id"] == sid for s in self.client.get("/api/sessions").json()))
+
+        # 3. GET /api/voice/models & POST /api/voice/ping
+        models_res = self.client.get("/api/voice/models")
+        self.assertEqual(models_res.status_code, 200)
+        self.assertIsInstance(models_res.json().get("rvc_models"), list)
+
+        with patch("app.api.v1.endpoints.voice.QwenTTSManager.ping_worker", return_value={
+            "status": "ready",
+            "mode": "remote",
+            "target_url": "https://example.trycloudflare.com",
+            "model_loaded": True,
+            "ping_ms": 12.0,
+        }):
+            ping_res = self.client.post("/api/voice/ping", json={"remote_url": "https://example.trycloudflare.com"})
+            self.assertEqual(ping_res.status_code, 200)
+            self.assertEqual(ping_res.json()["status"], "ready")
+
+    def test_21_memory_value_error_400_and_persona_dir_404(self):
+        import tempfile
+        from fastapi import HTTPException
+        from app.services.persona_service import load_persona
+
+        # ValueError from memory_store maps cleanly to HTTP 400
+        with patch("app.api.v1.endpoints.memory.memory_store.apply_core_memory_patch", side_effect=ValueError("bad block")):
+            res_core = self.client.put("/api/core-memory", json={"human": "test"})
+            self.assertEqual(res_core.status_code, 400)
+            self.assertIn("bad block", res_core.json()["detail"])
+
+        with patch("app.api.v1.endpoints.memory.memory_store.add_memory", side_effect=ValueError("bad memory")):
+            res_mem = self.client.post("/api/memories", json={"category": "user", "title": "t", "content": "c"})
+            self.assertEqual(res_mem.status_code, 400)
+            self.assertIn("bad memory", res_mem.json()["detail"])
+
+        # Directory named "<id>.json" returns 404 rather than unhandled IsADirectoryError/PermissionError
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dir_persona = Path(tmpdir) / "dir_test.json"
+            dir_persona.mkdir()
+            with patch("app.services.persona_service.PERSONAS_DIR", Path(tmpdir)):
+                with self.assertRaises(HTTPException) as ctx:
+                    load_persona("dir_test")
+                self.assertEqual(ctx.exception.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

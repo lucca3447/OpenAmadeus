@@ -61,14 +61,15 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
       if (cleanPreview) {
         setLocalOutput(cleanPreview);
       }
-    } catch (err: any) {
-      const status = err?.status;
+    } catch (err: unknown) {
+      const errObj = typeof err === 'object' && err !== null ? (err as { status?: number; message?: string }) : undefined;
+      const status = errObj?.status;
       if (status === 410) {
         setLocalError(t.statusExpired);
       } else if (status === 409) {
         setLocalError(t.statusConflict);
       } else {
-        setLocalError(err?.message || t.statusFailed);
+        setLocalError(errObj?.message || t.statusFailed);
       }
     } finally {
       setBusyAction(null);

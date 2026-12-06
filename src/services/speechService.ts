@@ -1,89 +1,30 @@
 import { BackendService, BACKEND_URL } from './backendService';
 import type { MicVAD } from '@ricky0123/vad-web';
 import { isVoiced } from './vadGate';
-import type { AffectState, AudioTurnMetrics, MouthState } from '../types/amadeus';
+import type { AudioTurnMetrics, MouthState } from '../types/amadeus';
+import {
+  applyAffectProsody,
+  formatEdgeRatePercent,
+  formatEdgePitchHz,
+  classifyFormantMouth,
+  normalizeForSpeech,
+  normalizeTranscriptLore,
+  encodePcm16Wav,
+} from './speechDsp';
+
+export {
+  applyAffectProsody,
+  formatEdgeRatePercent,
+  formatEdgePitchHz,
+  classifyFormantMouth,
+  normalizeForSpeech,
+  normalizeTranscriptLore,
+  encodePcm16Wav,
+};
 
 export type SpeechCallback = (text: string) => void;
 export type SpeechStateCallback = (isListening: boolean) => void;
 export type LipSyncCallback = (isOpen: boolean, amplitude: number, mouthState?: MouthState) => void;
-
-/**
- * Pure opt-in bounded PAD cadence modulation (default OFF).
- * Never alters Qwen3 instruct or RVC pitch/protect; forces pitchDelta=0 when useRvc is true.
- */
-export function applyAffectProsody(
-  baseRate: number,
-  basePitch: number,
-  affectState: Pick<AffectState, 'pleasure' | 'arousal'> | null | undefined,
-  opts?: { enabled?: boolean; useRvc?: boolean }
-): { rate: number; pitch: number } {
-  const safeRate = Number.isFinite(baseRate) ? baseRate : 1.05;
-  const safePitch = Number.isFinite(basePitch) ? basePitch : 1.15;
-  if (!opts?.enabled || !affectState) {
-    return { rate: safeRate, pitch: safePitch };
-  }
-  const arousal = Number.isFinite(affectState.arousal) ? affectState.arousal : 0;
-  const pleasure = Number.isFinite(affectState.pleasure) ? affectState.pleasure : 0;
-  const rateDelta = Math.max(-0.05, Math.min(0.05, arousal * 0.05));
-  const rate = Math.max(0.88, Math.min(1.16, Number((safeRate + rateDelta).toFixed(3))));
-  const pitchDelta = opts.useRvc
-    ? 0
-    : Math.max(-0.05, Math.min(0.05, pleasure * 0.02 + arousal * 0.03));
-  const pitch = Math.max(0.8, Math.min(1.6, Number((safePitch + pitchDelta).toFixed(3))));
-  return { rate, pitch };
-}
-
-/** Integer-safe signed percentage formatter required by edge-tts (e.g. '+4%', '-3%'). */
-export function formatEdgeRatePercent(rate?: number): string {
-  if (typeof rate !== 'number' || !Number.isFinite(rate)) return '+4%';
-  const pct = Math.max(-25, Math.min(25, Math.round((rate - 1) * 100)));
-  return `${pct >= 0 ? '+' : ''}${pct}%`;
-}
-
-/** Integer-safe signed Hz formatter required by edge-tts (e.g. '+10Hz', '-2Hz'). */
-export function formatEdgePitchHz(pitch?: number): string {
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch)) return '+10Hz';
-  const hz = Math.max(-25, Math.min(25, Math.round((pitch - 1) * 20)));
-  return `${hz >= 0 ? '+' : ''}${hz}Hz`;
-}
-
-/**
- * Classifies vowel openness from Web Audio FFT bins using F1/F2 formant band ratios:
- * - F1 low (250-550 Hz): close/mid vowels (I, U, Ê, Ô) and voiced consonants -> 'half' (01)
- * - F1 high (600-950 Hz): open jaw vowels (A, É, Ó) -> 'open' (02)
- * - F2 (950-2500 Hz): vocal tract confirmation to reject low hum or pure high sibilants (>3000 Hz)
- */
-export function classifyFormantMouth(
-  bins: Uint8Array,
-  sampleRate = 24000
-): { mouth: MouthState; amplitude: number } {
-  const n = bins.length;
-  if (!n) return { mouth: 'closed', amplitude: 0 };
-  const binHz = sampleRate / (n * 2);
-  const bandMean = (loHz: number, hiHz: number): number => {
-    const i0 = Math.max(1, Math.floor(loHz / binHz));
-    const i1 = Math.min(n - 1, Math.ceil(hiHz / binHz));
-    if (i1 < i0) return 0;
-    let sum = 0;
-    for (let i = i0; i <= i1; i++) sum += bins[i];
-    return sum / (i1 - i0 + 1);
-  };
-
-  const f1Close = bandMean(250, 550);
-  const f1Open = bandMean(600, 950);
-  const f2Band = bandMean(950, 2500);
-  const vocalAvg = f1Close * 0.35 + f1Open * 0.4 + f2Band * 0.25;
-  const amplitude = Math.min(1.0, vocalAvg / 82.0);
-
-  if (amplitude < 0.14) {
-    return { mouth: 'closed', amplitude: 0 };
-  }
-  const openNorm = f1Open / 255.0;
-  if (openNorm > 0.26 && f1Open >= f1Close * 0.88) {
-    return { mouth: 'open', amplitude };
-  }
-  return { mouth: 'half', amplitude };
-}
 
 // TypeScript declaration for webkitSpeechRecognition
 declare global {
@@ -104,8 +45,8 @@ export interface SentenceSpeaker {
   enqueue(text: string, onAudible?: () => void, emotion?: string, overrideOpts?: Partial<SpeakOptions>): void;
   /** Plays a pre-fetched/cached Response (such as a micro-filler) onto the shared timeline without interrupting anything. */
   enqueueCachedResponse(res: Response, onAudible?: () => void): void;
-  /** No more sentences: resolves options.onEnd after the last audio finishes. */
-  end(): void;
+  /** No more sentences: resolves options.onEnd (and optional onSettled) after the last audio finishes or aborts. */
+  end(onSettled?: () => void): void;
   cancel(): void;
 }
 
@@ -136,138 +77,8 @@ export interface SpeakOptions {
   onMetrics?: (metrics: AudioTurnMetrics) => void;
 }
 
-/**
- * Normalizes text for natural-sounding speech synthesis in Portuguese:
- * - Inserts natural breathing pauses into stutters (tsundere persona)
- * - Transcribes acronyms and Steins;Gate lore terms into fluent phonetic Portuguese
- * - Removes markdown formatting and internal tags
- */
-export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): string {
-  let text = rawText || '';
-
-  // 1. Remove emotion, remember, ja and pose tags
-  text = text.replace(/<!--[\s\S]*?(?:-->|-+>|>+|$)/gi, '');
-
-  // 2. Remove stage directions / asterisk actions (*sorri*, *olha para o lado*)
-  text = text.replace(/\*[^*]+\*/g, '');
-
-  // 3. Remove emoticons (:), :-(, :-D, xD, etc.)
-  text = text.replace(/[:;]-?[)(DPpOdD]/g, '');
-
-  // 4. Remove robotic narration phrases like "Aqui vai um sorriso para você"
-  text = text.replace(/^(?:claro[,. ]+)?aqui vai um sorriso para voc[eê][.,! ]*/i, 'Um sorriso? Se você faz tanta questão... ');
-  text = text.replace(/^(?:aqui est[aá] o meu sorriso|aqui vai o meu sorriso)[.,!:]*/i, '');
-
-  // 5. Remove markdown code blocks, bold, italic, quotes
-  text = text.replace(/```[\s\S]*?```/g, '');
-  text = text.replace(/`.*?`/g, '');
-  text = text.replace(/[*_~#]/g, '');
-  text = text.replace(/\[(.*?)\]\(.*?\)/g, '$1');
-  text = text.replace(/https?:\/\/\S+/gi, '');
-
-  const normLang = (lang || 'pt-BR').toLowerCase();
-  if (normLang.startsWith('ja')) {
-    text = text.replace(/\bSteins;Gate\b/gi, 'シュタインズ・ゲート');
-    text = text.replace(/@channel\b/gi, 'アットちゃんねる');
-  } else if (normLang.startsWith('en')) {
-    text = text.replace(/@channel\b/gi, 'at channel');
-    text = text.replace(/\bSteins;Gate\b/gi, 'Steins Gate');
-    text = text.replace(/\bDr\b\.?\s*Pepper\b/gi, 'Doctor Pepper');
-  } else {
-    // 4. Steins;Gate Lore & Tech Acronym Pronunciations (PT-BR)
-    text = text.replace(/\bSERN\b/g, 'Sérn');
-    text = text.replace(/\bLHC\b/g, 'éle agá cê');
-    text = text.replace(/@channel\b/gi, 'at channel');
-    text = text.replace(/\bchanneler\b/gi, 'channeler');
-    text = text.replace(/\bIBN\s*5100\b/gi, 'I B N cinco mil e cem');
-    text = text.replace(/\bDr\b\.?\s*Pepper\b/gi, 'Doutor Pepper');
-    text = text.replace(/\bSteins;Gate\b/gi, 'Steins Gate');
-    text = text.replace(/\bViktor\s*Chondria\b/gi, 'Víktor Chôndria');
-    text = text.replace(/\bNullpo\b/gi, 'Núlpo');
-    text = text.replace(/\bNurupo\b/gi, 'Nurúpo');
-    text = text.replace(/\bKurigohan\b/gi, 'Kúrigohan');
-    text = text.replace(/\bKamehameha\b/gi, 'Kamehamêha');
-    text = text.replace(/\bHououin\s*Kyouma\b/gi, 'Houôin Kyouma');
-    text = text.replace(/\bLabMem\b/gi, 'Lab Mem');
-    text = text.replace(/\bReading\s*Steiner\b/gi, 'Ríding Stáiner');
-  }
-
-  // 5. Clean up multiple punctuation and whitespace
-  text = text.replace(/\.{4,}/g, '...');
-  text = text.replace(/\s+/g, ' ').trim();
-
-  return text;
-}
-
-const WHISPER_HALLUCINATION_RE =
-  /^(?:obrigad[oa](?:\s+por\s+assistir)?|legendas?\s+pela\s+comunidade.*|inscreva-se(?:\s+no\s+canal)?|amara\.org.*|subtitles\s+by.*|thank\s+you\s+for\s+watching.*|you|ご視聴ありがとうございました[。.]*|チャンネル登録.*|字幕.*|おやすみなさい[。.]*|\.+|,|\?+|!+|\s*)$/i;
-
-/**
- * Filters silence hallucinations and fixes phonetic PT-BR STT transcriptions for lore/tech terms
- */
-export function normalizeTranscriptLore(rawText: string): string {
-  const trimmed = (rawText || '').trim();
-  if (!trimmed || WHISPER_HALLUCINATION_RE.test(trimmed.replace(/[.!?,]+$/g, '').trim())) {
-    return '';
-  }
-
-  return trimmed
-    .replace(/\b(?:makise\s+)?(?:curisso|kurisso|curisu|crisu)\b/gi, 'Kurisu')
-    .replace(/\b(?:ocabe|okabi|ocabi)\b/gi, 'Okabe')
-    .replace(/\b(?:estains?\s*gate|steins?\s*gate|stains?\s*gate|steins\s*gueite)\b/gi, 'Steins;Gate')
-    .replace(/\b(?:amadeu)\b/gi, 'Amadeus')
-    .replace(/\b(?:nulpo|nurupo|nupo)\b/gi, 'Nullpo')
-    .replace(/\b(?:v[ií]ctor\s+c[oô]ndria|viktor\s+condria)\b/gi, 'Viktor Chondria')
-    .replace(/\b(?:croma\s*d\s*b|chroma\s*d\s*b)\b/gi, 'ChromaDB')
-    .replace(/\b(?:iofine|lo\s+fi|lofi)\b/gi, 'lo-fi')
-    .replace(/([a-zA-Z0-9_-]+)\s+ponto\s+m\s*d\b/gi, '$1.md')
-    .replace(/\b(?:s[oó]\s+vou\s+(?:uma\s+|a\s+)?anota|s[oó]\s+vou\s+(?:uma\s+|a\s+)?nota|salva\s+anota)\b/gi, 'salva a nota')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 const PRE_ROLL_MAX_SAMPLES = 7200; // 450ms @ 16 kHz
 const SPEECH_MAX_SAMPLES = 480000; // 30s safety cap @ 16 kHz
-
-/** Encodes mono PCM16 chunks at sampleRate Hz into a standard 44-byte RIFF/WAVE Blob. */
-export function encodePcm16Wav(chunks: Int16Array[], totalSamples: number, sampleRate = 16000): Blob {
-  const safeSamples = Math.max(0, totalSamples);
-  const dataBytes = safeSamples * 2;
-  const buffer = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buffer);
-  const writeAscii = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i++) {
-      view.setUint8(offset + i, text.charCodeAt(i));
-    }
-  };
-
-  writeAscii(0, 'RIFF');
-  view.setUint32(4, 36 + dataBytes, true);
-  writeAscii(8, 'WAVE');
-  writeAscii(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM subchunk size
-  view.setUint16(20, 1, true); // AudioFormat = PCM
-  view.setUint16(22, 1, true); // NumChannels = 1 (mono)
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // ByteRate = sampleRate * 1 * 16/8
-  view.setUint16(32, 2, true); // BlockAlign
-  view.setUint16(34, 16, true); // BitsPerSample
-  writeAscii(36, 'data');
-  view.setUint32(40, dataBytes, true);
-
-  let offset = 44;
-  let written = 0;
-  for (const chunk of chunks) {
-    if (written >= safeSamples) break;
-    const take = Math.min(chunk.length, safeSamples - written);
-    for (let i = 0; i < take; i++) {
-      view.setInt16(offset, chunk[i], true);
-      offset += 2;
-    }
-    written += take;
-  }
-  return new Blob([buffer], { type: 'audio/wav' });
-}
 
 export class SpeechService {
   private static recognition: any = null;
@@ -308,6 +119,9 @@ export class SpeechService {
   private static turnHoldUsed = false;
   private static turnCheckInFlight = false;
   private static turnCheckSeq = 0;
+  private static turnCheckAbortCtrl: AbortController | null = null;
+  private static listenEpoch = 0;
+  private static groqAbortCtrl: AbortController | null = null;
 
   // Callbacks stored from initRecognition
   private static onResultCb: SpeechCallback | null = null;
@@ -333,6 +147,7 @@ export class SpeechService {
   private static lipSyncAnimFrame: number | null = null;
   private static simulatedLipSyncTimeout: number | null = null;
   private static activeAbortController: AbortController | null = null;
+  private static speakSeq = 0;
   private static lastSttMs: number | null = null;
   private static lastAudioMetrics: AudioTurnMetrics = { underruns: 0 };
 
@@ -614,6 +429,10 @@ export class SpeechService {
     const key = this.getEffectiveGroqKey();
     if (!key) return;
 
+    this.groqAbortCtrl?.abort();
+    const ctrl = new AbortController();
+    this.groqAbortCtrl = ctrl;
+
     this.onUtteranceEndCb?.(); // end of VAD: lets the sprite react before the transcript arrives
     this.onInterimCb?.('Transcrevendo fala (Whisper Turbo)...');
     try {
@@ -634,20 +453,27 @@ export class SpeechService {
         method: 'POST',
         headers: { Authorization: `Bearer ${key}` },
         body: formData,
+        signal: ctrl.signal,
       });
 
       this.onInterimCb?.('');
+      if (ctrl.signal.aborted) return;
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
-          this.groqApiKey = '';
-          try {
-            localStorage.removeItem('amadeus_groq_stt_key');
-          } catch {}
+          if (this.sttKeyMode === 'separate') {
+            this.separateGroqSttKey = '';
+            try {
+              localStorage.removeItem('amadeus_groq_stt_key');
+            } catch {}
+          } else {
+            this.groqApiKey = '';
+          }
         }
         throw new Error(`Groq Whisper HTTP ${res.status}`);
       }
 
       const data = await res.json();
+      if (ctrl.signal.aborted) return;
       const cleaned = normalizeTranscriptLore(data?.text || '');
       if (cleaned) {
         this.lastSttMs = Math.round(performance.now() - tStt0);
@@ -655,8 +481,13 @@ export class SpeechService {
       }
     } catch (err: any) {
       this.onInterimCb?.('');
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
       console.warn('[SpeechService] Groq Whisper STT failed:', err);
       this.onErrorCb?.(`Falha na transcrição de voz (${err?.message || 'erro de rede'}).`);
+    } finally {
+      if (this.groqAbortCtrl === ctrl) {
+        this.groqAbortCtrl = null;
+      }
     }
   }
 
@@ -667,6 +498,8 @@ export class SpeechService {
     this.turnHoldUsed = false;
     this.turnCheckInFlight = false;
     this.turnCheckSeq += 1;
+    this.turnCheckAbortCtrl?.abort();
+    this.turnCheckAbortCtrl = null;
   }
 
   private static foldAbandonedOnsetToPreRoll(): void {
@@ -806,10 +639,13 @@ export class SpeechService {
       if (isVoiced({ prob: this.sileroProb, rms, rmsThreshold: threshold, sensitivity: this.vadSensitivity, speaking: this.isSpeakingAudio, active: this.hasVocalActivity })) {
         if (!this.voiceStartTime) this.voiceStartTime = now;
         this.lastVoiceTime = now;
-        if (this.turnHoldUntil > 0) {
+        if (this.turnHoldUntil > 0 || this.turnCheckInFlight) {
           this.turnHoldUntil = 0;
           this.turnHoldUsed = false;
           this.turnCheckSeq += 1;
+          this.turnCheckInFlight = false;
+          this.turnCheckAbortCtrl?.abort();
+          this.turnCheckAbortCtrl = null;
         }
 
         const minHoldMs = this.isSpeakingAudio ? 180 : 65;
@@ -856,11 +692,16 @@ export class SpeechService {
                 this.commitHandsFreeUtterance();
               } else {
                 const reqSeq = ++this.turnCheckSeq;
+                this.turnCheckAbortCtrl?.abort();
+                const abortCtrl = new AbortController();
+                this.turnCheckAbortCtrl = abortCtrl;
                 this.turnCheckInFlight = true;
-                BackendService.checkTurnEnd(pcmBuf, 260)
+                BackendService.checkTurnEnd(pcmBuf, 260, abortCtrl.signal)
                   .then((res) => {
+                    if (reqSeq !== this.turnCheckSeq) return;
                     this.turnCheckInFlight = false;
-                    if (reqSeq !== this.turnCheckSeq || !this.hasVocalActivity || !this.isListening) return;
+                    if (this.turnCheckAbortCtrl === abortCtrl) this.turnCheckAbortCtrl = null;
+                    if (!this.hasVocalActivity || !this.isListening) return;
                     if (res && res.backend === 'smart_turn_onnx' && !res.complete) {
                       this.turnHoldUsed = true;
                       this.turnHoldUntil = Date.now() + 600;
@@ -869,8 +710,10 @@ export class SpeechService {
                     }
                   })
                   .catch(() => {
+                    if (reqSeq !== this.turnCheckSeq) return;
                     this.turnCheckInFlight = false;
-                    if (reqSeq === this.turnCheckSeq && this.hasVocalActivity && this.isListening) {
+                    if (this.turnCheckAbortCtrl === abortCtrl) this.turnCheckAbortCtrl = null;
+                    if (this.hasVocalActivity && this.isListening) {
                       this.commitHandsFreeUtterance();
                     }
                   });
@@ -902,7 +745,7 @@ export class SpeechService {
   }
 
   // Loads Silero in the background on the already-open mic; the RMS gate covers the load time and any failure
-  private static startSilero(stream: MediaStream): void {
+  private static startSilero(stream: MediaStream, epoch: number): void {
     if (this.silero || this.sileroLoading) return;
     this.sileroLoading = true;
     import('@ricky0123/vad-web')
@@ -911,6 +754,7 @@ export class SpeechService {
           model: 'v5',
           baseAssetPath: '/vad/',
           onnxWASMBasePath: '/vad/',
+          startOnLoad: false,
           audioContext: this.ensureAudioContext().ctx,
           getStream: async () => stream,
           pauseStream: async () => {}, // the stream is owned by stopListening
@@ -921,9 +765,11 @@ export class SpeechService {
         })
       )
       .then((vad) => {
-        if (this.isListening && this.micStream === stream && !this.silero) {
+        if (epoch === this.listenEpoch && this.isListening && this.micStream === stream && !this.silero) {
           this.silero = vad;
-          vad.start();
+          Promise.resolve(vad.start()).catch((err) => {
+            console.warn('[SpeechService] Silero VAD start failed:', err);
+          });
           // Silero pre-roll now owns Hands-Free capture; stop idle fallback MediaRecorder cleanly
           if (this.micMode === 'hands_free' && !this.hasVocalActivity && this.mediaRecorder?.state === 'recording') {
             this.shouldTranscribeOnStop = false;
@@ -943,6 +789,7 @@ export class SpeechService {
 
   static async startListening(): Promise<boolean> {
     if (this.isListening) return true;
+    const epoch = ++this.listenEpoch;
 
     if (this.micMode === 'ptt' && this.isSpeakingAudio) {
       this.stopSpeaking();
@@ -952,7 +799,18 @@ export class SpeechService {
     const canUseGroq = Boolean(groqKey && typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function');
 
     const stream = await this.setupMicAnalyser();
-    if (stream) this.startSilero(stream);
+    if (epoch !== this.listenEpoch) {
+      if (this.micSource) {
+        try { this.micSource.disconnect(); } catch {}
+        this.micSource = null;
+      }
+      if (this.micStream) {
+        this.micStream.getTracks().forEach((t) => t.stop());
+        this.micStream = null;
+      }
+      return false;
+    }
+    if (stream) this.startSilero(stream, epoch);
     if (!stream && !this.recognition) {
       this.onErrorCb?.('Microfone indisponível neste navegador.');
       return false;
@@ -998,27 +856,53 @@ export class SpeechService {
 
   static stopListening(discard = false): void {
     const wasListening = this.isListening;
+    this.listenEpoch += 1;
     this.isListening = false;
     this.isHoldingPtt = false;
+
+    const hadSilero = this.silero !== null;
+    const pcmChunks = this.speechPcmChunks;
+    const pcmSamples = this.speechPcmSamples;
+    const shouldTranscribeSilero =
+      !discard &&
+      hadSilero &&
+      this.usingGroqRecorder &&
+      (this.micMode === 'ptt' || this.hasVocalActivity) &&
+      pcmSamples >= 3600;
+
+    if (discard) {
+      this.groqAbortCtrl?.abort();
+      this.groqAbortCtrl = null;
+    }
+
     this.silero?.destroy();
     this.silero = null;
     this.sileroLoading = false;
     this.sileroProb = null;
     this.preRollChunks = [];
     this.preRollSamples = 0;
-    this.resetTurnBuffer();
 
     if (this.vadAnimFrame) {
       cancelAnimationFrame(this.vadAnimFrame);
       this.vadAnimFrame = null;
     }
 
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-      this.shouldTranscribeOnStop = !discard && (this.micMode === 'ptt' || this.hasVocalActivity);
+    if (shouldTranscribeSilero) {
+      this.shouldTranscribeOnStop = false;
       this.hasVocalActivity = false;
-      try {
-        this.mediaRecorder.stop();
-      } catch {}
+      this.resetTurnBuffer();
+      const wavBlob = encodePcm16Wav(pcmChunks, pcmSamples, 16000);
+      void this.transcribeWithGroq(wavBlob);
+    } else {
+      const hasRecorderSpeech = !discard && (this.micMode === 'ptt' || this.hasVocalActivity);
+      this.resetTurnBuffer();
+      if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+        this.shouldTranscribeOnStop = hasRecorderSpeech;
+        try {
+          this.mediaRecorder.stop();
+        } catch {}
+      }
+      this.hasVocalActivity = false;
     }
     this.mediaRecorder = null;
 
@@ -1026,6 +910,13 @@ export class SpeechService {
       try {
         this.recognition.stop();
       } catch {}
+    }
+
+    if (this.micSource) {
+      try {
+        this.micSource.disconnect();
+      } catch {}
+      this.micSource = null;
     }
 
     if (this.micStream) {
@@ -1051,14 +942,19 @@ export class SpeechService {
   }
 
   static startPushToTalk(): void {
-    if (this.isListening) return;
+    if (this.isListening || this.isHoldingPtt) return;
     this.isHoldingPtt = true;
     this.startListening();
   }
 
   static stopPushToTalk(): void {
     this.isHoldingPtt = false;
-    if (!this.isListening || this.micMode !== 'ptt') return;
+    if (this.micMode !== 'ptt') return;
+    if (!this.isListening) {
+      // Cancel any in-flight getUserMedia / startListening before it resolves
+      this.listenEpoch += 1;
+      return;
+    }
     this.stopListening(false);
   }
 
@@ -1146,6 +1042,13 @@ export class SpeechService {
   /**
    * Registers a subscriber for real-time lip-sync events (mouth open / close + amplitude)
    */
+  private static lastLipMouth: MouthState = 'closed';
+  private static lastLipAmpBucket = -1;
+
+  static isAcousticPlaybackActive(): boolean {
+    return this.isSpeakingAudio && this.analyser !== null;
+  }
+
   static addLipSyncListener(cb: LipSyncCallback): () => void {
     this.lipSyncListeners.add(cb);
     return () => {
@@ -1155,9 +1058,16 @@ export class SpeechService {
 
   private static notifyLipSync(isOpen: boolean, amplitude: number, mouthState?: MouthState): void {
     const resolvedMouth: MouthState = mouthState ?? (!isOpen ? 'closed' : amplitude > 0.45 ? 'open' : 'half');
+    const quantizedAmp = isOpen ? Math.round(Math.min(1, amplitude) * 10) / 10 : 0;
+    const ampBucket = Math.round(quantizedAmp * 10);
+    if (resolvedMouth === this.lastLipMouth && ampBucket === this.lastLipAmpBucket) {
+      return;
+    }
+    this.lastLipMouth = resolvedMouth;
+    this.lastLipAmpBucket = ampBucket;
     this.lipSyncListeners.forEach((cb) => {
       try {
-        cb(isOpen, amplitude, resolvedMouth);
+        cb(isOpen, quantizedAmp, resolvedMouth);
       } catch {}
     });
   }
@@ -1200,12 +1110,14 @@ export class SpeechService {
     if (!cleanText) return;
 
     this.stopSpeaking();
+    const seq = ++this.speakSeq;
 
     const allowFallback = options.allowTtsFallback !== false;
     const allowedFallbacks = options.allowedTtsFallbacks || ['qwen_local', 'kokoro', 'edge_rvc'];
     const canFallbackWebSpeech = allowFallback && allowedFallbacks.includes('web_speech');
 
     const health = await BackendService.checkHealth().catch(() => null);
+    if (seq !== this.speakSeq) return;
     const useNeural = options.useNeural !== false && Boolean(health);
 
     if (useNeural || options.engine === 'qwen3' || options.engine === 'kokoro') {
@@ -1213,7 +1125,7 @@ export class SpeechService {
         await this.speakNeural(cleanText, options);
         return;
       } catch (err: any) {
-        if (err?.name === 'AbortError' || String(err?.message || '').includes('interrupted')) {
+        if (seq !== this.speakSeq || err?.name === 'AbortError' || String(err?.message || '').includes('interrupted')) {
           return;
         }
         console.warn('[SpeechService] Neural TTS playback failed:', err);
@@ -1336,6 +1248,7 @@ export class SpeechService {
     if (timeline?.primed) {
       await this.waitUntilAudioTime(timeline.next, signal);
     }
+    if (signal.aborted) return;
     const blob = await res.blob();
     if (signal.aborted) return;
     const audioUrl = URL.createObjectURL(blob);
@@ -1363,6 +1276,20 @@ export class SpeechService {
     }
 
     return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        detachHandlers();
+        URL.revokeObjectURL(audioUrl);
+        if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
+        resolve();
+      };
+
+      const detachHandlers = () => {
+        audio.onplay = null;
+        audio.onended = null;
+        audio.onerror = null;
+        signal.removeEventListener('abort', onAbort);
+      };
+
       audio.onplay = () => {
         this.isSpeakingAudio = true;
         this.startLipSyncMonitoring();
@@ -1370,8 +1297,11 @@ export class SpeechService {
       };
 
       audio.onended = () => {
-        this.isSpeakingAudio = false;
-        this.notifyLipSync(false, 0);
+        detachHandlers();
+        if (!timeline) {
+          this.isSpeakingAudio = false;
+          this.notifyLipSync(false, 0);
+        }
         URL.revokeObjectURL(audioUrl);
         if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
         options.onEnd?.();
@@ -1379,25 +1309,21 @@ export class SpeechService {
       };
 
       audio.onerror = (e) => {
-        this.isSpeakingAudio = false;
-        this.notifyLipSync(false, 0);
+        detachHandlers();
+        if (!timeline) {
+          this.isSpeakingAudio = false;
+          this.notifyLipSync(false, 0);
+        }
         URL.revokeObjectURL(audioUrl);
         if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
         options.onEnd?.();
         reject(e);
       };
 
-      signal.addEventListener(
-        'abort',
-        () => {
-          URL.revokeObjectURL(audioUrl);
-          if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
-          resolve();
-        },
-        { once: true }
-      );
+      signal.addEventListener('abort', onAbort, { once: true });
 
       audio.play().catch((err) => {
+        detachHandlers();
         URL.revokeObjectURL(audioUrl);
         if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
         reject(err);
@@ -1423,7 +1349,15 @@ export class SpeechService {
     masterGain.gain.setValueAtTime(options.volume ?? 1.0, ctx.currentTime);
 
     const reader = body.getReader();
-    signal.addEventListener('abort', () => { reader.cancel().catch(() => {}); }, { once: true });
+    const onReaderAbort = () => { reader.cancel().catch(() => {}); };
+    signal.addEventListener('abort', onReaderAbort, { once: true });
+    let revealTimer: number | null = null;
+    const onRevealAbort = () => {
+      if (revealTimer !== null) {
+        window.clearTimeout(revealTimer);
+        revealTimer = null;
+      }
+    };
     let remainder: Uint8Array | null = null;
     let nextStartTime = 0;
     const JITTER_BUFFER_SEC = 0.24; // 240ms initial jitter buffer to protect against remote tunnel packet latency spikes
@@ -1504,7 +1438,12 @@ export class SpeechService {
           if (timeline) {
             // Reveal (subtitle/state) when this sentence is actually audible, not when it is scheduled
             const audibleInMs = Math.max(0, (nextStartTime - now) * 1000);
-            window.setTimeout(() => { if (!signal.aborted) options.onStart?.(); }, audibleInMs);
+            revealTimer = window.setTimeout(() => {
+              revealTimer = null;
+              signal.removeEventListener('abort', onRevealAbort);
+              if (!signal.aborted) options.onStart?.();
+            }, audibleInMs);
+            signal.addEventListener('abort', onRevealAbort, { once: true });
           } else {
             options.onStart?.();
           }
@@ -1515,6 +1454,10 @@ export class SpeechService {
           timeline.next = nextStartTime;
           timeline.primed = true;
         }
+      }
+
+      if (!hasStarted && !signal.aborted && timeline) {
+        options.onStart?.();
       }
 
       // Wait until all scheduled audio buffers have finished playing (the sentence queue waits once, at its end)
@@ -1535,8 +1478,9 @@ export class SpeechService {
         }
       }
     } finally {
+      signal.removeEventListener('abort', onReaderAbort);
       reader.releaseLock();
-      if (hasStarted && !timeline) {
+      if (hasStarted && !timeline && !signal.aborted) {
         this.isSpeakingAudio = false;
         this.notifyLipSync(false, 0);
         options.onEnd?.();
@@ -1570,7 +1514,24 @@ export class SpeechService {
     let fetchQueue: Promise<void> = Promise.resolve();
     let chain: Promise<void> = Promise.resolve();
     let started = false;
+    let finished = false;
     let errorShown = false;
+
+    const finishOnce = () => {
+      if (finished) return;
+      finished = true;
+      if (started) options.onEnd?.();
+    };
+
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.isSpeakingAudio = false;
+        this.notifyLipSync(false, 0);
+        finishOnce();
+      },
+      { once: true }
+    );
 
     return {
       enqueue: (text, onAudible, emotion, overrideOpts) => {
@@ -1581,7 +1542,16 @@ export class SpeechService {
         };
         const clean = normalizeForSpeech(text, sentenceOpts.lang);
         if (!clean) {
-          chain = chain.then(() => onAudible?.());
+          chain = chain.then(async () => {
+            if (timeline.primed) await this.waitUntilAudioTime(timeline.next, signal);
+            if (!signal.aborted) {
+              if (!started && onAudible) {
+                started = true;
+                options.onStart?.();
+              }
+              onAudible?.();
+            }
+          });
           return;
         }
         // Serialize GPU worker HTTP fetches so sentence N+1 prefetches right after sentence N finishes downloading (while N is still playing)
@@ -1610,7 +1580,14 @@ export class SpeechService {
           });
 
         chain = chain.then(async () => {
-          if (signal.aborted) { releaseFetch(); return; }
+          if (signal.aborted) {
+            releaseFetch();
+            const item = await pending.catch(() => null);
+            if (item && !(item instanceof Error) && item.isStream) {
+              item.res.body?.cancel().catch(() => {});
+            }
+            return;
+          }
           let revealed = false;
           const reveal = () => {
             if (revealed || signal.aborted) return;
@@ -1623,6 +1600,13 @@ export class SpeechService {
           };
           try {
             const item = await pending;
+            if (signal.aborted) {
+              if (item && !(item instanceof Error) && item.isStream) {
+                item.res.body?.cancel().catch(() => {});
+              }
+              releaseFetch();
+              return;
+            }
             if (item instanceof Error) throw item;
             if (!item) { reveal(); return; }
             try {
@@ -1634,7 +1618,8 @@ export class SpeechService {
             if (signal.aborted || err?.name === 'AbortError') return;
             if (canFallbackWebSpeech) {
               await this.waitUntilAudioTime(timeline.next, signal);
-              await new Promise<void>((resolve) => this.speakWebSpeech(clean, { ...sentenceOpts, onStart: reveal, onEnd: resolve }));
+              if (signal.aborted) return;
+              await new Promise<void>((resolve) => this.speakWebSpeech(clean, { ...sentenceOpts, onStart: reveal, onEnd: resolve }, signal));
               return;
             }
             if (!errorShown) {
@@ -1666,13 +1651,15 @@ export class SpeechService {
           }
         });
       },
-      end: () => {
+      end: (onSettled?: () => void) => {
         chain = chain.then(async () => {
           await this.waitUntilAudioTime(timeline.next, signal);
-          if (signal.aborted) return;
-          this.isSpeakingAudio = false;
-          this.notifyLipSync(false, 0);
-          if (started) options.onEnd?.();
+          if (!signal.aborted) {
+            this.isSpeakingAudio = false;
+            this.notifyLipSync(false, 0);
+          }
+          onSettled?.();
+          finishOnce();
         });
       },
       cancel: () => {
@@ -1692,7 +1679,7 @@ export class SpeechService {
   ): Promise<Response | null> {
     const engine = options.engine || 'qwen3';
     const qwenMode = options.qwenMode || 'remote';
-    const useRvc = options.useRvc ?? true;
+    const useRvc = Boolean(options.useRvc);
     const rvcModel = options.rvcModel || 'KurisuRVCv147';
     const voice = options.neuralVoice || 'pt-BR-FranciscaNeural';
     const lang = (options.lang || 'pt').toLowerCase();
@@ -1700,8 +1687,9 @@ export class SpeechService {
     const params = new URLSearchParams({
       engine,
       qwen_mode: qwenMode,
-      use_rvc: String(Boolean(useRvc)),
+      use_rvc: String(useRvc),
       rvc_model: rvcModel,
+      rvc_pitch: String(options.rvcPitch ?? 0),
       voice,
       lang,
       variant: String(variant),
@@ -1738,7 +1726,7 @@ export class SpeechService {
           engine: options.engine || 'qwen3',
           qwen_mode: options.qwenMode || 'remote',
           qwen_remote_url: options.qwenRemoteUrl,
-          use_rvc: options.useRvc ?? true,
+          use_rvc: Boolean(options.useRvc),
           rvc_model: options.rvcModel || 'KurisuRVCv147',
           rvc_pitch: options.rvcPitch ?? 0,
           rvc_index_rate: options.rvcIndexRate ?? 0.75,
@@ -1758,8 +1746,11 @@ export class SpeechService {
   /**
    * Browser-native SpeechSynthesisUtterance with word-boundary syllable lip-sync
    */
-  private static speakWebSpeech(cleanText: string, options: SpeakOptions): void {
-    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+  private static speakWebSpeech(cleanText: string, options: SpeakOptions, signal?: AbortSignal): void {
+    if (typeof window === 'undefined' || !window.speechSynthesis || signal?.aborted) {
+      options.onEnd?.();
+      return;
+    }
 
     window.speechSynthesis.cancel();
 
@@ -1777,13 +1768,36 @@ export class SpeechService {
       }
     }
 
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      if (this.simulatedLipSyncTimeout) {
+        clearTimeout(this.simulatedLipSyncTimeout);
+        this.simulatedLipSyncTimeout = null;
+      }
+      this.isSpeakingAudio = false;
+      this.notifyLipSync(false, 0);
+      options.onEnd?.();
+    };
+    const onAbort = () => {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+      settle();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     utterance.onstart = () => {
+      if (settled) return;
       this.isSpeakingAudio = true;
       options.onStart?.();
     };
 
     // Word boundary event for vowel-aware syllable mouth movements
     utterance.onboundary = (event) => {
+      if (settled) return;
       if (event.name === 'word') {
         const slice = cleanText.slice(event.charIndex || 0, (event.charIndex || 0) + 6);
         const hasOpenVowel = /[aáàâãéêóあかさたなはまやらわがざだばぱ]/i.test(slice);
@@ -1795,19 +1809,13 @@ export class SpeechService {
       }
     };
 
-    utterance.onend = () => {
-      this.isSpeakingAudio = false;
-      this.notifyLipSync(false, 0);
-      options.onEnd?.();
-    };
+    utterance.onend = settle;
 
     utterance.onerror = (e) => {
-      this.isSpeakingAudio = false;
-      this.notifyLipSync(false, 0);
       if (e.error !== 'interrupted' && e.error !== 'canceled') {
         console.warn('Speech synthesis error:', e.error);
       }
-      options.onEnd?.();
+      settle();
     };
 
     window.speechSynthesis.speak(utterance);
@@ -1817,6 +1825,7 @@ export class SpeechService {
    * Stops any ongoing speech synthesis (neural or browser)
    */
   static stopSpeaking(): void {
+    this.speakSeq += 1;
     BackendService.cancelChatStream(); // barge-in also stops LLM generation (v0.2.2)
     if (this.activeAbortController) {
       this.activeAbortController.abort();
@@ -1846,8 +1855,12 @@ export class SpeechService {
 
     if (this.neuralAudio) {
       try {
+        this.neuralAudio.onplay = null;
+        this.neuralAudio.onended = null;
+        this.neuralAudio.onerror = null;
         this.neuralAudio.pause();
-        this.neuralAudio.currentTime = 0;
+        this.neuralAudio.removeAttribute('src');
+        this.neuralAudio.load();
       } catch {}
     }
 

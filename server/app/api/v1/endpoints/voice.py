@@ -13,7 +13,7 @@ from app.schemas.voice import (
 )
 from app.services.filler_service import get_cached_filler, warm_filler_cache
 from app.services.voice_service import synthesize_speech
-from app.services.qwen_tts.qwen_manager import QwenTTSManager
+from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.turn_detector import (
@@ -86,8 +86,8 @@ async def get_voice_status(remote_url: Optional[str] = None):
     - Kokoro-TTS local availability
     - RVC available models
     """
-    target_remote = (remote_url or QwenTTSManager.resolve_target_url(qwen_mode="remote")).strip().rstrip("/")
-    local_url = "http://127.0.0.1:8005"
+    target_remote = (remote_url or await QwenTTSManager.resolve_target_url_async(qwen_mode="remote")).strip().rstrip("/")
+    local_url = QWEN_LOCAL_URL
     if target_remote == local_url:
         local_status = await QwenTTSManager.ping_worker(target_url=local_url)
         remote_status = dict(local_status)
@@ -125,14 +125,17 @@ async def check_turn_endpoint(
     threshold: Optional[float] = Query(default=None, ge=0.0, le=1.0),
 ):
     """Classifies trailing 16 kHz PCM16 mono audio for semantic end-of-turn completion."""
-    raw_pcm = await request.body()
+    raw_chunks = bytearray()
+    async for chunk in request.stream():
+        if len(raw_chunks) + len(chunk) > MAX_PCM_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Payload excede janela maxima de 8s ({MAX_PCM_BYTES} bytes).",
+            )
+        raw_chunks.extend(chunk)
+    raw_pcm = bytes(raw_chunks)
     if len(raw_pcm) < 2:
         raise HTTPException(status_code=400, detail="Audio PCM16LE vazio.")
-    if len(raw_pcm) > MAX_PCM_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Payload excede janela maxima de 8s ({MAX_PCM_BYTES} bytes).",
-        )
 
     audio = pcm16le_bytes_to_float32(raw_pcm)
     duration_ms = round((audio.size / TURN_SAMPLE_RATE) * 1000.0, 1)
@@ -165,16 +168,19 @@ async def get_cached_filler_endpoint(
     qwen_mode: str = "remote",
     use_rvc: bool = False,
     rvc_model: str = "KurisuRVCv147",
+    rvc_pitch: int = 0,
     voice: str = "pt-BR-FranciscaNeural",
     lang: str = "pt",
     variant: int = 0,
 ):
     """Returns a disk-cached vocal micro-filler strictly matching the active timbre, or 204 on miss."""
-    hit = get_cached_filler(
+    hit = await asyncio.to_thread(
+        get_cached_filler,
         engine=engine,
         qwen_mode=qwen_mode,
         use_rvc=use_rvc,
         rvc_model=rvc_model,
+        rvc_pitch=rvc_pitch,
         voice=voice,
         lang=lang,
         variant=variant,

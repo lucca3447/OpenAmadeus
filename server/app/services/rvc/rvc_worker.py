@@ -56,9 +56,9 @@ def find_model_files(model_name: str) -> tuple[Optional[str], Optional[str]]:
             cand_path = (resolved_dir / fname).resolve()
             if not cand_path.is_relative_to(weights_root):
                 continue
-            if f_ext.lower() == ".pth" and (f_base == clean_name or clean_name in f_base):
+            if f_ext.lower() == ".pth" and f_base == clean_name:
                 found_pth = str(cand_path)
-            elif f_ext.lower() == ".index" and (f_base == clean_name or clean_name in f_base):
+            elif f_ext.lower() == ".index" and f_base == clean_name:
                 found_index = str(cand_path)
         if found_pth:
             break
@@ -69,20 +69,20 @@ def find_model_files(model_name: str) -> tuple[Optional[str], Optional[str]]:
 def get_pipeline(model_name: Optional[str] = None) -> KurisuRVCPipeline:
     global _pipelines
     target_name = (model_name or _default_model_name).strip()
-    
-    if target_name in _pipelines:
-        return _pipelines[target_name]
-        
-    hubert_path = os.path.join(WEIGHTS_DIR, "models", "hubert_base.pt")
-    rmvpe_path = os.path.join(WEIGHTS_DIR, "models", "rmvpe.pt")
-    
+
     pth_path, index_path = find_model_files(target_name)
     if not pth_path:
         # Fallback to default Kurisu model
         pth_path, index_path = find_model_files(_default_model_name)
         if not pth_path:
             raise FileNotFoundError(f"Model {target_name} not found in {WEIGHTS_DIR}")
-            
+
+    if pth_path in _pipelines:
+        return _pipelines[pth_path]
+
+    hubert_path = os.path.join(WEIGHTS_DIR, "models", "hubert_base.pt")
+    rmvpe_path = os.path.join(WEIGHTS_DIR, "models", "rmvpe.pt")
+
     print(f"[RVC Worker] Loading RVC pipeline for '{target_name}': {pth_path} (index: {index_path})")
     pipe = KurisuRVCPipeline(
         hubert_path=hubert_path,
@@ -92,7 +92,7 @@ def get_pipeline(model_name: Optional[str] = None) -> KurisuRVCPipeline:
         device="cuda" if torch.cuda.is_available() else "cpu",
         is_half=True if torch.cuda.is_available() else False,
     )
-    _pipelines[target_name] = pipe
+    _pipelines[pth_path] = pipe
     return pipe
 
 
@@ -127,6 +127,9 @@ def list_models() -> List[str]:
     return sorted(list(set(models)))
 
 
+_MAX_CONVERT_BYTES = 10 * 1024 * 1024
+
+
 @app.post("/convert")
 async def convert_voice(
     request: Request,
@@ -138,6 +141,8 @@ async def convert_voice(
     content = await request.body()
     if not content:
         raise HTTPException(status_code=400, detail="Empty audio payload")
+    if len(content) > _MAX_CONVERT_BYTES:
+        raise HTTPException(status_code=413, detail="Audio payload exceeds 10 MB limit")
 
     def _run_conversion() -> bytes:
         try:

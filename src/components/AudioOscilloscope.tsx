@@ -28,7 +28,7 @@ export const AudioOscilloscope: React.FC<AudioOscilloscopeProps> = ({
     let phase = 0;
     let timeData: Uint8Array<ArrayBuffer> | null = null;
 
-    const updateSize = () => {
+    const updateSize = (): boolean => {
       const rect = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const targetWidth = Math.max(Math.floor(rect.width * dpr), 320);
@@ -37,14 +37,20 @@ export const AudioOscilloscope: React.FC<AudioOscilloscopeProps> = ({
       if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
         canvas.width = targetWidth;
         canvas.height = targetHeight;
+        return true;
       }
+      return false;
     };
 
     updateSize();
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => updateSize());
+      resizeObserver = new ResizeObserver(() => {
+        if (updateSize() && !isActive && !isListening) {
+          render();
+        }
+      });
       resizeObserver.observe(canvas);
     }
 

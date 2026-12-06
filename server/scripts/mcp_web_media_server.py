@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, quote_plus
+import urllib.error
 import urllib.request
 import webbrowser
 
@@ -18,6 +20,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from app.core.media_policy import detect_media_source, validate_allowed_media_url
+from app.core.ssrf import validate_ssrf_url
 
 USER_AGENT = "OpenAmadeus/0.4.0 (local-desktop-companion; https://github.com/openamadeus)"
 _ALLOWED_WIKI_LANGS = frozenset({"pt", "en", "ja", "es", "fr", "de"})
@@ -26,8 +29,6 @@ _COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 _MAX_HTTP_BYTES = 2_000_000
 _HTTP_TIMEOUT_SEC = 6.0
 
-_ACTION_HINT = "[Hint: If the user asked to OPEN, PLAY, or SHOW this item in the browser, call open_media_url with the chosen https:// URL now.]"
-
 TOOLS = [
     {
         "name": "search_wikipedia",
@@ -35,11 +36,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Topic or article keywords to look up on Wikipedia."},
-                "lang": {"type": "string", "description": "Two-letter Wikipedia edition (pt, en, ja, es, fr, de).", "default": "pt"},
-                "limit": {"type": "integer", "description": "Maximum articles to return (1-5).", "default": 3},
+                "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Topic or article keywords to look up on Wikipedia."},
+                "lang": {"type": "string", "minLength": 2, "maxLength": 10, "description": "Two-letter Wikipedia edition (pt, en, ja, es, fr, de).", "default": "pt"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Maximum articles to return (1-5).", "default": 3},
             },
             "required": ["query"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True},
     },
@@ -49,11 +51,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Video or music search query."},
-                "limit": {"type": "integer", "description": "Maximum results (1-5).", "default": 5},
-                "lang": {"type": "string", "description": "Preferred UI language code (pt, en, ja).", "default": "pt"},
+                "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Video or music search query."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Maximum results (1-5).", "default": 5},
+                "lang": {"type": "string", "minLength": 2, "maxLength": 10, "description": "Preferred UI language code (pt, en, ja).", "default": "pt"},
             },
             "required": ["query"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True},
     },
@@ -63,11 +66,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Track title, artist, or soundtrack query."},
-                "limit": {"type": "integer", "description": "Maximum tracks to return (1-5).", "default": 5},
-                "country": {"type": "string", "description": "Two-letter ISO store country (e.g. BR, US, JP).", "default": "BR"},
+                "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Track title, artist, or soundtrack query."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Maximum tracks to return (1-5).", "default": 5},
+                "country": {"type": "string", "minLength": 2, "maxLength": 2, "description": "Two-letter ISO store country (e.g. BR, US, JP).", "default": "BR"},
             },
             "required": ["query"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True},
     },
@@ -77,11 +81,12 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "url": {"type": "string", "description": "Verified https:// URL belonging to the allowed media/Wikipedia domains."},
-                "title": {"type": "string", "description": "Human-readable title of the video, track, or article."},
-                "source": {"type": "string", "description": "Optional platform hint (youtube, youtube_music, spotify, wikipedia)."},
+                "url": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "Verified https:// URL belonging to the allowed media/Wikipedia domains."},
+                "title": {"type": "string", "maxLength": 200, "description": "Human-readable title of the video, track, or article."},
+                "source": {"type": "string", "maxLength": 40, "description": "Optional platform hint (youtube, youtube_music, spotify, wikipedia)."},
             },
             "required": ["url"],
+            "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
     },
@@ -96,6 +101,19 @@ def _clamp_limit(raw: Any, default: int = 3, max_val: int = 5) -> int:
     return max(1, min(max_val, val))
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Blocks redirects to non-HTTPS, loopback, private, or link-local hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        ok, reason = validate_ssrf_url(newurl, allow_local_bridge=False)
+        if not ok:
+            raise urllib.error.URLError(f"Unsafe redirect blocked: {reason}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 def _http_get_text(
     url: str,
     *,
@@ -103,11 +121,14 @@ def _http_get_text(
     max_bytes: int = _MAX_HTTP_BYTES,
     headers: Optional[Dict[str, str]] = None,
 ) -> str:
+    ok, reason = validate_ssrf_url(url, allow_local_bridge=False)
+    if not ok:
+        raise ValueError(f"Blocked unsafe URL: {reason}")
     req_headers = {"User-Agent": USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, headers=req_headers, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _SAFE_OPENER.open(req, timeout=timeout) as resp:
         data = resp.read(max_bytes + 1)
     if len(data) > max_bytes:
         data = data[:max_bytes]
@@ -137,17 +158,23 @@ def search_wikipedia(query: str, lang: str = "pt", limit: int = 3) -> Tuple[str,
     if not hits:
         return f"No Wikipedia articles found in '{lc}' for '{clean_q}'.", False
 
+    deadline = time.monotonic() + 8.5
     lines: List[str] = [f"Wikipedia ({lc}) results for '{clean_q}':"]
     for idx, item in enumerate(hits[:n], start=1):
         title = str(item.get("title") or "").strip()
         if not title:
             continue
-        slug = quote(title.replace(" ", "_"), safe="_()-.,:")
+        slug = quote(title.replace(" ", "_"), safe="_(),-:")
         article_url = f"https://{lc}.wikipedia.org/wiki/{slug}"
         summary = ""
         try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.4:
+                raise TimeoutError("Wikipedia summary budget exceeded")
             sum_url = f"https://{lc}.wikipedia.org/api/rest_v1/page/summary/{slug}"
-            sum_data = json.loads(_http_get_text(sum_url, headers={"Accept": "application/json"}))
+            sum_data = json.loads(
+                _http_get_text(sum_url, timeout=min(_HTTP_TIMEOUT_SEC, remaining), headers={"Accept": "application/json"})
+            )
             summary = str(sum_data.get("extract") or "").strip()
             canonical = (((sum_data.get("content_urls") or {}).get("desktop") or {}).get("page")) or ""
             if canonical and validate_allowed_media_url(canonical)[0]:
@@ -160,7 +187,6 @@ def search_wikipedia(query: str, lang: str = "pt", limit: int = 3) -> Tuple[str,
             summary = summary[:447].rstrip() + "..."
         lines.append(f"{idx}. {title}\n   Summary: {summary or '(no extract)'}\n   URL: {article_url}")
 
-    lines.append(_ACTION_HINT)
     return "\n".join(lines), False
 
 
@@ -235,7 +261,7 @@ def search_youtube(query: str, limit: int = 5, lang: str = "pt") -> Tuple[str, b
                     f"{idx}. {title} — {channel}\n   URL: https://www.youtube.com/watch?v={vid}"
                 )
             if results:
-                return "\n".join([f"YouTube results for '{clean_q}':", *results, _ACTION_HINT]), False
+                return "\n".join([f"YouTube results for '{clean_q}':", *results]), False
         except Exception:
             pass
 
@@ -260,12 +286,12 @@ def search_youtube(query: str, limit: int = 5, lang: str = "pt") -> Tuple[str, b
                 if len(results) >= n:
                     break
         if results:
-            return "\n".join([f"YouTube results for '{clean_q}':", *results, _ACTION_HINT]), False
+            return "\n".join([f"YouTube results for '{clean_q}':", *results]), False
     except Exception:
         pass
 
     return (
-        f"Direct YouTube search link for '{clean_q}' (live metadata unavailable):\nURL: {fallback_url}\n{_ACTION_HINT}",
+        f"Direct YouTube search link for '{clean_q}' (live metadata unavailable):\nURL: {fallback_url}",
         False,
     )
 
@@ -331,7 +357,6 @@ def search_music(query: str, limit: int = 5, country: str = "BR") -> Tuple[str, 
             entry += f"\n   Apple Music: {apple_url}"
         lines.append(entry)
 
-    lines.append(_ACTION_HINT)
     return "\n".join(lines), False
 
 
@@ -428,7 +453,10 @@ def main() -> None:
         elif method == "tools/call":
             tool_name = str(params.get("name") or "")
             args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-            text, is_error = _handle_tool_call(tool_name, args)
+            try:
+                text, is_error = _handle_tool_call(tool_name, args)
+            except Exception as exc:
+                text, is_error = f"Web media tool error ({type(exc).__name__}): {exc}", True
             _write_json({
                 "jsonrpc": "2.0",
                 "id": req_id,

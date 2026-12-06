@@ -91,7 +91,6 @@ class CognitiveWorker:
 
         self._queue: Optional[asyncio.Queue[Tuple[str, str]]] = None
         self._queued_sessions: Set[str] = set()
-        self._last_touch: Dict[str, float] = {}
         self._session_backoff: Dict[str, Tuple[int, float]] = {}
         self._consecutive_failures: int = 0
         self._circuit_open_until: float = 0.0
@@ -139,14 +138,6 @@ class CognitiveWorker:
         self._queue = None
         self._queued_sessions.clear()
 
-    def touch_session(self, session_id: Optional[str]) -> None:
-        if not session_id:
-            return
-        self._last_touch[session_id] = time.monotonic()
-        if len(self._last_touch) > 128:
-            oldest = min(self._last_touch, key=lambda k: self._last_touch[k])
-            self._last_touch.pop(oldest, None)
-
     def enqueue_session(self, session_id: Optional[str], reason: str = "hangup") -> bool:
         if not session_id or not self._running or self._queue is None:
             return False
@@ -162,8 +153,28 @@ class CognitiveWorker:
         self._metrics.record_cognitive_enqueue()
         return True
 
+    def _record_session_failure(self, session_id: str) -> None:
+        now = time.monotonic()
+        prev_count, _ = self._session_backoff.get(session_id, (0, 0.0))
+        err_count = prev_count + 1
+        delay = min(
+            self._session_backoff_max_sec,
+            self._session_backoff_base_sec * (3 ** (err_count - 1)),
+        )
+        self._session_backoff[session_id] = (err_count, now + delay)
+        if len(self._session_backoff) > 256:
+            oldest = min(self._session_backoff, key=lambda k: self._session_backoff[k][1])
+            self._session_backoff.pop(oldest, None)
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= self._circuit_failure_threshold:
+            self._circuit_open_until = now + self._circuit_cooldown_sec
+
     async def process_session(self, session_id: str, reason: str = "hangup") -> Dict[str, Any]:
         """Runs idempotent sleep-time consolidation for one session without blocking the event loop."""
+        if reason != "hangup" and self._is_circuit_open():
+            return self._metrics.record_cognitive_job(
+                {"session_id": session_id, "reason": reason, "status": "noop", "provider": "circuit_open"}
+            )
 
         def _load_state() -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
             with self._store.connection_scope():
@@ -208,20 +219,7 @@ class CognitiveWorker:
         if res.data is None:
             status = "noop" if res.provider == "offline" else "error"
             if status == "error":
-                now = time.monotonic()
-                prev_count, _ = self._session_backoff.get(session_id, (0, 0.0))
-                err_count = prev_count + 1
-                delay = min(
-                    self._session_backoff_max_sec,
-                    self._session_backoff_base_sec * (3 ** (err_count - 1)),
-                )
-                self._session_backoff[session_id] = (err_count, now + delay)
-                if len(self._session_backoff) > 256:
-                    oldest = min(self._session_backoff, key=lambda k: self._session_backoff[k][1])
-                    self._session_backoff.pop(oldest, None)
-                self._consecutive_failures += 1
-                if self._consecutive_failures >= self._circuit_failure_threshold:
-                    self._circuit_open_until = now + self._circuit_cooldown_sec
+                self._record_session_failure(session_id)
             return self._metrics.record_cognitive_job(
                 {
                     "session_id": session_id,
@@ -246,24 +244,33 @@ class CognitiveWorker:
                     self._store.apply_core_memory_patch(patch_dict)
                 saved = 0
                 for fact in facts_to_save:
-                    self._store.add_memory(
-                        category=fact.category,
-                        title=fact.title,
-                        content=fact.content,
-                        emotional_weight=fact.emotional_weight,
-                        source="learned",
-                        confidence=fact.confidence,
-                    )
-                    saved += 1
+                    try:
+                        self._store.add_memory(
+                            category=fact.category,
+                            title=fact.title,
+                            content=fact.content,
+                            emotional_weight=fact.emotional_weight,
+                            source="learned",
+                            confidence=fact.confidence,
+                        )
+                        saved += 1
+                    except ValueError as exc:
+                        print(f"[Amadeus Cognitive] Skipped invalid fact in {session_id}: {exc}")
                 self._store.mark_session_consolidated(
                     session_id,
                     latest_msg_id,
                     summary=consolidation.session_summary or None,
                 )
-                if saved > 0 and hasattr(self._store, "get_affect_state") and hasattr(self._store, "save_affect_state"):
-                    cur_affect = self._store.get_affect_state("kurisu")
-                    updated_affect = apply_consolidation_rapport(cur_affect, saved)
-                    self._store.save_affect_state(updated_affect, "kurisu")
+                if saved > 0:
+                    if hasattr(self._store, "update_affect_state"):
+                        self._store.update_affect_state(
+                            "kurisu",
+                            lambda cur: apply_consolidation_rapport(cur, saved),
+                        )
+                    elif hasattr(self._store, "get_affect_state") and hasattr(self._store, "save_affect_state"):
+                        cur_affect = self._store.get_affect_state("kurisu")
+                        updated_affect = apply_consolidation_rapport(cur_affect, saved)
+                        self._store.save_affect_state(updated_affect, "kurisu")
                 return saved
 
         saved_count = await asyncio.to_thread(_persist_consolidation)
@@ -318,6 +325,16 @@ class CognitiveWorker:
                 raise
             except Exception as exc:  # noqa: BLE001 - background worker must stay alive
                 print(f"[Amadeus Cognitive] Worker failed for {session_id}: {exc}")
+                self._record_session_failure(session_id)
+                self._metrics.record_cognitive_job(
+                    {
+                        "session_id": session_id,
+                        "reason": reason,
+                        "status": "error",
+                        "provider": "worker",
+                        "error": str(exc)[:200],
+                    }
+                )
             finally:
                 self._queued_sessions.discard(session_id)
                 if self._queue is not None:

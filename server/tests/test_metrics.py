@@ -236,63 +236,45 @@ class TestMetrics(unittest.TestCase):
                 store.search_exemplars(q, n_results=1, lang="pt")
             self.assertEqual(embed_calls, 1)
 
-    def test_06_kv_prefix_cache_prompt_ordering(self):
-        persona = {
-            "systemPrompt": "BASE_SYSTEM_PROMPT",
-            "languageProfiles": {
-                "pt": "PT_LANG_PROFILE",
-                "en": "EN_LANG_PROFILE",
-            },
-            "canonicalVoicePrompt": "CANONICAL_VOICE_PROMPT",
-        }
-        semantic_matches = [
-            {
-                "id": "mem_01",
-                "title": "Digitalização",
-                "content": "Mapeamento sináptico em Viktor Chondria.",
-                "emotionalWeight": "Factual",
-                "source": "canonical",
-            }
-        ]
-        history = [
-            {"role": "user", "content": "Olá"},
-            {"role": "assistant", "content": "Olá."},
-        ]
+    def test_04_metrics_registry_thread_safety_and_sqlite_indexes(self):
+        import threading
 
-        with patch.object(memory_store, "get_learned_context", return_value=[]), \
-             patch.object(memory_store, "search_exemplars", return_value=[]):
-            pt_prompt = orch_module.orchestrator._build_system_prompt(
-                ChatRequest(message="Explique o Amadeus", lang="pt", canonicalVoice=True),
-                persona,
-                semantic_matches,
-                "Explique o Amadeus",
-                history,
-                "Resumo prévio da sessão.",
-                120.0,
-                "Assunto da ligação anterior",
-            )
-            en_prompt = orch_module.orchestrator._build_system_prompt(
-                ChatRequest(message="Explain Amadeus", lang="en", canonicalVoice=False),
-                persona,
-                semantic_matches,
-                "Explain Amadeus",
-                history,
-                "Previous summary.",
-                120.0,
-                "Previous topic",
-            )
+        reg = MetricsRegistry(maxlen=30)
+        errors = []
 
-        self.assertLess(pt_prompt.index("BASE_SYSTEM_PROMPT"), pt_prompt.index("PT_LANG_PROFILE"))
-        self.assertLess(pt_prompt.index("PT_LANG_PROFILE"), pt_prompt.index("CANONICAL_VOICE_PROMPT"))
-        self.assertLess(pt_prompt.index("CANONICAL_VOICE_PROMPT"), pt_prompt.index("MEMÓRIAS DIGITALIZADAS"))
-        self.assertLess(pt_prompt.index("MEMÓRIAS DIGITALIZADAS"), pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"))
-        self.assertLess(pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"), pt_prompt.index("[TELEMETRIA DA CHAMADA AMADEUS]"))
+        def writer():
+            try:
+                for i in range(60):
+                    reg.record_chat({"status": "ok", "total_ms": float(i)})
+                    reg.record_tts({"status": "ok", "total_ms": float(i)})
+                    reg.record_turn_check({"complete": True, "probability": 0.9, "backend": "smart_turn_onnx"})
+            except Exception as exc:
+                errors.append(exc)
 
-        self.assertLess(en_prompt.index("BASE_SYSTEM_PROMPT"), en_prompt.index("EN_LANG_PROFILE"))
-        self.assertLess(en_prompt.index("EN_LANG_PROFILE"), en_prompt.index("[LANGUAGE ANCHOR]"))
-        self.assertLess(en_prompt.index("[LANGUAGE ANCHOR]"), en_prompt.index("MEMÓRIAS DIGITALIZADAS"))
-        self.assertLess(en_prompt.index("MEMÓRIAS DIGITALIZADAS"), en_prompt.index("[AMADEUS CALL TELEMETRY]"))
-        self.assertIn("below", en_prompt.split("[LANGUAGE ANCHOR]")[1].split("\n\n")[0])
+        def reader():
+            try:
+                for _ in range(40):
+                    snap = reg.snapshot()
+                    self.assertIn("counters", snap)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer), threading.Thread(target=writer), threading.Thread(target=reader)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory(prefix="amadeus_idx_", ignore_cleanup_errors=True) as tmp_dir:
+            s = MemoryStore(sqlite_path=Path(tmp_dir) / "idx.db", chroma_dir=Path(tmp_dir) / "chroma")
+            with s._conn() as conn:
+                idx_names = {
+                    row[1]
+                    for row in conn.execute("SELECT type, name FROM sqlite_master WHERE type='index'").fetchall()
+                }
+            self.assertIn("idx_messages_session_ts", idx_names)
+            self.assertIn("idx_memories_superseded", idx_names)
 
 
 if __name__ == "__main__":

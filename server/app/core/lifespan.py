@@ -10,9 +10,14 @@ from app.services.cognitive_worker import cognitive_worker
 from app.services.llm.background import aclose_background_client
 from app.services.mcp.mcp_client import mcp_registry
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # --- Startup ---
+def _seed_and_status_sync() -> None:
+    try:
+        swept = memory_store.sweep_stale_executing_tool_approvals()
+        if swept:
+            print(f"[Amadeus Core] Swept {swept} stale executing tool approval(s) on startup.")
+    except Exception as e:
+        print(f"[Amadeus Core] Tool approval startup sweep skipped: {e}")
+
     canonical_count = 0
     kurisu_file = PERSONAS_DIR / "kurisu.json"
     if kurisu_file.exists():
@@ -51,6 +56,12 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[Amadeus Core] Startup status check error: {e}")
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # --- Startup ---
+    await asyncio.to_thread(_seed_and_status_sync)
+
     # Prime ONNX embeddings in the background so Turn 1 does not stall waiting for cold model load
     async def _bg_warmup() -> None:
         try:
@@ -77,7 +88,7 @@ async def lifespan(app: FastAPI):
         await aclose_background_client()
         await orchestrator.aclose()
         await QwenTTSManager.shutdown()
-        RVCManager.shutdown()
+        await asyncio.to_thread(RVCManager.shutdown)
     except Exception as e:
         print(f"[Amadeus Core] Worker shutdown note: {e}")
     print("[Amadeus Core] Shutting down cleanly.")

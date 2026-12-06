@@ -15,7 +15,10 @@ def get_core_memory():
 
 @router.put("/core-memory")
 def update_core_memory(patch: CoreMemoryPatch):
-    blocks = memory_store.apply_core_memory_patch(patch.to_non_empty_dict())
+    try:
+        blocks = memory_store.apply_core_memory_patch(patch.to_non_empty_dict())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "blocks": blocks}
 
 @router.delete("/core-memory/{block_key}")
@@ -63,13 +66,17 @@ def get_memory_history(memory_id: str):
 
 @router.post("/memories")
 def create_memory(req: AddMemoryRequest):
-    return memory_store.add_memory(
-        category=req.category,
-        title=req.title,
-        content=req.content,
-        emotional_weight=req.emotionalWeight or "Factual",
-        source=req.source or "custom"
-    )
+    try:
+        return memory_store.add_memory(
+            category=req.category,
+            title=req.title,
+            content=req.content,
+            emotional_weight=req.emotionalWeight or "Factual",
+            source=req.source or "custom",
+            keywords=" ".join(req.triggerKeywords or []),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @router.delete("/memories")
 def clear_learned_memories():
