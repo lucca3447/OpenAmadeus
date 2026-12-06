@@ -24,6 +24,8 @@ interface AppSidebarProps {
   onOpenMemory: () => void;
   onOpenSettings: () => void;
   backendHealth?: BackendHealth | null;
+  backendChecked?: boolean;
+  onRetryBackend?: () => void;
   lang?: string;
 }
 
@@ -38,6 +40,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onOpenMemory,
   onOpenSettings,
   backendHealth,
+  backendChecked = false,
+  onRetryBackend,
   lang,
 }) => {
   const t = getUiText(lang).sidebar;
@@ -214,10 +218,26 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         </button>
 
         <div className="pt-2 border-t border-amber-900/30 flex items-center justify-between text-[10px] text-zinc-400 px-1 font-mono">
-          <span className="flex items-center gap-1.5">
-            <Database className="w-3 h-3 text-orange-400" />
-            <span>{backendHealth ? `CHROMA (${backendHealth.chromaCount})` : 'LOCAL STORAGE'}</span>
-          </span>
+          {backendHealth ? (
+            <span className="flex items-center gap-1.5">
+              <Database className="w-3 h-3 text-orange-400" />
+              <span>{`CHROMA (${backendHealth.chromaCount})`}</span>
+            </span>
+          ) : backendChecked ? (
+            <button
+              type="button"
+              onClick={onRetryBackend}
+              className="flex items-center gap-1.5 text-rose-400 hover:text-rose-200 transition-colors"
+            >
+              <Database className="w-3 h-3" />
+              <span>{t.backendOffline}</span>
+            </button>
+          ) : (
+            <span className="flex items-center gap-1.5 text-zinc-500">
+              <Database className="w-3 h-3" />
+              <span>...</span>
+            </span>
+          )}
           <span className="engraved-serif text-[9px] text-orange-400/90 tracking-widest font-bold">
             OPENAMADEUS
           </span>

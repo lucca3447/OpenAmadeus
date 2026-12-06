@@ -11,7 +11,7 @@ import {
   ToolExecutionEvent,
 } from '../types/amadeus';
 import { BackendService } from '../services/backendService';
-import { MemoryService } from '../services/memoryService';
+import { SessionCache } from '../services/sessionCache';
 
 const newApprovalMsgId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -57,7 +57,7 @@ export function useToolApprovals({
       if (aff) setAffectState(aff);
       setSessionPendingApprovals(pending);
 
-      const activeSnap = MemoryService.loadSession(targetSessionId) || MemoryService.getActiveSession().messages;
+      const activeSnap = SessionCache.loadSession(targetSessionId) || SessionCache.getActiveSession().messages;
       const livePendingIds = new Set(pending.map((p) => p.id));
       const staleIds = new Set<string>();
       for (const msg of activeSnap) {
@@ -93,7 +93,7 @@ export function useToolApprovals({
           };
         });
         if (changed) {
-          MemoryService.saveActiveSession(targetSessionId, next, false);
+          SessionCache.saveActiveSession(targetSessionId, next, false);
         }
         return changed ? next : prev;
       });
@@ -122,7 +122,7 @@ export function useToolApprovals({
               }
             : msg
         );
-        MemoryService.saveActiveSession(targetSessionId, next, false);
+        SessionCache.saveActiveSession(targetSessionId, next, false);
         return next;
       });
     },
@@ -143,7 +143,7 @@ export function useToolApprovals({
             pendingApprovals: remaining.length > 0 ? remaining : undefined,
           };
         });
-        MemoryService.saveActiveSession(sessionIdRef.current, next, false);
+        SessionCache.saveActiveSession(sessionIdRef.current, next, false);
         return next;
       });
     },
@@ -169,10 +169,10 @@ export function useToolApprovals({
       setCurrentPose('default');
       setHistory((prev) => {
         const next = [...prev, confMsg];
-        MemoryService.saveActiveSession(sessionId, next);
+        SessionCache.saveActiveSession(sessionId, next);
         return next;
       });
-      setSessions(MemoryService.getSessionLogs());
+      setSessions(SessionCache.getSessionLogs());
       speak(msgText, emo, res.confirmation_ja || undefined);
     },
     [sessionId, setCurrentSubtitle, setCurrentEmotion, setCurrentPose, setHistory, setSessions, speak]

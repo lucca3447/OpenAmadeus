@@ -9,15 +9,13 @@ import {
   ClientTurnTelemetry,
   Emotion,
   LLMFallbackSettings,
-  MemoryItem,
   PendingToolApproval,
-  PersonaProfile,
   ToolExecutionEvent,
   VoiceSettings,
 } from '../types/amadeus';
-import { AIService, AIStatus, ModelOption, OFFLINE_MODEL_ID } from '../services/aiService';
-import { BackendHealth } from '../services/backendService';
-import { MemoryService } from '../services/memoryService';
+import { AIStatus, ModelOption, inferListeningReaction } from '../services/llmCatalog';
+import { BackendHealth, BackendService } from '../services/backendService';
+import { SessionCache } from '../services/sessionCache';
 import { SentenceSpeaker, SpeakOptions, SpeechService } from '../services/speechService';
 import { preloadEmotionSprites } from '../services/spriteCatalog';
 
@@ -32,8 +30,6 @@ interface UseChatTurnParams {
   leadTransitionTimerRef: React.MutableRefObject<number | null>;
   idleStageRef: React.MutableRefObject<number>;
   idleTimerRef: React.MutableRefObject<number | null>;
-  persona: PersonaProfile;
-  setPersona: React.Dispatch<React.SetStateAction<PersonaProfile>>;
   history: ChatMessage[];
   setHistory: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   setSessions: React.Dispatch<React.SetStateAction<CallSession[]>>;
@@ -41,10 +37,8 @@ interface UseChatTurnParams {
   currentModel: string;
   setCurrentModel: (model: string) => void;
   modelOptions: ModelOption[];
-  hasLlmKey: boolean;
   llmSettings: LLMFallbackSettings;
   voiceSettings: VoiceSettings;
-  convLang: AppLanguage;
   canonicalJp: boolean;
   langOpts: { lang: AppLanguage; canonicalVoice: boolean };
   isProcessing: boolean;
@@ -67,6 +61,7 @@ interface UseChatTurnParams {
   setAiStatus: React.Dispatch<React.SetStateAction<AIStatus>>;
   setModelNotice: (notice: string | null) => void;
   backendHealth: BackendHealth | null;
+  setBackendHealth: React.Dispatch<React.SetStateAction<BackendHealth | null>>;
   refreshPersonaMemories: (precheckedHealth?: BackendHealth | null) => Promise<void>;
   buildSpeakOptions: () => SpeakOptions;
   getConvSpeakFallback: () => Partial<SpeakOptions>;
@@ -79,6 +74,7 @@ interface UseChatTurnParams {
   ) => void;
   learnedToastPrefix: string;
   connectionErrorMsg: string;
+  backendOfflineMsg: string;
 }
 
 export function useChatTurn(params: UseChatTurnParams) {
@@ -91,8 +87,6 @@ export function useChatTurn(params: UseChatTurnParams) {
     leadTransitionTimerRef,
     idleStageRef,
     idleTimerRef,
-    persona,
-    setPersona,
     history,
     setHistory,
     setSessions,
@@ -100,10 +94,8 @@ export function useChatTurn(params: UseChatTurnParams) {
     currentModel,
     setCurrentModel,
     modelOptions,
-    hasLlmKey,
     llmSettings,
     voiceSettings,
-    convLang,
     canonicalJp,
     langOpts,
     isProcessing,
@@ -126,12 +118,14 @@ export function useChatTurn(params: UseChatTurnParams) {
     setAiStatus,
     setModelNotice,
     backendHealth,
+    setBackendHealth,
     refreshPersonaMemories,
     buildSpeakOptions,
     getConvSpeakFallback,
     speak,
     learnedToastPrefix,
     connectionErrorMsg,
+    backendOfflineMsg,
   } = params;
 
   const handleSendMessage = async (text: string) => {
@@ -155,7 +149,6 @@ export function useChatTurn(params: UseChatTurnParams) {
       idleTimerRef.current = null;
     }
 
-    const matched = MemoryService.matchMemories(cleanInput, persona);
     SpeechService.stopSpeaking();
     setIsSpeaking(false);
     setLearnedNotification(null);
@@ -170,14 +163,14 @@ export function useChatTurn(params: UseChatTurnParams) {
     const nextHistory = [...history, userMessage];
     setHistory((prev) => {
       const updated = [...prev, userMessage];
-      MemoryService.saveActiveSession(turnSessionId, updated);
+      SessionCache.saveActiveSession(turnSessionId, updated);
       return updated;
     });
-    setSessions(MemoryService.getSessionLogs());
+    setSessions(SessionCache.getSessionLogs());
     setErrorNotice(null);
     setActiveToolStatus(null);
     setIsProcessing(true);
-    const preReaction = AIService.inferListeningReaction(cleanInput);
+    const preReaction = inferListeningReaction(cleanInput);
     setCurrentEmotion(preReaction.emotion);
     setCurrentPose(preReaction.pose);
     if (preReaction.camera) setCurrentCamera(preReaction.camera);
@@ -269,18 +262,16 @@ export function useChatTurn(params: UseChatTurnParams) {
     scheduleFiller(1200);
 
     try {
-      const result = await AIService.queryAmadeus(
-        text,
-        persona,
-        matched,
-        apiKey,
-        nextHistory,
+      const result = await BackendService.queryTurn({
+        message: text,
         sessionId,
-        currentModel,
-        {
-          ...llmSettings,
-          ...langOpts,
-          stream: {
+        apiKey,
+        history: nextHistory,
+        selectedModel: currentModel,
+        ...llmSettings,
+        ...langOpts,
+        offlineMessage: backendOfflineMsg,
+        stream: {
             onToolStatus: (ev) => {
               if (!isTurnActive()) return;
               setActiveToolStatus(ev);
@@ -361,7 +352,7 @@ export function useChatTurn(params: UseChatTurnParams) {
                     emotion: streamDone && existing ? existing.emotion : currentMeta.emotion,
                     pose: streamDone && existing ? existing.pose : currentMeta.pose,
                     camera: streamDone && existing ? existing.camera : currentMeta.camera,
-                    recalledMemories: currentMeta.recalledIds ?? matched.map((m: MemoryItem) => m.id),
+                    recalledMemories: currentMeta.recalledIds ?? [],
                     ttsResponse:
                       streamDone ? (fullStreamTts || accumulatedTtsText || undefined) : (accumulatedTtsText || undefined),
                     toolEvents: mergedToolEvents,
@@ -370,7 +361,7 @@ export function useChatTurn(params: UseChatTurnParams) {
                   const nextList = existing
                     ? prev.map((m) => (m.id === aiMsgId ? partialMsg : m))
                     : [...prev, partialMsg];
-                  MemoryService.saveActiveSession(turnSessionId, nextList);
+                  SessionCache.saveActiveSession(turnSessionId, nextList);
                   return nextList;
                 });
               };
@@ -390,13 +381,16 @@ export function useChatTurn(params: UseChatTurnParams) {
                 else reveal();
               }
             },
-          },
-        }
-      );
+        },
+      });
 
       if (result.aborted || !isTurnActive()) {
         speaker?.cancel();
         return;
+      }
+
+      if (result.backendOffline) {
+        setBackendHealth(null);
       }
 
       if (!speaker) {
@@ -415,7 +409,7 @@ export function useChatTurn(params: UseChatTurnParams) {
       setLastTurnTelemetry(finalEntry);
       setTurnTelemetryHistory((prev) => [...prev.slice(-19), finalEntry]);
 
-      const finalRecalledIds = result.recalledMemories ?? matched.map((m: MemoryItem) => m.id);
+      const finalRecalledIds = result.recalledMemories ?? [];
       setRecalledMemoryIds(finalRecalledIds);
       if (finalRecalledIds.length > 0) setMemoryPulse((p) => p + 1);
       if (result.affectState) setAffectState(result.affectState);
@@ -490,20 +484,8 @@ export function useChatTurn(params: UseChatTurnParams) {
       }
 
       if (result.learnedMemory) {
-        if (result.learnedMemory.id) {
-          await refreshPersonaMemories(backendHealth);
-          if (!isTurnActive()) return;
-        } else {
-          MemoryService.addMemory(persona.id, {
-            category: 'user',
-            title: result.learnedMemory.title,
-            triggerKeywords: [result.learnedMemory.title.toLowerCase()],
-            content: result.learnedMemory.content,
-            emotionalWeight: result.learnedMemory.emotionalWeight || 'Factual',
-            source: 'learned',
-          });
-          setPersona(MemoryService.getPersona(persona.id));
-        }
+        await refreshPersonaMemories(backendHealth);
+        if (!isTurnActive()) return;
         setLearnedNotification(`${learnedToastPrefix}: "${result.learnedMemory.title}"`);
       }
 
@@ -550,11 +532,11 @@ export function useChatTurn(params: UseChatTurnParams) {
               const syncedHistory = existing
                 ? prev.map((m) => (m.id === aiMsgId ? finalMsg : m))
                 : [...prev, finalMsg];
-              MemoryService.saveActiveSession(turnSessionId, syncedHistory);
+              SessionCache.saveActiveSession(turnSessionId, syncedHistory);
               return syncedHistory;
             });
           }
-          setSessions(MemoryService.getSessionLogs());
+          setSessions(SessionCache.getSessionLogs());
         };
         if (speaker) {
           speaker.end(finalizeStreamedTurn);
@@ -579,10 +561,10 @@ export function useChatTurn(params: UseChatTurnParams) {
         setHistory((prev) => {
           if (!isTurnActive()) return prev;
           const updatedHistory = [...prev, aiMessage];
-          MemoryService.saveActiveSession(turnSessionId, updatedHistory);
+          SessionCache.saveActiveSession(turnSessionId, updatedHistory);
           return updatedHistory;
         });
-        setSessions(MemoryService.getSessionLogs());
+        setSessions(SessionCache.getSessionLogs());
         speak(
           result.response,
           result.emotion,
@@ -617,51 +599,40 @@ export function useChatTurn(params: UseChatTurnParams) {
     const isGreetingActive = () =>
       mountedRef.current && activeTurnIdRef.current === turnId && sessionIdRef.current === targetSessionId;
 
-    const localGreet = AIService.queryOfflineAutonomousEvent('call_greeting', [], convLang);
-    const initialMsgId = newId();
-    const initialMsgs: ChatMessage[] = [
-      {
-        id: initialMsgId,
-        sender: 'amadeus',
-        content: localGreet.response,
-        timestamp: Date.now(),
-        emotion: localGreet.emotion,
-        pose: localGreet.pose,
-        camera: localGreet.camera,
-      },
-    ];
-    setHistory(initialMsgs);
-    setCurrentSubtitle(localGreet.response);
-    setCurrentEmotion(localGreet.emotion);
-    setCurrentPose(localGreet.pose);
-    setCurrentCamera(localGreet.camera);
-    MemoryService.saveActiveSession(targetSessionId, initialMsgs, true);
-    setSessions(MemoryService.getSessionLogs());
+    setHistory([]);
+    setCurrentSubtitle('');
+    setCurrentEmotion('neutral');
+    setCurrentPose('default');
+    setCurrentCamera('closeup');
 
-    const canQueryOnline =
-      (llmSettings.idleInitiativeMode || 'voice') !== 'off' &&
-      hasLlmKey &&
-      currentModel !== OFFLINE_MODEL_ID;
-
-    if (!canQueryOnline) {
-      if (shouldSpeak && isGreetingActive()) speak(localGreet.response, localGreet.emotion);
+    if ((llmSettings.idleInitiativeMode || 'voice') === 'off') {
       return;
     }
 
     try {
       const greetStart = performance.now();
       const greetTs = Date.now();
-      const result = await AIService.queryAmadeus(
-        '[ATENDIMENTO]',
-        persona,
-        [],
+      const result = await BackendService.queryTurn({
+        message: '[ATENDIMENTO]',
+        sessionId: targetSessionId,
         apiKey,
-        [],
-        targetSessionId,
-        currentModel,
-        { ...llmSettings, ...langOpts, systemEvent: 'call_greeting' }
-      );
+        history: [],
+        selectedModel: currentModel,
+        ...llmSettings,
+        ...langOpts,
+        systemEvent: 'call_greeting',
+        offlineMessage: backendOfflineMsg,
+      });
       if (!isGreetingActive()) return;
+      if (result.backendOffline) {
+        setBackendHealth(null);
+        setAiStatus(result.status);
+        setErrorNotice(result.response);
+        setCurrentSubtitle(result.response);
+        setCurrentEmotion('worried');
+        setCurrentPose('default');
+        return;
+      }
       if (!result.isError && result.response) {
         const greetMs = Math.round(performance.now() - greetStart);
         const greetEntry: ClientTurnTelemetry = {
@@ -675,7 +646,7 @@ export function useChatTurn(params: UseChatTurnParams) {
         setLastTurnTelemetry(greetEntry);
         setTurnTelemetryHistory((prev) => [...prev.slice(-19), greetEntry]);
         const liveMsg: ChatMessage = {
-          id: initialMsgId,
+          id: newId(),
           sender: 'amadeus',
           content: result.response,
           timestamp: Date.now(),
@@ -686,21 +657,19 @@ export function useChatTurn(params: UseChatTurnParams) {
         };
         setAiStatus(result.status);
         if (result.affectState) setAffectState(result.affectState);
-        setHistory((prev) => (prev.length <= 1 ? [liveMsg] : prev));
+        setHistory((prev) => (prev.length === 0 ? [liveMsg] : prev));
         setCurrentSubtitle(result.response);
         setCurrentEmotion(result.emotion);
         setCurrentPose(result.pose || 'default');
         setCurrentCamera(result.camera);
-        MemoryService.saveActiveSession(targetSessionId, [liveMsg], true);
-        setSessions(MemoryService.getSessionLogs());
+        SessionCache.saveActiveSession(targetSessionId, [liveMsg], true);
+        setSessions(SessionCache.getSessionLogs());
         if (shouldSpeak) speak(result.response, result.emotion, result.ttsResponse);
-        return;
       }
     } catch (e) {
       if (!isGreetingActive()) return;
-      console.warn('[OpenAmadeus] Dynamic call greeting fallback:', e);
+      console.warn('[OpenAmadeus] Call greeting failed:', e);
     }
-    if (shouldSpeak && isGreetingActive()) speak(localGreet.response, localGreet.emotion);
   };
 
   return { handleSendMessage, triggerCallGreeting };

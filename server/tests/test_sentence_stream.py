@@ -192,16 +192,17 @@ class TestSentenceStream(unittest.TestCase):
         import json
         root = Path(__file__).resolve().parent.parent.parent
         kurisu_json_data = json.loads((root / "server" / "personas" / "kurisu.json").read_text(encoding="utf-8"))
-        kurisu_ts = (root / "src" / "data" / "personas" / "kurisu.ts").read_text(encoding="utf-8")
+        self.assertFalse((root / "src" / "data" / "personas" / "kurisu.ts").exists())
         dataset = (root / "server" / "training" / "kurisu_finetuning_dataset_enhanced.jsonl").read_text(encoding="utf-8")
         memories = kurisu_json_data["memories"]
+        kurisu_blob = json.dumps(kurisu_json_data, ensure_ascii=False)
         memories_blob = json.dumps(memories, ensure_ascii=False)
         for forbidden in ("Dame da koitsu", "wktk", "Maho-senpai"):
             self.assertNotIn(forbidden, memories_blob)
             self.assertNotIn(forbidden, dataset)
-        self.assertNotIn("wktk", kurisu_ts)
-        self.assertNotIn("Maho-senpai", kurisu_ts)
-        self.assertNotIn("Dame da koitsu, hayaku", kurisu_ts)
+        self.assertNotIn("wktk", kurisu_blob)
+        self.assertNotIn("Maho-senpai", kurisu_blob)
+        self.assertNotIn("Dame da koitsu, hayaku", kurisu_blob)
         self.assertGreaterEqual(len(memories), 30)
         self.assertTrue(all(any(ord(ch) > 0x3000 for kw in m["triggerKeywords"] for ch in kw) for m in memories))
 

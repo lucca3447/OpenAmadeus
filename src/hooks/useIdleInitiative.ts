@@ -9,10 +9,9 @@ import {
   ChatMessage,
   Emotion,
   LLMFallbackSettings,
-  PersonaProfile,
 } from '../types/amadeus';
-import { AIService } from '../services/aiService';
-import { MemoryService } from '../services/memoryService';
+import { BackendHealth, BackendService } from '../services/backendService';
+import { SessionCache } from '../services/sessionCache';
 import { preloadEmotionSprites } from '../services/spriteCatalog';
 
 const newIdleMsgId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -26,7 +25,7 @@ interface UseIdleInitiativeParams {
   idleStageRef: MutableRefObject<number>;
   idleTimerRef: MutableRefObject<number | null>;
   history: ChatMessage[];
-  persona: PersonaProfile;
+  backendHealth: BackendHealth | null;
   apiKey: string;
   currentModel: string;
   llmSettings: LLMFallbackSettings;
@@ -53,7 +52,7 @@ export function useIdleInitiative({
   idleStageRef,
   idleTimerRef,
   history,
-  persona,
+  backendHealth,
   apiKey,
   currentModel,
   llmSettings,
@@ -74,7 +73,7 @@ export function useIdleInitiative({
 
   // Keep latest values in a ref so the timeout never fires with stale mute/lang/model/key settings (#4)
   const latestRef = useRef({
-    persona,
+    backendHealth,
     apiKey,
     history,
     currentModel,
@@ -82,7 +81,7 @@ export function useIdleInitiative({
     langOpts,
     speak,
   });
-  latestRef.current = { persona, apiKey, history, currentModel, llmSettings, langOpts, speak };
+  latestRef.current = { backendHealth, apiKey, history, currentModel, llmSettings, langOpts, speak };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -107,6 +106,7 @@ export function useIdleInitiative({
 
     if (
       callState !== 'connected' ||
+      !backendHealth ||
       initiativeMode === 'off' ||
       !hasUserSpoken ||
       isProcessing ||
@@ -143,20 +143,20 @@ export function useIdleInitiative({
         }
         const snap = latestRef.current;
         const liveMode = snap.llmSettings.idleInitiativeMode || 'voice';
-        if (liveMode === 'off') return;
+        if (liveMode === 'off' || !snap.backendHealth) return;
 
         idleStageRef.current += 1;
         try {
-          const result = await AIService.queryAmadeus(
-            '[SILENCIO]',
-            snap.persona,
-            [],
-            snap.apiKey,
-            snap.history,
-            effectSessionId,
-            snap.currentModel,
-            { ...snap.llmSettings, ...snap.langOpts, systemEvent: nextStage }
-          );
+          const result = await BackendService.queryTurn({
+            message: '[SILENCIO]',
+            sessionId: effectSessionId,
+            apiKey: snap.apiKey,
+            history: snap.history,
+            selectedModel: snap.currentModel,
+            ...snap.llmSettings,
+            ...snap.langOpts,
+            systemEvent: nextStage,
+          });
           if (
             !mountedRef.current ||
             sessionIdRef.current !== effectSessionId ||
@@ -186,10 +186,10 @@ export function useIdleInitiative({
             setHistory((prev) => {
               if (sessionIdRef.current !== effectSessionId) return prev;
               const updated = [...prev, idleMsg];
-              MemoryService.saveActiveSession(effectSessionId, updated);
+              SessionCache.saveActiveSession(effectSessionId, updated);
               return updated;
             });
-            setSessions(MemoryService.getSessionLogs());
+            setSessions(SessionCache.getSessionLogs());
 
             if ((latestRef.current.llmSettings.idleInitiativeMode || 'voice') === 'voice') {
               latestRef.current.speak(result.response, result.emotion, result.ttsResponse);
@@ -211,6 +211,7 @@ export function useIdleInitiative({
     };
   }, [
     callState,
+    backendHealth,
     sessionId,
     initiativeMode,
     hasUserSpoken,

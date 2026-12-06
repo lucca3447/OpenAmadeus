@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
 import { CoreMemorySnapshot, MemoryItem, PersonaProfile } from '../types/amadeus';
-import { MemoryService } from '../services/memoryService';
 import { BackendService } from '../services/backendService';
 import { getUiText } from '../i18n';
 import {
@@ -120,7 +119,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
         void loadCoreMemory();
       } else {
         setBackendAvailable(false);
-        setBackendDetails('LocalStorage');
+        setBackendDetails(t.offlineSub);
       }
     });
     return () => {
@@ -219,35 +218,29 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
       .map((k) => k.trim())
       .filter(Boolean);
 
-    if (backendAvailable) {
-      try {
-        const created = await BackendService.addMemory({
-          title: newTitle.trim().slice(0, 80),
-          category: newCategory,
-          content: newContent.trim().slice(0, 280),
-          triggerKeywords: keywords,
-          emotionalWeight: (newEmotion.trim() || 'Factual / Neutro').slice(0, 80),
-          source: 'custom',
-        });
-        if (!created) {
-          if (mountedRef.current) setAddError('Falha ao salvar memória no servidor (verifique tamanho máx. 80/280).');
-          return;
-        }
-      } catch (err) {
-        if (mountedRef.current) {
-          setAddError(err instanceof Error ? err.message : 'Erro ao salvar memória no servidor.');
-        }
-        return;
-      }
-    } else {
-      MemoryService.addMemory(persona.id, {
+    if (!backendAvailable) {
+      setAddError(t.backendOfflineNotice);
+      return;
+    }
+
+    try {
+      const created = await BackendService.addMemory({
         title: newTitle.trim().slice(0, 80),
         category: newCategory,
-        triggerKeywords: keywords,
         content: newContent.trim().slice(0, 280),
-        emotionalWeight: (newEmotion.trim() || 'Neutro / Factual').slice(0, 80),
+        triggerKeywords: keywords,
+        emotionalWeight: (newEmotion.trim() || 'Factual / Neutro').slice(0, 80),
         source: 'custom',
       });
+      if (!created) {
+        if (mountedRef.current) setAddError('Falha ao salvar memória no servidor (verifique tamanho máx. 80/280).');
+        return;
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setAddError(err instanceof Error ? err.message : 'Erro ao salvar memória no servidor.');
+      }
+      return;
     }
 
     if (!mountedRef.current) return;
@@ -262,17 +255,17 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   };
 
   const handleDeleteMemory = async (memoryId: string) => {
-    if (backendAvailable) {
-      try {
-        const ok = await BackendService.deleteMemory(memoryId);
-        if (!ok) {
-          MemoryService.deleteMemory(persona.id, memoryId);
-        }
-      } catch {
-        MemoryService.deleteMemory(persona.id, memoryId);
+    if (!backendAvailable) {
+      setInspectorNotice({ kind: 'error', text: t.backendOfflineNotice });
+      return;
+    }
+    try {
+      await BackendService.deleteMemory(memoryId);
+    } catch {
+      if (mountedRef.current) {
+        setInspectorNotice({ kind: 'error', text: t.backendOfflineNotice });
       }
-    } else {
-      MemoryService.deleteMemory(persona.id, memoryId);
+      return;
     }
     if (!mountedRef.current) return;
     setHistoryChains({});
@@ -282,14 +275,17 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
 
   const handleClearLearned = async () => {
     setConfirmClearLearned(false);
-    if (backendAvailable) {
-      try {
-        await BackendService.clearLearnedMemories();
-      } catch {
-        // fallback local clear below if needed
+    if (!backendAvailable) {
+      setInspectorNotice({ kind: 'error', text: t.backendOfflineNotice });
+      return;
+    }
+    try {
+      await BackendService.clearLearnedMemories();
+    } catch {
+      if (mountedRef.current) {
+        setInspectorNotice({ kind: 'error', text: t.backendOfflineNotice });
       }
-    } else {
-      MemoryService.clearLearnedMemories(persona.id);
+      return;
     }
     if (!mountedRef.current) return;
     setHistoryChains({});
@@ -298,9 +294,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   };
 
   const handleExportJSON = () => {
-    const json = backendAvailable
-      ? JSON.stringify(persona.memories, null, 2)
-      : MemoryService.exportMemoriesJSON(persona.id);
+    const json = JSON.stringify(persona.memories, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -313,48 +307,41 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!backendAvailable) {
+      setInspectorNotice({ kind: 'error', text: t.backendOfflineNotice });
+      e.target.value = '';
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = async (event) => {
       const content = event.target?.result as string;
       if (!content) return;
 
-      if (backendAvailable) {
-        try {
-          const parsed: MemoryItem[] = JSON.parse(content);
-          if (!Array.isArray(parsed)) throw new Error('Invalid JSON');
-          const nonCanonical = parsed.filter(
-            (m) => m.source !== 'canonical' && m.title && m.content
-          );
-          let count = 0;
-          for (const item of nonCanonical) {
-            const created = await BackendService.addMemory({
-              title: item.title,
-              category: item.category || 'anecdote',
-              content: item.content,
-              triggerKeywords: Array.isArray(item.triggerKeywords) ? item.triggerKeywords : undefined,
-              emotionalWeight: item.emotionalWeight || 'Factual',
-              source: item.source === 'learned' ? 'learned' : 'custom',
-            });
-            if (created) count++;
-          }
-          if (!mountedRef.current) return;
-          setHistoryChains({});
-          setInspectorNotice({ kind: 'success', text: `${count} ${t.importSuccessSuffix}` });
-          onMemoryAdded?.();
-        } catch {
-          if (mountedRef.current) {
-            setInspectorNotice({ kind: 'error', text: t.importError });
-          }
+      try {
+        const parsed: MemoryItem[] = JSON.parse(content);
+        if (!Array.isArray(parsed)) throw new Error('Invalid JSON');
+        const nonCanonical = parsed.filter(
+          (m) => m.source !== 'canonical' && m.title && m.content
+        );
+        let count = 0;
+        for (const item of nonCanonical) {
+          const created = await BackendService.addMemory({
+            title: item.title,
+            category: item.category || 'anecdote',
+            content: item.content,
+            triggerKeywords: Array.isArray(item.triggerKeywords) ? item.triggerKeywords : undefined,
+            emotionalWeight: item.emotionalWeight || 'Factual',
+            source: item.source === 'learned' ? 'learned' : 'custom',
+          });
+          if (created) count++;
         }
-      } else {
-        const res = MemoryService.importMemoriesJSON(persona.id, content);
         if (!mountedRef.current) return;
-        if (res.success) {
-          setHistoryChains({});
-          setInspectorNotice({ kind: 'success', text: `${res.count} ${t.importSuccessSuffix}` });
-          onMemoryAdded?.();
-        } else {
+        setHistoryChains({});
+        setInspectorNotice({ kind: 'success', text: `${count} ${t.importSuccessSuffix}` });
+        onMemoryAdded?.();
+      } catch {
+        if (mountedRef.current) {
           setInspectorNotice({ kind: 'error', text: t.importError });
         }
       }
@@ -511,8 +498,9 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
               />
               <button
                 type="button"
+                disabled={!backendAvailable}
                 onClick={() => setShowAddForm((prev) => !prev)}
-                className="copper-capsule px-3.5 py-2 flex items-center gap-2 text-amber-200 hover:text-white"
+                className="copper-capsule px-3.5 py-2 flex items-center gap-2 text-amber-200 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Plus className="w-3.5 h-3.5 text-orange-400" />
                 <span className="engraved-serif text-[11px] font-bold tracking-wider">
@@ -523,9 +511,10 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
+                  disabled={!backendAvailable}
                   onClick={() => fileInputRef.current?.click()}
-                  title={t.importTitle}
-                  className="px-2.5 py-1.5 bg-black/75 border border-amber-900/50 hover:border-orange-400 text-zinc-300 hover:text-amber-200 text-[10px] font-mono flex items-center justify-center gap-1 transition-colors"
+                  title={backendAvailable ? t.importTitle : t.backendOfflineNotice}
+                  className="px-2.5 py-1.5 bg-black/75 border border-amber-900/50 hover:border-orange-400 text-zinc-300 hover:text-amber-200 text-[10px] font-mono flex items-center justify-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Upload className="w-3 h-3 text-orange-400" />
                   <span>{t.importBtn}</span>

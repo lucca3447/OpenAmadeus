@@ -10,8 +10,8 @@ import {
   SettingsSectionId,
   ClientTurnTelemetry,
 } from './types/amadeus';
-import { MemoryService } from './services/memoryService';
-import { BackendService, BackendHealth } from './services/backendService';
+import { SessionCache } from './services/sessionCache';
+import { BackendService, BackendHealth, DEFAULT_PERSONA_STUB } from './services/backendService';
 import { SpeechService } from './services/speechService';
 import { CallHeader } from './components/CallHeader';
 import { AmadeusSpriteView } from './components/AmadeusSpriteView';
@@ -54,7 +54,8 @@ export const App: React.FC = () => {
   const idleTimerRef = useRef<number | null>(null);
 
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
-  const [persona, setPersona] = useState<PersonaProfile>(() => MemoryService.getPersona('kurisu'));
+  const [backendChecked, setBackendChecked] = useState<boolean>(false);
+  const [persona, setPersona] = useState<PersonaProfile>(DEFAULT_PERSONA_STUB);
   const [currentEmotion, setCurrentEmotion] = useState<Emotion>('neutral');
   const [currentPose, setCurrentPose] = useState<CharacterPose>('default');
   const [currentCamera, setCurrentCamera] = useState<CameraFraming | undefined>(undefined);
@@ -67,13 +68,13 @@ export const App: React.FC = () => {
   // Read active session ONCE on boot instead of 3 separate localStorage parses
   const bootSessionRef = useRef<{ sessionId: string; messages: ChatMessage[] } | null>(null);
   if (bootSessionRef.current === null) {
-    bootSessionRef.current = MemoryService.getActiveSession();
+    bootSessionRef.current = SessionCache.getActiveSession();
   }
   const [sessionId, setSessionId] = useState<string>(bootSessionRef.current.sessionId);
   const sessionIdRef = useRef<string>(sessionId);
   sessionIdRef.current = sessionId;
   const [history, setHistory] = useState<ChatMessage[]>(bootSessionRef.current.messages);
-  const [sessions, setSessions] = useState<CallSession[]>(() => MemoryService.getSessionLogs());
+  const [sessions, setSessions] = useState<CallSession[]>(() => SessionCache.getSessionLogs());
   const [currentSubtitle, setCurrentSubtitle] = useState<string>(() => {
     const msgs = bootSessionRef.current?.messages || [];
     const lastMsg = [...msgs].reverse().find((m) => m.sender === 'amadeus');
@@ -118,7 +119,6 @@ export const App: React.FC = () => {
     canonicalJp,
     langOpts,
     serverLlmProvider,
-    hasLlmKey,
     modelOptions,
     modelNotice,
     setModelNotice,
@@ -208,26 +208,50 @@ export const App: React.FC = () => {
     const health = precheckedHealth !== undefined ? precheckedHealth : await BackendService.checkHealth();
     if (!mountedRef.current) return;
     setBackendHealth(health);
-    if (health) {
-      const remoteMemories = await BackendService.getMemories();
-      if (!mountedRef.current) return;
-      if (remoteMemories.length > 0) {
-        const localCanonical = new Map(
-          MemoryService.getPersona('kurisu').memories.map((m) => [m.id, m.triggerKeywords])
-        );
-        const hydrated = remoteMemories.map((m) => ({
-          ...m,
-          triggerKeywords:
-            m.triggerKeywords && m.triggerKeywords.length > 0
-              ? m.triggerKeywords
-              : localCanonical.get(m.id) || [],
-        }));
-        setPersona((prev) => ({ ...prev, memories: hydrated }));
-        return;
-      }
+    setBackendChecked(true);
+    if (!health) return;
+
+    const [remotePersona, remoteMemories] = await Promise.all([
+      BackendService.getPersona('kurisu'),
+      BackendService.getMemories().catch(() => []),
+    ]);
+    if (!mountedRef.current) return;
+
+    const basePersona = remotePersona ?? DEFAULT_PERSONA_STUB;
+    if (remoteMemories.length > 0) {
+      const canonicalKeywords = new Map(
+        basePersona.memories.map((m) => [m.id, m.triggerKeywords])
+      );
+      const hydrated = remoteMemories.map((m) => ({
+        ...m,
+        triggerKeywords:
+          m.triggerKeywords && m.triggerKeywords.length > 0
+            ? m.triggerKeywords
+            : canonicalKeywords.get(m.id) || [],
+      }));
+      setPersona({ ...basePersona, memories: hydrated });
+    } else {
+      setPersona(basePersona);
     }
-    setPersona(MemoryService.getPersona('kurisu'));
   }, []);
+
+  const handleRetryBackend = useCallback(async () => {
+    const health = await BackendService.checkHealth(true);
+    if (!mountedRef.current) return;
+    setBackendHealth(health);
+    setBackendChecked(true);
+    if (health) {
+      setErrorNotice(null);
+      void refreshPersonaMemories(health);
+      void hydrateCognitiveState(uiLang, sessionIdRef.current);
+      BackendService.listSessions().then((remoteSessions) => {
+        if (!mountedRef.current || !remoteSessions || remoteSessions.length === 0) return;
+        setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
+      });
+    } else {
+      setErrorNotice(t.appNotices.backendOffline);
+    }
+  }, [refreshPersonaMemories, hydrateCognitiveState, uiLang, t.appNotices.backendOffline]);
 
   // Boot health check, sprite preload & session sync
   useEffect(() => {
@@ -237,6 +261,7 @@ export const App: React.FC = () => {
     BackendService.checkHealth().then((health) => {
       if (cancelled || !mountedRef.current) return;
       setBackendHealth(health);
+      setBackendChecked(true);
       if (health) {
         const bootSessionId = sessionIdRef.current;
         void refreshPersonaMemories(health);
@@ -248,17 +273,7 @@ export const App: React.FC = () => {
         BackendService.listSessions().then((remoteSessions) => {
           if (cancelled || !mountedRef.current) return;
           if (remoteSessions && remoteSessions.length > 0) {
-            const localLogs = MemoryService.getSessionLogs();
-            const mergedMap = new Map<string, CallSession>();
-            remoteSessions.forEach((s) => mergedMap.set(s.id, s));
-            localLogs.forEach((s) => mergedMap.set(s.id, s));
-            const merged = Array.from(mergedMap.values()).sort(
-              (a, b) => (b.endedAt || b.startedAt || 0) - (a.endedAt || a.startedAt || 0)
-            );
-            try {
-              localStorage.setItem('amadeus_sessions_log', JSON.stringify(merged.slice(0, 30)));
-            } catch {}
-            setSessions(merged.slice(0, 30));
+            setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
           }
         });
       }
@@ -290,8 +305,6 @@ export const App: React.FC = () => {
     leadTransitionTimerRef,
     idleStageRef,
     idleTimerRef,
-    persona,
-    setPersona,
     history,
     setHistory,
     setSessions,
@@ -299,10 +312,8 @@ export const App: React.FC = () => {
     currentModel,
     setCurrentModel,
     modelOptions,
-    hasLlmKey,
     llmSettings,
     voiceSettings,
-    convLang,
     canonicalJp,
     langOpts,
     isProcessing,
@@ -325,12 +336,14 @@ export const App: React.FC = () => {
     setAiStatus,
     setModelNotice,
     backendHealth,
+    setBackendHealth,
     refreshPersonaMemories,
     buildSpeakOptions,
     getConvSpeakFallback,
     speak,
     learnedToastPrefix: t.appNotices.learnedToastPrefix,
     connectionErrorMsg: t.appNotices.connectionError,
+    backendOfflineMsg: t.appNotices.backendOffline,
   });
 
   const {
@@ -362,7 +375,7 @@ export const App: React.FC = () => {
     idleStageRef,
     idleTimerRef,
     history,
-    persona,
+    backendHealth,
     apiKey,
     currentModel,
     llmSettings,
@@ -383,10 +396,10 @@ export const App: React.FC = () => {
   const handleNewSession = (skipArchive: boolean = false) => {
     resetActiveTurn(false);
     if (!skipArchive && history.length > 0) {
-      MemoryService.saveActiveSession(sessionId, history, false);
+      SessionCache.saveActiveSession(sessionId, history, false);
       void BackendService.closeSession(sessionId);
     }
-    const newSessionId = MemoryService.archiveAndStartNewSession(history, skipArchive);
+    const newSessionId = SessionCache.archiveAndStartNewSession(history, skipArchive);
     sessionIdRef.current = newSessionId;
     setSessionId(newSessionId);
     if (backendHealth) void hydrateCognitiveState(uiLang, newSessionId);
@@ -399,16 +412,16 @@ export const App: React.FC = () => {
     resetActiveTurn(false);
 
     if (history.length > 0) {
-      MemoryService.saveActiveSession(sessionId, history, false);
+      SessionCache.saveActiveSession(sessionId, history, false);
       void BackendService.closeSession(sessionId);
     }
 
-    let loaded = MemoryService.loadSession(selectedId);
+    let loaded = SessionCache.loadSession(selectedId);
     if (!loaded || loaded.length === 0) {
       loaded = await BackendService.getSessionMessages(selectedId);
       if (!mountedRef.current || sessionIdRef.current !== expectedFromId) return;
       if (loaded && loaded.length > 0) {
-        MemoryService.saveActiveSession(selectedId, loaded, false);
+        SessionCache.saveActiveSession(selectedId, loaded, false);
       }
     }
 
@@ -416,7 +429,7 @@ export const App: React.FC = () => {
       sessionIdRef.current = selectedId;
       setSessionId(selectedId);
       setHistory(loaded);
-      setSessions(MemoryService.getSessionLogs());
+      setSessions(SessionCache.getSessionLogs());
       if (backendHealth) void hydrateCognitiveState(uiLang, selectedId);
       const lastAi = [...loaded].reverse().find((m) => m.sender === 'amadeus');
       if (lastAi) {
@@ -428,9 +441,9 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteSession = (delId: string) => {
-    MemoryService.deleteSession(delId);
+    SessionCache.deleteSession(delId);
     BackendService.deleteSession(delId);
-    setSessions(MemoryService.getSessionLogs());
+    setSessions(SessionCache.getSessionLogs());
     if (sessionId === delId) {
       handleNewSession(true);
     }
@@ -517,6 +530,8 @@ export const App: React.FC = () => {
         personaName={persona.name}
         onNewCall={() => handleNewSession()}
         backendHealth={backendHealth}
+        backendChecked={backendChecked}
+        onRetryBackend={() => void handleRetryBackend()}
         onOpenLegal={() => setIsLegalModalOpen(true)}
         voiceSettings={voiceSettings}
         llmSettings={llmSettings}
@@ -572,6 +587,8 @@ export const App: React.FC = () => {
               onOpenMemory={() => setIsMemoryModalOpen(true)}
               onOpenSettings={() => handleOpenSettingsWithSection('cortex')}
               backendHealth={backendHealth}
+        backendChecked={backendChecked}
+        onRetryBackend={() => void handleRetryBackend()}
             />
 
             <main className="flex-1 flex flex-col justify-between overflow-hidden relative">
