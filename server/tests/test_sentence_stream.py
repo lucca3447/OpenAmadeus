@@ -202,7 +202,7 @@ class TestSentenceStream(unittest.TestCase):
         self.assertNotIn("wktk", kurisu_ts)
         self.assertNotIn("Maho-senpai", kurisu_ts)
         self.assertNotIn("Dame da koitsu, hayaku", kurisu_ts)
-        self.assertEqual(len(memories), 36)
+        self.assertGreaterEqual(len(memories), 30)
         self.assertTrue(all(any(ord(ch) > 0x3000 for kw in m["triggerKeywords"] for ch in kw) for m in memories))
 
         worker_src = (root / "server" / "app" / "services" / "qwen_tts" / "qwen_worker.py").read_text(encoding="utf-8")

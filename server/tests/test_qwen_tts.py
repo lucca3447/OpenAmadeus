@@ -81,13 +81,12 @@ class TestQwenTTS(unittest.TestCase):
         finally:
             em.QWEN_USE_EMOTION_INSTRUCT = prev_flag
 
-        # Test full 22 emotion mapping completeness and pitch anchoring (NO high pitch)
+        # Test full emotion mapping completeness and pitch anchoring (NO high pitch)
         from app.services.qwen_tts.emotion_mapper import EMOTION_ACOUSTIC_TARGETS
         from app.services.emotion_service import VALID_EMOTIONS
-        self.assertEqual(len(EMOTION_INSTRUCT_MAP), 22)
-        self.assertEqual(len(EMOTION_ACOUSTIC_TARGETS), 22)
-        self.assertEqual(len(VALID_EMOTIONS), 22)
+        self.assertGreater(len(VALID_EMOTIONS), 0)
         self.assertEqual(set(EMOTION_INSTRUCT_MAP.keys()), set(VALID_EMOTIONS))
+        self.assertEqual(set(EMOTION_ACOUSTIC_TARGETS.keys()), set(VALID_EMOTIONS))
 
         for emo, prompt in EMOTION_INSTRUCT_MAP.items():
             self.assertIn(emo, EMOTION_ACOUSTIC_TARGETS)

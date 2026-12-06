@@ -70,7 +70,7 @@ class TestStdioMCPAndPolicy(unittest.IsolatedAsyncioTestCase):
                 "servers": {
                     "lab_notes": {
                         "transport": "stdio",
-                        "command": "python",
+                        "command": sys.executable,
                         "args": ["scripts/mcp_lab_notes_server.py"],
                         "env": {"AMADEUS_DATA_DIR": str(self.tmp_path)},
                         "enabled": True,
@@ -238,7 +238,7 @@ class TestStdioMCPAndPolicy(unittest.IsolatedAsyncioTestCase):
 
         # StdioMCPTransport must not leak LLM API keys to non-first-party stdio scripts
         with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_secret_leak_test", "GEMINI_API_KEY": "AIza_secret"}, clear=False):
-            t = StdioMCPTransport("python", args=["third_party_tool.py"])
+            t = StdioMCPTransport(sys.executable, args=["third_party_tool.py"])
             with patch("app.services.mcp.mcp_client.subprocess.Popen") as mock_popen:
                 mock_popen.return_value.poll.return_value = None
                 await t.start()
@@ -273,7 +273,7 @@ class TestStdioMCPAndPolicy(unittest.IsolatedAsyncioTestCase):
             "        sys.stdout.flush()\n",
             encoding="utf-8",
         )
-        t = StdioMCPTransport("python", args=[str(script)], cwd=self.tmp_path)
+        t = StdioMCPTransport(sys.executable, args=[str(script)], cwd=self.tmp_path)
         await t.start()
         try:
             await t.request("initialize")
@@ -397,7 +397,7 @@ class TestAgentLoopAndHITLApprovals(unittest.TestCase):
                 "servers": {
                     "lab_notes": {
                         "transport": "stdio",
-                        "command": "python",
+                        "command": sys.executable,
                         "args": ["scripts/mcp_lab_notes_server.py"],
                         "env": {"AMADEUS_DATA_DIR": str(cls.tmp_path)},
                         "enabled": True,

@@ -176,7 +176,7 @@ class TestWebMediaServerTools(unittest.IsolatedAsyncioTestCase):
                         "servers": {
                             "web_media": {
                                 "transport": "stdio",
-                                "command": "python",
+                                "command": sys.executable,
                                 "args": ["scripts/mcp_web_media_server.py"],
                                 "enabled": True,
                                 "read_only_tools": ["search_wikipedia", "search_youtube", "search_music"],

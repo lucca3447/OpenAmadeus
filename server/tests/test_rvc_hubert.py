@@ -31,6 +31,8 @@ from app.services.rvc.rvc_worker import find_model_files
 
 class TestRvcJapaneseHubert(unittest.TestCase):
     def test_hf_model_id_uses_transformers_and_layer_norm(self):
+        if importlib.util.find_spec("transformers") is None:
+            self.skipTest("transformers not installed")
         fake_hidden = [torch.randn(1, 5, 768) for _ in range(13)]
         fake_model = MagicMock()
         fake_model.to.return_value = fake_model

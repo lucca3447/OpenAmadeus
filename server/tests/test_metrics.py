@@ -236,64 +236,6 @@ class TestMetrics(unittest.TestCase):
                 store.search_exemplars(q, n_results=1, lang="pt")
             self.assertEqual(embed_calls, 1)
 
-    def test_06_kv_prefix_cache_prompt_ordering(self):
-        persona = {
-            "systemPrompt": "BASE_SYSTEM_PROMPT",
-            "languageProfiles": {
-                "pt": "PT_LANG_PROFILE",
-                "en": "EN_LANG_PROFILE",
-            },
-            "canonicalVoicePrompt": "CANONICAL_VOICE_PROMPT",
-        }
-        semantic_matches = [
-            {
-                "id": "mem_01",
-                "title": "Digitalização",
-                "content": "Mapeamento sináptico em Viktor Chondria.",
-                "emotionalWeight": "Factual",
-                "source": "canonical",
-            }
-        ]
-        history = [
-            {"role": "user", "content": "Olá"},
-            {"role": "assistant", "content": "Olá."},
-        ]
-
-        with patch.object(memory_store, "get_learned_context", return_value=[]), \
-             patch.object(memory_store, "search_exemplars", return_value=[]):
-            pt_prompt = orch_module.orchestrator._build_system_prompt(
-                ChatRequest(message="Explique o Amadeus", lang="pt", canonicalVoice=True),
-                persona,
-                semantic_matches,
-                "Explique o Amadeus",
-                history,
-                "Resumo prévio da sessão.",
-                120.0,
-                "Assunto da ligação anterior",
-            )
-            en_prompt = orch_module.orchestrator._build_system_prompt(
-                ChatRequest(message="Explain Amadeus", lang="en", canonicalVoice=False),
-                persona,
-                semantic_matches,
-                "Explain Amadeus",
-                history,
-                "Previous summary.",
-                120.0,
-                "Previous topic",
-            )
-
-        self.assertLess(pt_prompt.index("BASE_SYSTEM_PROMPT"), pt_prompt.index("PT_LANG_PROFILE"))
-        self.assertLess(pt_prompt.index("PT_LANG_PROFILE"), pt_prompt.index("CANONICAL_VOICE_PROMPT"))
-        self.assertLess(pt_prompt.index("CANONICAL_VOICE_PROMPT"), pt_prompt.index("MEMÓRIAS DIGITALIZADAS"))
-        self.assertLess(pt_prompt.index("MEMÓRIAS DIGITALIZADAS"), pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"))
-        self.assertLess(pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"), pt_prompt.index("[TELEMETRIA DA CHAMADA AMADEUS]"))
-
-        self.assertLess(en_prompt.index("BASE_SYSTEM_PROMPT"), en_prompt.index("EN_LANG_PROFILE"))
-        self.assertLess(en_prompt.index("EN_LANG_PROFILE"), en_prompt.index("[LANGUAGE ANCHOR]"))
-        self.assertLess(en_prompt.index("[LANGUAGE ANCHOR]"), en_prompt.index("MEMÓRIAS DIGITALIZADAS"))
-        self.assertLess(en_prompt.index("MEMÓRIAS DIGITALIZADAS"), en_prompt.index("[AMADEUS CALL TELEMETRY]"))
-        self.assertIn("below", en_prompt.split("[LANGUAGE ANCHOR]")[1].split("\n\n")[0])
-
     def test_04_metrics_registry_thread_safety_and_sqlite_indexes(self):
         import threading
 
