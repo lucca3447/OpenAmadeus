@@ -1,0 +1,813 @@
+import type { MicVAD } from '@ricky0123/vad-web';
+import { BackendService } from '../backendService';
+import { encodePcm16Wav, normalizeTranscriptLore } from '../speechDsp';
+import { isVoiced } from '../vadGate';
+import type { SpeechAudioEngine } from './audioEngine';
+import { PcmCaptureBuffer, SMART_TURN_MIN_SAMPLES } from './pcmCaptureBuffer';
+import type { MicConfig, SpeechCallback, SpeechStateCallback } from './types';
+
+/**
+ * Manages microphone capture, Silero neural VAD, Smart Turn end-of-turn detection,
+ * Groq Whisper Turbo STT, MediaRecorder fallback, and browser Web Speech recognition.
+ */
+export class MicCaptureController {
+  private readonly engine: SpeechAudioEngine;
+  private readonly onBargeIn: () => void;
+  private readonly pcmBuffer = new PcmCaptureBuffer();
+
+  private recognition: any = null;
+  private isListening = false;
+  private micMode: 'ptt' | 'hands_free' = 'ptt';
+  private groqApiKey = '';
+  private sttKeyMode: 'unified' | 'separate' = 'unified';
+  private separateGroqSttKey = '';
+  private allowSttWebSpeechFallback = true;
+  private vadSensitivity = 1.0;
+  private sttLang = 'pt-BR';
+
+  // Microphone Web Audio & MediaRecorder VAD state
+  private micStream: MediaStream | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private vadAnimFrame: number | null = null;
+  private hasVocalActivity = false;
+  private shouldTranscribeOnStop = false;
+  private isHoldingPtt = false;
+  private pendingWebSpeechInterim = '';
+  private lastVoiceTime = 0;
+  private voiceStartTime = 0;
+  private recordCycleStart = 0;
+  private usingGroqRecorder = false;
+
+  // Silero neural VAD (ONNX in public/vad); null prob until loaded or if it fails -> RMS gate
+  private silero: MicVAD | null = null;
+  private sileroLoading = false;
+  private sileroProb: number | null = null;
+  private smartTurnEnabled = true;
+  private turnHoldUntil = 0;
+  private turnHoldUsed = false;
+  private turnCheckInFlight = false;
+  private turnCheckSeq = 0;
+  private turnCheckAbortCtrl: AbortController | null = null;
+  private listenEpoch = 0;
+  private groqAbortCtrl: AbortController | null = null;
+  private lastSttMs: number | null = null;
+
+  // Callbacks stored from initRecognition
+  private onResultCb: SpeechCallback | null = null;
+  private onStateChangeCb: SpeechStateCallback | null = null;
+  private onErrorCb: ((message: string) => void) | null = null;
+  private onInterimCb: ((text: string) => void) | null = null;
+  private onUtteranceEndCb: (() => void) | null = null;
+
+  constructor(engine: SpeechAudioEngine, onBargeIn: () => void) {
+    this.engine = engine;
+    this.onBargeIn = onBargeIn;
+  }
+
+  consumeLastSttMs(): number | null {
+    const val = this.lastSttMs;
+    this.lastSttMs = null;
+    return val;
+  }
+
+  isRecognitionSupported(): boolean {
+    if (typeof window === 'undefined') return false;
+    const hasWebSpeech = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    const hasMediaRecorder =
+      typeof navigator?.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined';
+    return hasWebSpeech || hasMediaRecorder;
+  }
+
+  /**
+   * Updates microphone mode, Whisper key policy, WebSpeech fallback policy and VAD sensitivity.
+   */
+  setMicConfig(config: MicConfig): void {
+    const prevMode = this.micMode;
+    if (config.lang) {
+      const l = config.lang.toLowerCase();
+      this.sttLang = l.startsWith('ja') ? 'ja-JP' : l.startsWith('en') ? 'en-US' : 'pt-BR';
+      if (this.recognition) {
+        this.recognition.lang = this.sttLang;
+      }
+    }
+    if (config.mode) {
+      this.micMode = config.mode;
+    }
+    if (config.sttKeyMode) {
+      this.sttKeyMode = config.sttKeyMode;
+    }
+    if (config.separateGroqSttKey !== undefined) {
+      const sep = config.separateGroqSttKey.trim();
+      this.separateGroqSttKey = sep;
+      try {
+        if (sep) localStorage.setItem('amadeus_groq_stt_key', sep);
+        else localStorage.removeItem('amadeus_groq_stt_key');
+      } catch {}
+    } else if (!this.separateGroqSttKey) {
+      try {
+        this.separateGroqSttKey = (localStorage.getItem('amadeus_groq_stt_key') || '').trim();
+      } catch {}
+    }
+    if (config.allowSttWebSpeechFallback !== undefined) {
+      this.allowSttWebSpeechFallback = config.allowSttWebSpeechFallback;
+    }
+    if (typeof config.vadSensitivity === 'number' && !Number.isNaN(config.vadSensitivity)) {
+      this.vadSensitivity = Math.max(0.5, Math.min(2.0, config.vadSensitivity));
+    }
+    if (config.smartTurnEnabled !== undefined) {
+      this.smartTurnEnabled = Boolean(config.smartTurnEnabled);
+    }
+    if (config.apiKey !== undefined) {
+      const trimmed = config.apiKey.trim();
+      this.groqApiKey = trimmed.startsWith('gsk_') ? trimmed : '';
+    }
+    if (this.isListening && prevMode !== this.micMode) {
+      this.stopListening(true);
+      void this.startListening();
+    }
+  }
+
+  getEffectiveGroqKey(): string {
+    if (this.sttKeyMode === 'separate') {
+      const sep =
+        this.separateGroqSttKey ||
+        (() => {
+          try {
+            return (localStorage.getItem('amadeus_groq_stt_key') || '').trim();
+          } catch {
+            return '';
+          }
+        })();
+      return sep.startsWith('gsk_') ? sep : '';
+    }
+    // Unified mode: use main LLM key if it is a Groq key (gsk_...)
+    if (this.groqApiKey.startsWith('gsk_')) return this.groqApiKey;
+    try {
+      const mainKey = (localStorage.getItem('amadeus_gemini_key') || '').trim();
+      return mainKey.startsWith('gsk_') ? mainKey : '';
+    } catch {
+      return '';
+    }
+  }
+
+  getMicAnalyser(): AnalyserNode | null {
+    return this.micAnalyser;
+  }
+
+  /**
+   * Initializes Speech Recognition (STT - Microphone).
+   */
+  initRecognition(
+    onResult: SpeechCallback,
+    onStateChange: SpeechStateCallback,
+    onError?: (message: string) => void,
+    onInterim?: (text: string) => void,
+    onUtteranceEnd?: () => void
+  ): boolean {
+    this.onUtteranceEndCb = onUtteranceEnd || null;
+    this.onResultCb = onResult;
+    this.onStateChangeCb = onStateChange;
+    this.onErrorCb = onError || null;
+    this.onInterimCb = onInterim || null;
+
+    const SpeechRec = typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+    if (SpeechRec) {
+      try {
+        this.recognition = new SpeechRec();
+        this.recognition.lang = this.sttLang;
+        this.recognition.interimResults = true;
+
+        this.recognition.onstart = () => {
+          if (!this.isListening) {
+            this.isListening = true;
+            this.onStateChangeCb?.(true);
+          }
+        };
+
+        this.recognition.onresult = (event: any) => {
+          let interim = '';
+          let finalTranscript = '';
+          for (let i = event.resultIndex || 0; i < event.results.length; i++) {
+            const res = event.results[i];
+            if (res.isFinal) {
+              finalTranscript += res[0].transcript;
+            } else {
+              interim += res[0].transcript;
+            }
+          }
+
+          if (interim.trim()) {
+            this.pendingWebSpeechInterim = interim.trim();
+            this.onInterimCb?.(this.pendingWebSpeechInterim);
+            if (this.micMode === 'hands_free' && this.engine.isSpeakingAudio && this.pendingWebSpeechInterim.length > 2) {
+              this.onBargeIn();
+            }
+          }
+
+          if (finalTranscript.trim()) {
+            this.pendingWebSpeechInterim = '';
+            this.onInterimCb?.('');
+            const cleaned = normalizeTranscriptLore(finalTranscript);
+            if (cleaned) {
+              this.onResultCb?.(cleaned);
+            }
+          }
+        };
+
+        this.recognition.onerror = (event: any) => {
+          if (event.error === 'no-speech' || event.error === 'aborted') return;
+          console.warn('Speech recognition error:', event.error);
+          this.stopListening(true);
+          const messages: Record<string, string> = {
+            'not-allowed': 'Microfone bloqueado. Permita o uso do microfone nas configurações do navegador.',
+            'service-not-allowed':
+              'Reconhecimento nativo indisponível neste navegador. Configure uma chave Groq (gsk_...) ou use Chrome/Edge.',
+            'audio-capture': 'Nenhum microfone encontrado. Verifique se ele está conectado.',
+            network: 'O reconhecimento de voz precisa de conexão com a internet.',
+          };
+          this.onErrorCb?.(messages[event.error] ?? `Erro no microfone: ${event.error}`);
+        };
+
+        this.recognition.onend = () => {
+          if (this.isListening && !this.usingGroqRecorder && this.micMode === 'hands_free') {
+            try {
+              this.recognition.start();
+              return;
+            } catch {}
+          }
+          if (!this.usingGroqRecorder) {
+            this.stopListening(true);
+          }
+        };
+      } catch (e) {
+        console.error('Error initializing Web Speech recognition:', e);
+      }
+    }
+
+    return this.isRecognitionSupported();
+  }
+
+  private async setupMicAnalyser(): Promise<MediaStream | null> {
+    if (!navigator.mediaDevices?.getUserMedia) return null;
+    try {
+      if (!this.micStream || !this.micStream.active) {
+        this.micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      }
+      const { ctx } = this.engine.ensureAudioContext();
+      if (!this.micAnalyser) {
+        this.micAnalyser = ctx.createAnalyser();
+        this.micAnalyser.fftSize = 256;
+        this.micAnalyser.smoothingTimeConstant = 0.5;
+      }
+      if (this.micSource) {
+        try {
+          this.micSource.disconnect();
+        } catch {}
+      }
+      // Connect mic stream ONLY to micAnalyser (never to destination, preventing speaker feedback)
+      this.micSource = ctx.createMediaStreamSource(this.micStream);
+      this.micSource.connect(this.micAnalyser);
+      return this.micStream;
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        this.onErrorCb?.('Microfone bloqueado. Clique no cadeado da barra de endereços e permita o acesso ao Microfone.');
+      }
+      return null;
+    }
+  }
+
+  private startRecorderCycle(stream: MediaStream): void {
+    if (typeof MediaRecorder === 'undefined') return;
+    try {
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      this.recordedChunks = [];
+      this.hasVocalActivity = false;
+      this.shouldTranscribeOnStop = false;
+      this.recordCycleStart = Date.now();
+      this.resetTurnBuffer();
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          this.recordedChunks.push(e.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const chunks = this.recordedChunks;
+        const shouldSend = this.shouldTranscribeOnStop;
+        const durationMs = Date.now() - this.recordCycleStart;
+        this.recordedChunks = [];
+        this.shouldTranscribeOnStop = false;
+
+        if (shouldSend && chunks.length > 0 && durationMs >= 220) {
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+          void this.transcribeWithGroq(blob);
+        }
+
+        // Restart fallback MediaRecorder only while Silero neural VAD is not loaded
+        if (!this.silero && this.isListening && this.usingGroqRecorder && this.micMode === 'hands_free' && this.micStream?.active) {
+          this.startRecorderCycle(this.micStream);
+        }
+      };
+
+      this.mediaRecorder = recorder;
+      recorder.start(100);
+    } catch (err) {
+      console.warn('[SpeechService] MediaRecorder start failed, falling back to Web Speech:', err);
+      this.usingGroqRecorder = false;
+    }
+  }
+
+  private async transcribeWithGroq(audioBlob: Blob): Promise<void> {
+    const key = this.getEffectiveGroqKey();
+    if (!key) return;
+
+    this.groqAbortCtrl?.abort();
+    const ctrl = new AbortController();
+    this.groqAbortCtrl = ctrl;
+
+    this.onUtteranceEndCb?.(); // end of VAD: lets the sprite react before the transcript arrives
+    this.onInterimCb?.('Transcrevendo fala (Whisper Turbo)...');
+    try {
+      const ext = audioBlob.type.includes('wav')
+        ? 'wav'
+        : audioBlob.type.includes('mp4')
+          ? 'm4a'
+          : 'webm';
+      const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+      const formData = new FormData();
+      formData.append('file', audioBlob, `speech.${ext}`);
+      formData.append('model', 'whisper-large-v3-turbo');
+      formData.append('language', whisperLang);
+      formData.append('temperature', '0');
+
+      const tStt0 = performance.now();
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}` },
+        body: formData,
+        signal: ctrl.signal,
+      });
+
+      this.onInterimCb?.('');
+      if (ctrl.signal.aborted) return;
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          if (this.sttKeyMode === 'separate') {
+            this.separateGroqSttKey = '';
+            try {
+              localStorage.removeItem('amadeus_groq_stt_key');
+            } catch {}
+          } else {
+            this.groqApiKey = '';
+          }
+        }
+        throw new Error(`Groq Whisper HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      if (ctrl.signal.aborted) return;
+      const cleaned = normalizeTranscriptLore(data?.text || '');
+      if (cleaned) {
+        this.lastSttMs = Math.round(performance.now() - tStt0);
+        this.onResultCb?.(cleaned);
+      }
+    } catch (err: any) {
+      this.onInterimCb?.('');
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+      console.warn('[SpeechService] Groq Whisper STT failed:', err);
+      this.onErrorCb?.(`Falha na transcrição de voz (${err?.message || 'erro de rede'}).`);
+    } finally {
+      if (this.groqAbortCtrl === ctrl) {
+        this.groqAbortCtrl = null;
+      }
+    }
+  }
+
+  private resetTurnBuffer(): void {
+    this.pcmBuffer.resetTurn();
+    this.turnHoldUntil = 0;
+    this.turnHoldUsed = false;
+    this.turnCheckInFlight = false;
+    this.turnCheckSeq += 1;
+    this.turnCheckAbortCtrl?.abort();
+    this.turnCheckAbortCtrl = null;
+  }
+
+  private appendSileroFrame(frame?: Float32Array): void {
+    if (!this.isListening) return;
+    this.pcmBuffer.appendFrame(frame, this.hasVocalActivity || this.voiceStartTime > 0);
+  }
+
+  private commitHandsFreeUtterance(): void {
+    const sileroActive = this.silero !== null;
+    const { chunks, sampleCount } = this.pcmBuffer.takeUtterance();
+
+    this.hasVocalActivity = false;
+    this.lastVoiceTime = 0;
+    this.resetTurnBuffer();
+
+    if (this.usingGroqRecorder && this.micMode === 'hands_free' && sileroActive) {
+      if (sampleCount >= 3600) {
+        const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
+        void this.transcribeWithGroq(wavBlob);
+      }
+      return;
+    }
+
+    if (this.usingGroqRecorder && this.micMode === 'hands_free' && this.mediaRecorder?.state === 'recording') {
+      this.shouldTranscribeOnStop = true;
+      try {
+        this.mediaRecorder.stop();
+      } catch {}
+    } else if (!this.usingGroqRecorder && this.micMode === 'hands_free' && this.pendingWebSpeechInterim) {
+      try {
+        this.recognition?.stop();
+      } catch {}
+    }
+  }
+
+  private startVadLoop(): void {
+    if (this.vadAnimFrame) cancelAnimationFrame(this.vadAnimFrame);
+    const timeData = new Uint8Array(this.micAnalyser?.fftSize || 256);
+    this.voiceStartTime = 0;
+    this.lastVoiceTime = 0;
+    let noiseFloor = 0.012;
+
+    const checkVad = () => {
+      if (!this.isListening || !this.micAnalyser) {
+        this.vadAnimFrame = null;
+        return;
+      }
+
+      // Linear time-domain RMS amplitude (immune to logarithmic dB floor inflation from AGC)
+      this.micAnalyser.getByteTimeDomainData(timeData);
+      let sumSq = 0;
+      for (let i = 0; i < timeData.length; i++) {
+        const sample = (timeData[i] - 128) / 128;
+        sumSq += sample * sample;
+      }
+      const rms = Math.sqrt(sumSq / timeData.length);
+      const isSpeaking = this.engine.isSpeakingAudio;
+
+      // Adapt ambient noise floor only when neither the operator nor Kurisu is speaking
+      if (rms < noiseFloor) {
+        noiseFloor = Math.max(0.004, noiseFloor * 0.90 + rms * 0.10);
+      } else if (!this.hasVocalActivity && !isSpeaking && rms < noiseFloor * 1.7) {
+        noiseFloor = Math.min(0.045, noiseFloor * 0.98 + rms * 0.02);
+      }
+
+      // Apply user VAD sensitivity (higher vadSensitivity = lower threshold = easier to trigger)
+      const sensScale = 1 / Math.max(0.5, Math.min(2.0, this.vadSensitivity || 1.0));
+      const onsetThreshold = Math.max(0.012, (noiseFloor * 2.1 + 0.009) * sensScale);
+      const sustainThreshold = Math.max(0.009, (noiseFloor * 1.6 + 0.006) * sensScale);
+      const baseThreshold = this.hasVocalActivity ? sustainThreshold : onsetThreshold;
+      // Higher threshold while Kurisu is speaking to prevent speaker echo false barge-ins
+      const threshold = isSpeaking ? Math.max(onsetThreshold * 2.2, 0.065 * sensScale) : baseThreshold;
+      const now = Date.now();
+
+      if (
+        isVoiced({
+          prob: this.sileroProb,
+          rms,
+          rmsThreshold: threshold,
+          sensitivity: this.vadSensitivity,
+          speaking: isSpeaking,
+          active: this.hasVocalActivity,
+        })
+      ) {
+        if (!this.voiceStartTime) this.voiceStartTime = now;
+        this.lastVoiceTime = now;
+        if (this.turnHoldUntil > 0 || this.turnCheckInFlight) {
+          this.turnHoldUntil = 0;
+          this.turnHoldUsed = false;
+          this.turnCheckSeq += 1;
+          this.turnCheckInFlight = false;
+          this.turnCheckAbortCtrl?.abort();
+          this.turnCheckAbortCtrl = null;
+        }
+
+        const minHoldMs = isSpeaking ? 180 : 65;
+        if (now - this.voiceStartTime >= minHoldMs) {
+          if (!this.hasVocalActivity) {
+            this.hasVocalActivity = true;
+            if (this.usingGroqRecorder) {
+              this.onInterimCb?.('Captando sua fala...');
+            }
+          }
+          if (this.micMode === 'hands_free' && this.engine.isSpeakingAudio) {
+            // Instant acoustic Barge-In: interrupt Kurisu's speech immediately
+            this.onBargeIn();
+          }
+        }
+      } else {
+        if (!this.hasVocalActivity && this.voiceStartTime > 0) {
+          this.pcmBuffer.foldAbandonedOnsetToPreRoll();
+        }
+        this.voiceStartTime = 0;
+
+        if (this.hasVocalActivity && this.lastVoiceTime > 0) {
+          const silenceMs = now - this.lastVoiceTime;
+          if (this.micMode === 'ptt') {
+            if (silenceMs > 650 && !this.isHoldingPtt) {
+              this.stopListening(false);
+              return;
+            }
+          } else {
+            const canSemanticCheck =
+              this.smartTurnEnabled && this.silero !== null && this.pcmBuffer.speechSamples >= SMART_TURN_MIN_SAMPLES;
+            if (!canSemanticCheck) {
+              if (silenceMs >= 650) {
+                this.commitHandsFreeUtterance();
+              }
+            } else if (silenceMs >= 1250) {
+              this.commitHandsFreeUtterance();
+            } else if (this.turnHoldUsed) {
+              if (now >= this.turnHoldUntil) {
+                this.commitHandsFreeUtterance();
+              }
+            } else if (silenceMs >= 650 && !this.turnCheckInFlight) {
+              const pcmBuf = this.pcmBuffer.snapshotForSmartTurn();
+              if (!pcmBuf) {
+                this.commitHandsFreeUtterance();
+              } else {
+                const reqSeq = ++this.turnCheckSeq;
+                this.turnCheckAbortCtrl?.abort();
+                const abortCtrl = new AbortController();
+                this.turnCheckAbortCtrl = abortCtrl;
+                this.turnCheckInFlight = true;
+                BackendService.checkTurnEnd(pcmBuf, 260, abortCtrl.signal)
+                  .then((res) => {
+                    if (reqSeq !== this.turnCheckSeq) return;
+                    this.turnCheckInFlight = false;
+                    if (this.turnCheckAbortCtrl === abortCtrl) this.turnCheckAbortCtrl = null;
+                    if (!this.hasVocalActivity || !this.isListening) return;
+                    if (res && res.backend === 'smart_turn_onnx' && !res.complete) {
+                      this.turnHoldUsed = true;
+                      this.turnHoldUntil = Date.now() + 600;
+                    } else {
+                      this.commitHandsFreeUtterance();
+                    }
+                  })
+                  .catch(() => {
+                    if (reqSeq !== this.turnCheckSeq) return;
+                    this.turnCheckInFlight = false;
+                    if (this.turnCheckAbortCtrl === abortCtrl) this.turnCheckAbortCtrl = null;
+                    if (this.hasVocalActivity && this.isListening) {
+                      this.commitHandsFreeUtterance();
+                    }
+                  });
+              }
+            }
+          }
+        } else if (
+          !this.silero &&
+          !this.hasVocalActivity &&
+          this.voiceStartTime === 0 &&
+          this.usingGroqRecorder &&
+          this.micMode === 'hands_free' &&
+          this.mediaRecorder?.state === 'recording' &&
+          rms < onsetThreshold * 0.8 &&
+          now - this.recordCycleStart > 8000
+        ) {
+          // Trim dead pre-speech silence only on legacy MediaRecorder fallback (never when Silero pre-roll owns capture)
+          this.shouldTranscribeOnStop = false;
+          try {
+            this.mediaRecorder.stop();
+          } catch {}
+        }
+      }
+
+      this.vadAnimFrame = requestAnimationFrame(checkVad);
+    };
+
+    this.vadAnimFrame = requestAnimationFrame(checkVad);
+  }
+
+  // Loads Silero in the background on the already-open mic; the RMS gate covers the load time and any failure
+  private startSilero(stream: MediaStream, epoch: number): void {
+    if (this.silero || this.sileroLoading) return;
+    this.sileroLoading = true;
+    import('@ricky0123/vad-web')
+      .then(({ MicVAD }) =>
+        MicVAD.new({
+          model: 'v5',
+          baseAssetPath: '/vad/',
+          onnxWASMBasePath: '/vad/',
+          startOnLoad: false,
+          audioContext: this.engine.ensureAudioContext().ctx,
+          getStream: async () => stream,
+          pauseStream: async () => {}, // the stream is owned by stopListening
+          onFrameProcessed: (p, frame) => {
+            this.sileroProb = p.isSpeech;
+            this.appendSileroFrame(frame);
+          },
+        })
+      )
+      .then((vad) => {
+        if (epoch === this.listenEpoch && this.isListening && this.micStream === stream && !this.silero) {
+          this.silero = vad;
+          Promise.resolve(vad.start()).catch((err) => {
+            console.warn('[SpeechService] Silero VAD start failed:', err);
+          });
+          // Silero pre-roll now owns Hands-Free capture; stop idle fallback MediaRecorder cleanly
+          if (this.micMode === 'hands_free' && !this.hasVocalActivity && this.mediaRecorder?.state === 'recording') {
+            this.shouldTranscribeOnStop = false;
+            try {
+              this.mediaRecorder.stop();
+            } catch {}
+          }
+        } else {
+          vad.destroy();
+        }
+      })
+      .catch((err) => console.warn('[SpeechService] Silero VAD unavailable, using RMS gate:', err))
+      .finally(() => {
+        this.sileroLoading = false;
+      });
+  }
+
+  async startListening(): Promise<boolean> {
+    if (this.isListening) return true;
+    const epoch = ++this.listenEpoch;
+
+    if (this.micMode === 'ptt' && this.engine.isSpeakingAudio) {
+      this.onBargeIn();
+    }
+
+    const groqKey = this.getEffectiveGroqKey();
+    const canUseGroq = Boolean(
+      groqKey && typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function'
+    );
+
+    const stream = await this.setupMicAnalyser();
+    if (epoch !== this.listenEpoch) {
+      if (this.micSource) {
+        try {
+          this.micSource.disconnect();
+        } catch {}
+        this.micSource = null;
+      }
+      if (this.micStream) {
+        this.micStream.getTracks().forEach((t) => t.stop());
+        this.micStream = null;
+      }
+      return false;
+    }
+    if (stream) this.startSilero(stream, epoch);
+    if (!stream && !this.recognition) {
+      this.onErrorCb?.('Microfone indisponível neste navegador.');
+      return false;
+    }
+
+    this.isListening = true;
+    this.onStateChangeCb?.(true);
+
+    if (canUseGroq && stream) {
+      this.usingGroqRecorder = true;
+      this.startRecorderCycle(stream);
+      this.startVadLoop();
+      return true;
+    }
+
+    this.usingGroqRecorder = false;
+    if (!this.allowSttWebSpeechFallback) {
+      this.stopListening(true);
+      this.onErrorCb?.(
+        '[MODO ESTRITO STT] Nenhuma chave Groq (gsk_...) ativa para o Whisper e o fallback para reconhecimento do navegador está desativado.'
+      );
+      return false;
+    }
+
+    if (stream) {
+      this.startVadLoop();
+    }
+
+    if (this.recognition) {
+      try {
+        // Use single-utterance mode with auto-restart in onend so Chrome finalizes sentences immediately on pause
+        this.recognition.continuous = false;
+        this.recognition.start();
+        return true;
+      } catch (e) {
+        console.error('Failed to start Web Speech recognition:', e);
+      }
+    }
+
+    this.stopListening(true);
+    return false;
+  }
+
+  stopListening(discard = false): void {
+    const wasListening = this.isListening;
+    this.listenEpoch += 1;
+    this.isListening = false;
+    this.isHoldingPtt = false;
+
+    const hadSilero = this.silero !== null;
+    const { chunks: pcmChunks, sampleCount: pcmSamples } = this.pcmBuffer.takeUtterance();
+    const shouldTranscribeSilero =
+      !discard &&
+      hadSilero &&
+      this.usingGroqRecorder &&
+      (this.micMode === 'ptt' || this.hasVocalActivity) &&
+      pcmSamples >= 3600;
+
+    if (discard) {
+      this.groqAbortCtrl?.abort();
+      this.groqAbortCtrl = null;
+    }
+
+    this.silero?.destroy();
+    this.silero = null;
+    this.sileroLoading = false;
+    this.sileroProb = null;
+    this.pcmBuffer.resetAll();
+
+    if (this.vadAnimFrame) {
+      cancelAnimationFrame(this.vadAnimFrame);
+      this.vadAnimFrame = null;
+    }
+
+    if (shouldTranscribeSilero) {
+      this.shouldTranscribeOnStop = false;
+      this.hasVocalActivity = false;
+      this.resetTurnBuffer();
+      const wavBlob = encodePcm16Wav(pcmChunks, pcmSamples, 16000);
+      void this.transcribeWithGroq(wavBlob);
+    } else {
+      const hasRecorderSpeech = !discard && (this.micMode === 'ptt' || this.hasVocalActivity);
+      this.resetTurnBuffer();
+      if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+        this.shouldTranscribeOnStop = hasRecorderSpeech;
+        try {
+          this.mediaRecorder.stop();
+        } catch {}
+      }
+      this.hasVocalActivity = false;
+    }
+    this.mediaRecorder = null;
+
+    if (this.recognition) {
+      try {
+        this.recognition.stop();
+      } catch {}
+    }
+
+    if (this.micSource) {
+      try {
+        this.micSource.disconnect();
+      } catch {}
+      this.micSource = null;
+    }
+
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+    }
+
+    if (wasListening) {
+      this.onStateChangeCb?.(false);
+    }
+  }
+
+  toggleListening(): boolean {
+    if (this.isListening) {
+      this.stopListening(false);
+      return false;
+    }
+    void this.startListening();
+    return true;
+  }
+
+  startPushToTalk(): void {
+    if (this.isListening || this.isHoldingPtt) return;
+    this.isHoldingPtt = true;
+    void this.startListening();
+  }
+
+  stopPushToTalk(): void {
+    this.isHoldingPtt = false;
+    if (this.micMode !== 'ptt') return;
+    if (!this.isListening) {
+      // Cancel any in-flight getUserMedia / startListening before it resolves
+      this.listenEpoch += 1;
+      return;
+    }
+    this.stopListening(false);
+  }
+}

@@ -1,0 +1,67 @@
+import type { AudioTurnMetrics, MouthState } from '../../types/amadeus';
+
+export type SpeechCallback = (text: string) => void;
+export type SpeechStateCallback = (isListening: boolean) => void;
+export type LipSyncCallback = (isOpen: boolean, amplitude: number, mouthState?: MouthState) => void;
+
+// TypeScript declaration for webkitSpeechRecognition
+declare global {
+  interface Window {
+    webkitSpeechRecognition: any;
+    SpeechRecognition: any;
+  }
+}
+
+/** Shared Web Audio timeline so consecutive sentence streams play back-to-back without a new jitter cushion. */
+export interface PcmTimeline {
+  next: number;
+  primed: boolean;
+}
+
+export interface SentenceSpeaker {
+  /** Prefetches /tts in queue order and plays after the previous sentence; onAudible runs when this sentence starts sounding. */
+  enqueue(text: string, onAudible?: () => void, emotion?: string, overrideOpts?: Partial<SpeakOptions>): void;
+  /** Plays a pre-fetched/cached Response (such as a micro-filler) onto the shared timeline without interrupting anything. */
+  enqueueCachedResponse(res: Response, onAudible?: () => void): void;
+  /** No more sentences: resolves options.onEnd (and optional onSettled) after the last audio finishes or aborts. */
+  end(onSettled?: () => void): void;
+  cancel(): void;
+}
+
+export interface SpeakOptions {
+  voiceURI?: string | null;
+  rate?: number;
+  pitch?: number;
+  volume?: number;
+  lang?: string;
+  engine?: 'qwen3' | 'kokoro' | 'edge_rvc';
+  qwenMode?: 'remote' | 'local' | 'auto';
+  qwenRemoteUrl?: string;
+  emotion?: string;
+  instruct?: string;
+  stream?: boolean;
+  useNeural?: boolean;
+  neuralVoice?: string;
+  useRvc?: boolean;
+  rvcModel?: string;
+  rvcPitch?: number;
+  rvcIndexRate?: number;
+  rvcProtect?: number;
+  allowTtsFallback?: boolean;
+  allowedTtsFallbacks?: string[];
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: (errMessage: string) => void;
+  onMetrics?: (metrics: AudioTurnMetrics) => void;
+}
+
+export interface MicConfig {
+  mode?: 'ptt' | 'hands_free';
+  apiKey?: string;
+  sttKeyMode?: 'unified' | 'separate';
+  separateGroqSttKey?: string;
+  allowSttWebSpeechFallback?: boolean;
+  vadSensitivity?: number;
+  smartTurnEnabled?: boolean;
+  lang?: string;
+}
