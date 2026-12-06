@@ -246,15 +246,15 @@ The visual novel interface will be live at **`http://localhost:5173`**.
 ```powershell
 # Windows (PowerShell):
 cd server
-python -m venv rvc_env
-.\rvc_env\Scripts\Activate.ps1
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python -m uvicorn main:app --reload --port 8000  # or: python main.py
 
 # Linux / macOS:
 cd server
-python3 -m venv rvc_env
-source rvc_env/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 python -m uvicorn main:app --reload --port 8000  # or: python main.py
 ```
@@ -268,16 +268,17 @@ Interactive Swagger API documentation is available at **`http://localhost:8000/d
 3. Open **Settings (⚙️)** in OpenAmadeus, select **Qwen3-TTS (Remote Colab)**, and paste the tunnel URL (or set `QWEN_REMOTE_URL` in `server/.env`).
 
 #### Option B: Local NVIDIA GPU Worker (`:8005`)
+> Uses a separate `.venv-qwen` because `faster-qwen3-tts` pins `transformers==5.15.1` (`requirements-qwen.txt`).
 ```powershell
 cd server
-python -m venv qwen_env
-.\qwen_env\Scripts\Activate.ps1  # Linux/macOS: source qwen_env/bin/activate
+python -m venv .venv-qwen
+.\.venv-qwen\Scripts\Activate.ps1  # Linux/macOS: source .venv-qwen/bin/activate
 
 # Install CUDA PyTorch + pinned Qwen3-TTS streaming dependencies
 pip uninstall -y qwen-tts
 pip install -r requirements-qwen.txt
 
-# Launch worker (auto-detected by FastAPI on port 8005 if server/qwen_env exists)
+# Launch worker (auto-detected by FastAPI on port 8005 if server/.venv-qwen exists; override via QWEN_PYTHON)
 python -m app.services.qwen_tts.qwen_worker
 ```
 

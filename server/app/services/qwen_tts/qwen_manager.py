@@ -15,8 +15,12 @@ SERVER_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", ".."))
 # Candidate virtual environments with qwen-tts and torch+cu124 installed
 CANDIDATE_PYTHONS = [
     os.environ.get("QWEN_PYTHON", ""),
+    os.path.join(SERVER_DIR, ".venv-qwen", "Scripts", "python.exe"),
+    os.path.join(SERVER_DIR, ".venv-qwen", "bin", "python"),
     os.path.join(SERVER_DIR, "qwen_env", "Scripts", "python.exe"),
     os.path.join(SERVER_DIR, "qwen_env", "bin", "python"),
+    os.path.join(SERVER_DIR, ".venv", "Scripts", "python.exe"),
+    os.path.join(SERVER_DIR, ".venv", "bin", "python"),
     os.path.join(SERVER_DIR, "venv", "Scripts", "python.exe"),
     os.path.join(SERVER_DIR, "venv", "bin", "python"),
     os.path.join(SERVER_DIR, "rvc_env", "Scripts", "python.exe"),

@@ -1,10 +1,12 @@
 # Dependencies & virtual environments
 node_modules/
+server/.venv*/
+server/venv/
 server/rvc_env/
 server/qwen_env/
 qwen_env/
 venv/
-.venv/
+.venv*/
 **/__pycache__/
 **/.pytest_cache/
 

@@ -43,15 +43,17 @@ __pycache__/
 server/data/
 scratch/
 
-# RVC voice model & isolated runtime (do NOT publish)
+# Python virtual environments & isolated voice runtimes (do NOT publish)
 server/weights/
 server/kurisurvc/
+server/.venv*/
+server/venv/
 server/rvc_env/
 server/qwen_env/
 server/rvc_assets/
 qwen_env/
 venv/
-.venv/
+.venv*/
 teste*.py
 *.wav
 server/*.wav

@@ -13,8 +13,10 @@ pnpm-debug.log*
 Thumbs.db
 
 # Python & Environment
-server/rvc_env
+server/.venv*
 server/venv
+server/rvc_env
+server/qwen_env
 server/data
 server/weights/*.pth
 server/weights/*.index

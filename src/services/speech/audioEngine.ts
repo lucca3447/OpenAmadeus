@@ -1,0 +1,177 @@
+import type { MouthState } from '../../types/amadeus';
+import { classifyFormantMouth } from '../speechDsp';
+import type { LipSyncCallback } from './types';
+
+export interface AudioGraphNodes {
+  ctx: AudioContext;
+  analyser: AnalyserNode;
+  makeUpGain: GainNode;
+  compressor: DynamicsCompressorNode;
+  masterGain: GainNode;
+}
+
+/**
+ * Shared Web Audio graph, active PCM buffer sources, playback speaking flag, and FFT formant lip-sync engine.
+ */
+export class SpeechAudioEngine {
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private makeUpGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
+
+  readonly activeSources: Set<AudioBufferSourceNode> = new Set();
+  isSpeakingAudio = false;
+
+  private lipSyncListeners: Set<LipSyncCallback> = new Set();
+  private lipSyncAnimFrame: number | null = null;
+  private simulatedLipSyncTimeout: number | null = null;
+  private lastLipMouth: MouthState = 'closed';
+  private lastLipAmpBucket = -1;
+
+  /**
+   * Ensures Web Audio API context and processing chain (makeUpGain -> compressor -> masterGain -> analyser -> destination)
+   */
+  ensureAudioContext(): AudioGraphNodes {
+    if (!this.audioCtx) {
+      const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
+      this.audioCtx = new AudioCtxClass();
+
+      // Make-up gain (1.65x / +4.3 dB) to elevate quieter speech segments (RMS ~0.035) before compression
+      this.makeUpGain = this.audioCtx.createGain();
+      this.makeUpGain.gain.value = 1.65;
+
+      // Dynamics compressor calibrated to the character's empirical dynamic range (RMS 0.033 to 0.215)
+      this.compressor = this.audioCtx.createDynamicsCompressor();
+      this.compressor.threshold.setValueAtTime(-20, this.audioCtx.currentTime);
+      this.compressor.knee.setValueAtTime(14, this.audioCtx.currentTime);
+      this.compressor.ratio.setValueAtTime(3.5, this.audioCtx.currentTime);
+      this.compressor.attack.setValueAtTime(0.003, this.audioCtx.currentTime);
+      this.compressor.release.setValueAtTime(0.25, this.audioCtx.currentTime);
+
+      this.masterGain = this.audioCtx.createGain();
+      this.masterGain.gain.value = 1.0;
+
+      this.analyser = this.audioCtx.createAnalyser();
+      this.analyser.fftSize = 512;
+      this.analyser.smoothingTimeConstant = 0.65;
+
+      // Audio Graph routing
+      this.makeUpGain.connect(this.compressor);
+      this.compressor.connect(this.masterGain);
+      this.masterGain.connect(this.analyser);
+      this.analyser.connect(this.audioCtx.destination);
+    }
+    if (this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    return {
+      ctx: this.audioCtx,
+      analyser: this.analyser!,
+      makeUpGain: this.makeUpGain!,
+      compressor: this.compressor!,
+      masterGain: this.masterGain!,
+    };
+  }
+
+  getAnalyser(): AnalyserNode | null {
+    return this.analyser;
+  }
+
+  isAcousticPlaybackActive(): boolean {
+    return this.isSpeakingAudio && this.analyser !== null;
+  }
+
+  addLipSyncListener(cb: LipSyncCallback): () => void {
+    this.lipSyncListeners.add(cb);
+    return () => {
+      this.lipSyncListeners.delete(cb);
+    };
+  }
+
+  notifyLipSync(isOpen: boolean, amplitude: number, mouthState?: MouthState): void {
+    const resolvedMouth: MouthState = mouthState ?? (!isOpen ? 'closed' : amplitude > 0.45 ? 'open' : 'half');
+    const quantizedAmp = isOpen ? Math.round(Math.min(1, amplitude) * 10) / 10 : 0;
+    const ampBucket = Math.round(quantizedAmp * 10);
+    if (resolvedMouth === this.lastLipMouth && ampBucket === this.lastLipAmpBucket) {
+      return;
+    }
+    this.lastLipMouth = resolvedMouth;
+    this.lastLipAmpBucket = ampBucket;
+    this.lipSyncListeners.forEach((cb) => {
+      try {
+        cb(isOpen, quantizedAmp, resolvedMouth);
+      } catch {}
+    });
+  }
+
+  /**
+   * Monitors real acoustic audio formants (F1/F2 vowel bands) via FFT and drives 3-stage lip-sync mouth frames
+   */
+  startLipSyncMonitoring(): void {
+    if (this.lipSyncAnimFrame) return;
+
+    const dataArray = new Uint8Array(this.analyser?.frequencyBinCount || 256);
+
+    const checkFrame = () => {
+      if (!this.isSpeakingAudio) {
+        this.notifyLipSync(false, 0, 'closed');
+        this.lipSyncAnimFrame = null;
+        return;
+      }
+
+      if (this.analyser) {
+        this.analyser.getByteFrequencyData(dataArray);
+        const sr = this.audioCtx?.sampleRate || 24000;
+        const { mouth, amplitude } = classifyFormantMouth(dataArray, sr);
+        this.notifyLipSync(mouth !== 'closed', amplitude, mouth);
+      }
+
+      this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+    };
+
+    this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+  }
+
+  scheduleSimulatedLipClose(delayMs: number): void {
+    this.clearSimulatedLipSyncTimeout();
+    this.simulatedLipSyncTimeout = window.setTimeout(() => {
+      this.simulatedLipSyncTimeout = null;
+      this.notifyLipSync(false, 0, 'closed');
+    }, delayMs);
+  }
+
+  clearSimulatedLipSyncTimeout(): void {
+    if (this.simulatedLipSyncTimeout !== null) {
+      clearTimeout(this.simulatedLipSyncTimeout);
+      this.simulatedLipSyncTimeout = null;
+    }
+  }
+
+  stopActiveSources(): void {
+    for (const source of this.activeSources) {
+      try {
+        source.stop();
+        source.disconnect();
+      } catch {}
+    }
+    this.activeSources.clear();
+  }
+
+  waitUntilAudioTime(target: number, signal: AbortSignal): Promise<void> {
+    const { ctx } = this.ensureAudioContext();
+    const ms = Math.max(0, (target - ctx.currentTime) * 1000);
+    if (ms === 0 || signal.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const id = window.setTimeout(resolve, ms);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(id);
+          resolve();
+        },
+        { once: true }
+      );
+    });
+  }
+}

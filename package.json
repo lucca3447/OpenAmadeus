@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts",
+    "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts",
     "postinstall": "node scripts/copy-vad-assets.mjs"
   },
   "dependencies": {
