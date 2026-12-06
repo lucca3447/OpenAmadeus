@@ -233,6 +233,34 @@ class TestRvcJapaneseHubert(unittest.TestCase):
         for bad_name in ("../../evil", "../models/hubert_base", "sub/model", r"..\evil"):
             self.assertEqual(find_model_files(bad_name), (None, None))
 
+    def test_rvc_worker_canonical_cache_and_exact_match(self):
+        from app.services.rvc import rvc_worker
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            kurisu_dir = Path(tmp_dir) / "kurisu_rvc"
+            kurisu_dir.mkdir(parents=True)
+            (kurisu_dir / "KurisuRVCv147.pth").write_bytes(b"stub")
+
+            orig_pipelines = dict(rvc_worker._pipelines)
+            rvc_worker._pipelines.clear()
+            try:
+                mock_pipe = MagicMock()
+                with (
+                    patch.object(rvc_worker, "WEIGHTS_DIR", tmp_dir),
+                    patch.object(rvc_worker, "KurisuRVCPipeline", return_value=mock_pipe) as ctor,
+                ):
+                    pth_sub, _ = rvc_worker.find_model_files("Kuri")
+                    self.assertIsNone(pth_sub)
+                    p1 = rvc_worker.get_pipeline("bogus_model_a")
+                    p2 = rvc_worker.get_pipeline("bogus_model_b")
+                    p3 = rvc_worker.get_pipeline("KurisuRVCv147")
+                self.assertIs(p1, p2)
+                self.assertIs(p2, p3)
+                self.assertEqual(ctor.call_count, 1)
+            finally:
+                rvc_worker._pipelines.clear()
+                rvc_worker._pipelines.update(orig_pipelines)
+
 
 if __name__ == "__main__":
     unittest.main()
