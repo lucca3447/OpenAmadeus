@@ -5,21 +5,17 @@ import {
   CharacterPose,
   ChatMessage,
   Emotion,
-  PendingToolApproval,
   PersonaProfile,
-  ToolExecutionEvent,
   CallSession,
-  MemoryItem,
   SettingsSectionId,
   ClientTurnTelemetry,
 } from './types/amadeus';
 import { MemoryService } from './services/memoryService';
-import { AIService, OFFLINE_MODEL_ID } from './services/aiService';
 import { BackendService, BackendHealth } from './services/backendService';
-import { SpeechService, type SentenceSpeaker } from './services/speechService';
+import { SpeechService } from './services/speechService';
 import { CallHeader } from './components/CallHeader';
 import { AmadeusSpriteView } from './components/AmadeusSpriteView';
-import { preloadPrimarySprites, preloadEmotionSprites } from './services/spriteCatalog';
+import { preloadPrimarySprites } from './services/spriteCatalog';
 import { AudioOscilloscope } from './components/AudioOscilloscope';
 import { SubtitleBox } from './components/SubtitleBox';
 import { ControlBar } from './components/ControlBar';
@@ -36,6 +32,7 @@ import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { useToolApprovals } from './hooks/useToolApprovals';
 import { useIdleInitiative } from './hooks/useIdleInitiative';
 import { useVoiceInput } from './hooks/useVoiceInput';
+import { useChatTurn } from './hooks/useChatTurn';
 
 const MemoryInspectorModal = React.lazy(() =>
   import('./components/MemoryInspectorModal').then((m) => ({ default: m.MemoryInspectorModal }))
@@ -46,8 +43,6 @@ const SettingsModal = React.lazy(() =>
 const LegalNoticeModal = React.lazy(() =>
   import('./components/LegalNoticeModal').then((m) => ({ default: m.LegalNoticeModal }))
 );
-
-const newId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 export const App: React.FC = () => {
   const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
@@ -286,485 +281,57 @@ export const App: React.FC = () => {
     };
   }, [refreshPersonaMemories, hydrateCognitiveState]);
 
-  // Process user input
-  const handleSendMessage = async (text: string) => {
-    const cleanInput = text.trim();
-    if (!cleanInput) return;
-    const nowMs = Date.now();
-    if (isProcessing && cleanInput === lastUserSentRef.current.text && nowMs - lastUserSentRef.current.at < 1200) {
-      return;
-    }
-    lastUserSentRef.current = { text: cleanInput, at: nowMs };
-    const turnId = ++activeTurnIdRef.current;
-    const turnSessionId = sessionId;
-
-    if (leadTransitionTimerRef.current !== null) {
-      window.clearTimeout(leadTransitionTimerRef.current);
-      leadTransitionTimerRef.current = null;
-    }
-    idleStageRef.current = 0;
-    if (idleTimerRef.current !== null) {
-      window.clearTimeout(idleTimerRef.current);
-      idleTimerRef.current = null;
-    }
-
-    const matched = MemoryService.matchMemories(cleanInput, persona);
-    SpeechService.stopSpeaking();
-    setIsSpeaking(false);
-    setLearnedNotification(null);
-
-    const userMessage: ChatMessage = {
-      id: newId(),
-      sender: 'user',
-      content: cleanInput,
-      timestamp: nowMs,
-    };
-
-    const nextHistory = [...history, userMessage];
-    setHistory((prev) => {
-      const updated = [...prev, userMessage];
-      MemoryService.saveActiveSession(turnSessionId, updated);
-      return updated;
-    });
-    setSessions(MemoryService.getSessionLogs());
-    setErrorNotice(null);
-    setActiveToolStatus(null);
-    setIsProcessing(true);
-    const preReaction = AIService.inferListeningReaction(cleanInput);
-    setCurrentEmotion(preReaction.emotion);
-    setCurrentPose(preReaction.pose);
-    if (preReaction.camera) setCurrentCamera(preReaction.camera);
-
-    const turnSttMs = SpeechService.consumeLastSttMs();
-    const turnTs = Date.now();
-    const speakOpts = buildSpeakOptions();
-    const fillerVariant = Math.floor(Math.random() * 3);
-    let shouldWarmFillerOnEnd = false;
-    const baseSpeakOnEnd = speakOpts.onEnd;
-    speakOpts.onEnd = () => {
-      baseSpeakOnEnd?.();
-      if (shouldWarmFillerOnEnd) {
-        shouldWarmFillerOnEnd = false;
-        void SpeechService.warmFillerCache(speakOpts, fillerVariant);
-      }
-    };
-    speakOpts.onMetrics = (audioMetrics) => {
-      if (activeTurnIdRef.current !== turnId) return;
-      setLastTurnTelemetry((prev) =>
-        prev && prev.timestamp === turnTs ? { ...prev, audio: audioMetrics } : prev
-      );
-    };
-    const isTurnActive = () =>
-      mountedRef.current && activeTurnIdRef.current === turnId && sessionIdRef.current === turnSessionId;
-    const speaker: SentenceSpeaker | null =
-      voiceSettings.enabled && voiceSettings.autoSpeak ? SpeechService.createSentenceSpeaker(speakOpts) : null;
-    const sentAt = performance.now();
-    const aiMsgId = newId();
-    let streamedAny = false;
-    let streamDone = false;
-    let streamedToolEvents: ToolExecutionEvent[] = [];
-    let streamedApprovals: PendingToolApproval[] = [];
-    const mergeApprovals = (
-      existing: PendingToolApproval[] | undefined,
-      incoming: PendingToolApproval[]
-    ): PendingToolApproval[] | undefined => {
-      const merged = new Map<string, PendingToolApproval>();
-      for (const item of incoming) merged.set(item.id, item);
-      for (const prevItem of existing || []) {
-        const cur = merged.get(prevItem.id);
-        if (!cur || (cur.status === 'pending' && prevItem.status !== 'pending')) {
-          merged.set(prevItem.id, prevItem);
-        }
-      }
-      return merged.size > 0 ? Array.from(merged.values()) : undefined;
-    };
-    let ttfaLogged = false;
-    let measuredTtfaMs: number | null = null;
-    setLastTurnTelemetry({ timestamp: turnTs, e2eTtfaMs: null, sttMs: turnSttMs, backend: null, audio: { underruns: 0 } });
-    let subtitleText = '';
-    let accumulatedTtsText = '';
-    let fullStreamResponse = '';
-    let fullStreamTts = '';
-    let currentMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming; recalledIds?: string[] } = {
-      emotion: 'neutral',
-      pose: 'default',
-      camera: 'closeup',
-    };
-
-    let fillerTimer: number | null = null;
-    let fillerTriggered = false;
-    let fillerCancelled = false;
-    const fillerCtrl = new AbortController();
-    const cancelPendingFiller = () => {
-      fillerCancelled = true;
-      if (fillerTimer !== null) {
-        window.clearTimeout(fillerTimer);
-        fillerTimer = null;
-      }
-      fillerCtrl.abort();
-    };
-    const scheduleFiller = (delayMs: number) => {
-      if (!speaker || !voiceSettings.microFillersEnabled || fillerTriggered || fillerCancelled || streamedAny) return;
-      if (fillerTimer !== null) window.clearTimeout(fillerTimer);
-      fillerTimer = window.setTimeout(() => {
-        fillerTimer = null;
-        if (fillerTriggered || fillerCancelled || streamedAny) return;
-        fillerTriggered = true;
-        SpeechService.fetchCachedFiller(speakOpts, fillerVariant, fillerCtrl.signal)
-          .then((res) => {
-            if (res && !fillerCancelled && !streamedAny) {
-              speaker.enqueueCachedResponse(res);
-            }
-          })
-          .catch(() => {});
-      }, delayMs);
-    };
-    scheduleFiller(1200);
-
-    try {
-      const result = await AIService.queryAmadeus(
-        text,
-        persona,
-        matched,
-        apiKey,
-        nextHistory,
-        sessionId,
-        currentModel,
-        {
-          ...llmSettings,
-          ...langOpts,
-          stream: {
-            onToolStatus: (ev) => {
-              if (!isTurnActive()) return;
-              setActiveToolStatus(ev);
-              streamedToolEvents = [...streamedToolEvents, ev];
-              scheduleFiller(650);
-            },
-            onToolApprovalRequired: (appr) => {
-              if (!isTurnActive()) return;
-              if (!streamedApprovals.some((a) => a.id === appr.id)) {
-                streamedApprovals = [...streamedApprovals, appr];
-              }
-              setSessionPendingApprovals((prev) =>
-                prev.some((p) => p.id === appr.id) ? prev : [...prev, appr]
-              );
-            },
-            onMeta: (m) => {
-              if (!isTurnActive()) return;
-              currentMeta = { ...currentMeta, emotion: m.emotion, pose: m.pose, camera: m.camera };
-              speakOpts.emotion = m.emotion;
-              preloadEmotionSprites(m.emotion, m.pose || 'default', m.camera);
-              setCurrentEmotion(m.emotion);
-              if (m.pose) setCurrentPose(m.pose);
-              if (m.camera) setCurrentCamera(m.camera);
-            },
-            onSentence: (sentence, _index, visual, ttsText) => {
-              if (!isTurnActive() || (!sentence && !ttsText)) return;
-              cancelPendingFiller();
-              streamedAny = true;
-              if (ttsText) {
-                accumulatedTtsText = accumulatedTtsText ? `${accumulatedTtsText} ${ttsText}` : ttsText;
-              }
-              if (visual?.emotion) {
-                preloadEmotionSprites(visual.emotion, visual.pose || currentMeta.pose || 'default', visual.camera || currentMeta.camera);
-              }
-              const reveal = () => {
-                if (!isTurnActive()) return;
-                setIsProcessing(false);
-                if (visual?.emotion) {
-                  currentMeta = {
-                    ...currentMeta,
-                    emotion: visual.emotion,
-                    pose: visual.pose || currentMeta.pose,
-                    camera: visual.camera || currentMeta.camera,
-                  };
-                  setCurrentEmotion(visual.emotion);
-                  if (visual.pose) setCurrentPose(visual.pose);
-                  if (visual.camera) setCurrentCamera(visual.camera);
-                }
-                if (sentence) {
-                  subtitleText = subtitleText ? `${subtitleText} ${sentence}` : sentence;
-                  setCurrentSubtitle(subtitleText);
-                }
-                if (!ttfaLogged) {
-                  ttfaLogged = true;
-                  const ms = Math.round(performance.now() - sentAt);
-                  measuredTtfaMs = ms;
-                  setTtfaMs(ms);
-                  setLastTurnTelemetry((prev) =>
-                    prev && prev.timestamp === turnTs
-                      ? { ...prev, e2eTtfaMs: ms, audio: SpeechService.getLastAudioMetrics() }
-                      : prev
-                  );
-                  console.info(`[OpenAmadeus] ttfa_ms=${ms}`);
-                }
-                setHistory((prev) => {
-                  if (!isTurnActive()) return prev;
-                  const existing = prev.find((m) => m.id === aiMsgId);
-                  const mergedToolEvents =
-                    existing?.toolEvents && existing.toolEvents.length > 0
-                      ? existing.toolEvents
-                      : (streamedToolEvents.length > 0 ? streamedToolEvents : undefined);
-                  const mergedApprovals = mergeApprovals(existing?.pendingApprovals, streamedApprovals);
-                  const partialMsg: ChatMessage = {
-                    id: aiMsgId,
-                    sender: 'amadeus',
-                    content: streamDone ? (fullStreamResponse || subtitleText) : subtitleText,
-                    timestamp: existing?.timestamp ?? Date.now(),
-                    emotion: streamDone && existing ? existing.emotion : currentMeta.emotion,
-                    pose: streamDone && existing ? existing.pose : currentMeta.pose,
-                    camera: streamDone && existing ? existing.camera : currentMeta.camera,
-                    recalledMemories: currentMeta.recalledIds ?? matched.map((m: MemoryItem) => m.id),
-                    ttsResponse:
-                      streamDone ? (fullStreamTts || accumulatedTtsText || undefined) : (accumulatedTtsText || undefined),
-                    toolEvents: mergedToolEvents,
-                    pendingApprovals: mergedApprovals,
-                  };
-                  const nextList = existing
-                    ? prev.map((m) => (m.id === aiMsgId ? partialMsg : m))
-                    : [...prev, partialMsg];
-                  MemoryService.saveActiveSession(turnSessionId, nextList);
-                  return nextList;
-                });
-              };
-              if (canonicalJp) {
-                if (ttsText) {
-                  if (speaker) speaker.enqueue(ttsText, reveal, visual?.emotion);
-                  else reveal();
-                } else if (accumulatedTtsText) {
-                  if (speaker) speaker.enqueue('', reveal, visual?.emotion);
-                  else reveal();
-                } else {
-                  if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, getConvSpeakFallback());
-                  else reveal();
-                }
-              } else {
-                if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion);
-                else reveal();
-              }
-            },
-          },
-        }
-      );
-
-      if (result.aborted || !isTurnActive()) {
-        speaker?.cancel();
-        return;
-      }
-
-      if (!speaker) {
-        streamDone = true;
-      }
-      if (result.toolEvents && result.toolEvents.length > 0) streamedToolEvents = result.toolEvents;
-      if (result.pendingApprovals && result.pendingApprovals.length > 0) streamedApprovals = result.pendingApprovals;
-
-      const finalEntry: ClientTurnTelemetry = {
-        timestamp: turnTs,
-        e2eTtfaMs: measuredTtfaMs ?? Math.round(performance.now() - sentAt),
-        sttMs: turnSttMs,
-        backend: result.metrics ?? null,
-        audio: SpeechService.getLastAudioMetrics(),
-      };
-      setLastTurnTelemetry(finalEntry);
-      setTurnTelemetryHistory((prev) => [...prev.slice(-19), finalEntry]);
-
-      const finalRecalledIds = result.recalledMemories ?? matched.map((m: MemoryItem) => m.id);
-      setRecalledMemoryIds(finalRecalledIds);
-      if (finalRecalledIds.length > 0) setMemoryPulse((p) => p + 1);
-      if (result.affectState) setAffectState(result.affectState);
-      if (result.pendingApprovals && result.pendingApprovals.length > 0) {
-        setSessionPendingApprovals((prev) => {
-          const map = new Map(prev.map((a) => [a.id, a]));
-          result.pendingApprovals!.forEach((a) => map.set(a.id, a));
-          return Array.from(map.values());
-        });
-      }
-
-      setAiStatus(result.status);
-      if (!streamedAny) setCurrentSubtitle(result.response);
-      if (leadTransitionTimerRef.current !== null) {
-        window.clearTimeout(leadTransitionTimerRef.current);
-        leadTransitionTimerRef.current = null;
-      }
-
-      const finalPose = result.pose || 'default';
-      currentMeta = { ...currentMeta, recalledIds: finalRecalledIds };
-      if (!streamedAny) {
-        currentMeta = { emotion: result.emotion, pose: result.pose, camera: result.camera, recalledIds: finalRecalledIds };
-        if (result.leadEmotion && (result.leadEmotion !== result.emotion || (result.leadPose && result.leadPose !== finalPose))) {
-          const initialPose = result.leadPose || 'default';
-          preloadEmotionSprites(result.leadEmotion, initialPose, result.camera);
-          preloadEmotionSprites(result.emotion, finalPose, result.camera);
-          setCurrentEmotion(result.leadEmotion);
-          setCurrentPose(initialPose);
-          setCurrentCamera(result.camera);
-          leadTransitionTimerRef.current = window.setTimeout(() => {
-            leadTransitionTimerRef.current = null;
-            if (!isTurnActive()) return;
-            setCurrentEmotion(result.emotion);
-            setCurrentPose(finalPose);
-            setCurrentCamera(result.camera);
-          }, 1500);
-        } else {
-          setCurrentEmotion(result.emotion);
-          setCurrentPose(finalPose);
-          setCurrentCamera(result.camera);
-        }
-      }
-
-      if (result.decommissionNotice) setModelNotice(result.decommissionNotice);
-      if (
-        result.fallbackModel &&
-        result.fallbackModel !== currentModel &&
-        modelOptions.some((m) => m.id === result.fallbackModel)
-      ) {
-        setCurrentModel(result.fallbackModel);
-        try {
-          localStorage.setItem('amadeus_selected_model', result.fallbackModel);
-        } catch {}
-      }
-
-      if (result.isError) {
-        cancelPendingFiller();
-        speaker?.cancel();
-        setErrorNotice(result.response);
-        setCurrentEmotion('worried');
-        setCurrentPose('default');
-        return;
-      }
-
-      if (result.streamError) {
-        setErrorNotice(result.streamError);
-      }
-
-      if (voiceSettings.microFillersEnabled && streamedAny) {
-        if (speaker) shouldWarmFillerOnEnd = true;
-        else void SpeechService.warmFillerCache(speakOpts, fillerVariant);
-      }
-
-      if (result.learnedMemory) {
-        if (result.learnedMemory.id) {
-          await refreshPersonaMemories(backendHealth);
-          if (!isTurnActive()) return;
-        } else {
-          MemoryService.addMemory(persona.id, {
-            category: 'user',
-            title: result.learnedMemory.title,
-            triggerKeywords: [result.learnedMemory.title.toLowerCase()],
-            content: result.learnedMemory.content,
-            emotionalWeight: result.learnedMemory.emotionalWeight || 'Factual',
-            source: 'learned',
-          });
-          setPersona(MemoryService.getPersona(persona.id));
-        }
-        setLearnedNotification(`${t.appNotices.learnedToastPrefix}: "${result.learnedMemory.title}"`);
-      }
-
-      preloadEmotionSprites(result.emotion, result.pose, result.camera);
-
-      if (streamedAny) {
-        fullStreamResponse = result.response || subtitleText;
-        fullStreamTts = result.ttsResponse || accumulatedTtsText;
-        currentMeta = {
-          emotion: result.emotion,
-          pose: result.pose,
-          camera: result.camera,
-          recalledIds: finalRecalledIds,
-        };
-        const finalizeStreamedTurn = () => {
-          streamDone = true;
-          if (!mountedRef.current || sessionIdRef.current !== turnSessionId) return;
-          if (activeTurnIdRef.current === turnId) {
-            setCurrentEmotion(result.emotion);
-            if (result.pose) setCurrentPose(result.pose);
-            if (result.camera) setCurrentCamera(result.camera);
-            if (fullStreamResponse) setCurrentSubtitle(fullStreamResponse);
-          }
-          if (fullStreamResponse) {
-            setHistory((prev) => {
-              if (!mountedRef.current || sessionIdRef.current !== turnSessionId) return prev;
-              const existing = prev.find((m) => m.id === aiMsgId);
-              const finalMsg: ChatMessage = {
-                id: aiMsgId,
-                sender: 'amadeus',
-                content: fullStreamResponse,
-                timestamp: existing?.timestamp ?? Date.now(),
-                emotion: result.emotion,
-                pose: result.pose,
-                camera: result.camera,
-                recalledMemories: finalRecalledIds,
-                ttsResponse: fullStreamTts || undefined,
-                toolEvents:
-                  result.toolEvents && result.toolEvents.length > 0
-                    ? result.toolEvents
-                    : existing?.toolEvents,
-                pendingApprovals: mergeApprovals(existing?.pendingApprovals, streamedApprovals),
-              };
-              const syncedHistory = existing
-                ? prev.map((m) => (m.id === aiMsgId ? finalMsg : m))
-                : [...prev, finalMsg];
-              MemoryService.saveActiveSession(turnSessionId, syncedHistory);
-              return syncedHistory;
-            });
-          }
-          setSessions(MemoryService.getSessionLogs());
-        };
-        if (speaker) {
-          speaker.end(finalizeStreamedTurn);
-        } else {
-          finalizeStreamedTurn();
-        }
-      } else {
-        speaker?.cancel();
-        const aiMessage: ChatMessage = {
-          id: aiMsgId,
-          sender: 'amadeus',
-          content: result.response,
-          timestamp: Date.now(),
-          emotion: result.emotion,
-          pose: result.pose,
-          camera: result.camera,
-          recalledMemories: finalRecalledIds,
-          ttsResponse: result.ttsResponse,
-          toolEvents: result.toolEvents && result.toolEvents.length > 0 ? result.toolEvents : undefined,
-          pendingApprovals: result.pendingApprovals && result.pendingApprovals.length > 0 ? result.pendingApprovals : undefined,
-        };
-        setHistory((prev) => {
-          if (!isTurnActive()) return prev;
-          const updatedHistory = [...prev, aiMessage];
-          MemoryService.saveActiveSession(turnSessionId, updatedHistory);
-          return updatedHistory;
-        });
-        setSessions(MemoryService.getSessionLogs());
-        speak(
-          result.response,
-          result.emotion,
-          result.ttsResponse,
-          false,
-          voiceSettings.microFillersEnabled
-            ? () => {
-                void SpeechService.warmFillerCache(speakOpts, fillerVariant);
-              }
-            : undefined
-        );
-      }
-    } catch (err: unknown) {
-      if (!isTurnActive()) return;
-      speaker?.cancel();
-      console.error('Failed to query Amadeus:', err);
-      const message = t.appNotices.connectionError;
-      setCurrentSubtitle(message);
-      setErrorNotice(message);
-      setCurrentEmotion('worried');
-      setCurrentPose('default');
-    } finally {
-      cancelPendingFiller();
-      if (isTurnActive()) {
-        setActiveToolStatus(null);
-        setIsProcessing(false);
-      }
-    }
-  };
+  const { handleSendMessage, triggerCallGreeting } = useChatTurn({
+    sessionId,
+    sessionIdRef,
+    activeTurnIdRef,
+    mountedRef,
+    lastUserSentRef,
+    leadTransitionTimerRef,
+    idleStageRef,
+    idleTimerRef,
+    persona,
+    setPersona,
+    history,
+    setHistory,
+    setSessions,
+    apiKey,
+    currentModel,
+    setCurrentModel,
+    modelOptions,
+    hasLlmKey,
+    llmSettings,
+    voiceSettings,
+    convLang,
+    canonicalJp,
+    langOpts,
+    isProcessing,
+    setIsProcessing,
+    setIsSpeaking,
+    setLearnedNotification,
+    setErrorNotice,
+    setActiveToolStatus,
+    setSessionPendingApprovals,
+    setCurrentEmotion,
+    setCurrentPose,
+    setCurrentCamera,
+    setCurrentSubtitle,
+    setTtfaMs,
+    setLastTurnTelemetry,
+    setTurnTelemetryHistory,
+    setRecalledMemoryIds,
+    setMemoryPulse,
+    setAffectState,
+    setAiStatus,
+    setModelNotice,
+    backendHealth,
+    refreshPersonaMemories,
+    buildSpeakOptions,
+    getConvSpeakFallback,
+    speak,
+    learnedToastPrefix: t.appNotices.learnedToastPrefix,
+    connectionErrorMsg: t.appNotices.connectionError,
+  });
 
   const {
     isListening,
@@ -812,97 +379,6 @@ export const App: React.FC = () => {
     setSessions,
     speak,
   });
-
-  const triggerCallGreeting = async (targetSessionId: string, shouldSpeak: boolean) => {
-    const turnId = ++activeTurnIdRef.current;
-    const isGreetingActive = () =>
-      mountedRef.current && activeTurnIdRef.current === turnId && sessionIdRef.current === targetSessionId;
-
-    const localGreet = AIService.queryOfflineAutonomousEvent('call_greeting', [], convLang);
-    const initialMsgId = newId();
-    const initialMsgs: ChatMessage[] = [
-      {
-        id: initialMsgId,
-        sender: 'amadeus',
-        content: localGreet.response,
-        timestamp: Date.now(),
-        emotion: localGreet.emotion,
-        pose: localGreet.pose,
-        camera: localGreet.camera,
-      },
-    ];
-    setHistory(initialMsgs);
-    setCurrentSubtitle(localGreet.response);
-    setCurrentEmotion(localGreet.emotion);
-    setCurrentPose(localGreet.pose);
-    setCurrentCamera(localGreet.camera);
-    MemoryService.saveActiveSession(targetSessionId, initialMsgs, true);
-    setSessions(MemoryService.getSessionLogs());
-
-    const canQueryOnline =
-      (llmSettings.idleInitiativeMode || 'voice') !== 'off' &&
-      hasLlmKey &&
-      currentModel !== OFFLINE_MODEL_ID;
-
-    if (!canQueryOnline) {
-      if (shouldSpeak && isGreetingActive()) speak(localGreet.response, localGreet.emotion);
-      return;
-    }
-
-    try {
-      const greetStart = performance.now();
-      const greetTs = Date.now();
-      const result = await AIService.queryAmadeus(
-        '[ATENDIMENTO]',
-        persona,
-        [],
-        apiKey,
-        [],
-        targetSessionId,
-        currentModel,
-        { ...llmSettings, ...langOpts, systemEvent: 'call_greeting' }
-      );
-      if (!isGreetingActive()) return;
-      if (!result.isError && result.response) {
-        const greetMs = Math.round(performance.now() - greetStart);
-        const greetEntry: ClientTurnTelemetry = {
-          timestamp: greetTs,
-          e2eTtfaMs: greetMs,
-          sttMs: null,
-          backend: result.metrics ?? null,
-          audio: SpeechService.getLastAudioMetrics(),
-        };
-        setTtfaMs(greetMs);
-        setLastTurnTelemetry(greetEntry);
-        setTurnTelemetryHistory((prev) => [...prev.slice(-19), greetEntry]);
-        const liveMsg: ChatMessage = {
-          id: initialMsgId,
-          sender: 'amadeus',
-          content: result.response,
-          timestamp: Date.now(),
-          emotion: result.emotion,
-          pose: result.pose || 'default',
-          camera: result.camera,
-          ttsResponse: result.ttsResponse,
-        };
-        setAiStatus(result.status);
-        if (result.affectState) setAffectState(result.affectState);
-        setHistory((prev) => (prev.length <= 1 ? [liveMsg] : prev));
-        setCurrentSubtitle(result.response);
-        setCurrentEmotion(result.emotion);
-        setCurrentPose(result.pose || 'default');
-        setCurrentCamera(result.camera);
-        MemoryService.saveActiveSession(targetSessionId, [liveMsg], true);
-        setSessions(MemoryService.getSessionLogs());
-        if (shouldSpeak) speak(result.response, result.emotion, result.ttsResponse);
-        return;
-      }
-    } catch (e) {
-      if (!isGreetingActive()) return;
-      console.warn('[OpenAmadeus] Dynamic call greeting fallback:', e);
-    }
-    if (shouldSpeak && isGreetingActive()) speak(localGreet.response, localGreet.emotion);
-  };
 
   const handleNewSession = (skipArchive: boolean = false) => {
     resetActiveTurn(false);

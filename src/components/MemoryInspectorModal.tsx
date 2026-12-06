@@ -20,11 +20,12 @@ import {
   Activity,
   Cpu,
   History,
-  Save,
 } from 'lucide-react';
+import { AddMemoryForm } from './memory/AddMemoryForm';
+import { CORE_BLOCK_KEYS, CoreMemoryTab } from './memory/CoreMemoryTab';
+import { BeliefsTab } from './memory/BeliefsTab';
 
 type InspectorTab = 'all' | 'canonical' | 'learned' | 'custom' | 'core_memory' | 'beliefs';
-const CORE_BLOCK_KEYS = ['operator_profile', 'current_projects', 'preferences', 'open_loops'] as const;
 
 interface MemoryInspectorModalProps {
   isOpen: boolean;
@@ -661,370 +662,53 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </button>
               </div>
             )}
-            {/* Collapsible Add Memory Steel Deck Form */}
             {showAddForm && (
-              <form
+              <AddMemoryForm
+                t={t}
+                newTitle={newTitle}
+                setNewTitle={setNewTitle}
+                newCategory={newCategory}
+                setNewCategory={setNewCategory}
+                newEmotion={newEmotion}
+                setNewEmotion={setNewEmotion}
+                newKeywords={newKeywords}
+                setNewKeywords={setNewKeywords}
+                newContent={newContent}
+                setNewContent={setNewContent}
+                addError={addError}
                 onSubmit={handleAddMemory}
-                className="widescreen-steel-deck p-5 space-y-3.5 animate-fadeIn"
-              >
-                <div className="flex items-center justify-between border-b border-amber-900/40 pb-2">
-                  <div className="engraved-serif text-xs font-bold text-amber-200 flex items-center gap-2 tracking-widest">
-                    <Sparkles className="w-4 h-4 text-orange-400" />
-                    <span>{t.formHeader}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddForm(false)}
-                    className="text-[10px] text-zinc-400 hover:text-white"
-                  >
-                    {t.cancelBtn}
-                  </button>
-                </div>
-
-                <div>
-                  <label htmlFor="memory-new-title" className="engraved-label text-sm block mb-1">
-                    {t.titleLabel}
-                  </label>
-                  <input
-                    id="memory-new-title"
-                    type="text"
-                    required
-                    maxLength={80}
-                    placeholder={t.titlePlaceholder}
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    className="w-full h-9 px-3 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="memory-new-category" className="engraved-label text-sm block mb-1">{t.categoryLabel}</label>
-                    <select
-                      id="memory-new-category"
-                      value={newCategory}
-                      onChange={(e) => setNewCategory(e.target.value as MemoryItem['category'])}
-                      className="w-full h-9 px-2.5 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none"
-                    >
-                      <option value="research">{t.categories.research}</option>
-                      <option value="anecdote">{t.categories.anecdote}</option>
-                      <option value="relationship">{t.categories.relationship}</option>
-                      <option value="biography">{t.categories.biography}</option>
-                      <option value="user">{t.categories.user}</option>
-                      <option value="secret">{t.categories.secret}</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="memory-new-emotion" className="engraved-label text-sm block mb-1">
-                      {t.emotionLabel}
-                    </label>
-                    <input
-                      id="memory-new-emotion"
-                      type="text"
-                      maxLength={80}
-                      placeholder={t.emotionPlaceholder}
-                      value={newEmotion}
-                      onChange={(e) => setNewEmotion(e.target.value)}
-                      className="w-full h-9 px-3 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="memory-new-keywords" className="engraved-label text-sm block mb-1">
-                    {t.keywordsLabel}
-                  </label>
-                  <input
-                    id="memory-new-keywords"
-                    type="text"
-                    placeholder={t.keywordsPlaceholder}
-                    value={newKeywords}
-                    onChange={(e) => setNewKeywords(e.target.value)}
-                    className="w-full h-9 px-3 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="memory-new-content" className="engraved-label text-sm block mb-1">
-                    {t.contentLabel}
-                  </label>
-                  <textarea
-                    id="memory-new-content"
-                    required
-                    rows={3}
-                    maxLength={280}
-                    placeholder={t.contentPlaceholder}
-                    value={newContent}
-                    onChange={(e) => setNewContent(e.target.value)}
-                    className="w-full p-3 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none resize-none font-sans"
-                  />
-                  {addError && (
-                    <p className="mt-1.5 text-[11px] text-rose-400 font-sans">{addError}</p>
-                  )}
-                </div>
-
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="submit"
-                    className="copper-capsule px-5 py-2 text-amber-100 hover:text-white flex items-center gap-2"
-                  >
-                    <Database className="w-3.5 h-3.5 text-orange-400" />
-                    <span className="engraved-serif text-xs font-bold tracking-widest">
-                      {t.submitBtn}
-                    </span>
-                  </button>
-                </div>
-              </form>
+                onCancel={() => setShowAddForm(false)}
+              />
             )}
 
-            {/* TAB VIEW: CORE MEMORY (RAM BLOCKS) */}
             {filterSource === 'core_memory' ? (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-900/40">
-                  <div>
-                    <div className="engraved-serif text-xs font-bold text-amber-100 tracking-wider">
-                      {t.coreMemorySec.title}
-                    </div>
-                    <p className="text-[11px] text-zinc-400 font-sans mt-0.5">
-                      {t.coreMemorySec.subtitle}
-                    </p>
-                  </div>
-                  {coreStatusMsg && (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      className="px-2.5 py-1 border border-emerald-500/50 bg-emerald-950/40 text-emerald-300 text-[11px]"
-                    >
-                      {coreStatusMsg}
-                    </div>
-                  )}
-                </div>
-
-                {!backendAvailable ? (
-                  <div className="p-6 text-center text-xs text-zinc-400 border border-dashed border-amber-900/40 bg-black/40 font-sans">
-                    {t.coreMemorySec.offlineNotice}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3.5">
-                    {CORE_BLOCK_KEYS.map((key) => {
-                      const meta = coreSnapshot?.blocks[key];
-                      const draft = coreDrafts[key] ?? '';
-                      const isBusy = coreBusyKey === key;
-                      const label = t.coreMemorySec.blocks[key];
-                      return (
-                        <div
-                          key={key}
-                          className="p-4 border border-amber-900/50 bg-black/65 space-y-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label
-                              htmlFor={`core-block-${key}`}
-                              className="engraved-serif text-xs font-bold text-amber-100 tracking-wider"
-                            >
-                              {label}
-                            </label>
-                            <div className="flex items-center gap-2 text-[10px]">
-                              <code className="text-zinc-500">{key}</code>
-                              <span className="px-1.5 py-0.5 bg-zinc-900 border border-amber-900/50 text-orange-300">
-                                v{meta?.version ?? 0}
-                              </span>
-                              <span
-                                className={
-                                  draft.length > maxCoreChars
-                                    ? 'text-rose-400 font-bold'
-                                    : 'text-zinc-400'
-                                }
-                              >
-                                {draft.length}/{maxCoreChars}
-                              </span>
-                            </div>
-                          </div>
-                          <textarea
-                            id={`core-block-${key}`}
-                            rows={2}
-                            maxLength={maxCoreChars}
-                            placeholder={t.coreMemorySec.emptyPlaceholder}
-                            value={draft}
-                            onChange={(e) =>
-                              setCoreDrafts((prev) => ({ ...prev, [key]: e.target.value }))
-                            }
-                            className="w-full p-2.5 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-xs text-amber-100 outline-none resize-y font-sans"
-                          />
-                          <div className="flex items-center justify-end gap-2">
-                            {meta?.content && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleClearCoreBlock(key)}
-                                aria-label={`${t.coreMemorySec.clearBtn} — ${label}`}
-                                className="min-h-[32px] px-3 py-1 bg-rose-950/35 border border-rose-500/40 hover:border-rose-400 text-rose-300 hover:text-white text-[10px] inline-flex items-center gap-1 transition-colors disabled:opacity-50"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>{t.coreMemorySec.clearBtn}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleSaveCoreBlock(key)}
-                              aria-label={`${t.coreMemorySec.saveBtn} — ${label}`}
-                              className="min-h-[32px] copper-capsule px-4 py-1 text-amber-100 hover:text-white text-[10px] inline-flex items-center gap-1.5 disabled:opacity-50"
-                            >
-                              <Save className="w-3 h-3 text-orange-400" />
-                              <span className="engraved-serif font-bold tracking-wider">
-                                {isBusy ? t.coreMemorySec.savingBtn : t.coreMemorySec.saveBtn}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <CoreMemoryTab
+                t={t}
+                backendAvailable={backendAvailable}
+                coreSnapshot={coreSnapshot}
+                coreDrafts={coreDrafts}
+                setCoreDrafts={setCoreDrafts}
+                coreBusyKey={coreBusyKey}
+                coreStatusMsg={coreStatusMsg}
+                maxCoreChars={maxCoreChars}
+                onSaveBlock={handleSaveCoreBlock}
+                onClearBlock={handleClearCoreBlock}
+              />
             ) : filterSource === 'beliefs' ? (
-              /* TAB VIEW: BITEMPORAL BELIEFS & RECONSOLIDATION */
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-900/40">
-                  <div className="engraved-serif text-xs font-bold text-amber-100 tracking-wider">
-                    {t.beliefsSec.title}
-                  </div>
-                  {backendAvailable && (
-                    <label
-                      htmlFor="beliefs-include-history"
-                      className="inline-flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer min-h-[28px]"
-                    >
-                      <input
-                        id="beliefs-include-history"
-                        type="checkbox"
-                        checked={includeHistory}
-                        onChange={(e) => setIncludeHistory(e.target.checked)}
-                        className="accent-orange-500"
-                      />
-                      <span>{t.beliefsSec.includeHistoryLabel}</span>
-                    </label>
-                  )}
-                </div>
-
-                {beliefItems.length === 0 ? (
-                  <div className="p-10 text-center text-xs text-zinc-500 border border-dashed border-amber-900/40 bg-black/40">
-                    {t.beliefsSec.emptyBeliefs}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {beliefItems.map((mem) => {
-                      const conf = Math.max(0, Math.min(1, mem.confidence ?? 0.85));
-                      const confPct = Math.round(conf * 100);
-                      const acc = mem.accessCount ?? 0;
-                      const isSuperseded = mem.validTo != null;
-                      const chain = historyChains[mem.id];
-
-                      return (
-                        <div
-                          key={mem.id}
-                          className={`p-4 border space-y-2.5 ${
-                            isSuperseded
-                              ? 'bg-zinc-950/60 border-zinc-800 opacity-80'
-                              : 'bg-purple-950/20 border-purple-500/40'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="engraved-serif text-xs font-bold text-amber-100 tracking-wider">
-                                {mem.title}
-                              </span>
-                              <span
-                                className={`text-[9px] px-1.5 py-0.5 border font-bold ${
-                                  isSuperseded
-                                    ? 'border-zinc-700 bg-zinc-900 text-zinc-400'
-                                    : 'border-emerald-500/50 bg-emerald-950/50 text-emerald-300'
-                                }`}
-                              >
-                                {isSuperseded ? t.beliefsSec.supersededBadge : t.beliefsSec.activeBadge}
-                              </span>
-                              <span className="text-[10px] px-1.5 py-0.5 bg-black/70 border border-amber-900/50 text-orange-300">
-                                ×{acc}
-                              </span>
-                            </div>
-
-                            {!isSuperseded && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteMemory(mem.id)}
-                                title={t.deleteTitle}
-                                aria-label={`${t.deleteTitle} — ${mem.title}`}
-                                className="min-w-[28px] min-h-[28px] flex items-center justify-center text-zinc-500 hover:text-rose-400 transition-colors"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-
-                          <p className="text-xs text-zinc-200 font-sans leading-relaxed">
-                            {mem.content}
-                          </p>
-
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                              <span>
-                                {t.beliefsSec.confidenceLabel}: <strong className="text-amber-200">{confPct}%</strong>
-                              </span>
-                              <span>
-                                {t.beliefsSec.recalledPrefix}: <strong className="text-orange-300">×{acc}</strong>
-                                {mem.validFrom ? ` • ${formatDateShort(mem.validFrom)}` : ''}
-                              </span>
-                            </div>
-                            <progress
-                              className="amadeus-progress"
-                              value={conf}
-                              max={1}
-                              aria-label={`${t.beliefsSec.confidenceLabel} ${mem.title}: ${confPct}%`}
-                            />
-                          </div>
-
-                          {backendAvailable && (
-                            <details
-                              className="amadeus-details border border-amber-900/35 bg-black/50 px-2.5 py-1"
-                              onToggle={(e) =>
-                                void handleToggleBeliefHistory(mem.id, e.currentTarget.open)
-                              }
-                            >
-                              <summary className="text-[10px] text-amber-200/85 hover:text-amber-100 select-none">
-                                <span>{t.beliefsSec.historySummary}</span>
-                              </summary>
-                              <div className="mt-1.5 mb-1 space-y-1.5 pl-2 border-l border-orange-500/40">
-                                {loadingChainId === mem.id ? (
-                                  <div className="text-[10px] text-zinc-400">{t.beliefsSec.historyLoading}</div>
-                                ) : !chain || chain.length <= 1 ? (
-                                  <div className="text-[10px] text-zinc-500">{t.beliefsSec.historyEmpty}</div>
-                                ) : (
-                                  chain.map((node, idx) => (
-                                    <div key={node.id} className="text-[10px] space-y-0.5">
-                                      <div className="flex items-center gap-2 text-zinc-400">
-                                        <span className="text-orange-400 font-bold">v{idx + 1}</span>
-                                        <span>{formatDateShort(node.validFrom)}</span>
-                                        {node.validTo && (
-                                          <span className="text-zinc-500">
-                                            → {formatDateShort(node.validTo)}
-                                          </span>
-                                        )}
-                                        <span className="text-amber-300">
-                                          {Math.round((node.confidence ?? 0.85) * 100)}%
-                                        </span>
-                                      </div>
-                                      <div className="text-zinc-300 font-sans">{node.content}</div>
-                                    </div>
-                                  ))
-                                )}
-                              </div>
-                            </details>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <BeliefsTab
+                t={t}
+                backendAvailable={backendAvailable}
+                includeHistory={includeHistory}
+                setIncludeHistory={setIncludeHistory}
+                beliefItems={beliefItems}
+                historyChains={historyChains}
+                loadingChainId={loadingChainId}
+                formatDateShort={formatDateShort}
+                onDeleteMemory={handleDeleteMemory}
+                onToggleBeliefHistory={(id, open) => {
+                  void handleToggleBeliefHistory(id, open);
+                }}
+              />
             ) : (
             /* Memories List */
             <div className="space-y-3">
