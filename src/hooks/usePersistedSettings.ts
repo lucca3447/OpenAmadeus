@@ -7,15 +7,16 @@ import {
   VoiceSettings,
 } from '../types/amadeus';
 import {
-  AIService,
   AIProvider,
   AIStatus,
   ModelOption,
   OFFLINE_MODEL_ID,
+  clearModelCache,
+  fetchLiveModelOptions,
   getProviderFromKey,
   getModelOptionsForKey,
   getModelOptionsForProvider,
-} from '../services/aiService';
+} from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
 import { SpeechService, applyAffectProsody, type SpeakOptions } from '../services/speechService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
@@ -204,7 +205,7 @@ export function usePersistedSettings({
     }
 
     let isMounted = true;
-    AIService.fetchLiveModelOptions(apiKey)
+    fetchLiveModelOptions(apiKey)
       .then((liveModels) => {
         if (!isMounted || liveModels.length === 0) return;
         setModelOptions(liveModels);
@@ -278,7 +279,7 @@ export function usePersistedSettings({
     const trimmed = key.trim();
     setApiKey(trimmed);
     safeSet('amadeus_gemini_key', trimmed);
-    AIService.clearModelCache();
+    clearModelCache();
     setAiStatus(trimmed ? { kind: 'pending' } : { kind: 'offline' });
   }, []);
 

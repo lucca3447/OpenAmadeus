@@ -14,7 +14,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 
-import { MODEL_OPTIONS, ModelOption } from '../services/aiService';
+import { MODEL_OPTIONS, ModelOption } from '../services/llmCatalog';
 import { MicMode } from '../types/amadeus';
 import { getUiText } from '../i18n';
 

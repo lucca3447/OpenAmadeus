@@ -24,7 +24,7 @@ import {
   VoiceEngineStatus,
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
-import { AIService } from '../services/aiService';
+import { testApiKeyConnection } from '../services/llmCatalog';
 import { BackendService, BackendHealth } from '../services/backendService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../hooks/usePersistedSettings';
@@ -308,7 +308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleTestConnection = async () => {
     setIsTesting(true);
     setTestResult(null);
-    const result = await AIService.testConnection(tempApiKey);
+    const result = await testApiKeyConnection(tempApiKey);
     if (!mountedRef.current) return;
     setTestResult(result);
     if (result.ok) {

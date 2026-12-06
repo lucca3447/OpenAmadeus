@@ -13,7 +13,7 @@ import {
   Sliders,
   Activity,
 } from 'lucide-react';
-import { AIStatus } from '../services/aiService';
+import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
 import { AppLanguage, ClientTurnTelemetry, LLMFallbackSettings, SettingsSectionId, VoiceSettings } from '../types/amadeus';
 import { getUiText, normalizeAppLang } from '../i18n';
@@ -29,6 +29,8 @@ interface CallHeaderProps {
   personaName: string;
   onNewCall?: () => void;
   backendHealth?: BackendHealth | null;
+  backendChecked?: boolean;
+  onRetryBackend?: () => void;
   onOpenLegal?: () => void;
   voiceSettings?: VoiceSettings;
   llmSettings?: LLMFallbackSettings;
@@ -54,6 +56,8 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   personaName,
   onNewCall,
   backendHealth,
+  backendChecked = false,
+  onRetryBackend,
   onOpenLegal,
   voiceSettings,
   llmSettings,
@@ -277,8 +281,8 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           </span>
         </button>
 
-        {/* ChromaDB + SQLite indicator */}
-        {backendHealth && (
+        {/* ChromaDB + SQLite indicator / Backend Offline retry pill */}
+        {backendHealth ? (
           <span
             title={`${t.ragStorageTitle}: ChromaDB (${backendHealth.chromaCount} vetores) / SQLite (${backendHealth.totalSessions})`}
             className="hidden 2xl:flex items-center gap-1 px-2 py-1 rounded border border-sky-500/30 bg-zinc-900/90 text-[10px] text-sky-400"
@@ -286,7 +290,17 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             <Database className="w-3 h-3" />
             <span>RAG</span>
           </span>
-        )}
+        ) : backendChecked ? (
+          <button
+            type="button"
+            onClick={onRetryBackend}
+            title={t.backendOfflineRetryTitle}
+            className="flex items-center gap-1.5 px-2 py-1 rounded border border-rose-500/50 bg-rose-950/60 hover:bg-rose-900/70 text-[10px] font-bold text-rose-300 transition-colors"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>{t.backendOfflineBadge}</span>
+          </button>
+        ) : null}
 
         {/* Dual Language selectors: UI & Conversation */}
         {onChangeUiLang && (
