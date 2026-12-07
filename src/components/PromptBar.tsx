@@ -12,10 +12,15 @@ import {
   Send,
   PhoneOff,
   AlertTriangle,
+  Monitor,
+  Camera,
+  Paperclip,
 } from 'lucide-react';
 
 import { MODEL_OPTIONS, ModelOption } from '../services/llmCatalog';
 import { MicMode } from '../types/amadeus';
+import type { CapturedFrame, TextAttachmentItem } from '../services/vision/types';
+import { AttachmentTray, type PreviewableAttachment } from './vision/AttachmentTray';
 import { getUiText } from '../i18n';
 
 interface PromptBarProps {
@@ -38,6 +43,18 @@ interface PromptBarProps {
   onEndCall?: () => void;
   disabled?: boolean;
   lang?: string;
+  screenActive?: boolean;
+  cameraActive?: boolean;
+  onToggleScreen?: () => void;
+  onToggleCamera?: () => void;
+  onAttachFiles?: (files: FileList) => void;
+  onPaste?: (e: React.ClipboardEvent) => void;
+  pendingImages?: CapturedFrame[];
+  pendingTextFiles?: TextAttachmentItem[];
+  isExtractingFile?: boolean;
+  onRemovePendingImage?: (id: string) => void;
+  onRemovePendingTextFile?: (id: string) => void;
+  onPreviewAttachment?: (target: PreviewableAttachment) => void;
 }
 
 export const PromptBar: React.FC<PromptBarProps> = ({
@@ -60,11 +77,26 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   onEndCall,
   disabled = false,
   lang,
+  screenActive = false,
+  cameraActive = false,
+  onToggleScreen,
+  onToggleCamera,
+  onAttachFiles,
+  onPaste,
+  pendingImages = [],
+  pendingTextFiles = [],
+  isExtractingFile = false,
+  onRemovePendingImage,
+  onRemovePendingTextFile,
+  onPreviewAttachment,
 }) => {
   const ui = getUiText(lang);
   const t = ui.controls;
+  const tv = ui.vision;
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasAttachments = pendingImages.length > 0 || pendingTextFiles.length > 0;
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -75,7 +107,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!input.trim() || disabled) return;
+    if ((!input.trim() && !hasAttachments) || disabled) return;
     onSendMessage(input.trim());
     setInput('');
     if (textareaRef.current) {
@@ -118,6 +150,18 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       {/* Main Prompt Bar Container */}
       <div className="widescreen-steel-deck rounded-lg p-3 transition-all">
         <form onSubmit={handleSend} className="flex flex-col gap-2">
+          {onRemovePendingImage && onRemovePendingTextFile && onPreviewAttachment && (
+            <AttachmentTray
+              images={pendingImages}
+              textFiles={pendingTextFiles}
+              isExtracting={isExtractingFile}
+              onRemoveImage={onRemovePendingImage}
+              onRemoveTextFile={onRemovePendingTextFile}
+              onPreview={onPreviewAttachment}
+              lang={lang}
+            />
+          )}
+
           {/* Multiline Auto-resizing Textarea */}
           <textarea
             ref={textareaRef}
@@ -125,6 +169,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={onPaste}
             disabled={disabled}
             placeholder={
               interimTranscript
@@ -166,8 +211,71 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               )}
             </div>
 
-            {/* Action Buttons: Barge-In, Mic, VAD/PTT, Stream, Sound & Transmit */}
+              {/* Action Buttons: Vision, Barge-In, Mic, VAD/PTT, Stream, Sound & Transmit */}
             <div className="flex items-center gap-1.5">
+              {/* Screen Share Toggle */}
+              {onToggleScreen && (
+                <button
+                  type="button"
+                  onClick={onToggleScreen}
+                  aria-label={screenActive ? tv.stopScreenTitle : tv.startScreenTitle}
+                  title={screenActive ? tv.stopScreenTitle : tv.startScreenTitle}
+                  className={`p-1.5 rounded-full border transition-all ${
+                    screenActive
+                      ? 'border-sky-400 bg-sky-500/20 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.4)]'
+                      : 'border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-sky-300 hover:border-sky-500/50'
+                  }`}
+                >
+                  <Monitor className="w-4 h-4" />
+                </button>
+              )}
+
+              {/* Camera Toggle */}
+              {onToggleCamera && (
+                <button
+                  type="button"
+                  onClick={onToggleCamera}
+                  aria-label={cameraActive ? tv.stopCameraTitle : tv.startCameraTitle}
+                  title={cameraActive ? tv.stopCameraTitle : tv.startCameraTitle}
+                  className={`p-1.5 rounded-full border transition-all ${
+                    cameraActive
+                      ? 'border-rose-400 bg-rose-500/20 text-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.4)]'
+                      : 'border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-orange-400 hover:border-orange-500/50'
+                  }`}
+                >
+                  <Camera className="w-4 h-4" />
+                </button>
+              )}
+
+              {/* Attach Image / Code / PDF */}
+              {onAttachFiles && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/png,image/jpeg,image/webp,.pdf,.py,.ts,.tsx,.js,.jsx,.json,.md,.txt,.rs,.go,.cpp,.c,.h,.html,.css,.sql,.yaml,.yml,.toml,.log,.csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        onAttachFiles(e.target.files);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={disabled}
+                    aria-label={tv.attachFileTitle}
+                    title={tv.attachFileTitle}
+                    className="p-1.5 rounded-full border border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-amber-200 hover:border-orange-500/50 transition-all disabled:opacity-40"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+
               {/* Manual Barge-In / Cut Voice Button */}
               {isSpeaking && onStopSpeaking && (
                 <button
@@ -265,7 +373,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               {/* Metallic TRANSMIT Capsule Button */}
               <button
                 type="submit"
-                disabled={disabled || !input.trim()}
+                disabled={disabled || (!input.trim() && !hasAttachments)}
                 title={t.sendTitle}
                 className="copper-capsule h-8 px-3.5 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40"
               >

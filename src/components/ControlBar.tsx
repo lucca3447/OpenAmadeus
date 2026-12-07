@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+﻿import React, { useRef, useState } from 'react';
 import {
   Mic,
   MicOff,
@@ -11,8 +11,13 @@ import {
   Headphones,
   Square,
   Send,
+  Monitor,
+  Camera,
+  Paperclip,
 } from 'lucide-react';
 import { MicMode } from '../types/amadeus';
+import type { CapturedFrame, TextAttachmentItem } from '../services/vision/types';
+import { AttachmentTray, type PreviewableAttachment } from './vision/AttachmentTray';
 import { getUiText } from '../i18n';
 
 interface ControlBarProps {
@@ -34,6 +39,18 @@ interface ControlBarProps {
   isQwen?: boolean;
   disabled?: boolean;
   lang?: string;
+  screenActive?: boolean;
+  cameraActive?: boolean;
+  onToggleScreen?: () => void;
+  onToggleCamera?: () => void;
+  onAttachFiles?: (files: FileList) => void;
+  onPaste?: (e: React.ClipboardEvent) => void;
+  pendingImages?: CapturedFrame[];
+  pendingTextFiles?: TextAttachmentItem[];
+  isExtractingFile?: boolean;
+  onRemovePendingImage?: (id: string) => void;
+  onRemovePendingTextFile?: (id: string) => void;
+  onPreviewAttachment?: (target: PreviewableAttachment) => void;
 }
 
 export const ControlBar: React.FC<ControlBarProps> = ({
@@ -55,19 +72,47 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   isQwen = false,
   disabled = false,
   lang,
+  screenActive = false,
+  cameraActive = false,
+  onToggleScreen,
+  onToggleCamera,
+  onAttachFiles,
+  onPaste,
+  pendingImages = [],
+  pendingTextFiles = [],
+  isExtractingFile = false,
+  onRemovePendingImage,
+  onRemovePendingTextFile,
+  onPreviewAttachment,
 }) => {
-  const t = getUiText(lang).controls;
+  const ui = getUiText(lang);
+  const t = ui.controls;
+  const tv = ui.vision;
   const [inputValue, setInputValue] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasAttachments = pendingImages.length > 0 || pendingTextFiles.length > 0;
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!inputValue.trim() || disabled) return;
+    if ((!inputValue.trim() && !hasAttachments) || disabled) return;
     onSendMessage(inputValue.trim());
     setInputValue('');
   };
 
   return (
-    <div className="w-full max-w-5xl mx-auto flex flex-col md:flex-row items-center gap-2.5 pt-2 pb-3 px-2 z-30 select-none font-mono">
+    <div className="w-full max-w-5xl mx-auto flex flex-col gap-1.5 pt-2 pb-3 px-2 z-30 select-none font-mono">
+      {onRemovePendingImage && onRemovePendingTextFile && onPreviewAttachment && (
+        <AttachmentTray
+          images={pendingImages}
+          textFiles={pendingTextFiles}
+          isExtracting={isExtractingFile}
+          onRemoveImage={onRemovePendingImage}
+          onRemoveTextFile={onRemovePendingTextFile}
+          onPreview={onPreviewAttachment}
+          lang={lang}
+        />
+      )}
+      <div className="w-full flex flex-col md:flex-row items-center gap-2.5">
       {/* Left Astrolabe Ring Controls */}
       <div className="flex items-center gap-2 shrink-0">
         {/* Astrolabe Mic Toggle */}
@@ -118,6 +163,67 @@ export const ControlBar: React.FC<ControlBarProps> = ({
           </button>
         )}
 
+        {/* Screen & Camera Toggles in Call Mode */}
+        {onToggleScreen && (
+          <button
+            type="button"
+            onClick={onToggleScreen}
+            aria-label={screenActive ? tv.stopScreenTitle : tv.startScreenTitle}
+            title={screenActive ? tv.stopScreenTitle : tv.startScreenTitle}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all border ${
+              screenActive
+                ? 'bg-sky-500/20 border-sky-400 text-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                : 'bg-[#120e0b] border-amber-900/60 text-zinc-400 hover:text-sky-300 hover:border-sky-400/60'
+            }`}
+          >
+            <Monitor className="w-4 h-4" />
+          </button>
+        )}
+
+        {onToggleCamera && (
+          <button
+            type="button"
+            onClick={onToggleCamera}
+            aria-label={cameraActive ? tv.stopCameraTitle : tv.startCameraTitle}
+            title={cameraActive ? tv.stopCameraTitle : tv.startCameraTitle}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all border ${
+              cameraActive
+                ? 'bg-rose-500/20 border-rose-400 text-rose-300 shadow-[0_0_12px_rgba(244,63,94,0.45)]'
+                : 'bg-[#120e0b] border-amber-900/60 text-zinc-400 hover:text-orange-400 hover:border-orange-500/60'
+            }`}
+          >
+            <Camera className="w-4 h-4" />
+          </button>
+        )}
+
+        {onAttachFiles && (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/png,image/jpeg,image/webp,.pdf,.py,.ts,.tsx,.js,.jsx,.json,.md,.txt,.rs,.go,.cpp,.c,.h,.html,.css,.sql,.yaml,.yml,.toml,.log,.csv"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  onAttachFiles(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={disabled}
+              aria-label={tv.attachFileTitle}
+              title={tv.attachFileTitle}
+              className="w-9 h-9 rounded-full bg-[#120e0b] border border-amber-900/60 text-zinc-400 hover:text-amber-200 hover:border-orange-500/60 transition-colors flex items-center justify-center disabled:opacity-40"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+          </>
+        )}
+
         {/* Manual Barge-In / Cut Voice Button */}
         {isSpeaking && onStopSpeaking && (
           <button
@@ -138,6 +244,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
           type="text"
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
+          onPaste={onPaste}
           placeholder={
             interimTranscript
               ? `[${t.voiceBadge}] ${interimTranscript}`
@@ -154,7 +261,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
         />
         <button
           type="submit"
-          disabled={disabled || !inputValue.trim()}
+          disabled={disabled || (!inputValue.trim() && !hasAttachments)}
           title={t.sendTitle}
           className="copper-capsule h-10 px-4 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40 shrink-0"
         >
@@ -230,6 +337,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
           <PhoneOff className="w-3.5 h-3.5 text-rose-400" />
           <span className="engraved-serif text-[11px] font-bold tracking-widest">CANCEL</span>
         </button>
+      </div>
       </div>
     </div>
   );

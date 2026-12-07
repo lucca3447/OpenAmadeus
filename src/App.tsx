@@ -26,13 +26,18 @@ import { ChatFeedStream } from './components/ChatFeedStream';
 import { CompanionPanel } from './components/CompanionPanel';
 import { PromptBar } from './components/PromptBar';
 import { ToolApprovalCard } from './components/ToolApprovalCard';
-import { Phone, MicOff, X, Sparkles } from 'lucide-react';
+import { Phone, MicOff, X, Sparkles, Eye, Upload } from 'lucide-react';
 import { normalizeAppLang } from './i18n';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { useToolApprovals } from './hooks/useToolApprovals';
 import { useIdleInitiative } from './hooks/useIdleInitiative';
 import { useVoiceInput } from './hooks/useVoiceInput';
 import { useChatTurn } from './hooks/useChatTurn';
+import { useVision } from './hooks/useVision';
+import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
+import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
+import { AttachmentPreviewModal } from './components/vision/AttachmentPreviewModal';
+import type { PreviewableAttachment } from './components/vision/AttachmentTray';
 
 import { MemoryInspectorModal } from './components/MemoryInspectorModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -90,6 +95,8 @@ export const App: React.FC = () => {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('cortex');
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
+  const [previewAttachment, setPreviewAttachment] = useState<PreviewableAttachment | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const settings = usePersistedSettings({
     backendHealth,
@@ -318,6 +325,13 @@ export const App: React.FC = () => {
     };
   }, [refreshPersonaMemories, hydrateCognitiveState]);
 
+  const vision = useVision({
+    callState,
+    apiKey,
+    serverLlmProvider,
+    anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen || Boolean(previewAttachment),
+  });
+
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
     sessionId,
     sessionIdRef,
@@ -366,6 +380,8 @@ export const App: React.FC = () => {
     learnedToastPrefix: t.appNotices.learnedToastPrefix,
     connectionErrorMsg: t.appNotices.connectionError,
     backendOfflineMsg: t.appNotices.backendOffline,
+    hasPendingAttachments: vision.hasPendingAttachments,
+    prepareTurnVisionPayload: vision.prepareTurnVisionPayload,
   });
 
   const {
@@ -535,8 +551,36 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="relative w-full h-screen flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono">
+    <div
+      className="relative w-full h-screen flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingFile(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(false);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          void vision.addFiles(e.dataTransfer.files);
+        }
+      }}
+    >
       <LabBackground scanlines={scanlines} />
+
+      {isDraggingFile && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm border-2 border-dashed border-orange-400 flex flex-col items-center justify-center gap-3 pointer-events-none">
+          <Upload className="w-10 h-10 text-orange-400 animate-bounce" />
+          <div className="engraved-heading text-sm text-amber-100 uppercase tracking-widest">
+            {t.vision.dropzoneTitle}
+          </div>
+          <div className="text-xs text-zinc-400 font-sans">{t.vision.dropzoneHint}</div>
+        </div>
+      )}
 
       <CallHeader
         lang={uiLang}
@@ -565,7 +609,27 @@ export const App: React.FC = () => {
         onToggleCanonicalJp={() =>
           handleSaveVoiceSettings({ ...voiceSettings, canonicalJpVoice: !voiceSettings.canonicalJpVoice })
         }
+        visionLive={vision.screenActive || vision.cameraActive}
+        visionModeLabel={
+          vision.visionSettings.engineMode === 'local'
+            ? 'LOCAL'
+            : vision.visionSettings.engineMode === 'dedicated_cloud'
+              ? 'DEDIC.'
+              : 'AUTO'
+        }
       />
+
+      {vision.visionError && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-4">
+          <div className="flex items-start gap-2 p-2.5 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-xs font-sans shadow-lg">
+            <Eye className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+            <span className="flex-1">{vision.visionError}</span>
+            <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {micError && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-4">
@@ -657,6 +721,18 @@ export const App: React.FC = () => {
                 modelOptions={modelOptions}
                 onEndCall={handleEndCall}
                 disabled={isProcessing}
+                screenActive={vision.screenActive}
+                cameraActive={vision.cameraActive}
+                onToggleScreen={() => void vision.toggleScreen()}
+                onToggleCamera={() => void vision.toggleCamera()}
+                onAttachFiles={(files) => void vision.addFiles(files)}
+                onPaste={(e) => void vision.handlePasteEvent(e)}
+                pendingImages={vision.pendingImages}
+                pendingTextFiles={vision.pendingTextFiles}
+                isExtractingFile={vision.isExtractingFile}
+                onRemovePendingImage={vision.removePendingImage}
+                onRemovePendingTextFile={vision.removePendingTextFile}
+                onPreviewAttachment={setPreviewAttachment}
               />
             </main>
 
@@ -758,6 +834,18 @@ export const App: React.FC = () => {
                 onOpenSettings={() => handleOpenSettingsWithSection('cortex')}
                 onEndCall={handleEndCall}
                 disabled={isProcessing}
+                screenActive={vision.screenActive}
+                cameraActive={vision.cameraActive}
+                onToggleScreen={() => void vision.toggleScreen()}
+                onToggleCamera={() => void vision.toggleCamera()}
+                onAttachFiles={(files) => void vision.addFiles(files)}
+                onPaste={(e) => void vision.handlePasteEvent(e)}
+                pendingImages={vision.pendingImages}
+                pendingTextFiles={vision.pendingTextFiles}
+                isExtractingFile={vision.isExtractingFile}
+                onRemovePendingImage={vision.removePendingImage}
+                onRemovePendingTextFile={vision.removePendingTextFile}
+                onPreviewAttachment={setPreviewAttachment}
               />
             </div>
           </main>
@@ -801,8 +889,49 @@ export const App: React.FC = () => {
           turnTelemetryHistory={turnTelemetryHistory}
           affectState={affectState}
           onAffectReset={setAffectState}
+          visionSettings={vision.visionSettings}
+          onSaveVisionSettings={vision.updateVisionSettings}
+          onRevokeCloudConsents={vision.revokeAllCloudConsents}
         />
       )}
+
+      <VisionPipOverlay
+        screenStream={vision.screenStream}
+        cameraStream={vision.cameraStream}
+        isPaused={vision.isPaused}
+        onTogglePause={() => vision.setIsPaused((prev) => !prev)}
+        onStopScreen={vision.stopScreen}
+        onStopCamera={vision.stopCamera}
+        engineMode={vision.visionSettings.engineMode}
+        effectiveCloudProvider={vision.effectiveCloudProvider}
+        lastFrameSentAt={vision.lastFrameSentAt}
+        lang={uiLang}
+      />
+
+      {vision.pendingConsent && (
+        <CloudVisionConsentModal
+          isOpen={Boolean(vision.pendingConsent)}
+          provider={vision.pendingConsent.provider}
+          onApprove={vision.approveCloudConsent}
+          onConfigureLocal={() => {
+            vision.dismissCloudConsent();
+            vision.updateVisionSettings({ engineMode: 'local' });
+            handleOpenSettingsWithSection('vision');
+          }}
+          onCancel={vision.dismissCloudConsent}
+          lang={uiLang}
+        />
+      )}
+
+      <AttachmentPreviewModal
+        target={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+        onRemove={(target) => {
+          if (target.kind === 'image') vision.removePendingImage(target.item.id);
+          else vision.removePendingTextFile(target.item.id);
+        }}
+        lang={uiLang}
+      />
 
       {isLegalModalOpen && (
         <LegalNoticeModal

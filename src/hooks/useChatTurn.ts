@@ -15,6 +15,7 @@ import {
 } from '../types/amadeus';
 import { AIStatus, ModelOption, inferListeningReaction } from '../services/llmCatalog';
 import { BackendHealth, BackendService } from '../services/backendService';
+import type { PreparedTurnVision } from './useVision';
 import { SessionCache } from '../services/sessionCache';
 import { SentenceSpeaker, SpeakOptions, SpeechService } from '../services/speechService';
 import { preloadEmotionSprites } from '../services/spriteCatalog';
@@ -75,6 +76,8 @@ interface UseChatTurnParams {
   learnedToastPrefix: string;
   connectionErrorMsg: string;
   backendOfflineMsg: string;
+  hasPendingAttachments?: boolean;
+  prepareTurnVisionPayload?: (userText: string) => Promise<PreparedTurnVision>;
 }
 
 export function useChatTurn(params: UseChatTurnParams) {
@@ -126,15 +129,31 @@ export function useChatTurn(params: UseChatTurnParams) {
     learnedToastPrefix,
     connectionErrorMsg,
     backendOfflineMsg,
+    hasPendingAttachments = false,
+    prepareTurnVisionPayload,
   } = params;
 
   const handleSendMessage = async (text: string) => {
     const cleanInput = text.trim();
-    if (!cleanInput) return;
+    if (!cleanInput && !hasPendingAttachments) return;
     const nowMs = Date.now();
-    if (isProcessing && cleanInput === lastUserSentRef.current.text && nowMs - lastUserSentRef.current.at < 1200) {
+    if (
+      cleanInput &&
+      isProcessing &&
+      cleanInput === lastUserSentRef.current.text &&
+      nowMs - lastUserSentRef.current.at < 1200
+    ) {
       return;
     }
+
+    let preparedVision: PreparedTurnVision = { uiAttachments: [] };
+    if (prepareTurnVisionPayload) {
+      preparedVision = await prepareTurnVisionPayload(cleanInput);
+      if (preparedVision.blockedByConsent) {
+        return;
+      }
+    }
+
     lastUserSentRef.current = { text: cleanInput, at: nowMs };
     const turnId = ++activeTurnIdRef.current;
     const turnSessionId = sessionId;
@@ -153,11 +172,17 @@ export function useChatTurn(params: UseChatTurnParams) {
     setIsSpeaking(false);
     setLearnedNotification(null);
 
+    const displayUserText =
+      cleanInput ||
+      preparedVision.uiAttachments.map((a) => `[${a.label}]`).join(' ') ||
+      '[Visual Input]';
+
     const userMessage: ChatMessage = {
       id: newId(),
       sender: 'user',
-      content: cleanInput,
+      content: displayUserText,
       timestamp: nowMs,
+      attachments: preparedVision.uiAttachments.length > 0 ? preparedVision.uiAttachments : undefined,
     };
 
     const nextHistory = [...history, userMessage];
@@ -263,13 +288,14 @@ export function useChatTurn(params: UseChatTurnParams) {
 
     try {
       const result = await BackendService.queryTurn({
-        message: text,
+        message: cleanInput,
         sessionId,
         apiKey,
         history: nextHistory,
         selectedModel: currentModel,
         ...llmSettings,
         ...langOpts,
+        vision: preparedVision.visionOpts,
         offlineMessage: backendOfflineMsg,
         stream: {
             onToolStatus: (ev) => {
