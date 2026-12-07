@@ -426,6 +426,41 @@ export const SystemTab: React.FC<SystemTabProps> = ({
               )}
             </div>
           )}
+
+          {backendMetrics?.vision && (
+            <div className="p-3 border border-amber-900/40 bg-black/50 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="engraved-label">VISION &amp; PRIVACY TELEMETRY</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('vision')}
+                  className="text-[10px] text-orange-400 hover:text-amber-200 underline"
+                >
+                  {t.systemSec.configureAction}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono">
+                <div className="p-1.5 bg-zinc-950/80 border border-zinc-800">
+                  <div className="text-zinc-500">VISUAL TURNS</div>
+                  <div className="text-amber-200 font-bold">{backendMetrics.vision.turns_with_images}</div>
+                </div>
+                <div className="p-1.5 bg-zinc-950/80 border border-zinc-800">
+                  <div className="text-zinc-500">LOCAL VLM</div>
+                  <div className="text-emerald-300 font-bold">{backendMetrics.vision.local_vlm_turns}</div>
+                </div>
+                <div className="p-1.5 bg-zinc-950/80 border border-zinc-800">
+                  <div className="text-zinc-500">CO-PILOT SILENT</div>
+                  <div className="text-sky-300 font-bold">
+                    {backendMetrics.vision.proactive_no_comment}/{backendMetrics.vision.proactive_checks}
+                  </div>
+                </div>
+                <div className="p-1.5 bg-zinc-950/80 border border-zinc-800">
+                  <div className="text-zinc-500">REDACTED</div>
+                  <div className="text-emerald-300 font-bold">{backendMetrics.vision.secrets_redacted}</div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

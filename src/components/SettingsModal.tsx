@@ -9,6 +9,7 @@ import {
   Mic,
   Sliders,
   Shield,
+  Eye,
 } from 'lucide-react';
 import {
   AffectState,
@@ -28,9 +29,11 @@ import { testApiKeyConnection } from '../services/llmCatalog';
 import { BackendService, BackendHealth } from '../services/backendService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../hooks/usePersistedSettings';
+import { DEFAULT_VISION_SETTINGS, type VisionSettings } from '../services/vision/types';
 import { CortexTab } from './settings/CortexTab';
 import { VoiceTab } from './settings/VoiceTab';
 import { WhisperTab } from './settings/WhisperTab';
+import { VisionTab } from './settings/VisionTab';
 import { DisplayTab } from './settings/DisplayTab';
 import { SystemTab } from './settings/SystemTab';
 
@@ -58,12 +61,16 @@ interface SettingsModalProps {
   serverLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini';
   affectState?: AffectState | null;
   onAffectReset?: (next: AffectState) => void;
+  visionSettings?: VisionSettings;
+  onSaveVisionSettings?: (patch: Partial<VisionSettings>) => void;
+  onRevokeCloudConsents?: () => void;
 }
 
 const CAPSULE_SECTIONS: { id: SettingsSectionId; label: string; icon: React.FC<{ className?: string }> }[] = [
   { id: 'cortex', label: 'CÓRTEX', icon: Cpu },
   { id: 'voice', label: 'VOICE', icon: Volume2 },
   { id: 'whisper', label: 'WHISPER', icon: Mic },
+  { id: 'vision', label: 'VISION', icon: Eye },
   { id: 'display', label: 'DISPLAY', icon: Sliders },
   { id: 'system', label: 'SYSTEM', icon: Shield },
 ];
@@ -92,6 +99,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   serverLlmProvider = 'offline',
   affectState,
   onAffectReset,
+  visionSettings = DEFAULT_VISION_SETTINGS,
+  onSaveVisionSettings,
+  onRevokeCloudConsents,
 }) => {
   const ui = getUiText(uiLang || lang);
   const t = ui.settingsModal;
@@ -548,6 +558,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 isMainKeyGroq={isMainKeyGroq}
                 tempSttKey={tempSttKey}
                 setTempSttKey={setTempSttKey}
+              />
+            )}
+
+            {activeSection === 'vision' && (
+              <VisionTab
+                visionSettings={visionSettings}
+                onSaveVisionSettings={(patch) => onSaveVisionSettings?.(patch)}
+                onRevokeCloudConsents={() => onRevokeCloudConsents?.()}
+                lang={currentUiLang}
               />
             )}
 
