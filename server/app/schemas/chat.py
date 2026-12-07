@@ -1,15 +1,89 @@
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+import re
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.core.config import (
+    VISION_ALLOWED_MIMES,
+    VISION_MAX_IMAGE_BYTES,
+    VISION_MAX_IMAGES_PER_TURN,
+    VISION_MAX_SINGLE_ATTACHMENT_CHARS,
+    VISION_MAX_TEXT_ATTACHMENTS,
+)
+
+_DATA_URL_RE = re.compile(r"^data:([^;]+);base64,(.*)$", re.IGNORECASE | re.DOTALL)
+_B64_CHARS_RE = re.compile(r"^[A-Za-z0-9+/=\s]+$")
+
 
 class HistoryTurn(BaseModel):
     role: str  # "user" or "model" / "assistant"
     content: str
+
 
 class LearnedMemoryInfo(BaseModel):
     id: Optional[str] = None
     title: str
     content: str
     emotionalWeight: Optional[str] = None
+
+
+class VisionImageAttachment(BaseModel):
+    data: str
+    mimeType: Literal["image/jpeg", "image/png", "image/webp"] = "image/jpeg"
+    source: Literal["screen", "camera", "file", "clipboard"] = "file"
+    label: Optional[str] = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def _validate_image_payload(self) -> "VisionImageAttachment":
+        raw = (self.data or "").strip()
+        if not raw:
+            raise ValueError("Image data cannot be empty.")
+
+        b64_part = raw
+        mime = self.mimeType
+        match = _DATA_URL_RE.match(raw)
+        if match:
+            declared_mime = match.group(1).strip().lower()
+            if declared_mime not in VISION_ALLOWED_MIMES:
+                raise ValueError(f"Unsupported image MIME type: {declared_mime}")
+            mime = declared_mime  # type: ignore[assignment]
+            b64_part = match.group(2).strip()
+
+        compact = "".join(b64_part.split())
+        if not compact or not _B64_CHARS_RE.match(compact):
+            raise ValueError("Invalid base64 image payload.")
+
+        est_bytes = (len(compact) * 3) // 4
+        if est_bytes > VISION_MAX_IMAGE_BYTES:
+            raise ValueError(
+                f"Image exceeds maximum allowed size ({VISION_MAX_IMAGE_BYTES // (1024 * 1024)} MB)."
+            )
+
+        self.mimeType = mime
+        self.data = compact
+        return self
+
+
+class TextAttachment(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    content: str = Field(default="", max_length=VISION_MAX_SINGLE_ATTACHMENT_CHARS * 2)
+    kind: Literal["code", "text", "pdf"] = "text"
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, v: str) -> str:
+        cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", v).strip()
+        if not cleaned:
+            raise ValueError("Attachment name cannot be empty.")
+        return cleaned
+
+
+class VisionRequestConfig(BaseModel):
+    mode: Literal["auto", "local", "dedicated_cloud"] = "auto"
+    localBaseUrl: Optional[str] = Field(default=None, max_length=256)
+    localModel: Optional[str] = Field(default=None, max_length=128)
+    dedicatedApiKey: Optional[str] = Field(default=None, max_length=256)
+    redactSecrets: bool = True
+
 
 class ChatRequest(BaseModel):
     message: str
@@ -19,11 +93,23 @@ class ChatRequest(BaseModel):
     canonicalVoice: Optional[bool] = False
     systemEvent: Optional[str] = None
     apiKey: Optional[str] = None
-    history: List[HistoryTurn] = []
+    history: List[HistoryTurn] = Field(default_factory=list)
     selectedModel: Optional[str] = None
     allowModelFallback: Optional[bool] = True
     allowOfflineSimulatorFallback: Optional[bool] = True
     allowAutoOpenMedia: Optional[bool] = False
+    # Multimodal Vision & Attachments (v0.5.0)
+    images: List[VisionImageAttachment] = Field(
+        default_factory=list, max_length=VISION_MAX_IMAGES_PER_TURN
+    )
+    textAttachments: List[TextAttachment] = Field(
+        default_factory=list, max_length=VISION_MAX_TEXT_ATTACHMENTS
+    )
+    visionConfig: Optional[VisionRequestConfig] = None
+    requireVision: bool = False
+    silentNoComment: bool = False
+    activeWindowTitle: Optional[str] = Field(default=None, max_length=200)
+
 
 class ChatResponse(BaseModel):
     response: str
@@ -37,6 +123,9 @@ class ChatResponse(BaseModel):
     sessionId: Optional[str] = None
     model: Optional[str] = None
     fallbackModel: Optional[str] = None
+    visionModelUsed: Optional[str] = None
+    secretsRedactedCount: int = 0
+    noComment: bool = False
     learnedMemory: Optional[LearnedMemoryInfo] = None
     error: Optional[str] = None
     metrics: Optional[Dict[str, Any]] = None

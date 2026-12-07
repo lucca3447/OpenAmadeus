@@ -72,6 +72,7 @@ class MetricsRegistry:
             self._cognitive: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
             self._tools: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
             self._turns: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
+            self._vision: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
             self._seen_llm_keys: set[str] = set()
             self.counters: Dict[str, int] = {
                 "chat_total": 0,
@@ -110,6 +111,17 @@ class MetricsRegistry:
                 "held_count": 0,
                 "onnx_count": 0,
                 "fallback_count": 0,
+            }
+            self.vision_counters: Dict[str, int] = {
+                "turns_with_images": 0,
+                "screen_frames": 0,
+                "camera_frames": 0,
+                "file_attachments": 0,
+                "local_vlm_turns": 0,
+                "proactive_checks": 0,
+                "proactive_no_comment": 0,
+                "proactive_spoken": 0,
+                "secrets_redacted": 0,
             }
 
     def mark_llm_cold_start(self, provider_key: str) -> bool:
@@ -282,6 +294,38 @@ class MetricsRegistry:
                 self.turn_counters["fallback_count"] += 1
         return clean
 
+    def record_vision(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        clean = {
+            "ts": round(time.time(), 3),
+            "route": event.get("route") or "auto",
+            "model": event.get("model") or "",
+            "images": int(event.get("images") or 0),
+            "screen_frames": int(event.get("screen_frames") or 0),
+            "camera_frames": int(event.get("camera_frames") or 0),
+            "file_attachments": int(event.get("file_attachments") or 0),
+            "proactive": bool(event.get("proactive", False)),
+            "no_comment": bool(event.get("no_comment", False)),
+            "secrets_redacted": int(event.get("secrets_redacted") or 0),
+            "latency_ms": _round_opt(event.get("latency_ms")),
+        }
+        with self._lock:
+            self._vision.append(clean)
+            if clean["images"] > 0:
+                self.vision_counters["turns_with_images"] += 1
+            self.vision_counters["screen_frames"] += clean["screen_frames"]
+            self.vision_counters["camera_frames"] += clean["camera_frames"]
+            self.vision_counters["file_attachments"] += clean["file_attachments"]
+            if clean["route"] == "local":
+                self.vision_counters["local_vlm_turns"] += 1
+            if clean["proactive"]:
+                self.vision_counters["proactive_checks"] += 1
+                if clean["no_comment"]:
+                    self.vision_counters["proactive_no_comment"] += 1
+                else:
+                    self.vision_counters["proactive_spoken"] += 1
+            self.vision_counters["secrets_redacted"] += clean["secrets_redacted"]
+        return clean
+
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
             started_at = self.started_at
@@ -290,10 +334,12 @@ class MetricsRegistry:
             cog_list = list(self._cognitive)
             tools_list = list(self._tools)
             turns_list = list(self._turns)
+            vision_list = list(self._vision)
             counters_copy = dict(self.counters)
             cog_counters_copy = dict(self.cognitive_counters)
             tool_counters_copy = dict(self.tool_counters)
             turn_counters_copy = dict(self.turn_counters)
+            vision_counters_copy = dict(self.vision_counters)
             cog_provider = self._cognitive_state_provider
             tools_provider = self._tools_state_provider
 
@@ -386,11 +432,17 @@ class MetricsRegistry:
                 "last": turns_list[-1] if turns_list else None,
                 "latency_ms": _summarize_series(turns_list, "latency_ms"),
             },
+            "vision": {
+                **vision_counters_copy,
+                "last": vision_list[-1] if vision_list else None,
+                "latency_ms": _summarize_series(vision_list, "latency_ms"),
+            },
             "recent": {
                 "chat": chat_list[-10:],
                 "tts": tts_list[-10:],
                 "cognitive": cog_list[-10:],
                 "tools": tools_list[-10:],
+                "vision": vision_list[-10:],
             },
         }
 

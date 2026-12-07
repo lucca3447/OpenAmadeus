@@ -6,7 +6,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import httpx
 
-from app.core.config import OPENROUTER_FREE_MODELS
+from app.core.config import GROQ_VISION_FALLBACK_MODELS, OPENROUTER_FREE_MODELS
 from app.services.emotion_service import is_scratchpad_or_reasoning, sanitize_repetitive_openers, strip_thinking_tags
 from app.services.llm.gemini import (
     GeminiError,
@@ -20,9 +20,21 @@ from app.services.llm.gemini import (
 )
 from app.services.llm.groq import get_groq_candidate_models
 
-ImageInput = Union[str, Dict[str, Any]]
+ImageInput = Union[str, Dict[str, Any], Any]
 _NO_COMMENT_RE = re.compile(r"^\s*(?:<!--[\s\S]*?-->\s*)*(?:\[\s*NO_COMMENT\s*\]|NO_COMMENT)\s*$", re.I)
-_VISION_RE = re.compile(r"(vision|llama-4|scout|maverick|pixtral|gpt-4o|claude-3|gemini|qwen.*vl|\bvl\b)", re.I)
+_VISION_RE = re.compile(
+    r"(vision|llama-4|scout|maverick|pixtral|gpt-4o|claude-3|gemini|gemma[-_]?[34]|qwen.*vl|\bvl\b|llava|minicpm|moondream|internvl|molmo)",
+    re.I,
+)
+
+
+def is_vision_capable_model(provider: str, model: str) -> bool:
+    clean = (model or "").strip().lower()
+    if not clean:
+        return False
+    if provider == "gemini":
+        return "embedding" not in clean and "aqa" not in clean
+    return bool(_VISION_RE.search(clean))
 
 
 def detect_provider(api_key: str) -> str:
@@ -72,20 +84,41 @@ def order_candidates(candidates: List[str], cached: Optional[str], preferred: st
     return out
 
 
-def filter_vision_candidates(provider: str, candidates: Sequence[str], require_vision: bool = False) -> List[str]:
+def filter_vision_candidates(
+    provider: str,
+    candidates: Sequence[str],
+    require_vision: bool = False,
+    *,
+    strict_vision: bool = False,
+) -> List[str]:
     ordered = list(candidates)
-    if not require_vision or not ordered:
+    if not require_vision:
         return ordered
     if provider == "gemini":
         # Exclude text-only/non-chat utility models if any appear in discovery
         filtered = [m for m in ordered if "embedding" not in m.lower() and "aqa" not in m.lower()]
     else:
         filtered = [m for m in ordered if _VISION_RE.search(m)]
-    return filtered if filtered else ordered
+        if provider == "groq" and not filtered:
+            filtered = list(GROQ_VISION_FALLBACK_MODELS)
+    if filtered:
+        return filtered
+    return [] if strict_vision else ordered
 
 
 def _normalize_image(img: ImageInput) -> Tuple[str, str, str]:
-    """Returns (mime_type, raw_base64, data_url) for a base64 image dict or data URL."""
+    """Returns (mime_type, raw_base64, data_url) for a base64 image dict, Pydantic model, or data URL."""
+    if not isinstance(img, (str, dict)) and hasattr(img, "data"):
+        mime = str(getattr(img, "mimeType", None) or getattr(img, "mime_type", None) or "image/jpeg").strip()
+        raw_data = str(getattr(img, "data", "") or "").strip()
+        if raw_data.startswith("data:"):
+            head, _, b64 = raw_data.partition(",")
+            m = re.match(r"data:([^;]+);", head, re.I)
+            if m:
+                mime = m.group(1)
+            return mime, b64, raw_data
+        return mime, raw_data, f"data:{mime};base64,{raw_data}"
+
     if isinstance(img, dict):
         mime = str(img.get("mimeType") or img.get("mime_type") or "image/png").strip()
         raw_data = str(img.get("data") or img.get("url") or "").strip()
@@ -168,10 +201,12 @@ async def discover_candidates(
     preferred: str,
     *,
     require_vision: bool = False,
+    strict_vision: bool = False,
 ) -> Tuple[List[str], float]:
     """Resolves ordered candidate models for the active provider, honoring vision requirements."""
     if not allow_fallback and preferred:
-        return [preferred], 0.0
+        if not require_vision or is_vision_capable_model(provider, preferred):
+            return [preferred], 0.0
 
     disc_ms = 0.0
     if provider == "groq":
@@ -188,7 +223,9 @@ async def discover_candidates(
         disc_ms = (time.perf_counter() - t0) * 1000.0
         ordered = order_candidates(cands, None, preferred)
 
-    vision_filtered = filter_vision_candidates(provider, ordered, require_vision=require_vision)
+    vision_filtered = filter_vision_candidates(
+        provider, ordered, require_vision=require_vision, strict_vision=strict_vision
+    )
     return partition_cooled_models(vision_filtered), disc_ms
 
 
@@ -202,6 +239,7 @@ async def _complete_openai_compat(
     model_cache: Dict[str, str],
     timeout_sec: float,
     silent_no_comment: bool = False,
+    max_tokens: int = 2048,
 ) -> Tuple[str, str, int, float]:
     is_groq = provider == "groq"
     url = "https://api.groq.com/openai/v1/chat/completions" if is_groq else "https://openrouter.ai/api/v1/chat/completions"
@@ -226,7 +264,7 @@ async def _complete_openai_compat(
                 "model": candidate,
                 "messages": messages,
                 "temperature": 0.85,
-                "max_tokens": 2048,
+                "max_tokens": max_tokens,
                 "presence_penalty": 0.4,
                 "frequency_penalty": 0.4,
             }
@@ -318,6 +356,7 @@ async def complete_chat(
     images: Optional[Sequence[ImageInput]] = None,
     timeout_sec: float = 35.0,
     silent_no_comment: bool = False,
+    max_tokens: Optional[int] = None,
 ) -> Tuple[str, str, str, int, float]:
     """Executes non-streaming completion on Groq, OpenRouter, or Gemini."""
     if provider in ("groq", "openrouter"):
@@ -332,6 +371,7 @@ async def complete_chat(
             model_cache,
             timeout_sec,
             silent_no_comment=silent_no_comment,
+            max_tokens=max_tokens or 2048,
         )
         return raw_reply, used_model, "", fallbacks, llm_ms
 
@@ -348,7 +388,9 @@ async def complete_chat(
         try:
             payload = {
                 **base_payload,
-                "generationConfig": build_gemini_generation_config(candidate_model),
+                "generationConfig": build_gemini_generation_config(
+                    candidate_model, max_output_tokens=max_tokens or 4096
+                ),
             }
             data = await gemini_request(client, "POST", f"models/{candidate_model}:generateContent", api_key, payload)
             candidate = (data.get("candidates") or [{}])[0]

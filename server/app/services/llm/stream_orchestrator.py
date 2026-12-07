@@ -23,9 +23,11 @@ from app.services.llm.providers import (
     detect_provider,
     discover_candidates,
     is_provider_failover_error as _is_provider_failover_error,
+    is_vision_capable_model,
     order_candidates,
     resolve_api_keys as _resolve_api_keys,
 )
+from app.services.vision.local_vlm import stream_local_vlm
 from app.services.llm.sentence_stream import SentenceStream
 from app.services.llm.streaming import gemini_delta, gemini_stream_url, openai_delta, stream_candidates
 from app.services.mcp.mcp_client import mcp_registry
@@ -63,14 +65,22 @@ class StreamOrchestratorMixin:
         Async generator of events: meta -> sentence* -> done (or error after speech started).
         Offline / autonomous system events reuse handle_chat and emit a single sentence.
         """
-        api_keys = _resolve_api_keys(req)
+        allow_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
+        base_api_keys = _resolve_api_keys(req)
+        vroute = self._resolve_vision_route(req, base_api_keys, allow_fallback)
+        api_keys = vroute["effective_keys"]
         api_key = api_keys[0] if api_keys else ""
+        is_local_vision = vroute["is_local_vision"]
         system_event = (req.systemEvent or "").strip()
         user_ctx = None if system_event else req.message
 
-        if not api_key or system_event in ("call_greeting", "idle_stage_1", "idle_stage_2"):
+        if (
+            (not api_key and not is_local_vision)
+            or system_event in ("call_greeting", "idle_stage_1", "idle_stage_2", "vision_proactive")
+            or bool(getattr(req, "silentNoComment", False))
+        ):
             res = await self.handle_chat(req)
-            if not res.error:
+            if not res.error and not res.noComment:
                 yield {"event": "meta", "emotion": res.emotion, "pose": res.pose, "camera": res.camera}
                 sent_ev: Dict[str, Any] = {"event": "sentence", "text": res.response, "index": 0}
                 if res.ttsResponse:
@@ -81,22 +91,32 @@ class StreamOrchestratorMixin:
 
         t_start = time.perf_counter()
         t_rag0 = time.perf_counter()
-        ctx, system_prompt = await asyncio.to_thread(self._prepare_turn_context, req, True)
+        ctx, system_prompt = await asyncio.to_thread(
+            self._prepare_turn_context,
+            req,
+            True,
+            char_budget=vroute["char_budget"],
+            redact_secrets=vroute["redact_secrets"],
+        )
         (
             _persona, session_id, history_turns, _context_summary, _sys, is_system_event,
             _search_query, _semantic_matches, recalled_ids, _gap_seconds, _last_session_topic,
-            effective_user_prompt,
+            effective_user_prompt, visual_parts,
         ) = ctx
         rag_ms = (time.perf_counter() - t_rag0) * 1000.0
         req_lang = (req.lang or "pt").strip().lower()[:2]
 
-        provider = detect_provider(api_key)
-        cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
-        allow_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
+        provider = "local_vlm" if is_local_vision else detect_provider(api_key)
+        cold_start = (
+            False
+            if is_local_vision
+            else metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+        )
         active_keys = api_keys if allow_fallback else api_keys[:1]
         preferred = (req.selectedModel or "").strip() if req.selectedModel and req.selectedModel != "offline" else ""
-        images = getattr(req, "images", None)
-        require_vision = bool(getattr(req, "requireVision", False)) or bool(images)
+        images = vroute["images"]
+        require_vision = vroute["require_vision"]
+        secrets_redacted = int(visual_parts["secrets_redacted"])
 
         splitter = SentenceStream()
         raw, used_model, gemini_model = "", "", ""
@@ -197,7 +217,7 @@ class StreamOrchestratorMixin:
             })
 
         try:
-            tools_active = mcp_registry.has_tools() and not is_system_event
+            tools_active = mcp_registry.has_tools() and not is_system_event and not is_local_vision
             tool_events: List[Dict[str, Any]] = []
             pending_approvals: List[Dict[str, Any]] = []
             max_loop_steps = MCP_MAX_TOOL_STEPS if tools_active else 0
@@ -205,224 +225,290 @@ class StreamOrchestratorMixin:
             is_openrouter = False
             final_locked_raw_model: Optional[str] = None
 
-            async with self._llm_client(35.0) as client:
-                for prov_idx, current_key in enumerate(active_keys):
-                    _reset_stream_state()
-                    api_key = current_key
-                    provider = detect_provider(api_key)
-                    is_groq = provider == "groq"
-                    is_openrouter = provider == "openrouter"
-                    if prov_idx > 0:
-                        cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
-                    effective_preferred = preferred if prov_idx == 0 else ""
-
-                    openai_tools = mcp_registry.to_openai_tools() if tools_active and (is_groq or is_openrouter) else []
-                    gemini_decls = mcp_registry.to_gemini_declarations() if tools_active and not (is_groq or is_openrouter) else []
-                    locked_raw_model: Optional[str] = None
-
-                    try:
-                        candidates, disc_ms = await discover_candidates(
-                            client,
-                            provider,
-                            api_key,
-                            self.model_cache,
-                            allow_fallback,
-                            effective_preferred,
-                            require_vision=require_vision,
+            if is_local_vision:
+                vcfg = vroute["vcfg"]
+                async with self._llm_client(60.0) as client:
+                    t_llm0 = time.perf_counter()
+                    source = stream_local_vlm(
+                        client,
+                        getattr(vcfg, "localBaseUrl", None),
+                        getattr(vcfg, "localModel", None) or "",
+                        system_prompt or "",
+                        history_turns,
+                        effective_user_prompt,
+                        images=images,
+                    )
+                    async for kind, val in source:
+                        if kind == "model":
+                            final_locked_raw_model = val
+                            used_model = f"{val} (Local VLM)"
+                            continue
+                        if kind != "delta":
+                            continue
+                        if llm_ttft_ms is None:
+                            llm_ttft_ms = (time.perf_counter() - t_llm0) * 1000.0
+                        raw += val
+                        for out in handle(splitter.feed(val)):
+                            yield out
+                    for out in handle(splitter.flush()):
+                        yield out
+                    pending_ja_queue.clear()
+                    llm_total_ms = (time.perf_counter() - t_llm0) * 1000.0
+                    if not spoken:
+                        raise GeminiError(502, "[LOCAL VLM] Resposta vazia ou raciocínio interno sem diálogo.")
+            else:
+                async with self._llm_client(45.0 if require_vision else 35.0) as client:
+                    for prov_idx, current_key in enumerate(active_keys):
+                        _reset_stream_state()
+                        api_key = current_key
+                        provider = detect_provider(api_key)
+                        is_groq = provider == "groq"
+                        is_openrouter = provider == "openrouter"
+                        if prov_idx > 0:
+                            cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+                        effective_preferred = (
+                            ""
+                            if (prov_idx > 0 or vroute["is_dedicated_cloud"])
+                            else preferred
                         )
-                        if disc_ms > 0:
-                            model_discovery_ms = disc_ms
+                        if require_vision and effective_preferred and not is_vision_capable_model(provider, effective_preferred):
+                            effective_preferred = ""
+                        effective_allow_fb = allow_fallback or (require_vision and not effective_preferred)
 
-                        if is_groq or is_openrouter:
-                            messages = _build_openai_messages(system_prompt or "", history_turns, effective_user_prompt, images=images)
-                            body: Dict[str, Any] = {
-                                "messages": messages, "temperature": 0.85, "max_tokens": 2048,
-                                "presence_penalty": 0.4, "frequency_penalty": 0.4, "stream": True,
-                            }
-                            if is_groq:
-                                label, url = "GROQ", "https://api.groq.com/openai/v1/chat/completions"
-                                headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-                                retry = (400, 404, 429, 502, 503)
-                            else:
-                                label, url = "OPENROUTER", "https://openrouter.ai/api/v1/chat/completions"
-                                headers = {
-                                    "Authorization": f"Bearer {api_key}",
-                                    "Content-Type": "application/json",
-                                    "HTTP-Referer": "http://localhost:5173",
-                                    "X-Title": "OpenAmadeus",
-                                }
-                                retry = (404, 429, 502, 503)
-                                body["include_reasoning"] = False
-                        else:
-                            contents = _build_gemini_contents(history_turns, effective_user_prompt, images=images)
-                            payload: Dict[str, Any] = {
-                                "contents": contents,
-                                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                            }
+                        openai_tools = mcp_registry.to_openai_tools() if tools_active and (is_groq or is_openrouter) else []
+                        gemini_decls = mcp_registry.to_gemini_declarations() if tools_active and not (is_groq or is_openrouter) else []
+                        locked_raw_model: Optional[str] = None
 
-                        t_llm0 = time.perf_counter()
-                        for step in range(max_loop_steps + 1):
-                            include_tools = step < max_loop_steps
-                            step_candidates = [locked_raw_model] if locked_raw_model else candidates
-                            if is_groq or is_openrouter:
-                                def make_openai_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
-                                    req_body = {**body, "model": m}
-                                    if inc and openai_tools:
-                                        req_body["tools"] = openai_tools
-                                        req_body["tool_choice"] = "auto"
-                                    return req_body
+                        try:
+                            candidates, disc_ms = await discover_candidates(
+                                client,
+                                provider,
+                                api_key,
+                                self.model_cache,
+                                effective_allow_fb,
+                                effective_preferred,
+                                require_vision=require_vision,
+                                strict_vision=require_vision,
+                            )
+                            if disc_ms > 0:
+                                model_discovery_ms = disc_ms
 
-                                source = stream_candidates(
-                                    client, lambda m: url, headers, make_openai_body,
-                                    step_candidates, allow_fallback, retry, openai_delta, label,
-                                    collect_tool_calls=include_tools,
+                            if require_vision and not candidates:
+                                no_vis_err = GeminiError(
+                                    400,
+                                    f"[VISÃO] Nenhum modelo com suporte a imagem disponível em '{provider}'.",
                                 )
-                            else:
-                                def make_gemini_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
-                                    req_body: Dict[str, Any] = {
-                                        **payload,
-                                        "generationConfig": build_gemini_generation_config(m),
-                                    }
-                                    if inc and gemini_decls:
-                                        req_body["tools"] = [{"functionDeclarations": gemini_decls}]
-                                    return req_body
-
-                                source = stream_candidates(
-                                    client, gemini_stream_url,
-                                    {"Content-Type": "application/json", "x-goog-api-key": api_key},
-                                    make_gemini_body, step_candidates, allow_fallback, (503, 429, 404), gemini_delta, "GEMINI",
-                                    collect_tool_calls=include_tools,
-                                    retry_check=is_gemini_retryable_400,
-                                )
-
-                            step_raw = ""
-                            step_tool_calls: Optional[List[Dict[str, Any]]] = None
-                            async for kind, val in source:
-                                if kind == "fallback":
+                                if allow_fallback and prov_idx + 1 < len(active_keys):
                                     fallback_attempts += 1
                                     continue
-                                if kind == "model":
-                                    locked_raw_model = val
-                                    final_locked_raw_model = val
-                                    used_model = f"{val} (Groq LPU)" if is_groq else (
-                                        f"{val.replace(':free', '')} (OpenRouter)" if is_openrouter else val)
-                                    if is_groq:
-                                        self.model_cache[api_key[-8:]] = val
-                                    elif not is_openrouter:
-                                        gemini_model = val
-                                        self.model_cache[api_key[-8:]] = val
-                                    continue
-                                if kind == "tool_calls":
-                                    step_tool_calls = val
-                                    continue
-                                if llm_ttft_ms is None:
-                                    llm_ttft_ms = (time.perf_counter() - t_llm0) * 1000.0
-                                raw += val
-                                step_raw += val
-                                for out in handle(splitter.feed(val)):
-                                    yield out
+                                raise no_vis_err
 
-                            for out in handle(splitter.flush()):
-                                yield out
-                            pending_ja_queue.clear()
+                            if is_groq or is_openrouter:
+                                messages = _build_openai_messages(system_prompt or "", history_turns, effective_user_prompt, images=images)
+                                body: Dict[str, Any] = {
+                                    "messages": messages, "temperature": 0.85, "max_tokens": 2048,
+                                    "presence_penalty": 0.4, "frequency_penalty": 0.4, "stream": True,
+                                }
+                                if is_groq:
+                                    label, url = "GROQ", "https://api.groq.com/openai/v1/chat/completions"
+                                    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+                                    retry = (400, 404, 429, 502, 503)
+                                else:
+                                    label, url = "OPENROUTER", "https://openrouter.ai/api/v1/chat/completions"
+                                    headers = {
+                                        "Authorization": f"Bearer {api_key}",
+                                        "Content-Type": "application/json",
+                                        "HTTP-Referer": "http://localhost:5173",
+                                        "X-Title": "OpenAmadeus",
+                                    }
+                                    retry = (404, 429, 502, 503)
+                                    body["include_reasoning"] = False
+                            else:
+                                contents = _build_gemini_contents(history_turns, effective_user_prompt, images=images)
+                                payload: Dict[str, Any] = {
+                                    "contents": contents,
+                                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                                }
 
-                            if include_tools and not step_tool_calls and step_raw:
-                                step_tool_calls = extract_leaked_text_tool_calls(step_raw, mcp_registry)
+                            t_llm0 = time.perf_counter()
+                            for step in range(max_loop_steps + 1):
+                                include_tools = step < max_loop_steps
+                                step_candidates = [locked_raw_model] if locked_raw_model else candidates
+                                if is_groq or is_openrouter:
+                                    def make_openai_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
+                                        req_body = {**body, "model": m}
+                                        if inc and openai_tools:
+                                            req_body["tools"] = openai_tools
+                                            req_body["tool_choice"] = "auto"
+                                        return req_body
 
-                            if not step_tool_calls:
-                                break
+                                    source = stream_candidates(
+                                        client, lambda m: url, headers, make_openai_body,
+                                        step_candidates, effective_allow_fb, retry, openai_delta, label,
+                                        collect_tool_calls=include_tools,
+                                    )
+                                else:
+                                    def make_gemini_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
+                                        req_body: Dict[str, Any] = {
+                                            **payload,
+                                            "generationConfig": build_gemini_generation_config(m),
+                                        }
+                                        if inc and gemini_decls:
+                                            req_body["tools"] = [{"functionDeclarations": gemini_decls}]
+                                        return req_body
 
-                            clean_step_raw = strip_leaked_text_tool_calls(step_raw)
-                            llm_results, batch_events, batch_approvals = await execute_tool_batch(
-                                step_tool_calls,
-                                session_id,
-                                registry=mcp_registry,
-                                store=memory_store,
-                                metrics=metrics_registry,
-                                allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
-                            )
-                            tool_events.extend(batch_events)
-                            for ev in batch_events:
-                                yield {"event": "tool_status", **ev}
+                                    source = stream_candidates(
+                                        client, gemini_stream_url,
+                                        {"Content-Type": "application/json", "x-goog-api-key": api_key},
+                                        make_gemini_body, step_candidates, effective_allow_fb, (503, 429, 404), gemini_delta, "GEMINI",
+                                        collect_tool_calls=include_tools,
+                                        retry_check=is_gemini_retryable_400,
+                                    )
 
-                            if batch_approvals:
-                                pending_approvals.extend(batch_approvals)
-                                for appr in batch_approvals:
-                                    yield {"event": "tool_approval_required", "approval": appr}
-                                confirm_reply = build_approval_prompt_reply(
-                                    batch_approvals,
-                                    lang=req_lang,
-                                    with_tag=(not meta_sent),
-                                    canonical_voice=bool(getattr(req, "canonicalVoice", False)),
-                                )
-                                raw = strip_leaked_text_tool_calls(raw)
-                                if raw and not raw.endswith((" ", "\n")):
-                                    raw += " "
-                                raw += confirm_reply
-                                for out in handle(splitter.feed(confirm_reply)):
-                                    yield out
+                                step_raw = ""
+                                step_tool_calls: Optional[List[Dict[str, Any]]] = None
+                                async for kind, val in source:
+                                    if kind == "fallback":
+                                        fallback_attempts += 1
+                                        continue
+                                    if kind == "model":
+                                        locked_raw_model = val
+                                        final_locked_raw_model = val
+                                        used_model = f"{val} (Groq LPU)" if is_groq else (
+                                            f"{val.replace(':free', '')} (OpenRouter)" if is_openrouter else val)
+                                        if not require_vision:
+                                            if is_groq:
+                                                self.model_cache[api_key[-8:]] = val
+                                            elif not is_openrouter:
+                                                gemini_model = val
+                                                self.model_cache[api_key[-8:]] = val
+                                        continue
+                                    if kind == "tool_calls":
+                                        step_tool_calls = val
+                                        continue
+                                    if llm_ttft_ms is None:
+                                        llm_ttft_ms = (time.perf_counter() - t_llm0) * 1000.0
+                                    raw += val
+                                    step_raw += val
+                                    for out in handle(splitter.feed(val)):
+                                        yield out
+
                                 for out in handle(splitter.flush()):
                                     yield out
                                 pending_ja_queue.clear()
-                                break
 
-                            if is_groq or is_openrouter:
-                                append_openai_tool_exchange(messages, clean_step_raw, step_tool_calls, llm_results)
-                            else:
-                                append_gemini_tool_exchange(contents, clean_step_raw, step_tool_calls, llm_results)
+                                if include_tools and not step_tool_calls and step_raw:
+                                    step_tool_calls = extract_leaked_text_tool_calls(step_raw, mcp_registry)
 
-                            if step + 1 == max_loop_steps:
-                                metrics_registry.record_tool_loop_limit()
+                                if not step_tool_calls:
+                                    break
 
-                        llm_total_ms = (time.perf_counter() - t_llm0) * 1000.0
-                        if not spoken:
-                            raise GeminiError(502, "Resposta vazia ou raciocínio interno sem diálogo.")
-                        break
-                    except httpx.HTTPError as http_err:
-                        prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
-                        if (
-                            allow_fallback
-                            and prov_idx + 1 < len(active_keys)
-                            and not spoken
-                            and not tool_events
-                            and not pending_approvals
-                        ):
-                            fallback_attempts += 1
-                            logger.warning(
-                                "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
-                                provider,
-                                type(http_err).__name__,
-                            )
-                            continue
-                        raise prov_err
-                    except GeminiError as prov_err:
-                        if (
-                            allow_fallback
-                            and prov_idx + 1 < len(active_keys)
-                            and not spoken
-                            and not tool_events
-                            and not pending_approvals
-                            and _is_provider_failover_error(prov_err)
-                        ):
-                            fallback_attempts += 1
-                            logger.warning(
-                                "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
-                                provider,
-                                prov_err.code,
-                            )
-                            continue
-                        raise
+                                clean_step_raw = strip_leaked_text_tool_calls(step_raw)
+                                llm_results, batch_events, batch_approvals = await execute_tool_batch(
+                                    step_tool_calls,
+                                    session_id,
+                                    registry=mcp_registry,
+                                    store=memory_store,
+                                    metrics=metrics_registry,
+                                    allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
+                                )
+                                tool_events.extend(batch_events)
+                                for ev in batch_events:
+                                    yield {"event": "tool_status", **ev}
+
+                                if batch_approvals:
+                                    pending_approvals.extend(batch_approvals)
+                                    for appr in batch_approvals:
+                                        yield {"event": "tool_approval_required", "approval": appr}
+                                    confirm_reply = build_approval_prompt_reply(
+                                        batch_approvals,
+                                        lang=req_lang,
+                                        with_tag=(not meta_sent),
+                                        canonical_voice=bool(getattr(req, "canonicalVoice", False)),
+                                    )
+                                    raw = strip_leaked_text_tool_calls(raw)
+                                    if raw and not raw.endswith((" ", "\n")):
+                                        raw += " "
+                                    raw += confirm_reply
+                                    for out in handle(splitter.feed(confirm_reply)):
+                                        yield out
+                                    for out in handle(splitter.flush()):
+                                        yield out
+                                    pending_ja_queue.clear()
+                                    break
+
+                                if is_groq or is_openrouter:
+                                    append_openai_tool_exchange(messages, clean_step_raw, step_tool_calls, llm_results)
+                                else:
+                                    append_gemini_tool_exchange(contents, clean_step_raw, step_tool_calls, llm_results)
+
+                                if step + 1 == max_loop_steps:
+                                    metrics_registry.record_tool_loop_limit()
+
+                            llm_total_ms = (time.perf_counter() - t_llm0) * 1000.0
+                            if not spoken:
+                                raise GeminiError(502, "Resposta vazia ou raciocínio interno sem diálogo.")
+                            break
+                        except httpx.HTTPError as http_err:
+                            prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
+                            if (
+                                allow_fallback
+                                and prov_idx + 1 < len(active_keys)
+                                and not spoken
+                                and not tool_events
+                                and not pending_approvals
+                            ):
+                                fallback_attempts += 1
+                                logger.warning(
+                                    "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
+                                    provider,
+                                    type(http_err).__name__,
+                                )
+                                continue
+                            raise prov_err
+                        except GeminiError as prov_err:
+                            if (
+                                allow_fallback
+                                and prov_idx + 1 < len(active_keys)
+                                and not spoken
+                                and not tool_events
+                                and not pending_approvals
+                                and _is_provider_failover_error(prov_err)
+                            ):
+                                fallback_attempts += 1
+                                logger.warning(
+                                    "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
+                                    provider,
+                                    prov_err.code,
+                                )
+                                continue
+                            raise
 
             logger.debug('[%s] [StreamChat] done model="%s" sentences=%d', _ts(), used_model, len(spoken))
             response = await self._finalize_chat(
                 req, raw, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals),
             )
-            if allow_fallback and preferred and final_locked_raw_model and final_locked_raw_model != preferred:
+            if allow_fallback and not require_vision and preferred and final_locked_raw_model and final_locked_raw_model != preferred:
                 response.fallbackModel = final_locked_raw_model
+            response.visionModelUsed = used_model if require_vision else None
+            response.secretsRedactedCount = secrets_redacted
             response.toolEvents = tool_events
             response.pendingApprovals = pending_approvals
             response.metrics = _record_stream("ok")
+            if bool(images) or visual_parts["file_attachments"] > 0 or secrets_redacted > 0:
+                metrics_registry.record_vision({
+                    "route": vroute["mode"],
+                    "model": used_model,
+                    "images": len(images),
+                    "screen_frames": visual_parts["screen_frames"],
+                    "camera_frames": visual_parts["camera_frames"],
+                    "file_attachments": visual_parts["file_attachments"],
+                    "proactive": False,
+                    "no_comment": False,
+                    "secrets_redacted": secrets_redacted,
+                    "latency_ms": (time.perf_counter() - t_start) * 1000.0,
+                })
             completed = True
             yield {"event": "done", "response": response.model_dump()}
 
