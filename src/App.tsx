@@ -34,6 +34,7 @@ import { useIdleInitiative } from './hooks/useIdleInitiative';
 import { useVoiceInput } from './hooks/useVoiceInput';
 import { useChatTurn } from './hooks/useChatTurn';
 import { useVision } from './hooks/useVision';
+import { useVisionCoPilot } from './hooks/useVisionCoPilot';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
 import { AttachmentPreviewModal } from './components/vision/AttachmentPreviewModal';
@@ -421,6 +422,38 @@ export const App: React.FC = () => {
     isProcessing,
     isSpeaking,
     isListening,
+    setCurrentSubtitle,
+    setCurrentEmotion,
+    setCurrentPose,
+    setCurrentCamera,
+    setAffectState,
+    setHistory,
+    setSessions,
+    speak,
+  });
+
+  const { proactivePausedReason } = useVisionCoPilot({
+    callState,
+    sessionId,
+    sessionIdRef,
+    activeTurnIdRef,
+    mountedRef,
+    history,
+    backendHealth,
+    apiKey,
+    currentModel,
+    llmSettings,
+    langOpts,
+    isProcessing,
+    isSpeaking,
+    isListening,
+    visionSettings: vision.visionSettings,
+    effectiveCloudProvider: vision.effectiveCloudProvider,
+    screenActive: vision.screenActive,
+    cameraActive: vision.cameraActive,
+    isPaused: vision.isPaused,
+    frameSource: vision.frameSource,
+    buildVisionRequestConfig: vision.buildVisionRequestConfig,
     setCurrentSubtitle,
     setCurrentEmotion,
     setCurrentPose,
@@ -905,6 +938,7 @@ export const App: React.FC = () => {
         engineMode={vision.visionSettings.engineMode}
         effectiveCloudProvider={vision.effectiveCloudProvider}
         lastFrameSentAt={vision.lastFrameSentAt}
+        proactivePausedReason={proactivePausedReason}
         lang={uiLang}
       />
 
