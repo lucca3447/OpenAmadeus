@@ -10,6 +10,16 @@ const MAX_LOCAL_SESSION_MESSAGES = 80;
  * Authoritative persistence lives in the FastAPI SQLite + ChromaDB backend.
  */
 export class SessionCache {
+  private static stripEphemeralAttachments(messages: ChatMessage[]): ChatMessage[] {
+    return messages.map((msg) => {
+      if (!msg.attachments || msg.attachments.length === 0) return msg;
+      return {
+        ...msg,
+        attachments: msg.attachments.map(({ previewDataUrl: _drop, ...meta }) => meta),
+      };
+    });
+  }
+
   private static safeSetItem(key: string, value: string): void {
     try {
       localStorage.setItem(key, value);
@@ -37,10 +47,11 @@ export class SessionCache {
   }
 
   static saveActiveSession(sessionId: string, messages: ChatMessage[], touchInteraction = true): void {
-    const capped =
+    const capped = this.stripEphemeralAttachments(
       messages.length > MAX_LOCAL_SESSION_MESSAGES
         ? messages.slice(-MAX_LOCAL_SESSION_MESSAGES)
-        : messages;
+        : messages
+    );
     this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify({ sessionId, messages: capped }));
 
     // Keep sessions log lightweight (metadata only — avoids serializing 30 full histories on every sentence)
@@ -91,10 +102,11 @@ export class SessionCache {
     const active = this.getActiveSession();
     if (!skipArchive && currentMessages.length > 0) {
       this.saveActiveSession(active.sessionId, currentMessages, false);
-      const capped =
+      const capped = this.stripEphemeralAttachments(
         currentMessages.length > MAX_LOCAL_SESSION_MESSAGES
           ? currentMessages.slice(-MAX_LOCAL_SESSION_MESSAGES)
-          : currentMessages;
+          : currentMessages
+      );
       this.safeSetItem(`${STORAGE_SESSION_CACHE_PREFIX}${active.sessionId}`, JSON.stringify(capped));
     }
 

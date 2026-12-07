@@ -1,5 +1,11 @@
 import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import { OFFLINE_MODEL_ID, type AIResult } from './llmCatalog';
+import type {
+  VisionImagePayload,
+  VisionRequestConfigPayload,
+  VisionTextAttachmentPayload,
+} from './vision/types';
+import type { PdfExtractionResult } from './vision/fileIntake';
 import {
   AffectState,
   ApprovalDecisionResponse,
@@ -78,8 +84,45 @@ export interface BackendChatResponse {
   affectState?: AffectState | null;
   toolEvents?: ToolExecutionEvent[];
   pendingApprovals?: PendingToolApproval[];
+  visionModelUsed?: string;
+  secretsRedactedCount?: number;
+  noComment?: boolean;
   /** true when the stream was cancelled (barge-in / new message) before any sentence arrived */
   aborted?: boolean;
+}
+
+export interface VisionChatOptions {
+  images?: VisionImagePayload[];
+  textAttachments?: VisionTextAttachmentPayload[];
+  visionConfig?: VisionRequestConfigPayload;
+  silentNoComment?: boolean;
+  activeWindowTitle?: string;
+}
+
+export interface VisionStatusSnapshot {
+  ok: boolean;
+  pypdfAvailable: boolean;
+  windowSensorSupported: boolean;
+  defaultLocalUrl: string;
+  cloudVisionProviders: { gemini: boolean; groq: boolean; openrouter: boolean };
+  limits: {
+    maxImages: number;
+    maxImageBytes: number;
+    maxTotalAttachmentChars: number;
+    maxPdfBytes: number;
+  };
+}
+
+export interface LocalVisionModelEntry {
+  id: string;
+  visionLikely: boolean;
+}
+
+export interface ActiveWindowSnapshot {
+  supported: boolean;
+  title: string | null;
+  isSensitive: boolean;
+  matchedRule: string | null;
 }
 
 export interface ChatStreamHandlers {
@@ -168,7 +211,8 @@ export class BackendService {
     systemEvent?: AutonomousEventType,
     lang?: string,
     canonicalVoice?: boolean,
-    allowAutoOpenMedia: boolean = false
+    allowAutoOpenMedia: boolean = false,
+    visionOpts?: VisionChatOptions
   ): string {
     const formattedHistory = history.slice(-20).map((msg) => ({
       role: msg.sender === 'user' ? 'user' : 'model',
@@ -191,6 +235,13 @@ export class BackendService {
       allowModelFallback,
       allowOfflineSimulatorFallback,
       allowAutoOpenMedia: Boolean(allowAutoOpenMedia),
+      ...(visionOpts?.images && visionOpts.images.length > 0 ? { images: visionOpts.images } : {}),
+      ...(visionOpts?.textAttachments && visionOpts.textAttachments.length > 0
+        ? { textAttachments: visionOpts.textAttachments }
+        : {}),
+      ...(visionOpts?.visionConfig ? { visionConfig: visionOpts.visionConfig } : {}),
+      ...(visionOpts?.silentNoComment ? { silentNoComment: true } : {}),
+      ...(visionOpts?.activeWindowTitle ? { activeWindowTitle: visionOpts.activeWindowTitle } : {}),
     });
   }
 
@@ -206,13 +257,27 @@ export class BackendService {
     lang?: string,
     canonicalVoice?: boolean,
     allowAutoOpenMedia: boolean = false,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    visionOpts?: VisionChatOptions
   ): Promise<BackendChatResponse> {
     const res = await fetch(`${BACKEND_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia),
+      body: this.chatBody(
+        message,
+        sessionId,
+        apiKey,
+        history,
+        selectedModel,
+        allowModelFallback,
+        allowOfflineSimulatorFallback,
+        systemEvent,
+        lang,
+        canonicalVoice,
+        allowAutoOpenMedia,
+        visionOpts
+      ),
     });
 
     if (!res.ok) {
@@ -245,7 +310,8 @@ export class BackendService {
     handlers: ChatStreamHandlers,
     lang?: string,
     canonicalVoice?: boolean,
-    allowAutoOpenMedia: boolean = false
+    allowAutoOpenMedia: boolean = false,
+    visionOpts?: VisionChatOptions
   ): Promise<BackendChatResponse> {
     this.cancelChatStream();
     const ctrl = new AbortController();
@@ -315,7 +381,20 @@ export class BackendService {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: ctrl.signal,
-        body: this.chatBody(message, sessionId, apiKey, history, selectedModel, allowModelFallback, allowOfflineSimulatorFallback, systemEvent, lang, canonicalVoice, allowAutoOpenMedia),
+        body: this.chatBody(
+          message,
+          sessionId,
+          apiKey,
+          history,
+          selectedModel,
+          allowModelFallback,
+          allowOfflineSimulatorFallback,
+          systemEvent,
+          lang,
+          canonicalVoice,
+          allowAutoOpenMedia,
+          visionOpts
+        ),
       });
       if (!res.ok || !res.body) {
         const errorText = await res.text().catch(() => 'Erro no servidor Python');
@@ -424,6 +503,7 @@ export class BackendService {
     canonicalVoice?: boolean;
     stream?: ChatStreamHandlers;
     offlineMessage?: string;
+    vision?: VisionChatOptions;
   }): Promise<AIResult> {
     const key = params.apiKey?.trim() || '';
     const history = params.history || [];
@@ -461,7 +541,8 @@ export class BackendService {
             params.stream,
             params.lang,
             params.canonicalVoice,
-            allowAutoOpenMedia
+            allowAutoOpenMedia,
+            params.vision
           ).catch((streamErr) => {
             if (streamErr?.name === 'AbortError') {
               return { response: '', emotion: 'neutral' as Emotion, recalledMemories: [], aborted: true };
@@ -478,7 +559,9 @@ export class BackendService {
               params.systemEvent,
               params.lang,
               params.canonicalVoice,
-              allowAutoOpenMedia
+              allowAutoOpenMedia,
+              undefined,
+              params.vision
             );
           })
         : await this.queryChat(
@@ -492,7 +575,9 @@ export class BackendService {
             params.systemEvent,
             params.lang,
             params.canonicalVoice,
-            allowAutoOpenMedia
+            allowAutoOpenMedia,
+            undefined,
+            params.vision
           );
 
       const isOfflineSim =
@@ -521,6 +606,9 @@ export class BackendService {
         affectState: backendRes.affectState,
         toolEvents: backendRes.toolEvents,
         pendingApprovals: backendRes.pendingApprovals,
+        visionModelUsed: backendRes.visionModelUsed,
+        secretsRedactedCount: backendRes.secretsRedactedCount,
+        noComment: backendRes.noComment,
       };
     } catch (err: any) {
       const errMsg = err?.message || String(err);
@@ -936,5 +1024,76 @@ export class BackendService {
     } catch {
       return false;
     }
+  }
+
+  static async getVisionStatus(): Promise<VisionStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/status`);
+      if (res.ok) return (await res.json()) as VisionStatusSnapshot;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  static async listLocalVisionModels(baseUrl?: string): Promise<{
+    ok: boolean;
+    baseUrl: string;
+    models: LocalVisionModelEntry[];
+    error?: string | null;
+  }> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/local/models`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: baseUrl || undefined }),
+      });
+      if (res.ok) return await res.json();
+    } catch (err: any) {
+      return { ok: false, baseUrl: baseUrl || '', models: [], error: err?.message || 'Backend unreachable' };
+    }
+    return { ok: false, baseUrl: baseUrl || '', models: [], error: 'Failed to query local vision models' };
+  }
+
+  static async testLocalVision(
+    baseUrl: string | undefined,
+    model: string
+  ): Promise<{ ok: boolean; model?: string; latency_ms?: number | null; reply?: string; error?: string }> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/local/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: baseUrl || undefined, model }),
+      });
+      if (res.ok) return await res.json();
+      const text = await res.text().catch(() => `HTTP ${res.status}`);
+      return { ok: false, error: text };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Backend unreachable' };
+    }
+  }
+
+  static async getActiveWindow(): Promise<ActiveWindowSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/active-window`);
+      if (res.ok) return (await res.json()) as ActiveWindowSnapshot;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  static async extractPdf(file: File, redact = true): Promise<PdfExtractionResult> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${BACKEND_URL}/api/vision/extract-pdf?redact=${redact ? 'true' : 'false'}`, {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `PDF extraction failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as PdfExtractionResult;
   }
 }

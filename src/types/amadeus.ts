@@ -35,10 +35,10 @@ export type AppLanguage = 'pt' | 'en' | 'ja';
 export type MicMode = 'ptt' | 'hands_free';
 export type SttKeyMode = 'unified' | 'separate';
 export type TtsFallbackEngine = 'qwen_local' | 'kokoro' | 'edge_rvc' | 'web_speech';
-export type SettingsSectionId = 'cortex' | 'voice' | 'whisper' | 'display' | 'system';
+export type SettingsSectionId = 'cortex' | 'voice' | 'whisper' | 'vision' | 'display' | 'system';
 
 export type IdleInitiativeMode = 'off' | 'silent' | 'voice';
-export type AutonomousEventType = 'call_greeting' | 'idle_stage_1' | 'idle_stage_2';
+export type AutonomousEventType = 'call_greeting' | 'idle_stage_1' | 'idle_stage_2' | 'vision_proactive';
 
 export interface LLMFallbackSettings {
   allowModelFallback: boolean;
@@ -160,6 +160,16 @@ export interface PersonaProfile {
   memories: MemoryItem[];
 }
 
+export interface ChatAttachmentMeta {
+  id: string;
+  kind: 'screen' | 'camera' | 'file' | 'clipboard' | 'code' | 'text' | 'pdf';
+  label: string;
+  redactedCount?: number;
+  estimatedTokens?: number;
+  /** Ephemeral in-memory thumbnail URL; stripped before localStorage persistence. */
+  previewDataUrl?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'amadeus' | 'system';
@@ -172,6 +182,7 @@ export interface ChatMessage {
   ttsResponse?: string;
   toolEvents?: ToolExecutionEvent[];
   pendingApprovals?: PendingToolApproval[];
+  attachments?: ChatAttachmentMeta[];
 }
 
 export interface CallSession {
@@ -372,11 +383,25 @@ export interface BackendMetricsSnapshot {
     last: Record<string, any> | null;
     latency_ms: MetricSeriesSummary;
   };
+  vision?: {
+    turns_with_images: number;
+    screen_frames: number;
+    camera_frames: number;
+    file_attachments: number;
+    local_vlm_turns: number;
+    proactive_checks: number;
+    proactive_no_comment: number;
+    proactive_spoken: number;
+    secrets_redacted: number;
+    last: Record<string, any> | null;
+    latency_ms: MetricSeriesSummary;
+  };
   recent: {
     chat: ChatTurnMetrics[];
     tts: Record<string, any>[];
     cognitive?: Record<string, any>[];
     tools?: Record<string, any>[];
+    vision?: Record<string, any>[];
   };
 }
 

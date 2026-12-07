@@ -72,6 +72,9 @@ export interface AIResult {
   affectState?: AffectState | null;
   toolEvents?: ToolExecutionEvent[];
   pendingApprovals?: PendingToolApproval[];
+  visionModelUsed?: string;
+  secretsRedactedCount?: number;
+  noComment?: boolean;
 }
 
 export const OFFLINE_ONLY_OPTION: ModelOption = {
