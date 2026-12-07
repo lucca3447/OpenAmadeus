@@ -2,7 +2,7 @@
 
 A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)** multimodal conversational AI runtime inspired by the **Amadeus System** from *Steins;Gate 0*. It features a **Cognitive Core** (RAM Core Memory, asynchronous Sleep-Time Consolidation, bitemporal SQLite + FTS5/ChromaDB Hybrid RRF recall, ACT-R Beliefs, and a 3D PAD + Rapport affective engine), **fail-closed First-Party MCP agentic tools** (local Lab Notes + allowlisted HTTPS Wikipedia, YouTube & Music search/open with HITL approvals), **Smart Turn v3** CPU ONNX semantic end-of-turn detection, interactive visual novel sprite animations (with a copyright-safe procedural holographic silhouette fallback), F1/F2 spectral formant lip-sync, Silero neural VAD, real-time HTML5 Canvas oscilloscope telemetry, ultra-low-latency neural voice cloning (**Kurisu Qwen3-TTS Multilingual with CUDA Graphs**, **Kokoro-TTS 82M**, **Microsoft Edge-TTS**, and **Kurisu RVC v2**), and fault-tolerant multi-provider LLM orchestration.
 
-[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](https://semver.org/)
+[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://semver.org/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19.0-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -38,6 +38,7 @@ A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)**
 
 ### Core Highlights
 
+- **3-Tier Multimodal Vision (Screen + Camera + Files) & Privacy-First Co-Pilot (`v0.5.0`)**: Live Screen (`getDisplayMedia`) and Webcam (`getUserMedia`) perception in both Workbench and Visual Novel Call Mode, `Ctrl+V` / Drag & Drop images, code, and PDFs (`pypdf`), auto-promoted Cloud Vision (`Gemini Flash`, `Groq Llama 4 Scout`, `OpenRouter Gemma 4`) + 100% private Local VLM via **Ollama / LM Studio**, first-time per-provider Cloud consent gate, automatic secret redaction, sensitive-window auto-pause, and opt-in Canvas-Diff Proactive Co-Pilot (`[NO_COMMENT]`).
 - **Cognitive Core, Bitemporal Hybrid RAG & 3D PAD Affect Engine (`v0.4.0`)**: RAM-resident 4-block Core Memory (`0 ms` KV-prefix injection), Sleep-Time Consolidation (`CognitiveWorker`), SQLite FTS5 + ChromaDB Reciprocal Rank Fusion, ACT-R/Ebbinghaus Beliefs, optional Graphiti bridge, and continuous 3D **PAD + Rapport** emotional continuity with toggleable HUD visibility.
 - **Fail-Closed MCP Agentic Tooling & Safe `web_media` Server (`server/app/services/mcp/`)**: Zero-dependency JSON-RPC 2.0 `stdio` & SSRF-guarded Streamable HTTP client (`allowed_http_hosts`), atomic SQLite HITL approval cards, local `lab_notes`, and first-party HTTPS-allowlisted `web_media` (`search_wikipedia`, `search_youtube`, `search_music`, `open_media_url` with hybrid HITL/auto-open toggle).
 - **Smart Turn v3 Semantic End-of-Turn & Opt-In Cached Micro-Fillers**: Pure-NumPy Whisper log-mel + CPU ONNX `pipecat-ai/smart-turn-v3` holding mid-sentence pauses in Hands-Free VAD (`POST /api/voice/turn-check`) plus timbre-isolated disk-cached micro-fillers (`Setup → VOICE`, default OFF).
@@ -340,6 +341,19 @@ docker compose up --build -d
 | `/api/tools/approvals` | `GET` / `POST /{id}/approve` / `POST /{id}/reject` | Atomic single-use SQLite HITL approval queue with natural spoken confirmation |
 | `/api/memories` | `GET` / `POST` / `DELETE` | Bitemporal episodic memory & Beliefs inspection and management (SQLite FTS5 + ChromaDB) |
 | `/api/sessions` | `GET` / `POST` / `DELETE` | Conversation session persistence and history retrieval |
+| `/api/vision/status` | `GET` | Reports vision limits, `pypdf` & window-sensor availability, and `.env` Cloud vision providers |
+| `/api/vision/local/models` | `POST` | SSRF-guarded model discovery for local Ollama / LM Studio OpenAI-compatible VLM endpoints |
+| `/api/vision/local/test` | `POST` | 1-click 1×1 PNG multimodal probe verifying local VLM image inference & latency |
+| `/api/vision/active-window` | `GET` | Opt-in Tier-3 active window title readout (automatically masks sensitive windows to `null`) |
+| `/api/vision/extract-pdf` | `POST` | Bounded pure-Python `pypdf` text extraction with automatic secret redaction for all 3 tiers |
+
+### 👁️ 1-Minute Vision Setup (Cloud Zero-Setup or 100% Private Local Ollama)
+1. **Option A — Zero-Setup Cloud (Default):** If you already have a free **Gemini**, **Groq**, or **OpenRouter** key configured, click the **Screen** or **Camera** button in the chat bar (or paste a screenshot with `Ctrl+V`). OpenAmadeus asks for explicit first-time consent per Cloud provider and automatically routes only visual turns to a vision-capable model while keeping your fast text model intact.
+2. **Option B — 100% Private Local VLM (Ollama / LM Studio):**
+   ```bash
+   ollama pull qwen2.5vl:7b   # or: ollama pull gemma3:4b (lighter ~4 GB VRAM)
+   ```
+   Open **Setup → VISION**, select **Local VLM**, click **Detect Models**, and click **Test Vision** — no frames ever leave your machine.
 
 ## 📁 Repository Structure
 

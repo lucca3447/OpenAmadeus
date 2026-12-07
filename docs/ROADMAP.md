@@ -145,27 +145,22 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 
 ---
 
-### 👁️ `v0.5.0`: Flexible 3-Tier Multimodal Vision & Co-Pilot (Realigned)
-*Focus: Giving Kurisu genuine visual perception of the operator's workspace, screen, and documents without forcing expensive APIs or heavy local models.*
-1. **3-Tier Vision Engines (Configurable in Settings > Vision)**:
-   - **Tier 1 (Default — Free Cloud):** `Gemini 2.5 Flash` / `Groq Vision` / Remote Colab worker (`Qwen2.5-VL`) with 0 GB local VRAM footprint, high-resolution code and PDF reading.
-   - **Tier 2 (Local GPU Mainstream):** Quantized `Qwen2.5-VL 3B/7B` (4-bit via GGUF/Ollama) fitting alongside TTS on 8GB–12GB GPUs.
-   - **Tier 3 (Local Ultra-Light):** Fast local OCR + active window title inspection via CPU (ideal when playing GPU-intensive games).
-2. **On-Demand & Continuous Capture UX**:
-   - Quick toolbar button (Camera/Eye icon) + global configurable shortcut (`Alt+S`).
-   - Privacy toggle: *"Always show thumbnail preview before sending"* vs *"Instant silent capture"*.
-   - Continuous Screen Stream mode (`getDisplayMedia`) allowing Kurisu to inspect on-demand without repeated browser prompts.
-   - Canonical voice triggers (*"Kurisu, olha minha tela"*, *"O que está errado nesse código?"*).
-3. **Intelligent Proactive Co-Pilot Mode**:
-   - Active window/app change awareness (detecting transitions between IDE, browser, terminal, and games).
-   - Smart interval sampling (30–60s) with Canvas Diff pixel hash: unchanged screen = zero LLM requests.
-   - Silence filter (`NO_COMMENT`): Kurisu remains quiet unless detecting terminal exceptions, build completions, or noticeable distraction.
-4. **Code, PDF & Clipboard Analysis (Quick Chip + Laboratory Modal)**:
-   - Drag-and-drop file attachment chip above chat input with `Alt+C` clipboard paste support.
-   - Side-by-side 'Analysis Laboratory' modal: syntax-highlighted code / PDF viewer on the left, Kurisu's avatar and review on the right.
-5. **Authentic Kurisu Companion Persona & Privacy Filter**:
-   - Organic, contextual reactions: senior lab partner code review, academic curiosity on science papers, and subtle `@channel` humor on games.
-   - Automatic privacy masking for password fields, API tokens, and sensitive data.
+### 🟢 `v0.5.0`: 3-Tier Multimodal Vision (Screen + Camera + Files), Privacy-First Co-Pilot & Token Budgets (Completed — `feat/v050-multimodal-vision`)
+*Focus: Giving Kurisu genuine visual perception of the operator's screen, webcam, code, and PDFs with zero heavy Python setup friction, explicit Cloud consent, and strict free-tier token discipline.*
+1. ✅ **3-Tier Vision Engines & `/api/vision/*` Backend (Slice 1 — Completed)**:
+   - **Tier 1 (Zero-Setup Cloud — Default):** Auto-promotes visual turns only (`Gemini Flash`, `Groq Llama 4 Scout`, `OpenRouter Gemma 4 Free`) without overwriting the user's preferred text chat model, plus optional Dedicated Cloud Vision Key.
+   - **Tier 2 (Local GPU — 100% Private):** SSRF-guarded OpenAI-compatible client (`local_vlm.py`) connecting directly to **Ollama (`http://127.0.0.1:11434/v1`) / LM Studio** (`qwen2.5vl:7b`, `gemma3:4b`) with 1-click model discovery (`/api/vision/local/models`) and 1×1 PNG live probe (`/api/vision/local/test`) — zero extra CUDA/PyTorch bloat in `requirements.txt`.
+   - **Tier 3 (Ultra-Light CPU):** Pure-Python `pypdf` extraction (`/api/vision/extract-pdf`) with graceful fallback + opt-in Windows `ctypes` foreground window title sensor (`/api/vision/active-window`).
+   - Strict token & privacy guardrails: max 4 images (2 MB each), total 12k-char attachment budget (24k on Gemini/Local), automatic secret redaction (`privacy.py`), zero base64/file persistence in SQLite/ChromaDB, and 0 extra prompt tokens on text-only turns.
+2. ✅ **Tauri-Ready `FrameSource`, Capture Pipeline & Pure Checks (Slice 2 — Completed)**:
+   - Portable `FrameSource` interface (`src/services/vision/types.ts` + `webFrameSource.ts`) isolating `getDisplayMedia`/`getUserMedia` so `v0.6.0` Tauri v2 swaps in native desktop capture without rewriting backend/UI.
+   - Quality/token presets (`Eco` ~260 tok / `Balanced` ~520 tok / `HD Code`), `32×18` luma `frameDiff.ts`, trilingual `voiceTrigger.ts`, client `secretRedactor.ts`, `fileIntake.ts`, and `useVision.ts` (guaranteeing webcam LED shutdown on call end/unmount).
+3. ✅ **Privacy-First Cloud Consent, HUD Controls, PiP & Lightbox (Slice 3 — Completed)**:
+   - First-time per-provider `CloudVisionConsentModal` (`<dialog>`) with 1-click switch to Local Ollama, collapsible `VisionPipOverlay` (with 1-click 0-token Pause), Screen/Camera/Attach controls in both Workbench & Call Mode, `Alt+S` snapshot, `Ctrl+V` paste, Drag & Drop, and `AttachmentTray` + `AttachmentPreviewModal`.
+4. ✅ **`Setup → VISION` Tab, Vision Telemetry & Trilingual i18n (Slice 4 — Completed)**:
+   - Complete `VisionTab.tsx` (3-Tier engine cards, 1-click Ollama detect/test, Video-Call vs Economy mode, privacy & consent revocation, Co-Pilot controls), Vision & Privacy telemetry in `SystemTab.tsx`, and 100% `pt`/`en`/`ja` i18n parity.
+5. ✅ **Proactive Co-Pilot (`useVisionCoPilot`) & `vision_safety` Eval Gate (Slice 5 — Completed)**:
+   - Opt-in (`off` / `silent` / `voice`, default `off`) proactive observer with `32×18` Canvas Diff (unchanged screen = 0 requests), rolling hourly cap (`20/h` default), automatic privacy pause on sensitive windows (`1Password`, `Bitwarden`, `Incognito`, `.env`, banks), lean `768px` eco probes (`max_tokens=256`, 4-turn history, `[NO_COMMENT]` silence), and deterministic `vision_safety` gate in `run_evals.py`.
 
 ---
 
