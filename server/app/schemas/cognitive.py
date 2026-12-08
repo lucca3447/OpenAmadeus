@@ -5,7 +5,11 @@ import re
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.core.config import CORE_MEMORY_BLOCK_KEYS, CORE_MEMORY_MAX_BLOCK_CHARS
+from app.core.config import (
+    CORE_MEMORY_BLOCK_KEYS,
+    CORE_MEMORY_MAX_BLOCK_CHARS,
+    PERSONA_MEMORY_BLOCK_KEYS,
+)
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -59,6 +63,51 @@ class CoreMemoryPatch(BaseModel):
         return out
 
 
+class PersonaMemoryPatch(BaseModel):
+    """Per-persona diary, reflections, and open curiosities (Gemini responseSchema safe)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    relationship_notes: Optional[str] = Field(
+        default=None,
+        description="How the rapport, tone, and shared dynamic with this specific persona are evolving.",
+    )
+    current_threads: Optional[str] = Field(
+        default=None,
+        description="Active topics or ongoing conversations specifically shared with this persona.",
+    )
+    open_curiosities: Optional[str] = Field(
+        default=None,
+        description="1-3 genuine questions or follow-ups this persona is curious to bring up next time.",
+    )
+    last_reflection: Optional[str] = Field(
+        default=None,
+        description="Brief 1-2 sentence first-person diary impression from this persona's perspective.",
+    )
+
+    @field_validator(
+        "relationship_notes",
+        "current_threads",
+        "open_curiosities",
+        "last_reflection",
+        mode="before",
+    )
+    @classmethod
+    def _sanitize_persona_block(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = _clean_text(value, CORE_MEMORY_MAX_BLOCK_CHARS)
+        return cleaned or None
+
+    def to_non_empty_dict(self) -> Dict[str, str]:
+        out: Dict[str, str] = {}
+        for key in PERSONA_MEMORY_BLOCK_KEYS:
+            val = getattr(self, key, None)
+            if val:
+                out[key] = val
+        return out
+
+
 class ExtractedFact(BaseModel):
     """Individual durable fact distilled from a conversation session."""
 
@@ -105,6 +154,7 @@ class SleepTimeConsolidation(BaseModel):
 
     session_summary: str = Field(default="", max_length=600)
     core_memory_updates: CoreMemoryPatch = Field(default_factory=CoreMemoryPatch)
+    persona_memory_updates: PersonaMemoryPatch = Field(default_factory=PersonaMemoryPatch)
     facts: List[ExtractedFact] = Field(default_factory=list, max_length=8)
 
     @field_validator("session_summary", mode="before")
@@ -112,7 +162,7 @@ class SleepTimeConsolidation(BaseModel):
     def _sanitize_summary(cls, value: Any) -> str:
         return _clean_text(value, 600)
 
-    @field_validator("core_memory_updates", mode="before")
+    @field_validator("core_memory_updates", "persona_memory_updates", mode="before")
     @classmethod
     def _normalize_patch(cls, value: Any) -> Any:
         return {} if value is None else value

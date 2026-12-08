@@ -88,9 +88,10 @@ class VisionRequestConfig(BaseModel):
 class ChatRequest(BaseModel):
     message: str
     sessionId: Optional[str] = None
-    personaId: Optional[str] = "kurisu"
+    personaId: Optional[str] = "amadeus_kurisu"
     lang: Optional[str] = "pt"
     canonicalVoice: Optional[bool] = False
+    enableSubtext: Optional[bool] = False
     systemEvent: Optional[str] = None
     apiKey: Optional[str] = None
     history: List[HistoryTurn] = Field(default_factory=list)

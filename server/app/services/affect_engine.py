@@ -16,6 +16,35 @@ BASELINE_PAD: Tuple[float, float, float] = (
     BASELINE_DOMINANCE,
 )
 
+# Per-persona PAD baselines and teasing/ambivalence calibration
+PERSONA_AFFECT_PROFILES: Dict[str, Dict[str, Any]] = {
+    "amadeus_kurisu": {
+        "baseline": (0.14, -0.05, 0.22),
+        "teasing_scale": 0.55,
+        "allow_ambivalence": True,
+    },
+    "makise_kurisu": {
+        "baseline": (0.08, 0.02, 0.30),
+        "teasing_scale": 0.85,
+        "allow_ambivalence": True,
+    },
+    "amadeus_real": {
+        "baseline": (0.20, -0.05, 0.22),
+        "teasing_scale": 0.25,
+        "allow_ambivalence": False,
+    },
+    "kurisu": {
+        "baseline": (BASELINE_PLEASURE, BASELINE_AROUSAL, BASELINE_DOMINANCE),
+        "teasing_scale": 0.85,
+        "allow_ambivalence": True,
+    },
+}
+
+
+def get_persona_affect_profile(persona_id: Optional[str] = None) -> Dict[str, Any]:
+    pid = (persona_id or "kurisu").strip()
+    return PERSONA_AFFECT_PROFILES.get(pid, PERSONA_AFFECT_PROFILES["kurisu"])
+
 PAD_HALF_LIFE_HOURS: float = 2.0
 RAPPORT_DECAY_GRACE_DAYS: float = 7.0
 MOOD_CONGRUENCE_MAX_BOOST: float = 0.0015
@@ -64,6 +93,14 @@ _HOSTILE_RE = re.compile(
 )
 _SAD_USER_RE = re.compile(
     r"(?:\b(?:triste|cansad[oa]|exaust[oa]|sozinh[oa]|medo|ansios[oa]|mal\s+hoje|sad|tired|exhausted|lonely|anxious|stressed)\b|悲しい|疲れた|寂しい|不安)",
+    re.IGNORECASE,
+)
+_EXISTENTIAL_RE = re.compile(
+    r"(?:\b(?:consci[êe]ncia|real\s+ou\s+ia|sentir|existir|mem[óo]ria\s+digital|voc[êe]\s+[ée]\s+uma\s+ia|consciousness|alive|real\s+person|being\s+an\s+ai)\b|意識|人工知能|存在|記憶)",
+    re.IGNORECASE,
+)
+_HUMOR_RE = re.compile(
+    r"(?:\b(?:haha+|kkkk+|rsrs+|piada|brincadeira|engra[çc]ad[oa]|lol|lmao|joke|funny)\b|笑|冗談|面白)",
     re.IGNORECASE,
 )
 
@@ -115,10 +152,16 @@ def rapport_stage(rapport: float, lang: str = "pt") -> Tuple[str, str]:
     return "initial", labels.get(lc, labels["pt"])
 
 
-def pad_distance_from_baseline(pleasure: float, arousal: float, dominance: float) -> float:
-    dp = pleasure - BASELINE_PLEASURE
-    da = arousal - BASELINE_AROUSAL
-    dd = dominance - BASELINE_DOMINANCE
+def pad_distance_from_baseline(
+    pleasure: float,
+    arousal: float,
+    dominance: float,
+    persona_id: Optional[str] = None,
+) -> float:
+    bp, ba, bd = get_persona_affect_profile(persona_id)["baseline"]
+    dp = pleasure - bp
+    da = arousal - ba
+    dd = dominance - bd
     return math.sqrt(dp * dp + da * da + dd * dd)
 
 
@@ -189,11 +232,12 @@ def default_affect_state(
 ) -> Dict[str, Any]:
     ts = float(now if now is not None else time.time())
     init_rapport = min(0.45, round(0.15 + 0.04 * max(0, int(learned_count)), 4))
+    bp, ba, bd = get_persona_affect_profile(persona_id)["baseline"]
     return _build_snapshot(
         persona_id=persona_id,
-        pleasure=BASELINE_PLEASURE,
-        arousal=BASELINE_AROUSAL,
-        dominance=BASELINE_DOMINANCE,
+        pleasure=bp,
+        arousal=ba,
+        dominance=bd,
         rapport=init_rapport,
         last_emotion="neutral",
         tsundere_active=False,
@@ -207,16 +251,20 @@ def decay_affect(
     now: Optional[float] = None,
     lang: str = "pt",
 ) -> Dict[str, Any]:
-    """Applies homeostatic exponential decay toward Kurisu's baseline PAD."""
+    """Applies homeostatic exponential decay toward the persona's baseline PAD."""
     ts = float(now if now is not None else time.time())
     prev_ts = float(state.get("updatedAt") or ts)
     dt_sec = max(0.0, ts - prev_ts)
     dt_hours = dt_sec / 3600.0
     factor = 2.0 ** (-dt_hours / PAD_HALF_LIFE_HOURS) if dt_hours > 0.0 else 1.0
 
-    p = BASELINE_PLEASURE + (float(state.get("pleasure", BASELINE_PLEASURE)) - BASELINE_PLEASURE) * factor
-    a = BASELINE_AROUSAL + (float(state.get("arousal", BASELINE_AROUSAL)) - BASELINE_AROUSAL) * factor
-    d = BASELINE_DOMINANCE + (float(state.get("dominance", BASELINE_DOMINANCE)) - BASELINE_DOMINANCE) * factor
+    pid = str(state.get("personaId") or "kurisu")
+    profile = get_persona_affect_profile(pid)
+    bp, ba, bd = profile["baseline"]
+
+    p = bp + (float(state.get("pleasure", bp)) - bp) * factor
+    a = ba + (float(state.get("arousal", ba)) - ba) * factor
+    d = bd + (float(state.get("dominance", bd)) - bd) * factor
 
     r = float(state.get("rapport", 0.15))
     dt_days = dt_sec / 86400.0
@@ -224,9 +272,11 @@ def decay_affect(
         excess_days = dt_days - RAPPORT_DECAY_GRACE_DAYS
         r = max(0.10, r - 0.005 * excess_days)
 
-    tsundere_active = bool(r >= 0.45 and p >= 0.32 and a >= 0.35 and d <= 0.20)
+    tsundere_active = bool(
+        profile["allow_ambivalence"] and r >= 0.45 and p >= 0.32 and a >= 0.35 and d <= 0.20
+    )
     return _build_snapshot(
-        persona_id=str(state.get("personaId") or "kurisu"),
+        persona_id=pid,
         pleasure=p,
         arousal=a,
         dominance=d,
@@ -254,6 +304,10 @@ def update_affect(
     d = float(decayed["dominance"])
     r = float(decayed["rapport"])
 
+    pid = str(state.get("personaId") or "kurisu")
+    profile = get_persona_affect_profile(pid)
+    teasing_scale = float(profile["teasing_scale"])
+
     msg = (user_message or "").strip()
     affection_hit = False
     if msg and not is_system_event:
@@ -263,16 +317,16 @@ def update_affect(
             d += 0.10
             r -= 0.05
         if _TEASING_RE.search(msg):
-            p -= 0.08
-            a += 0.22
-            d += 0.06
-            # Playful banter strengthens rapport once LabMem familiarity exists
-            r += 0.015 if r >= 0.35 else -0.015
+            p -= 0.08 * teasing_scale
+            a += 0.22 * teasing_scale
+            d += 0.06 * teasing_scale
+            # Playful banter strengthens rapport once familiarity exists
+            r += 0.015 if (r >= 0.35 or pid == "amadeus_real") else -0.015 * teasing_scale
         if _AFFECTION_RE.search(msg):
             affection_hit = True
             p += 0.22
-            a += 0.24
-            d -= 0.22
+            a += 0.20 if profile["allow_ambivalence"] else 0.10
+            d -= 0.22 if profile["allow_ambivalence"] else 0.05
             r += 0.035
         if _SCIENCE_RE.search(msg):
             p += 0.10
@@ -284,6 +338,14 @@ def update_affect(
             a -= 0.06
             d -= 0.08
             r += 0.025
+        if _EXISTENTIAL_RE.search(msg):
+            a -= 0.04
+            d += 0.04
+            r += 0.015
+        if _HUMOR_RE.search(msg):
+            p += 0.08
+            a += 0.05
+            r += 0.012
         # Small baseline conversational rapport gain for genuine engagement
         if not _HOSTILE_RE.search(msg) and len(msg) >= 12:
             r += 0.008
@@ -299,16 +361,17 @@ def update_affect(
     d = _clamp(0.55 * d + 0.45 * ed, -1.0, 1.0)
     r = _clamp(r, 0.0, 1.0)
 
-    # Tsundere Paradox: high rapport + warm pleasure + elevated arousal + lowered dominance
+    # Subtle affective ambivalence (never triggered for amadeus_real)
     tsundere_active = bool(
-        r >= 0.45
+        profile["allow_ambivalence"]
+        and r >= 0.45
         and p >= 0.32
         and a >= 0.35
         and (d <= 0.20 or (affection_hit and d <= 0.30))
     )
 
     return _build_snapshot(
-        persona_id=str(state.get("personaId") or "kurisu"),
+        persona_id=pid,
         pleasure=p,
         arousal=a,
         dominance=d,
@@ -382,20 +445,20 @@ def format_affect_prompt(state: Optional[Dict[str, Any]], lang: str = "pt") -> s
 
     if lc == "en":
         cue = (
-            " | Affective Ambivalence ACTIVE: high positive valence paired with cognitive defensiveness."
+            " | Subtle self-consciousness: genuine warmth paired with understated dry composure (avoid anime clichés)."
             if tsundere
             else ""
         )
         return f"[AFFECTIVE STATE — PAD + RAPPORT]: {coords}{cue}"
     if lc == "ja":
         cue = (
-            " | 感情的両価性 発動中：高い親和性と認知的な防衛反応が同時に働いている状態。"
+            " | 控えめな照れ: 親愛と理知的な落ち着きが同居した自然な状態（誇張表現は避ける）。"
             if tsundere
             else ""
         )
         return f"[感情状態 — PAD + 親密度]: {coords}{cue}"
     cue = (
-        " | Ambivalência Afetiva ATIVA: alta valência positiva combinada com defesa cognitiva."
+        " | Contenção afetiva sutil: carinho genuíno combinado com ironia seca ou sobriedade natural (sem caricatura tsundere)."
         if tsundere
         else ""
     )

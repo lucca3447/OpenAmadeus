@@ -1,17 +1,25 @@
 import asyncio
 from typing import Annotated, Optional
 from fastapi import APIRouter, Body, HTTPException, Query
-from app.core.config import CORE_MEMORY_BLOCK_KEYS
+from app.core.config import CORE_MEMORY_BLOCK_KEYS, DEFAULT_PERSONA_ID, PERSONA_MEMORY_BLOCK_KEYS
 from app.db.memory_store import memory_store
-from app.schemas.cognitive import CoreMemoryPatch
+from app.schemas.cognitive import CoreMemoryPatch, PersonaMemoryPatch
 from app.schemas.memory import AddMemoryRequest
 from app.services.cognitive_worker import cognitive_worker
+from app.services.persona_service import resolve_persona_id
 
 router = APIRouter()
 
+
 @router.get("/core-memory")
-def get_core_memory():
-    return {"blocks": memory_store.get_core_memory_snapshot()}
+def get_core_memory(persona_id: Annotated[Optional[str], Query()] = None):
+    pid = resolve_persona_id(persona_id)
+    return {
+        "blocks": memory_store.get_core_memory_snapshot(),
+        "personaId": pid,
+        "personaBlocks": memory_store.get_persona_memory_snapshot(pid),
+    }
+
 
 @router.put("/core-memory")
 def update_core_memory(patch: CoreMemoryPatch):
@@ -21,6 +29,7 @@ def update_core_memory(patch: CoreMemoryPatch):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "blocks": blocks}
 
+
 @router.delete("/core-memory/{block_key}")
 def delete_core_memory_block(block_key: str):
     if block_key not in CORE_MEMORY_BLOCK_KEYS:
@@ -28,23 +37,44 @@ def delete_core_memory_block(block_key: str):
     blocks = memory_store.delete_core_memory_block(block_key)
     return {"ok": True, "deleted": block_key, "blocks": blocks}
 
+
+@router.put("/persona-memory/{persona_id}")
+def update_persona_memory(persona_id: str, patch: PersonaMemoryPatch):
+    pid = resolve_persona_id(persona_id)
+    try:
+        blocks = memory_store.apply_persona_memory_patch(pid, patch.to_non_empty_dict())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "personaId": pid, "personaBlocks": blocks}
+
+
+@router.delete("/persona-memory/{persona_id}/{block_key}")
+def delete_persona_memory_block(persona_id: str, block_key: str):
+    if block_key not in PERSONA_MEMORY_BLOCK_KEYS:
+        raise HTTPException(status_code=400, detail=f"Invalid persona memory block key '{block_key}'.")
+    pid = resolve_persona_id(persona_id)
+    blocks = memory_store.delete_persona_memory_block(pid, block_key)
+    return {"ok": True, "personaId": pid, "deleted": block_key, "personaBlocks": blocks}
+
+
 @router.get("/affect")
 def get_affect_state(
-    persona_id: Annotated[str, Query()] = "kurisu",
+    persona_id: Annotated[str, Query()] = DEFAULT_PERSONA_ID,
     lang: Annotated[str, Query()] = "pt",
 ):
-    return memory_store.get_affect_state(persona_id=persona_id, lang=lang)
+    return memory_store.get_affect_state(persona_id=resolve_persona_id(persona_id), lang=lang)
+
 
 @router.post("/affect/reset")
 def reset_affect_state(
     payload: Optional[dict] = Body(default=None),
     reset_rapport: Annotated[bool, Query()] = False,
-    persona_id: Annotated[str, Query()] = "kurisu",
+    persona_id: Annotated[str, Query()] = DEFAULT_PERSONA_ID,
     lang: Annotated[str, Query()] = "pt",
 ):
     body = payload if isinstance(payload, dict) else {}
     eff_reset_rapport = bool(body.get("resetRapport", body.get("reset_rapport", reset_rapport)))
-    eff_persona = str(body.get("personaId", body.get("persona_id", persona_id)) or "kurisu")
+    eff_persona = resolve_persona_id(str(body.get("personaId", body.get("persona_id", persona_id)) or DEFAULT_PERSONA_ID))
     eff_lang = str(body.get("lang", lang) or "pt")
     affect = memory_store.reset_affect_state(
         persona_id=eff_persona,
@@ -53,16 +83,24 @@ def reset_affect_state(
     )
     return {"ok": True, "affect": affect}
 
+
 @router.get("/memories")
 def get_memories(
     include_history: Annotated[bool, Query()] = False,
     as_of: Annotated[Optional[float], Query()] = None,
+    persona_id: Annotated[Optional[str], Query()] = None,
 ):
-    return memory_store.get_all_memories(include_history=include_history, as_of=as_of)
+    return memory_store.get_all_memories(
+        include_history=include_history,
+        as_of=as_of,
+        persona_id=persona_id,
+    )
+
 
 @router.get("/memories/{memory_id}/history")
 def get_memory_history(memory_id: str):
     return {"memoryId": memory_id, "chain": memory_store.get_memory_history(memory_id)}
+
 
 @router.post("/memories")
 def create_memory(req: AddMemoryRequest):
@@ -74,37 +112,45 @@ def create_memory(req: AddMemoryRequest):
             emotional_weight=req.emotionalWeight or "Factual",
             source=req.source or "custom",
             keywords=" ".join(req.triggerKeywords or []),
+            persona_id=req.personaId,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
 @router.delete("/memories")
-def clear_learned_memories():
-    count = memory_store.clear_learned_memories()
+def clear_learned_memories(persona_id: Annotated[Optional[str], Query()] = None):
+    count = memory_store.clear_learned_memories(persona_id=persona_id)
     return {"ok": True, "deletedCount": count}
+
 
 @router.delete("/memories/{memory_id}")
 def delete_memory(memory_id: str):
     memory_store.delete_memory(memory_id)
     return {"ok": True, "deleted": memory_id}
 
+
 @router.get("/sessions")
-def get_sessions():
-    return memory_store.list_sessions()
+def get_sessions(persona_id: Annotated[Optional[str], Query()] = None):
+    return memory_store.list_sessions(persona_id=persona_id)
+
 
 @router.post("/sessions/new")
-def new_session():
-    session_id = memory_store.create_session()
-    return {"sessionId": session_id}
+def new_session(persona_id: Annotated[Optional[str], Query()] = None):
+    session_id = memory_store.create_session(persona_id=persona_id)
+    return {"sessionId": session_id, "personaId": resolve_persona_id(persona_id)}
+
 
 @router.get("/sessions/{session_id}/messages")
 def get_session_messages(session_id: str):
     return memory_store.get_session_messages(session_id)
 
+
 @router.delete("/sessions/{session_id}")
 def delete_session(session_id: str):
     memory_store.delete_session(session_id)
     return {"ok": True, "deleted": session_id}
+
 
 @router.post("/sessions/{session_id}/close")
 async def close_session(session_id: str):

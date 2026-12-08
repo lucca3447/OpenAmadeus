@@ -20,12 +20,14 @@ try:
 except Exception:  # pragma: no cover - fallback if internal module layout changes
     ONNXMiniLM_L6_V2 = None
 from app.core.config import (
+    DEFAULT_PERSONA_ID,
     SQLITE_PATH,
     CHROMA_DIR,
     MEMORY_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE,
     UPSERT_MAX_DISTANCE,
 )
+from app.services.persona_service import resolve_persona_id
 from app.db.approval_store import ToolApprovalMixin
 from app.db.cognitive_store import CognitiveStateMixin
 from app.db.hybrid_search import (
@@ -124,6 +126,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self._embed_cache: OrderedDict[str, List[float]] = OrderedDict()
         self._core_memory_lock = threading.Lock()
         self._core_memory_cache: Dict[str, Dict[str, Any]] = {}
+        self._persona_memory_cache: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._affect_lock = threading.Lock()
         self._affect_cache: Dict[str, Dict[str, Any]] = {}
         self._write_lock = threading.Lock()
@@ -239,24 +242,28 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             metadata={"description": "Fine-tuning dialogue exemplars for Dynamic Few-Shot prompting"}
         )
 
-    def seed_exemplars(self, dataset_path: Path):
+    def seed_exemplars(self, dataset_path: Path, persona_id: Optional[str] = None):
         """
-        Seeds dialogue exemplars from the fine-tuning dataset into ChromaDB.
-        Automatically upgrades legacy records that lack 'pose:' directives or 'lang' metadata.
+        Seeds dialogue exemplars from a JSONL dataset into ChromaDB scoped by persona_id and intent.
+        Safe to call once per persona without clobbering other personas' exemplars.
         """
         if not dataset_path.exists():
             return
 
+        pid = resolve_persona_id(persona_id)
         raw_bytes = dataset_path.read_bytes()
         dataset_hash = hashlib.sha256(raw_bytes).hexdigest()[:12]
         lines = [line.strip() for line in raw_bytes.decode("utf-8").splitlines() if line.strip()]
         total_lines = len(lines)
 
-        count = self.exemplars_collection.count()
-        if count == total_lines and count > 0:
-            sample = self.exemplars_collection.get(ids=["ex_0"], include=["metadatas"]) or {}
-            sample_metas = sample.get("metadatas") or []
-            first_meta = sample_metas[0] if sample_metas else {}
+        try:
+            existing = self.exemplars_collection.get(where={"persona_id": pid}, include=["metadatas"]) or {}
+        except Exception:
+            existing = {}
+        existing_ids = existing.get("ids") or []
+        existing_metas = existing.get("metadatas") or []
+        if len(existing_ids) == total_lines and total_lines > 0:
+            first_meta = existing_metas[0] if existing_metas else {}
             if first_meta.get("dataset_hash") == dataset_hash and first_meta.get("lang"):
                 return
 
@@ -270,23 +277,28 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 msgs = data.get("messages", [])
                 user_text = next((m["content"] for m in msgs if m["role"] == "user"), "")
                 asst_text = next((m["content"] for m in msgs if m["role"] == "assistant"), "")
-                lang = (data.get("lang") or "pt").strip().lower()
+                lang = (data.get("lang") or "pt").strip().lower()[:2]
+                intent = (data.get("intent") or "general").strip().lower()
+                row_pid = resolve_persona_id(data.get("persona_id") or pid)
                 if user_text and asst_text:
-                    ex_id = f"ex_{idx}"
+                    ex_id = f"{row_pid}_ex_{idx}"
                     ids.append(ex_id)
                     documents.append(user_text)
                     metadatas.append({
                         "user": user_text,
                         "assistant": asst_text,
                         "lang": lang,
+                        "persona_id": row_pid,
+                        "intent": intent,
                         "dataset_hash": dataset_hash,
                     })
             except Exception as e:
                 logger.warning("[Amadeus Core] Error parsing exemplar line %s: %s", idx, e)
 
         if ids:
-            if count > len(ids):
-                stale_ids = [f"ex_{i}" for i in range(len(ids), count)]
+            new_id_set = set(ids)
+            stale_ids = [eid for eid in existing_ids if eid not in new_id_set]
+            if stale_ids:
                 try:
                     self.exemplars_collection.delete(ids=stale_ids)
                 except Exception as exc:
@@ -294,9 +306,9 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             self.exemplars_collection.upsert(
                 ids=ids,
                 documents=documents,
-                metadatas=metadatas
+                metadatas=metadatas,
             )
-            logger.info("[Amadeus Core] ChromaDB seeded with %d Kurisu fine-tuning exemplars.", len(ids))
+            logger.info("[Amadeus Core] ChromaDB seeded with %d exemplars for persona '%s'.", len(ids), pid)
 
     def search_exemplars(
         self,
@@ -304,48 +316,80 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         n_results: int = 2,
         max_distance: float = EXEMPLAR_MAX_DISTANCE,
         lang: Optional[str] = None,
+        persona_id: Optional[str] = None,
+        intent: Optional[str] = None,
     ) -> List[Dict[str, str]]:
         """
-        Retrieves the most semantically relevant dialog turns from the fine-tuning dataset
-        within max_distance, optionally filtered by language (PT/EN/JA for v0.3+).
+        Retrieves semantically relevant dialogue exemplars within max_distance,
+        filtered by persona_id and language, with optional situational intent boost.
         """
         count = self.exemplars_collection.count()
         if count == 0:
             return []
 
-        limit = min(n_results, count)
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
+        eff_lang = lang.strip().lower()[:2] if lang else None
+        fetch_limit = min(max(n_results * 2, n_results), count)
         query_vec = self._embed_query(query)
         query_kwargs: Dict[str, Any] = (
-            {"query_embeddings": [query_vec], "n_results": limit}
+            {"query_embeddings": [query_vec], "n_results": fetch_limit}
             if query_vec is not None
-            else {"query_texts": [query], "n_results": limit}
+            else {"query_texts": [query], "n_results": fetch_limit}
         )
-        if lang:
-            query_kwargs["where"] = {"lang": lang.strip().lower()[:2]}
+
+        filters: List[Dict[str, Any]] = []
+        if eff_pid:
+            filters.append({"persona_id": eff_pid})
+        if eff_lang:
+            filters.append({"lang": eff_lang})
+        if len(filters) == 1:
+            query_kwargs["where"] = filters[0]
+        elif len(filters) > 1:
+            query_kwargs["where"] = {"$and": filters}
 
         try:
             results = self.exemplars_collection.query(**query_kwargs)
         except Exception:
-            fallback_kwargs: Dict[str, Any] = (
-                {"query_embeddings": [query_vec], "n_results": limit}
-                if query_vec is not None
-                else {"query_texts": [query], "n_results": limit}
-            )
-            results = self.exemplars_collection.query(**fallback_kwargs)
+            if eff_pid:
+                # Strict persona isolation: fallback to persona-only (drop lang filter) before giving up
+                try:
+                    p_kwargs: Dict[str, Any] = (
+                        {"query_embeddings": [query_vec], "n_results": fetch_limit, "where": {"persona_id": eff_pid}}
+                        if query_vec is not None
+                        else {"query_texts": [query], "n_results": fetch_limit, "where": {"persona_id": eff_pid}}
+                    )
+                    results = self.exemplars_collection.query(**p_kwargs)
+                except Exception:
+                    return []
+            else:
+                fallback_kwargs: Dict[str, Any] = (
+                    {"query_embeddings": [query_vec], "n_results": fetch_limit}
+                    if query_vec is not None
+                    else {"query_texts": [query], "n_results": fetch_limit}
+                )
+                results = self.exemplars_collection.query(**fallback_kwargs)
 
-        matched: List[Dict[str, str]] = []
+        matched: List[tuple[float, Dict[str, str]]] = []
         if results and results.get("metadatas") and len(results["metadatas"]) > 0:
             metas = results["metadatas"][0]
             distances = results["distances"][0] if results.get("distances") else []
             for i, meta in enumerate(metas):
-                dist = distances[i] if i < len(distances) else 999.0
+                dist = float(distances[i]) if i < len(distances) else 999.0
                 if dist <= max_distance:
-                    matched.append({
-                        "user": meta.get("user", ""),
-                        "assistant": meta.get("assistant", ""),
-                        "lang": meta.get("lang", "pt"),
-                    })
-        return matched
+                    ex_intent = str(meta.get("intent") or "general")
+                    eff_dist = dist - (0.08 if intent and ex_intent == intent else 0.0)
+                    matched.append((
+                        eff_dist,
+                        {
+                            "user": meta.get("user", ""),
+                            "assistant": meta.get("assistant", ""),
+                            "lang": meta.get("lang", "pt"),
+                            "personaId": meta.get("persona_id", DEFAULT_PERSONA_ID),
+                            "intent": ex_intent,
+                        },
+                    ))
+        matched.sort(key=lambda pair: pair[0])
+        return [item for _, item in matched[:n_results]]
 
     def rebuild_index(self, canonical_memories: Optional[List[Dict[str, Any]]] = None) -> int:
         """
@@ -360,7 +404,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT id, category, title, content, emotional_weight, source, COALESCE(keywords, '') AS keywords "
+                "SELECT id, category, title, content, emotional_weight, source, COALESCE(keywords, '') AS keywords, "
+                "COALESCE(persona_id, 'amadeus_kurisu') AS persona_id "
                 "FROM memories WHERE valid_to IS NULL"
             )
             rows = cursor.fetchall()
@@ -393,17 +438,23 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 "category": row["category"] or "biography",
                 "emotional_weight": row["emotional_weight"] or "Factual",
                 "source": row["source"] or "canonical",
-                "raw_content": content
+                "persona_id": resolve_persona_id(row["persona_id"]),
+                "raw_content": content,
             })
 
         self.collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
         return len(ids)
 
-    def seed_canonical_memories(self, memories: List[Dict[str, Any]]):
+    def seed_canonical_memories(
+        self,
+        memories: List[Dict[str, Any]],
+        persona_id: Optional[str] = None,
+    ):
         """
-        Seeds canonical memories into SQLite if missing, and synchronizes ChromaDB
+        Seeds canonical memories for a persona into SQLite if missing, and synchronizes ChromaDB
         via rebuild_index() whenever vector count diverges from SQLite count.
         """
+        pid = resolve_persona_id(persona_id)
         for mem in memories:
             if mem.get("id") and mem.get("triggerKeywords"):
                 self._canonical_keywords[mem["id"]] = mem["triggerKeywords"]
@@ -417,15 +468,16 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 emo_weight = mem.get("emotionalWeight", "Factual")
                 kw_str = " ".join(mem.get("triggerKeywords") or [])
                 cursor.execute(
-                    "SELECT title, content, emotional_weight, COALESCE(keywords, '') FROM memories WHERE id = ?",
+                    "SELECT title, content, emotional_weight, COALESCE(keywords, ''), COALESCE(persona_id, 'amadeus_kurisu') "
+                    "FROM memories WHERE id = ?",
                     (mem_id,),
                 )
                 row = cursor.fetchone()
                 if not row:
                     cursor.execute(
                         "INSERT INTO memories "
-                        "(id, category, title, content, emotional_weight, source, created_at, confidence, valid_from, valid_to, access_count, keywords) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)",
+                        "(id, category, title, content, emotional_weight, source, created_at, confidence, valid_from, valid_to, access_count, keywords, persona_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)",
                         (
                             mem_id,
                             mem.get("category", "biography"),
@@ -437,14 +489,15 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                             1.0,
                             now,
                             kw_str,
+                            pid,
                         ),
                     )
                     self._sync_fts_row(conn, mem_id, mem.get("source", "canonical"), mem["title"], mem["content"], kw_str)
                     changed_memories.append(mem)
-                elif (row[0], row[1], row[2], row[3]) != (mem["title"], mem["content"], emo_weight, kw_str):
+                elif (row[0], row[1], row[2], row[3], row[4]) != (mem["title"], mem["content"], emo_weight, kw_str, pid):
                     cursor.execute(
-                        "UPDATE memories SET title = ?, content = ?, emotional_weight = ?, keywords = ?, valid_to = NULL WHERE id = ?",
-                        (mem["title"], mem["content"], emo_weight, kw_str, mem_id),
+                        "UPDATE memories SET title = ?, content = ?, emotional_weight = ?, keywords = ?, persona_id = ?, valid_to = NULL WHERE id = ?",
+                        (mem["title"], mem["content"], emo_weight, kw_str, pid, mem_id),
                     )
                     self._sync_fts_row(conn, mem_id, mem.get("source", "canonical"), mem["title"], mem["content"], kw_str)
                     changed_memories.append(mem)
@@ -468,6 +521,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     "category": m.get("category", "biography"),
                     "emotional_weight": m.get("emotionalWeight", "Factual"),
                     "source": m.get("source", "canonical"),
+                    "persona_id": pid,
                     "raw_content": m["content"],
                 }
                 for m in changed_memories
@@ -479,20 +533,30 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         query: str,
         limit: int = 12,
         precomputed_learned: Optional[List[Dict[str, Any]]] = None,
+        persona_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Operator profile: returns up to `limit` most recent active learned beliefs from SQLite
-        plus any semantic learned matches within MEMORY_MAX_DISTANCE, deduplicated.
+        Persona-scoped operator episodic context: returns up to `limit` most recent active learned beliefs
+        from SQLite plus any semantic learned matches within MEMORY_MAX_DISTANCE, deduplicated.
         """
         # shortcut: recência pura até limit=12 + top-2 semântico; revisar se passar de ~50 fatos aprendidos.
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT id, category, title, content, emotional_weight, confidence, valid_from "
-                "FROM memories WHERE source = 'learned' AND valid_to IS NULL "
-                "ORDER BY COALESCE(last_accessed_at, created_at) DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if eff_pid:
+                rows = conn.execute(
+                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from "
+                    "FROM memories WHERE source = 'learned' AND valid_to IS NULL AND persona_id = ? "
+                    "ORDER BY COALESCE(last_accessed_at, created_at) DESC LIMIT ?",
+                    (eff_pid, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from "
+                    "FROM memories WHERE source = 'learned' AND valid_to IS NULL "
+                    "ORDER BY COALESCE(last_accessed_at, created_at) DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
         recent = [
             {
                 "id": r["id"],
@@ -507,18 +571,26 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             if r["title"] and r["content"]
         ]
         seen = {m["id"] for m in recent}
+        l_where: Dict[str, Any] = (
+            {"$and": [{"persona_id": eff_pid}, {"source": "learned"}]}
+            if eff_pid
+            else {"source": "learned"}
+        )
         semantic_learned = (
             precomputed_learned
             if precomputed_learned is not None
-            else self._query_memory_group(query, {"source": "learned"}, 2, MEMORY_MAX_DISTANCE, query_embedding=self._embed_query(query))
+            else self._query_memory_group(query, l_where, 2, MEMORY_MAX_DISTANCE, query_embedding=self._embed_query(query))
         )
         extra = [m for m in semantic_learned if m["id"] not in seen]
         return recent + extra
 
     @staticmethod
     def _memory_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        row_keys = row.keys()
+        pid = row["persona_id"] if "persona_id" in row_keys else DEFAULT_PERSONA_ID
         return {
             "id": row["id"],
+            "personaId": resolve_persona_id(pid),
             "category": row["category"],
             "title": row["title"],
             "content": row["content"],
@@ -542,11 +614,13 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         source: str = "learned",
         confidence: float = 0.85,
         keywords: str = "",
+        persona_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Persists a memory or non-destructively supersedes a colliding learned belief
+        Persists a persona-scoped memory or non-destructively supersedes a colliding learned belief
         in SQLite (bitemporal chain + FTS5) and ChromaDB. Reuses a single embedding call.
         """
+        pid = resolve_persona_id(persona_id)
         clean_category = _sanitize_field(category, 40) or "user"
         clean_title = _sanitize_field(title, 80)
         clean_content = _sanitize_field(content, 280)
@@ -569,7 +643,10 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             semantic_cand_id: Optional[str] = None
             if clean_source == "learned":
                 try:
-                    q_kwargs: Dict[str, Any] = {"n_results": 1, "where": {"source": "learned"}}
+                    q_kwargs: Dict[str, Any] = {
+                        "n_results": 1,
+                        "where": {"$and": [{"persona_id": pid}, {"source": "learned"}]},
+                    }
                     if doc_vec is not None:
                         q_kwargs["query_embeddings"] = [doc_vec]
                     else:
@@ -592,15 +669,15 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 if clean_source == "learned":
                     cursor.execute(
                         "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
-                        "FROM memories WHERE source = 'learned' AND valid_to IS NULL AND LOWER(TRIM(title)) = ? LIMIT 1",
-                        (clean_title.lower(),),
+                        "FROM memories WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL AND LOWER(TRIM(title)) = ? LIMIT 1",
+                        (pid, clean_title.lower()),
                     )
                     colliding = cursor.fetchone()
                     if colliding is None and semantic_cand_id:
                         colliding = cursor.execute(
                             "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
-                            "FROM memories WHERE id = ? AND valid_to IS NULL LIMIT 1",
-                            (semantic_cand_id,),
+                            "FROM memories WHERE id = ? AND persona_id = ? AND valid_to IS NULL LIMIT 1",
+                            (semantic_cand_id, pid),
                         ).fetchone()
 
                 if colliding is not None:
@@ -641,12 +718,12 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                             INSERT INTO memories (
                                 id, category, title, content, emotional_weight, source,
                                 created_at, confidence, valid_from, valid_to, superseded_by,
-                                access_count, last_accessed_at, keywords
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)
+                                access_count, last_accessed_at, keywords, persona_id
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)
                             """,
                             (
                                 mem_id, clean_category, clean_title, clean_content, clean_emotion,
-                                clean_source, now, clean_conf, now, now, clean_keywords,
+                                clean_source, now, clean_conf, now, now, clean_keywords, pid,
                             ),
                         )
                         self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
@@ -661,12 +738,12 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         INSERT INTO memories (
                             id, category, title, content, emotional_weight, source,
                             created_at, confidence, valid_from, valid_to, superseded_by,
-                            access_count, last_accessed_at, keywords
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)
+                            access_count, last_accessed_at, keywords, persona_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)
                         """,
                         (
                             mem_id, clean_category, clean_title, clean_content, clean_emotion,
-                            clean_source, now, clean_conf, now, now, clean_keywords,
+                            clean_source, now, clean_conf, now, now, clean_keywords, pid,
                         ),
                     )
                     self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
@@ -689,7 +766,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     "category": clean_category,
                     "emotional_weight": clean_emotion,
                     "source": clean_source,
-                    "raw_content": clean_content
+                    "persona_id": pid,
+                    "raw_content": clean_content,
                 }],
             }
             if doc_vec is not None:
@@ -698,6 +776,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
         out: Dict[str, Any] = {
             "id": mem_id,
+            "personaId": pid,
             "category": clean_category,
             "title": clean_title,
             "content": clean_content,
@@ -716,20 +795,35 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             out["reinforced"] = True
         return out
 
-    def clear_learned_memories(self) -> int:
+    def clear_learned_memories(self, persona_id: Optional[str] = None) -> int:
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         with self._conn() as conn:
             cursor = conn.cursor()
-            active_count = int(
-                cursor.execute(
-                    "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND valid_to IS NULL"
-                ).fetchone()[0]
-            )
-            cursor.execute("SELECT id FROM memories WHERE source = 'learned'")
-            all_ids = [r[0] for r in cursor.fetchall()]
-            if all_ids:
-                cursor.execute("DELETE FROM memories WHERE source = 'learned'")
-                self._delete_fts_ids(conn, all_ids)
-                conn.commit()
+            if eff_pid:
+                active_count = int(
+                    cursor.execute(
+                        "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL",
+                        (eff_pid,),
+                    ).fetchone()[0]
+                )
+                cursor.execute("SELECT id FROM memories WHERE source = 'learned' AND persona_id = ?", (eff_pid,))
+                all_ids = [r[0] for r in cursor.fetchall()]
+                if all_ids:
+                    cursor.execute("DELETE FROM memories WHERE source = 'learned' AND persona_id = ?", (eff_pid,))
+                    self._delete_fts_ids(conn, all_ids)
+                    conn.commit()
+            else:
+                active_count = int(
+                    cursor.execute(
+                        "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND valid_to IS NULL"
+                    ).fetchone()[0]
+                )
+                cursor.execute("SELECT id FROM memories WHERE source = 'learned'")
+                all_ids = [r[0] for r in cursor.fetchall()]
+                if all_ids:
+                    cursor.execute("DELETE FROM memories WHERE source = 'learned'")
+                    self._delete_fts_ids(conn, all_ids)
+                    conn.commit()
         if all_ids:
             try:
                 self.collection.delete(ids=all_ids)
@@ -763,21 +857,39 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self,
         include_history: bool = False,
         as_of: Optional[float] = None,
+        persona_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             if as_of is not None:
                 ts = float(as_of)
-                cursor.execute(
-                    "SELECT * FROM memories WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) "
-                    "ORDER BY created_at ASC",
-                    (ts, ts),
-                )
+                if eff_pid:
+                    cursor.execute(
+                        "SELECT * FROM memories WHERE persona_id = ? AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) "
+                        "ORDER BY created_at ASC",
+                        (eff_pid, ts, ts),
+                    )
+                else:
+                    cursor.execute(
+                        "SELECT * FROM memories WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) "
+                        "ORDER BY created_at ASC",
+                        (ts, ts),
+                    )
             elif include_history:
-                cursor.execute("SELECT * FROM memories ORDER BY created_at ASC")
+                if eff_pid:
+                    cursor.execute("SELECT * FROM memories WHERE persona_id = ? ORDER BY created_at ASC", (eff_pid,))
+                else:
+                    cursor.execute("SELECT * FROM memories ORDER BY created_at ASC")
             else:
-                cursor.execute("SELECT * FROM memories WHERE valid_to IS NULL ORDER BY created_at ASC")
+                if eff_pid:
+                    cursor.execute(
+                        "SELECT * FROM memories WHERE persona_id = ? AND valid_to IS NULL ORDER BY created_at ASC",
+                        (eff_pid,),
+                    )
+                else:
+                    cursor.execute("SELECT * FROM memories WHERE valid_to IS NULL ORDER BY created_at ASC")
             rows = cursor.fetchall()
             return [self._memory_row_to_dict(row) for row in rows]
 

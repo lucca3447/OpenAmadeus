@@ -8,3 +8,4 @@ class AddMemoryRequest(BaseModel):
     triggerKeywords: Optional[List[str]] = []
     emotionalWeight: Optional[str] = Field(default="Factual", max_length=80)
     source: Optional[str] = Field(default="custom", max_length=40)
+    personaId: Optional[str] = Field(default=None, max_length=64)

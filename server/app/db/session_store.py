@@ -7,6 +7,9 @@ import sqlite3
 import time
 from typing import Any, Dict, List, Optional
 
+from app.core.config import DEFAULT_PERSONA_ID
+from app.services.persona_service import resolve_persona_id
+
 
 def _sanitize_text(value: Optional[str], max_len: int) -> str:
     clean = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
@@ -17,13 +20,14 @@ def _sanitize_text(value: Optional[str], max_len: int) -> str:
 class SessionStoreMixin:
     """Mixin for MemoryStore handling SQLite sessions, messages, and consolidation state."""
 
-    def create_session(self) -> str:
+    def create_session(self, persona_id: Optional[str] = None) -> str:
         session_id = f"sess_{int(time.time())}_{os.urandom(3).hex()}"
+        pid = resolve_persona_id(persona_id)
         with self._conn() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT INTO sessions (id, started_at) VALUES (?, ?)",
-                (session_id, time.time()),
+                "INSERT INTO sessions (id, started_at, persona_id) VALUES (?, ?, ?)",
+                (session_id, time.time(), pid),
             )
             conn.commit()
         return session_id
@@ -80,13 +84,18 @@ class SessionStoreMixin:
         content: str,
         emotion: Optional[str] = None,
         recalled: Optional[List[str]] = None,
+        persona_id: Optional[str] = None,
     ) -> str:
         msg_id = f"msg_{int(time.time() * 1000)}_{os.urandom(2).hex()}"
+        pid = resolve_persona_id(persona_id)
         with self._conn() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT id FROM sessions WHERE id = ?", (session_id,))
             if not cursor.fetchone():
-                cursor.execute("INSERT INTO sessions (id, started_at) VALUES (?, ?)", (session_id, time.time()))
+                cursor.execute(
+                    "INSERT INTO sessions (id, started_at, persona_id) VALUES (?, ?, ?)",
+                    (session_id, time.time(), pid),
+                )
 
             if sender == "user":
                 clean_summary = content.strip()[:60] + ("..." if len(content.strip()) > 60 else "")
@@ -128,21 +137,33 @@ class SessionStoreMixin:
                 for row in rows
             ]
 
-    def list_sessions(self) -> List[Dict[str, Any]]:
+    def list_sessions(self, persona_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT s.id, s.started_at, s.ended_at, s.summary, s.context_summary, COUNT(m.id) as message_count
-                FROM sessions s
-                LEFT JOIN messages m ON s.id = m.session_id
-                GROUP BY s.id
-                ORDER BY s.started_at DESC
-            """)
+            if eff_pid:
+                cursor.execute("""
+                    SELECT s.id, s.started_at, s.ended_at, s.summary, s.context_summary, s.persona_id, COUNT(m.id) as message_count
+                    FROM sessions s
+                    LEFT JOIN messages m ON s.id = m.session_id
+                    WHERE s.persona_id = ?
+                    GROUP BY s.id
+                    ORDER BY s.started_at DESC
+                """, (eff_pid,))
+            else:
+                cursor.execute("""
+                    SELECT s.id, s.started_at, s.ended_at, s.summary, s.context_summary, s.persona_id, COUNT(m.id) as message_count
+                    FROM sessions s
+                    LEFT JOIN messages m ON s.id = m.session_id
+                    GROUP BY s.id
+                    ORDER BY s.started_at DESC
+                """)
             rows = cursor.fetchall()
             return [
                 {
                     "id": row["id"],
+                    "personaId": resolve_persona_id(row["persona_id"]),
                     "startedAt": int(row["started_at"] * 1000) if row["started_at"] else 0,
                     "endedAt": int(row["ended_at"] * 1000) if row["ended_at"] else None,
                     "summary": row["summary"],
@@ -152,18 +173,36 @@ class SessionStoreMixin:
                 for row in rows
             ]
 
-    def get_temporal_and_episodic_context(self, current_session_id: str, is_system_event: bool = False) -> Dict[str, Any]:
+    def get_temporal_and_episodic_context(
+        self,
+        current_session_id: str,
+        is_system_event: bool = False,
+        persona_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Returns elapsed seconds since the operator's previous message and the summary
-        of the most recent prior session for cross-session continuity.
+        of the most recent prior session for cross-session continuity (scoped by persona when provided).
         """
         now = time.time()
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute(
-                "SELECT timestamp, session_id FROM messages WHERE sender = 'user' ORDER BY timestamp DESC LIMIT 2"
-            )
+            if eff_pid:
+                cursor.execute(
+                    """
+                    SELECT m.timestamp, m.session_id
+                    FROM messages m
+                    JOIN sessions s ON s.id = m.session_id
+                    WHERE m.sender = 'user' AND s.persona_id = ?
+                    ORDER BY m.timestamp DESC LIMIT 2
+                    """,
+                    (eff_pid,),
+                )
+            else:
+                cursor.execute(
+                    "SELECT timestamp, session_id FROM messages WHERE sender = 'user' ORDER BY timestamp DESC LIMIT 2"
+                )
             user_rows = cursor.fetchall()
             if is_system_event:
                 prev_row = user_rows[0] if len(user_rows) >= 1 else None
@@ -171,14 +210,24 @@ class SessionStoreMixin:
                 prev_row = user_rows[1] if len(user_rows) >= 2 else None
             gap_seconds = max(0.0, now - float(prev_row["timestamp"])) if prev_row and prev_row["timestamp"] else None
 
-            cursor.execute(
-                """
-                SELECT id, context_summary, summary FROM sessions
-                WHERE id != ? AND (context_summary IS NOT NULL OR summary IS NOT NULL)
-                ORDER BY started_at DESC LIMIT 1
-                """,
-                (current_session_id or "",),
-            )
+            if eff_pid:
+                cursor.execute(
+                    """
+                    SELECT id, context_summary, summary FROM sessions
+                    WHERE id != ? AND persona_id = ? AND (context_summary IS NOT NULL OR summary IS NOT NULL)
+                    ORDER BY started_at DESC LIMIT 1
+                    """,
+                    (current_session_id or "", eff_pid),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT id, context_summary, summary FROM sessions
+                    WHERE id != ? AND (context_summary IS NOT NULL OR summary IS NOT NULL)
+                    ORDER BY started_at DESC LIMIT 1
+                    """,
+                    (current_session_id or "",),
+                )
             sess_row = cursor.fetchone()
 
         if sess_row and not sess_row["context_summary"]:
@@ -199,7 +248,7 @@ class SessionStoreMixin:
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             sess = conn.execute(
-                "SELECT id, consolidated_at, last_consolidated_msg_id, context_summary "
+                "SELECT id, consolidated_at, last_consolidated_msg_id, context_summary, persona_id "
                 "FROM sessions WHERE id = ?",
                 (session_id,),
             ).fetchone()
@@ -207,6 +256,7 @@ class SessionStoreMixin:
                 return {
                     "exists": False,
                     "sessionId": session_id,
+                    "personaId": DEFAULT_PERSONA_ID,
                     "consolidatedAt": None,
                     "lastConsolidatedMsgId": None,
                     "contextSummary": "",
@@ -234,6 +284,7 @@ class SessionStoreMixin:
         return {
             "exists": True,
             "sessionId": session_id,
+            "personaId": resolve_persona_id(sess["persona_id"]),
             "consolidatedAt": sess["consolidated_at"],
             "lastConsolidatedMsgId": sess["last_consolidated_msg_id"],
             "contextSummary": sess["context_summary"] or "",
