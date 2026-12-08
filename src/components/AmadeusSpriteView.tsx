@@ -9,7 +9,7 @@ import {
   resolveKurisuSprite,
 } from '../services/spriteCatalog';
 import { SpeechService } from '../services/speechService';
-import { Camera, User } from 'lucide-react';
+import { Camera, ImagePlus, User } from 'lucide-react';
 
 interface AmadeusSpriteViewProps {
   emotion: Emotion;
@@ -17,6 +17,8 @@ interface AmadeusSpriteViewProps {
   camera?: CameraFraming;
   cameraMode?: CameraMode;
   onChangeCameraMode?: (mode: CameraMode) => void;
+  onOpenSpritesSetup?: () => void;
+  spriteRevision?: number;
   isSpeaking: boolean;
   isListening?: boolean;
   isProcessing?: boolean;
@@ -47,6 +49,8 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
   camera,
   cameraMode: controlledCameraMode,
   onChangeCameraMode,
+  onOpenSpritesSetup,
+  spriteRevision = 1,
   isSpeaking,
   isListening = false,
   isProcessing = false,
@@ -131,11 +135,11 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
 
   useEffect(() => {
     preloadPrimarySprites(activeCamera);
-  }, [activeCamera]);
+  }, [activeCamera, spriteRevision]);
 
   useEffect(() => {
     preloadEmotionSprites(effectiveEmotion, effectivePose, activeCamera);
-  }, [effectiveEmotion, effectivePose, activeCamera]);
+  }, [effectiveEmotion, effectivePose, activeCamera, spriteRevision]);
 
   const handleCycleCamera = () => {
     const nextIdx = (CAMERA_CYCLE.indexOf(cameraMode) + 1) % CAMERA_CYCLE.length;
@@ -438,7 +442,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
         ref={spriteStageRef}
         className="relative z-10 w-full h-full flex items-center justify-center pointer-events-none pt-11 pb-2 px-2 transition-transform duration-150 ease-out"
       >
-        {!imageError ? (
+        {currentFrameUrl && !imageError ? (
           <div
             className={`relative w-full h-full flex items-center justify-center ${breatheClass} ${
               isPoseShifting ? 'animate-amadeus-pose-shift' : ''
@@ -468,42 +472,80 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
             />
           </div>
         ) : (
-          /* Holographic Silhouette Fallback */
+          /* Amadeus Holographic Core v2 (Audio & Emotion Reactive) */
           <div className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center select-none animate-fadeIn">
-            <div className="relative flex items-center justify-center mb-4">
+            <div className="relative flex items-center justify-center mb-5">
               <div
-                className={`absolute w-36 h-36 rounded-full border border-orange-500/40 transition-all duration-300 ${
-                  isSpeaking ? 'scale-125 opacity-80 animate-ping' : 'scale-100 opacity-20'
+                className={`absolute w-44 h-44 rounded-full border border-orange-500/35 transition-all duration-300 ${
+                  isSpeaking
+                    ? 'scale-125 opacity-85 animate-ping'
+                    : isProcessing
+                      ? 'scale-110 opacity-60 animate-pulse'
+                      : 'scale-100 opacity-25'
                 }`}
               />
-              <div className="relative w-28 h-28 rounded-full bg-gradient-to-b from-[#1c140e] to-[#090706] border-2 border-orange-400 shadow-[0_0_35px_rgba(249,115,22,0.35)] flex items-center justify-center overflow-hidden">
+              <div
+                className={`absolute w-36 h-36 rounded-full border border-amber-400/30 transition-transform duration-200 ${
+                  mouthState === 'open' ? 'scale-110' : mouthState === 'half' ? 'scale-105' : 'scale-100'
+                }`}
+              />
+              <div className="relative w-32 h-32 rounded-full bg-gradient-to-b from-[#1f160e] via-[#120d09] to-[#080605] border-2 border-orange-400/90 shadow-[0_0_42px_rgba(249,115,22,0.4)] flex flex-col items-center justify-center overflow-hidden">
                 <svg
                   viewBox="0 0 100 100"
-                  className={`w-20 h-20 text-orange-400 transition-transform duration-300 ${
-                    isSpeaking ? 'scale-105' : 'scale-100'
+                  className={`w-20 h-20 text-orange-400 transition-transform duration-150 ${
+                    mouthState === 'open' ? 'scale-110' : mouthState === 'half' ? 'scale-105' : 'scale-100'
                   }`}
                   fill="currentColor"
                 >
                   <path
-                    d="M50 20 A18 18 0 0 0 32 38 C32 46 36 51 40 54 C30 58 20 68 18 82 C28 85 40 86 50 86 C60 86 72 85 82 82 C80 68 70 58 60 54 C64 51 68 46 68 38 A18 18 0 0 0 50 20 Z"
-                    opacity="0.85"
+                    d="M50 18 A18 18 0 0 0 32 36 C32 44 36 49 40 52 C30 56 20 66 18 80 C28 83 40 84 50 84 C60 84 72 83 82 80 C80 66 70 56 60 52 C64 49 68 44 68 36 A18 18 0 0 0 50 18 Z"
+                    opacity="0.88"
                   />
-                  <path d="M30 38 Q25 50 28 65 Q33 55 35 48 Z" opacity="0.6" />
-                  <path d="M70 38 Q75 50 72 65 Q67 55 65 48 Z" opacity="0.6" />
+                  <path d="M30 36 Q25 48 28 63 Q33 53 35 46 Z" opacity="0.58" />
+                  <path d="M70 36 Q75 48 72 63 Q67 53 65 46 Z" opacity="0.58" />
                 </svg>
+                {/* Reactive voice waveform bars */}
+                <div className="absolute bottom-2.5 flex items-end gap-1 h-3">
+                  {[0, 1, 2, 3, 4].map((bar) => {
+                    const activeH =
+                      !isSpeaking
+                        ? 'h-1 opacity-40'
+                        : mouthState === 'open'
+                          ? bar === 2
+                            ? 'h-3 opacity-100'
+                            : 'h-2.5 opacity-90'
+                          : mouthState === 'half'
+                            ? bar % 2 === 0
+                              ? 'h-2 opacity-85'
+                              : 'h-1.5 opacity-75'
+                            : 'h-1 opacity-55';
+                    return (
+                      <span
+                        key={bar}
+                        className={`w-1 rounded-full bg-amber-300 transition-all duration-100 ${activeH}`}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
-            <div className="space-y-1.5 max-w-xs">
-              <span className="engraved-serif text-[10px] px-2.5 py-0.5 bg-black/80 border border-amber-900/60 text-orange-400 tracking-widest font-bold">
-                {t.fallbackSilhouette}
-              </span>
-              <p className="text-[11px] text-zinc-400 font-mono leading-relaxed">
-                {' '}
-                <code className="text-amber-300 bg-black/80 px-1 py-0.5 border border-amber-900/50">
-                  python scripts/setup_sprites.py
-                </code>
-              </p>
+            <div className="space-y-2 max-w-xs pointer-events-auto">
+              <div className="flex items-center justify-center gap-2">
+                <span className="engraved-serif text-[10px] px-2.5 py-0.5 bg-black/80 border border-amber-900/60 text-orange-400 tracking-widest font-bold">
+                  AMADEUS HOLOGRAM · {canonicalEmotion.toUpperCase()}
+                </span>
+              </div>
+              {onOpenSpritesSetup && (
+                <button
+                  type="button"
+                  onClick={onOpenSpritesSetup}
+                  className="copper-capsule inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-mono text-amber-200 hover:text-white transition-colors"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-orange-400" />
+                  <span>{t.fallbackSilhouette}</span>
+                </button>
+              )}
             </div>
           </div>
         )}
