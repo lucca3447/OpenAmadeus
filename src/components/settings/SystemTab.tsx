@@ -1,5 +1,5 @@
-import React from 'react';
-import { Activity, ExternalLink, Layers, Loader2, Zap } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Activity, AlertTriangle, CheckCircle2, Download, ExternalLink, Layers, Loader2, Sparkles, Upload, Zap } from 'lucide-react';
 import {
   AffectState,
   BackendMetricsSnapshot,
@@ -10,7 +10,7 @@ import {
   VoiceEngineStatus,
   VoiceSettings,
 } from '../../types/amadeus';
-import { BackendHealth } from '../../services/backendService';
+import { BackendHealth, BackendService, type SetupStatusSnapshot } from '../../services/backendService';
 import { getUiText } from '../../i18n';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
@@ -37,6 +37,7 @@ interface SystemTabProps {
   tempSttKey: string;
   effectiveServerProvider: 'offline' | 'groq' | 'openrouter' | 'gemini';
   setActiveSection: (sec: SettingsSectionId) => void;
+  onReopenOnboarding?: () => void;
 }
 
 export const SystemTab: React.FC<SystemTabProps> = ({
@@ -61,7 +62,31 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   tempSttKey,
   effectiveServerProvider,
   setActiveSection,
+  onReopenOnboarding,
 }) => {
+  const [setupStatus, setSetupStatus] = useState<SetupStatusSnapshot | null>(null);
+  const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    void BackendService.getSetupStatus(false).then((s) => {
+      if (s) setSetupStatus(s);
+    });
+  }, []);
+
+  const handleRestoreFile = async (file: File) => {
+    setRestoring(true);
+    setRestoreMsg(null);
+    try {
+      const res = await BackendService.restoreBackup(file);
+      setRestoreMsg(`Backup restaurado (${res.restored.join(', ')}). Recarregue a página para atualizar as memórias.`);
+    } catch (err: any) {
+      setRestoreMsg(`Erro: ${err?.message || 'Falha ao restaurar backup.'}`);
+    } finally {
+      setRestoring(false);
+    }
+  };
   const isOnlineBackend = diagHealth?.status === 'online';
   const qwenReady =
     diagVoice?.qwen_remote.status === 'ready' || diagVoice?.qwen_local.status === 'ready';
@@ -137,6 +162,85 @@ export const SystemTab: React.FC<SystemTabProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* System Doctor, Onboarding Shortcut & Memory Backup/Restore */}
+      <div className="p-4 border border-amber-900/60 bg-black/75 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-orange-400 shrink-0" />
+            <h3 className="engraved-serif text-xs font-bold text-amber-100">
+              SYSTEM DOCTOR &amp; BACKUP DE MEMÓRIAS
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onReopenOnboarding && (
+              <button
+                type="button"
+                onClick={onReopenOnboarding}
+                className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1"
+              >
+                <Sparkles className="w-3 h-3 text-orange-400" />
+                <span>Reabrir Assistente Inicial</span>
+              </button>
+            )}
+            <a
+              href={BackendService.getBackupDownloadUrl()}
+              download
+              className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3 text-orange-400" />
+              <span>Exportar Backup (.zip)</span>
+            </a>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleRestoreFile(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => restoreInputRef.current?.click()}
+              className="px-2.5 py-1 border border-amber-900/60 bg-black/70 text-[10px] font-mono text-zinc-200 hover:text-white hover:border-orange-400 inline-flex items-center gap-1 disabled:opacity-40"
+            >
+              {restoring ? <Loader2 className="w-3 h-3 animate-spin text-orange-400" /> : <Upload className="w-3 h-3 text-orange-400" />}
+              <span>Restaurar (.zip)</span>
+            </button>
+          </div>
+        </div>
+
+        {restoreMsg && (
+          <div className="px-3 py-1.5 border border-amber-700/50 bg-black/80 text-xs font-mono text-amber-200">
+            {restoreMsg}
+          </div>
+        )}
+
+        {setupStatus?.doctor && setupStatus.doctor.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+            {setupStatus.doctor.map((chk) => (
+              <div
+                key={chk.id}
+                className="px-2.5 py-1.5 border border-zinc-800 bg-zinc-950/80 flex items-center gap-2"
+              >
+                {chk.status === 'ok' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${chk.status === 'error' ? 'text-rose-400' : 'text-amber-400'}`} />
+                )}
+                <span className="text-zinc-300 truncate" title={chk.detail}>
+                  <strong className="text-amber-200 uppercase mr-1">{chk.id}:</strong>
+                  {chk.detail}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Live Latency Telemetry & Diagnostics */}
       <div className="p-4 border border-orange-500/40 bg-black/75 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

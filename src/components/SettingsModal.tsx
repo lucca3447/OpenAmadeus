@@ -27,7 +27,7 @@ import {
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
 import { testApiKeyConnection } from '../services/llmCatalog';
-import { BackendService, BackendHealth } from '../services/backendService';
+import { BackendService, BackendHealth, type SpritesStatusSnapshot } from '../services/backendService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../hooks/usePersistedSettings';
 import { DEFAULT_VISION_SETTINGS, type VisionSettings } from '../services/vision/types';
@@ -68,6 +68,8 @@ interface SettingsModalProps {
   activePersonaId?: string;
   personas?: PersonaSummary[];
   onSelectPersona?: (personaId: string) => void;
+  onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
+  onReopenOnboarding?: () => void;
 }
 
 const CAPSULE_SECTIONS: { id: SettingsSectionId; label: string; icon: React.FC<{ className?: string }> }[] = [
@@ -109,6 +111,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activePersonaId = 'amadeus_kurisu',
   personas = [],
   onSelectPersona,
+  onSpritesUpdated,
+  onReopenOnboarding,
 }) => {
   const ui = getUiText(uiLang || lang);
   const t = ui.settingsModal;
@@ -590,6 +594,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onToggleEmotionHud={onToggleEmotionHud}
                 defaultCamera={defaultCamera}
                 onSaveDefaultCamera={onSaveDefaultCamera}
+                onSpritesUpdated={onSpritesUpdated}
               />
             )}
 
@@ -616,6 +621,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 tempSttKey={tempSttKey}
                 effectiveServerProvider={effectiveServerProvider}
                 setActiveSection={setActiveSection}
+                onReopenOnboarding={
+                  onReopenOnboarding
+                    ? () => {
+                        onClose();
+                        onReopenOnboarding();
+                      }
+                    : undefined
+                }
               />
             )}
           </div>

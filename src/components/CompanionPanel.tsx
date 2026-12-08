@@ -20,6 +20,8 @@ interface CompanionPanelProps {
   affectState?: AffectState | null;
   showEmotionHud?: boolean;
   onToggleEmotionHud?: () => void;
+  onOpenSpritesSetup?: () => void;
+  spriteRevision?: number;
   lang?: string;
 }
 
@@ -38,6 +40,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   affectState,
   showEmotionHud = true,
   onToggleEmotionHud,
+  onOpenSpritesSetup,
+  spriteRevision = 1,
   lang,
 }) => {
   const t = getUiText(lang).companion;
@@ -68,6 +72,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
         <AmadeusSpriteView
           emotion={emotion}
           pose={pose}
+          onOpenSpritesSetup={onOpenSpritesSetup}
+          spriteRevision={spriteRevision}
           camera={camera}
           cameraMode={cameraMode}
           onChangeCameraMode={onChangeCameraMode}

@@ -1,6 +1,8 @@
 import React from 'react';
 import { getUiText } from '../../i18n';
+import type { SpritesStatusSnapshot } from '../../services/backendService';
 import { EngravedToggleRow } from './EngravedToggleRow';
+import { SpritesSection } from './SpritesSection';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -12,6 +14,7 @@ interface DisplayTabProps {
   onToggleEmotionHud?: (enabled: boolean) => void;
   defaultCamera: 'auto' | 'closeup' | 'medium' | 'full';
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
+  onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
 }
 
 export const DisplayTab: React.FC<DisplayTabProps> = ({
@@ -22,8 +25,11 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   onToggleEmotionHud,
   defaultCamera,
   onSaveDefaultCamera,
+  onSpritesUpdated,
 }) => (
   <div className="space-y-6">
+    {/* VN Sprite Studio & Custom Avatar Packs */}
+    <SpritesSection onSpritesUpdated={onSpritesUpdated} />
     <EngravedToggleRow
       className=""
       label={t.displaySec.scanlinesLabel}
