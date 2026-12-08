@@ -375,6 +375,8 @@ export const JA_UI_TEXT = {
       personaSectionDesc: 'Amadeus (SG0)・牧瀬紅莉栖・OpenAmadeus (現実世界) ごとに記憶・日記・感情・通話履歴を分離します。',
       subtextLabel: '発話前の内部サブテキスト（より自然な応答）',
       subtextDesc: 'ONにすると発話前に短い非表示の思考（<internal>）を挟み、定型的な反応を抑えます（TTFT +約200〜350ms）。',
+      reasoningLabel: 'ディープ推論モード（Thinking / Reasoning）',
+      reasoningDesc: 'OFF（標準）ではGemini/Groqの非表示思考を無効化し高速音声応答（約1〜2秒）を維持します。高度なコード・物理・数学の質問時のみONにしてください。',
     },
     voiceSec: {
       primaryEngineLabel: 'メイン音声合成エンジン',

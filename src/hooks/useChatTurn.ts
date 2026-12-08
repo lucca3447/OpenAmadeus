@@ -247,7 +247,6 @@ export function useChatTurn(params: UseChatTurnParams) {
     };
     let ttfaLogged = false;
     let measuredTtfaMs: number | null = null;
-    setLastTurnTelemetry({ timestamp: turnTs, e2eTtfaMs: null, sttMs: turnSttMs, backend: null, audio: { underruns: 0 } });
     let subtitleText = '';
     let accumulatedTtsText = '';
     let fullStreamResponse = '';
@@ -361,7 +360,7 @@ export function useChatTurn(params: UseChatTurnParams) {
                   setLastTurnTelemetry((prev) =>
                     prev && prev.timestamp === turnTs
                       ? { ...prev, e2eTtfaMs: ms, audio: SpeechService.getLastAudioMetrics() }
-                      : prev
+                      : { timestamp: turnTs, e2eTtfaMs: ms, sttMs: turnSttMs, backend: null, audio: SpeechService.getLastAudioMetrics() }
                   );
                   console.info(`[OpenAmadeus] ttfa_ms=${ms}`);
                 }

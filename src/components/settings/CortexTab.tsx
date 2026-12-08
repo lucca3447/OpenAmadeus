@@ -209,6 +209,14 @@ export const CortexTab: React.FC<CortexTabProps> = ({
 
       <EngravedToggleRow
         className="space-y-1.5 pt-3 border-t border-amber-900/30"
+        label={t.cortexSec.reasoningLabel}
+        description={t.cortexSec.reasoningDesc}
+        active={Boolean(llmSettings.enableReasoning)}
+        onChange={(enabled) => onSaveLlmSettings?.({ ...llmSettings, enableReasoning: enabled })}
+      />
+
+      <EngravedToggleRow
+        className="space-y-1.5 pt-3 border-t border-amber-900/30"
         label={t.cortexSec.subtextLabel}
         description={t.cortexSec.subtextDesc}
         active={Boolean(llmSettings.enableSubtext)}

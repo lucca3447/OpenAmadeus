@@ -375,6 +375,8 @@ export const EN_UI_TEXT = {
       personaSectionDesc: 'Separates canonical memories, diary, mood, and sessions across Amadeus (SG0), Makise Kurisu, and OpenAmadeus (Real World).',
       subtextLabel: 'Private Subtext Beat Before Speaking (More Natural)',
       subtextDesc: 'When ON, the persona drafts 1 brief hidden `<internal>` appraisal before replying to bypass cliché reactions (+~200-350ms TTFT).',
+      reasoningLabel: 'Deep Model Reasoning (Thinking Mode)',
+      reasoningDesc: 'When OFF (default), disables hidden Gemini/Groq thinking tokens for low-latency voice (~1–2s). Turn ON for highly complex coding, physics, or math questions.',
     },
     voiceSec: {
       primaryEngineLabel: 'Primary Voice Synthesis Engine',

@@ -34,6 +34,7 @@ export const DEFAULT_LLM_SETTINGS: LLMFallbackSettings = {
   idleInitiativeMode: 'voice',
   allowAutoOpenMedia: false,
   enableSubtext: false,
+  enableReasoning: false,
 };
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {

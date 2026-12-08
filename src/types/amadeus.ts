@@ -46,6 +46,7 @@ export interface LLMFallbackSettings {
   idleInitiativeMode?: IdleInitiativeMode;
   allowAutoOpenMedia?: boolean;
   enableSubtext?: boolean;
+  enableReasoning?: boolean;
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom';

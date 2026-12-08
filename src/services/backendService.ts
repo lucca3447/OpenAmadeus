@@ -216,7 +216,8 @@ export class BackendService {
     allowAutoOpenMedia: boolean = false,
     visionOpts?: VisionChatOptions,
     personaId: string = 'amadeus_kurisu',
-    enableSubtext: boolean = false
+    enableSubtext: boolean = false,
+    enableReasoning: boolean = false
   ): string {
     const formattedHistory = history.slice(-20).map((msg) => ({
       role: msg.sender === 'user' ? 'user' : 'model',
@@ -233,6 +234,7 @@ export class BackendService {
       lang: (lang || 'pt').slice(0, 2).toLowerCase(),
       canonicalVoice: Boolean(canonicalVoice),
       enableSubtext: Boolean(enableSubtext),
+      enableReasoning: Boolean(enableReasoning),
       systemEvent: systemEvent || null,
       apiKey: apiKey || null,
       history: formattedHistory,
@@ -265,7 +267,8 @@ export class BackendService {
     signal?: AbortSignal,
     visionOpts?: VisionChatOptions,
     personaId: string = 'amadeus_kurisu',
-    enableSubtext: boolean = false
+    enableSubtext: boolean = false,
+    enableReasoning: boolean = false
   ): Promise<BackendChatResponse> {
     const res = await fetch(`${BACKEND_URL}/api/chat`, {
       method: 'POST',
@@ -285,7 +288,8 @@ export class BackendService {
         allowAutoOpenMedia,
         visionOpts,
         personaId,
-        enableSubtext
+        enableSubtext,
+        enableReasoning
       ),
     });
 
@@ -322,7 +326,8 @@ export class BackendService {
     allowAutoOpenMedia: boolean = false,
     visionOpts?: VisionChatOptions,
     personaId: string = 'amadeus_kurisu',
-    enableSubtext: boolean = false
+    enableSubtext: boolean = false,
+    enableReasoning: boolean = false
   ): Promise<BackendChatResponse> {
     this.cancelChatStream();
     const ctrl = new AbortController();
@@ -406,7 +411,8 @@ export class BackendService {
           allowAutoOpenMedia,
           visionOpts,
           personaId,
-          enableSubtext
+          enableSubtext,
+          enableReasoning
         ),
       });
       if (!res.ok || !res.body) {
@@ -526,6 +532,7 @@ export class BackendService {
     allowOfflineSimulatorFallback?: boolean;
     allowAutoOpenMedia?: boolean;
     enableSubtext?: boolean;
+    enableReasoning?: boolean;
     personaId?: string;
     systemEvent?: AutonomousEventType;
     lang?: string;
@@ -573,7 +580,8 @@ export class BackendService {
             allowAutoOpenMedia,
             params.vision,
             params.personaId || 'amadeus_kurisu',
-            Boolean(params.enableSubtext)
+            Boolean(params.enableSubtext),
+            Boolean(params.enableReasoning)
           ).catch((streamErr) => {
             if (streamErr?.name === 'AbortError') {
               return { response: '', emotion: 'neutral' as Emotion, recalledMemories: [], aborted: true };
@@ -594,7 +602,8 @@ export class BackendService {
               undefined,
               params.vision,
               params.personaId || 'amadeus_kurisu',
-              Boolean(params.enableSubtext)
+              Boolean(params.enableSubtext),
+              Boolean(params.enableReasoning)
             );
           })
         : await this.queryChat(
@@ -612,7 +621,8 @@ export class BackendService {
             undefined,
             params.vision,
             params.personaId || 'amadeus_kurisu',
-            Boolean(params.enableSubtext)
+            Boolean(params.enableSubtext),
+            Boolean(params.enableReasoning)
           );
 
       const isOfflineSim =

@@ -375,6 +375,8 @@ export const PT_UI_TEXT = {
       personaSectionDesc: 'Separa memórias canônicas, diário, humor e conversas entre Amadeus (SG0), Makise Kurisu e OpenAmadeus (Mundo Real).',
       subtextLabel: 'Subtexto Interno Antes de Falar (Mais Naturalidade)',
       subtextDesc: 'Quando ON, a persona formula 1 frase oculta (<internal>) antes de responder para evitar respostas genéricas (~200-350ms extras no TTFT).',
+      reasoningLabel: 'Raciocínio Profundo do Modelo (Thinking / Reasoning)',
+      reasoningDesc: 'Quando OFF (padrão), desativa o pensamento oculto do Gemini/Groq para voz em tempo real (~1–2s). Ligue para perguntas muito complexas de código, física ou matemática.',
     },
     voiceSec: {
       primaryEngineLabel: 'Motor Primário de Síntese Vocal',
