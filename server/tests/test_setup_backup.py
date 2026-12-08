@@ -41,7 +41,8 @@ class TestSetupBackupAndSlice1Fixes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             empty_weights = Path(tmp) / "weights"
             empty_weights.mkdir()
-            with patch("app.services.rvc.rvc_manager._weight_search_roots", return_value=[str(empty_weights)]):
+            with patch("app.services.rvc.rvc_manager._weight_search_roots", return_value=[str(empty_weights)]), \
+                 patch.object(RVCManager, "is_running", return_value=False):
                 self.assertEqual(RVCManager.list_available_models(), [])
                 self.assertFalse(RVCManager.is_ready_to_spawn())
 

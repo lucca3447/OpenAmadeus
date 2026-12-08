@@ -164,18 +164,22 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 
 ---
 
-### 🪟 `v0.6.0`: Native Tauri v2 Desktop Companion & Always-on-Top Widget (Realigned)
-*Focus: Transforming OpenAmadeus into a native desktop companion running seamlessly alongside any workflow.*
-1. **Tauri v2 Desktop Shell (~15 MB RAM)**:
-   - Native Rust/WebView2 wrapper over the existing React 19/Vite frontend with Python FastAPI sidecar managed via Windows Job Objects (guaranteeing zero orphaned GPU processes on exit).
-2. **Hybrid Display Mode & Alpha Click-Through**:
-   - 1-click toggle between full Lab 304 interface and a compact, *Always-on-Top* floating "Amadeus Phone" or transparent mascot sprite.
-   - Per-pixel alpha click-through (inspired by `Open-LLM-VTuber`) allowing clicks on transparent canvas areas to pass directly to underlying IDEs or games.
-3. **System Tray & Global Hotkeys**:
-   - Background presence in the Windows taskbar tray.
-   - Global Push-to-Talk hotkey enabling voice conversation from inside fullscreen games or external apps.
-4. **Tsundere Study/Focus Pomodoro Mode**:
-   - Integrated study timer with characteristic tsundere encouragement and scolding when procrastination is detected.
+### 🟢 `v0.6.0`: Turnkey End-User Experience, Voice & STT Hub, VN Sprite Studio & Native Tauri v2 Desktop (Completed — `feat/v060-turnkey-desktop`)
+*Focus: Making OpenAmadeus effortless for end users with zero terminal friction, legal 1-click VN sprite extraction, hardware-aware voice/STT provisioning, and a native Windows desktop shell.*
+1. ✅ **Foundation, Hardware Probe, Portable Paths & First-Boot Voice Fixes**:
+   - Portable `AMADEUS_DATA_DIR`, dynamic `AMADEUS_WEIGHTS_DIR` (relocate heavy weights to any drive via UI), `GET /api/setup/status`, `PUT /api/setup/storage`, and atomic SQLite/ChromaDB `.zip` backup/restore (`/api/setup/backup`, `/api/setup/restore`).
+   - Fixed first-boot 10s voice stalls (safe Edge-TTS defaults, `RVCManager.list_available_models() -> []`, conditional `HF_HUB_OFFLINE`, `<1 ms` capability pre-checks, mutual VRAM unload, and expired Colab tunnel circuit-breaker).
+2. ✅ **Pure-Python VN Sprite Studio (`chara.mpk` + `.lay` + Custom Packs + Hologram v2)**:
+   - Streaming MAGES. MPK v2 reader (`seek()`, zero full-file RAM load) + read-only Steam locator (`STEINS;GATE 0/USRDIR/chara.mpk`) + 3-layer `.lay` compositor (`0x1` body + `0x2000000x` face + `0x40000xxx` mouth) with Pillow `FASTOCTREE` optimization (**174/174 sprites in ~9 s, ~19.6 MB**).
+   - Drag & Drop `.mpk`/`.zip`/folder import, Custom Avatar Packs (`manifest.json` + downloadable `.zip` template), backend-served hot-reload (`?v=<rev>`), and audio-reactive Amadeus Holographic Core v2.
+3. ✅ **1-Click Voice & STT Model Hub (`kokoro-onnx` Trilingual + `faster-whisper` CPU + `.venv-gpu`)**:
+   - Upgraded Kokoro to `kokoro-onnx` + `espeakng-loader` (CPU offline in `PT`, `EN`, and `JA`) and added offline CPU `faster-whisper` (`POST /api/voice/transcribe`) unlocking microphone input in Tauri WebView2 without requiring a Groq key.
+   - Immutable anti-SSRF catalog (`kokoro_onnx`, `whisper_local`, `smart_turn`, `kurisu_rvc`, `kurisu_qwen3`), atomic `.part` download/resume/cancel with SSE progress, unified `.venv-gpu` via `uv`, and manual + idle VRAM unload.
+4. ✅ **First-Run Onboarding Wizard, System Doctor & Native Tauri v2 Desktop Shell**:
+   - 4-step Onboarding Wizard (`pt`/`en`/`ja` parity), System Doctor, and `Start-Amadeus.bat` portable launcher.
+   - Native Tauri v2 shell (`src-tauri/`) with Win32 Job Object sidecar (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), System Tray, Always-on-Top Floating Mascot with `GetCursorPos` click-through watchdog, and Global Push-to-Talk (`Ctrl+Shift+Space`).
+
+*Deferred to `v0.6.1`:* Tsundere Study/Focus Pomodoro Mode and automatic periodic idle VRAM unload timer.
 
 ---
 
