@@ -1,15 +1,51 @@
 import type { CallSession, ChatMessage } from '../types/amadeus';
 
-const STORAGE_ACTIVE_SESSION = 'amadeus_active_session';
-const STORAGE_SESSIONS_LOG = 'amadeus_sessions_log';
+const STORAGE_ACTIVE_SESSION_PREFIX = 'amadeus_active_session_';
+const STORAGE_SESSIONS_LOG_PREFIX = 'amadeus_sessions_log_';
 const STORAGE_SESSION_CACHE_PREFIX = 'amadeus_session_cache_';
+const STORAGE_PERSONA_KEY = 'amadeus_persona_id';
+const DEFAULT_PERSONA_ID = 'amadeus_kurisu';
 const MAX_LOCAL_SESSION_MESSAGES = 80;
 
+function normalizePersonaId(personaId?: string | null): string {
+  const clean = (personaId || '').trim();
+  if (!clean || clean === 'kurisu') return DEFAULT_PERSONA_ID;
+  return clean;
+}
+
 /**
- * Lightweight localStorage cache for active and recent call sessions.
+ * Lightweight per-persona localStorage cache for active and recent call sessions.
  * Authoritative persistence lives in the FastAPI SQLite + ChromaDB backend.
  */
 export class SessionCache {
+  private static currentPersonaId: string | null = null;
+
+  static getActivePersona(): string {
+    if (this.currentPersonaId) return this.currentPersonaId;
+    try {
+      this.currentPersonaId = normalizePersonaId(localStorage.getItem(STORAGE_PERSONA_KEY));
+    } catch {
+      this.currentPersonaId = DEFAULT_PERSONA_ID;
+    }
+    return this.currentPersonaId;
+  }
+
+  static setActivePersona(personaId: string): void {
+    this.currentPersonaId = normalizePersonaId(personaId);
+  }
+
+  private static resolvePersona(personaId?: string): string {
+    return personaId ? normalizePersonaId(personaId) : this.getActivePersona();
+  }
+
+  private static activeKey(personaId?: string): string {
+    return `${STORAGE_ACTIVE_SESSION_PREFIX}${this.resolvePersona(personaId)}`;
+  }
+
+  private static logKey(personaId?: string): string {
+    return `${STORAGE_SESSIONS_LOG_PREFIX}${this.resolvePersona(personaId)}`;
+  }
+
   private static stripEphemeralAttachments(messages: ChatMessage[]): ChatMessage[] {
     return messages.map((msg) => {
       if (!msg.attachments || msg.attachments.length === 0) return msg;
@@ -28,9 +64,10 @@ export class SessionCache {
     }
   }
 
-  static getActiveSession(): { sessionId: string; messages: ChatMessage[] } {
+  static getActiveSession(personaId?: string): { sessionId: string; messages: ChatMessage[] } {
+    const key = this.activeKey(personaId);
     try {
-      const stored = localStorage.getItem(STORAGE_ACTIVE_SESSION);
+      const stored = localStorage.getItem(key);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed.sessionId && Array.isArray(parsed.messages)) {
@@ -42,21 +79,27 @@ export class SessionCache {
     }
     const newSessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const initial = { sessionId: newSessionId, messages: [] };
-    this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify(initial));
+    this.safeSetItem(key, JSON.stringify(initial));
     return initial;
   }
 
-  static saveActiveSession(sessionId: string, messages: ChatMessage[], touchInteraction = true): void {
+  static saveActiveSession(
+    sessionId: string,
+    messages: ChatMessage[],
+    touchInteraction = true,
+    personaId?: string
+  ): void {
+    const pid = this.resolvePersona(personaId);
     const capped = this.stripEphemeralAttachments(
       messages.length > MAX_LOCAL_SESSION_MESSAGES
         ? messages.slice(-MAX_LOCAL_SESSION_MESSAGES)
         : messages
     );
-    this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify({ sessionId, messages: capped }));
+    this.safeSetItem(this.activeKey(pid), JSON.stringify({ sessionId, messages: capped }));
 
     // Keep sessions log lightweight (metadata only — avoids serializing 30 full histories on every sentence)
     if (messages.length > 0) {
-      const logs = this.getSessionLogs();
+      const logs = this.getSessionLogs(pid);
       const existingIdx = logs.findIndex((s) => s.id === sessionId);
       const existingSession = existingIdx >= 0 ? logs[existingIdx] : undefined;
 
@@ -94,14 +137,19 @@ export class SessionCache {
         sanitizedLogs.sort((a, b) => (b.endedAt || b.startedAt || 0) - (a.endedAt || a.startedAt || 0));
       }
 
-      this.safeSetItem(STORAGE_SESSIONS_LOG, JSON.stringify(sanitizedLogs.slice(0, 30)));
+      this.safeSetItem(this.logKey(pid), JSON.stringify(sanitizedLogs.slice(0, 30)));
     }
   }
 
-  static archiveAndStartNewSession(currentMessages: ChatMessage[], skipArchive = false): string {
-    const active = this.getActiveSession();
+  static archiveAndStartNewSession(
+    currentMessages: ChatMessage[],
+    skipArchive = false,
+    personaId?: string
+  ): string {
+    const pid = this.resolvePersona(personaId);
+    const active = this.getActiveSession(pid);
     if (!skipArchive && currentMessages.length > 0) {
-      this.saveActiveSession(active.sessionId, currentMessages, false);
+      this.saveActiveSession(active.sessionId, currentMessages, false, pid);
       const capped = this.stripEphemeralAttachments(
         currentMessages.length > MAX_LOCAL_SESSION_MESSAGES
           ? currentMessages.slice(-MAX_LOCAL_SESSION_MESSAGES)
@@ -111,13 +159,13 @@ export class SessionCache {
     }
 
     const newId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify({ sessionId: newId, messages: [] }));
+    this.safeSetItem(this.activeKey(pid), JSON.stringify({ sessionId: newId, messages: [] }));
     return newId;
   }
 
-  static getSessionLogs(): CallSession[] {
+  static getSessionLogs(personaId?: string): CallSession[] {
     try {
-      const raw = localStorage.getItem(STORAGE_SESSIONS_LOG);
+      const raw = localStorage.getItem(this.logKey(personaId));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
@@ -126,20 +174,46 @@ export class SessionCache {
     }
   }
 
-  static mergeRemoteSessions(remoteSessions: CallSession[]): CallSession[] {
-    const localLogs = this.getSessionLogs();
-    const mergedMap = new Map<string, CallSession>();
-    remoteSessions.forEach((s) => mergedMap.set(s.id, s));
-    localLogs.forEach((s) => mergedMap.set(s.id, s));
-    const merged = Array.from(mergedMap.values())
+  /**
+   * Reconciles localStorage with the authoritative backend session list for a persona.
+   * Clears stale cached sessions (e.g. after a DB reset or deletion) without touching other personas.
+   */
+  static syncRemoteSessions(
+    remoteSessions: CallSession[],
+    personaId?: string
+  ): { sessions: CallSession[]; activeCleared: boolean; freshSessionId?: string } {
+    const pid = this.resolvePersona(personaId);
+    const prevLogs = this.getSessionLogs(pid);
+    const remoteIds = new Set(remoteSessions.map((s) => s.id));
+
+    for (const old of prevLogs) {
+      if (!remoteIds.has(old.id)) {
+        try {
+          localStorage.removeItem(`${STORAGE_SESSION_CACHE_PREFIX}${old.id}`);
+        } catch {}
+      }
+    }
+
+    const synced = [...remoteSessions]
       .sort((a, b) => (b.endedAt || b.startedAt || 0) - (a.endedAt || a.startedAt || 0))
       .slice(0, 30);
-    this.safeSetItem(STORAGE_SESSIONS_LOG, JSON.stringify(merged));
-    return merged;
+    this.safeSetItem(this.logKey(pid), JSON.stringify(synced));
+
+    const active = this.getActiveSession(pid);
+    if (active.messages.length > 0 && !remoteIds.has(active.sessionId)) {
+      try {
+        localStorage.removeItem(`${STORAGE_SESSION_CACHE_PREFIX}${active.sessionId}`);
+      } catch {}
+      const freshSessionId = this.archiveAndStartNewSession([], true, pid);
+      return { sessions: synced, activeCleared: true, freshSessionId };
+    }
+
+    return { sessions: synced, activeCleared: false };
   }
 
-  static loadSession(sessionId: string): ChatMessage[] | null {
-    const active = this.getActiveSession();
+  static loadSession(sessionId: string, personaId?: string): ChatMessage[] | null {
+    const pid = this.resolvePersona(personaId);
+    const active = this.getActiveSession(pid);
     if (active.sessionId === sessionId && active.messages.length > 0) {
       return active.messages;
     }
@@ -148,25 +222,26 @@ export class SessionCache {
       if (perSessionRaw) {
         const parsed: ChatMessage[] = JSON.parse(perSessionRaw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify({ sessionId, messages: parsed }));
+          this.safeSetItem(this.activeKey(pid), JSON.stringify({ sessionId, messages: parsed }));
           return parsed;
         }
       }
     } catch {
       // fallback below
     }
-    const logs = this.getSessionLogs();
+    const logs = this.getSessionLogs(pid);
     const found = logs.find((s) => s.id === sessionId);
     if (found && found.messages && found.messages.length > 0) {
-      this.safeSetItem(STORAGE_ACTIVE_SESSION, JSON.stringify({ sessionId: found.id, messages: found.messages }));
+      this.safeSetItem(this.activeKey(pid), JSON.stringify({ sessionId: found.id, messages: found.messages }));
       return found.messages;
     }
     return null;
   }
 
-  static deleteSession(sessionId: string): void {
-    const logs = this.getSessionLogs().filter((s) => s.id !== sessionId);
-    this.safeSetItem(STORAGE_SESSIONS_LOG, JSON.stringify(logs));
+  static deleteSession(sessionId: string, personaId?: string): void {
+    const pid = this.resolvePersona(personaId);
+    const logs = this.getSessionLogs(pid).filter((s) => s.id !== sessionId);
+    this.safeSetItem(this.logKey(pid), JSON.stringify(logs));
     try {
       localStorage.removeItem(`${STORAGE_SESSION_CACHE_PREFIX}${sessionId}`);
     } catch {}

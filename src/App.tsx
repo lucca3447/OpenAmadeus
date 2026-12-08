@@ -265,9 +265,20 @@ export const App: React.FC = () => {
       setErrorNotice(null);
       void refreshPersonaMemories(health, activePersonaId);
       void hydrateCognitiveState(uiLang, sessionIdRef.current, activePersonaId);
+      const retrySessionId = sessionIdRef.current;
       BackendService.listSessions(activePersonaId).then((remoteSessions) => {
-        if (!mountedRef.current || !remoteSessions || remoteSessions.length === 0) return;
-        setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
+        if (!mountedRef.current || remoteSessions === null || SessionCache.getActivePersona() !== activePersonaId) return;
+        const { sessions: synced, activeCleared, freshSessionId } = SessionCache.syncRemoteSessions(
+          remoteSessions,
+          activePersonaId
+        );
+        setSessions(synced);
+        if (activeCleared && freshSessionId && sessionIdRef.current === retrySessionId) {
+          sessionIdRef.current = freshSessionId;
+          setSessionId(freshSessionId);
+          setHistory([]);
+          setCurrentSubtitle('');
+        }
       });
     } else {
       setErrorNotice(t.appNotices.backendOffline);
@@ -279,27 +290,30 @@ export const App: React.FC = () => {
       if (!nextPersonaId || nextPersonaId === activePersonaId) return;
       resetActiveTurn(false);
       if (history.length > 0) {
-        SessionCache.saveActiveSession(sessionId, history, false);
+        SessionCache.saveActiveSession(sessionId, history, false, activePersonaId);
         void BackendService.closeSession(sessionId);
       }
+      SessionCache.setActivePersona(nextPersonaId);
       handleSelectPersona(nextPersonaId);
       setRecalledMemoryIds([]);
       setCurrentEmotion('neutral');
       setCurrentPose('default');
       setCurrentCamera('closeup');
 
-      const freshSessionId = SessionCache.archiveAndStartNewSession(history, true);
+      const freshSessionId = SessionCache.archiveAndStartNewSession([], true, nextPersonaId);
       sessionIdRef.current = freshSessionId;
       setSessionId(freshSessionId);
       setHistory([]);
       setCurrentSubtitle('');
+      setSessions(SessionCache.getSessionLogs(nextPersonaId));
 
       if (backendHealth) {
         void refreshPersonaMemories(backendHealth, nextPersonaId);
         void hydrateCognitiveState(uiLang, freshSessionId, nextPersonaId);
         BackendService.listSessions(nextPersonaId).then((remoteSessions) => {
-          if (!mountedRef.current) return;
-          setSessions(remoteSessions);
+          if (!mountedRef.current || remoteSessions === null || SessionCache.getActivePersona() !== nextPersonaId) return;
+          const { sessions: synced } = SessionCache.syncRemoteSessions(remoteSessions, nextPersonaId);
+          setSessions(synced);
         });
       }
     },
@@ -340,9 +354,17 @@ export const App: React.FC = () => {
           } catch {}
           void hydrateCognitiveState(normalizeAppLang(bootLang), bootSessionId, activePersonaId);
           BackendService.listSessions(activePersonaId).then((remoteSessions) => {
-            if (cancelled || !mountedRef.current) return;
-            if (remoteSessions && remoteSessions.length > 0) {
-              setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
+            if (cancelled || !mountedRef.current || remoteSessions === null || SessionCache.getActivePersona() !== activePersonaId) return;
+            const { sessions: synced, activeCleared, freshSessionId } = SessionCache.syncRemoteSessions(
+              remoteSessions,
+              activePersonaId
+            );
+            setSessions(synced);
+            if (activeCleared && freshSessionId && sessionIdRef.current === bootSessionId) {
+              sessionIdRef.current = freshSessionId;
+              setSessionId(freshSessionId);
+              setHistory([]);
+              setCurrentSubtitle('');
             }
           });
         } else if (attempt < BOOT_RETRY_DELAYS_MS.length) {

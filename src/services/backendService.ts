@@ -948,13 +948,19 @@ export class BackendService {
   }
 
   /**
-   * Lists sessions from SQLite (scoped to personaId when provided)
+   * Lists sessions from SQLite (scoped to personaId when provided).
+   * Returns null on network/HTTP error so callers can distinguish offline from an empty DB.
    */
-  static async listSessions(personaId?: string): Promise<CallSession[]> {
-    const qs = personaId ? `?persona_id=${encodeURIComponent(personaId)}` : '';
-    const res = await fetch(`${BACKEND_URL}/api/sessions${qs}`);
-    if (!res.ok) return [];
-    return res.json();
+  static async listSessions(personaId?: string): Promise<CallSession[] | null> {
+    try {
+      const qs = personaId ? `?persona_id=${encodeURIComponent(personaId)}` : '';
+      const res = await fetch(`${BACKEND_URL}/api/sessions${qs}`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      return Array.isArray(data) ? data : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
