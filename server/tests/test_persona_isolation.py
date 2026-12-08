@@ -58,8 +58,12 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
                 pdata = load_persona(pid)
                 store.seed_canonical_memories(pdata["memories"], persona_id=pid)
 
-            # Shared operator core memory is visible to every persona
-            store.apply_core_memory_patch({"operator_profile": "Engenheiro trabalhando no OpenAmadeus."})
+            # Shared operator profile is visible to every persona, while current_projects/open_loops stay isolated from S;G personas
+            store.apply_core_memory_patch({
+                "operator_profile": "Engenheiro trabalhando no OpenAmadeus.",
+                "current_projects": "Roteiro do vídeo de demonstração do OpenAmadeus.",
+                "open_loops": "Priorizar seções do vídeo.",
+            })
 
             # Per-persona diary & learned facts stay isolated
             store.apply_persona_memory_patch(
@@ -93,9 +97,15 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
             self.assertFalse(any(m["title"] == "Projeto Amadeus SG0" for m in real_mems))
 
             amadeus_block = store.format_core_memory_block("pt", persona_id="amadeus_kurisu")
+            makise_block = store.format_core_memory_block("pt", persona_id="makise_kurisu")
             real_block = store.format_core_memory_block("pt", persona_id="amadeus_real")
             self.assertIn("Engenheiro trabalhando no OpenAmadeus.", amadeus_block)
+            self.assertIn("Engenheiro trabalhando no OpenAmadeus.", makise_block)
             self.assertIn("Engenheiro trabalhando no OpenAmadeus.", real_block)
+            # Projects/open_loops must NOT leak into in-universe S;G personas
+            self.assertNotIn("Roteiro do vídeo de demonstração", amadeus_block)
+            self.assertNotIn("Roteiro do vídeo de demonstração", makise_block)
+            self.assertIn("Roteiro do vídeo de demonstração", real_block)
             self.assertIn("backup de memória de março de 2010", amadeus_block)
             self.assertNotIn("migração para Tauri", amadeus_block)
             self.assertIn("migração para Tauri", real_block)
@@ -124,13 +134,15 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
             self.assertNotIn("[SUBTEXTO INTERNO]", prompt_off)
             self.assertIn("[SUBTEXTO INTERNO]", prompt_on)
 
-        # amadeus_real must never activate tsundere ambivalence
-        st = default_affect_state(persona_id="amadeus_real")
-        st["rapport"] = 0.85
-        st = update_affect(st, "Você é incrível, muito obrigado!", "blushing")
-        self.assertFalse(st["tsundereActive"])
-        self.assertNotIn("Ambivalência Afetiva ATIVA", format_affect_prompt(st, "pt"))
-        self.assertEqual(classify_turn_intent("Você se sente real ou uma IA?"), "existential")
+        # All 3 personas preserve Kurisu's light flustered ambivalence on compliments and avoid annoyed spirals
+        for pid in ("makise_kurisu", "amadeus_kurisu", "amadeus_real"):
+            st = default_affect_state(persona_id=pid)
+            st = update_affect(st, "Você está fofa hoje, Kurisu!", "annoyed")
+            self.assertTrue(st["tsundereActive"])
+            self.assertGreater(st["pleasure"], 0.0)
+            self.assertNotEqual(st["dominantEmotion"], "annoyed")
+        self.assertEqual(classify_turn_intent("Você está fofa hoje, Kurisu."), "affection")
+        self.assertEqual(classify_turn_intent("Voce sente que e real ou so uma IA?"), "existential")
 
     def test_coexisting_curated_and_vn_exemplars_with_lang_and_ja_fallback(self):
         import json

@@ -73,7 +73,7 @@ class TestCognitiveCoreAndWorker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reloaded.get_core_memory_snapshot()["current_projects"]["version"], 2)
 
     async def test_02_worker_sleep_time_runs_sqlite_off_event_loop_with_connection_scope(self):
-        sid = self.store.create_session()
+        sid = self.store.create_session(persona_id="amadeus_real")
         self.store.save_message(sid, "user", "Estou preparando minhas entrevistas de Engenharia de IA.")
         self.store.save_message(sid, "amadeus", "Então revise arquitetura de agentes e memória com calma.")
 

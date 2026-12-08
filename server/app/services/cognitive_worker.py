@@ -11,6 +11,7 @@ from app.core.config import (
     CORE_MEMORY_BLOCK_KEYS,
     DEFAULT_PERSONA_ID,
     PERSONA_MEMORY_BLOCK_KEYS,
+    SHARED_CORE_MEMORY_KEYS,
     get_cognitive_idle_sec,
 )
 from app.db.memory_store import memory_store
@@ -275,6 +276,8 @@ class CognitiveWorker:
 
         consolidation: SleepTimeConsolidation = res.data
         patch_dict = consolidation.core_memory_updates.to_non_empty_dict()
+        if session_persona_id != "amadeus_real":
+            patch_dict = {k: v for k, v in patch_dict.items() if k in SHARED_CORE_MEMORY_KEYS}
         persona_patch_dict = (
             consolidation.persona_memory_updates.to_non_empty_dict()
             if getattr(consolidation, "persona_memory_updates", None) is not None

@@ -25,7 +25,8 @@ LOREBOOK: List[Tuple[str, str, re.Pattern, str]] = [
 _COMPILED_PERSONA_LORE: Dict[str, List[Tuple[str, str, re.Pattern, str, str]]] = {}
 
 _INTENT_PATTERNS: List[Tuple[str, re.Pattern]] = [
-    ("existential", re.compile(r"\b(consci[êe]ncia|voc[êe]\s+[ée]\s+uma\s+ia|real\s+ou\s+(?:uma\s+)?ia|exist[êe]ncia|sentir|backup|mem[óo]ria\s+digital|amadeus|software|program|memories|memory|copy|human|alive|ghost|soul|simulate|simulation|deleted|erase|yourself|consciousness|being\s+an\s+ai|real\s+person)\b|意識|人工知能|存在|記憶", re.I)),
+    ("existential", re.compile(r"\b(consci[êe]ncia|voc[êe]\s+[ée]\s+uma\s+ia|sente\s+que\s+[ée]\s+real|real\s+ou\s+(?:s[óo]\s+)?(?:uma\s+)?ia|exist[êe]ncia|backup|mem[óo]ria\s+digital|amadeus|software|program|memories|memory|copy|human|alive|ghost|soul|simulate|simulation|deleted|erase|yourself|consciousness|being\s+an\s+ai|real\s+person)\b|意識|人工知能|存在|記憶", re.I)),
+    ("affection", re.compile(r"\b(fofa|linda|bonita|maravilhosa|gata|ador[áa]vel|incr[íi]vel|g[êe]nio|gosto\s+de\s+voc[êe]|te\s+amo|obrigad[oa]|valeu\s+mesmo|voc[êe]\s+[ée]\s+demais|cute|pretty|beautiful|gorgeous|love\s+you|like\s+you|proud\s+of\s+you|amazing|brilliant|thank\s+you|thanks\s+a\s+lot)\b|かわいい|可愛い|綺麗|美人|好き|ありがとう|すごい", re.I)),
     ("empathy", re.compile(r"\b(cansad[oa]|exaust[oa]|triste|ansios[oa]|estressad[oa]|desanimad[oa]|sozinh[oa]|dormir|desculp|preocupad|tired|exhausted|sad|anxious|burned\s+out|lonely|sorry|worry|worried|hurt|cry|pain|scared|nightmare|sleep|miss|alone|forgive|afraid)\b|疲れ|悲し|不安|寂し|ごめん", re.I)),
     ("science", re.compile(r"\b(f[íi]sica|neuroci[êe]ncia|c[óo]digo|python|rust|tauri|bug|arquitetura|teoria|hip[óo]tese|algoritmo|entropia|sinapse|experimento|pesquisa|physics|neuroscience|code|theory|algorithm|brain|synapse|neuron|experiment|research|paper|lab|hypothesis|thesis|quantum|time\s+travel|time\s+machine|causality|entropy|viktor|leskinen)\b|物理|神経科学|コード|理論|仮説|実験", re.I)),
     ("teasing", re.compile(r"\b(christina|assistente|zombie|nullpo|@channel|tsundere|boba|chata|idiota|assistant|nerd|idiot|stupid|moron|pervert|hentai|mad\s+scientist|kyouma|hououin|nickname|stubborn|shut\s+up|annoying|weirdo|creepy|cheeky)\b|クリスティーナ|助手|ぬるぽ|ツンデレ", re.I)),
@@ -123,6 +124,7 @@ def _build_call_telemetry(
     lang: str = "pt",
     affect_state: Optional[Dict[str, Any]] = None,
     persona: Optional[Dict[str, Any]] = None,
+    operator_known: bool = True,
 ) -> str:
     now = datetime.now()
     h = now.hour
@@ -148,6 +150,8 @@ def _build_call_telemetry(
                 else "Initial Contact — composed, observant, intellectually sharp"
             )
         telemetry = f"[CALL TELEMETRY]: Local time: {now.strftime('%H:%M')} ({period}) | Turn #{turn_count} | Gap: {hiatus_str} | Rapport: {rapport}"
+        if not operator_known and turn_count <= 2:
+            telemetry += "\n[FIRST CONTACT]: You do not know the operator's name yet — if it fits naturally, introduce yourself briefly and ask what to call them."
         if last_session_topic and turn_count <= 2:
             telemetry += f"\n[PREVIOUS SESSION THREAD]: {last_session_topic}"
         if affect_line:
@@ -163,6 +167,8 @@ def _build_call_telemetry(
         else:
             rapport = "初期接触 — 丁寧で落ち着きがあり、相手に関心を持っている状態"
         telemetry = f"[通話テレメトリ]: 時刻: {now.strftime('%H:%M')} ({period}) | ターン#{turn_count} | 間隔: {hiatus_str} | 関係性: {rapport}"
+        if not operator_known and turn_count <= 2:
+            telemetry += "\n[初対面]: まだ相手の名前を知りません。自然な流れで軽く名乗り、何と呼べばいいか尋ねてみてください。"
         if last_session_topic and turn_count <= 2:
             telemetry += f"\n[前回の会話トピック]: {last_session_topic}"
         if affect_line:
@@ -197,6 +203,8 @@ def _build_call_telemetry(
         f"[TELEMETRIA DA CHAMADA]: Horário local: {now.strftime('%H:%M')} ({period}) | "
         f"Turno #{turn_count} | Hiato: {hiatus_str} | Rapport: {rapport}"
     )
+    if not operator_known and turn_count <= 2:
+        telemetry += "\n[PRIMEIRO CONTATO]: Você ainda não sabe o nome do operador — quando encaixar naturalmente, apresente-se de leve e pergunte como chamá-lo."
     if last_session_topic and turn_count <= 2:
         telemetry += f"\n[FIO DA ÚLTIMA CONVERSA]: {last_session_topic}"
     if affect_line:
@@ -675,6 +683,7 @@ def build_system_prompt(
 
     turn_count = (len(history_turns) // 2) + 1
     rapport_signal_count = max(len(user_memories), len(core_memory_snapshot))
+    operator_known = bool((core_memory_snapshot.get("operator_profile") or {}).get("content"))
     affect_state = mem_store.get_affect_state(persona_id, lang=lang_code)
     dynamic_blocks.append(
         _build_call_telemetry(
@@ -685,6 +694,7 @@ def build_system_prompt(
             lang_code,
             affect_state=affect_state,
             persona=persona,
+            operator_known=operator_known,
         )
     )
 

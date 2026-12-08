@@ -19,23 +19,23 @@ BASELINE_PAD: Tuple[float, float, float] = (
 # Per-persona PAD baselines and teasing/ambivalence calibration
 PERSONA_AFFECT_PROFILES: Dict[str, Dict[str, Any]] = {
     "amadeus_kurisu": {
-        "baseline": (0.14, -0.05, 0.22),
+        "baseline": (0.16, -0.02, 0.20),
         "teasing_scale": 0.55,
         "allow_ambivalence": True,
     },
     "makise_kurisu": {
-        "baseline": (0.08, 0.02, 0.30),
-        "teasing_scale": 0.85,
+        "baseline": (0.12, 0.00, 0.24),
+        "teasing_scale": 0.70,
         "allow_ambivalence": True,
     },
     "amadeus_real": {
-        "baseline": (0.20, -0.05, 0.22),
-        "teasing_scale": 0.25,
-        "allow_ambivalence": False,
+        "baseline": (0.18, -0.02, 0.22),
+        "teasing_scale": 0.60,
+        "allow_ambivalence": True,
     },
     "kurisu": {
         "baseline": (BASELINE_PLEASURE, BASELINE_AROUSAL, BASELINE_DOMINANCE),
-        "teasing_scale": 0.85,
+        "teasing_scale": 0.70,
         "allow_ambivalence": True,
     },
 }
@@ -355,19 +355,25 @@ def update_affect(
         emo_key = "neutral"
     ep, ea, ed = EMOTION_PAD_VECTORS[emo_key]
 
+    # Prevent sincere compliments from spiraling into an "annoyed" mood if the LLM replies sharply once
+    hostile_hit = bool(msg and not is_system_event and _HOSTILE_RE.search(msg))
+    if affection_hit and not hostile_hit and emo_key in ("annoyed", "stern", "disdain"):
+        ep, ea, ed = EMOTION_PAD_VECTORS["blushing"]
+        emo_key = "blushing"
+
     # Inertia blend: 55% current decayed+stimulated state, 45% reply emotion anchor
     p = _clamp(0.55 * p + 0.45 * ep, -1.0, 1.0)
     a = _clamp(0.55 * a + 0.45 * ea, -1.0, 1.0)
     d = _clamp(0.55 * d + 0.45 * ed, -1.0, 1.0)
     r = _clamp(r, 0.0, 1.0)
 
-    # Subtle affective ambivalence (never triggered for amadeus_real)
+    # Subtle affective ambivalence (triggers even on early compliments so Kurisu blushes instead of turning cold)
     tsundere_active = bool(
         profile["allow_ambivalence"]
-        and r >= 0.45
-        and p >= 0.32
-        and a >= 0.35
-        and (d <= 0.20 or (affection_hit and d <= 0.30))
+        and (
+            (affection_hit and not hostile_hit and r >= 0.15 and p >= 0.18)
+            or (r >= 0.45 and p >= 0.32 and a >= 0.35 and d <= 0.20)
+        )
     )
 
     return _build_snapshot(
