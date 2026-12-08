@@ -25,6 +25,8 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         cursor.execute("ALTER TABLE sessions ADD COLUMN consolidated_at REAL")
     if "last_consolidated_msg_id" not in cols:
         cursor.execute("ALTER TABLE sessions ADD COLUMN last_consolidated_msg_id TEXT")
+    if "persona_id" not in cols:
+        cursor.execute("ALTER TABLE sessions ADD COLUMN persona_id TEXT NOT NULL DEFAULT 'amadeus_kurisu'")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS core_memory (
@@ -32,6 +34,16 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             content TEXT NOT NULL,
             updated_at REAL NOT NULL,
             version INTEGER NOT NULL DEFAULT 1
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS persona_memory (
+            persona_id TEXT NOT NULL,
+            block_key TEXT NOT NULL,
+            content TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (persona_id, block_key)
         )
     """)
 
@@ -75,6 +87,7 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         ("access_count", "INTEGER DEFAULT 0"),
         ("last_accessed_at", "REAL"),
         ("keywords", "TEXT DEFAULT ''"),
+        ("persona_id", "TEXT NOT NULL DEFAULT 'amadeus_kurisu'"),
     ):
         if col_name not in mem_cols:
             cursor.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_ddl}")
@@ -84,11 +97,21 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         SET valid_from = COALESCE(valid_from, created_at),
             confidence = COALESCE(confidence, 0.85),
             access_count = COALESCE(access_count, 0),
-            keywords = COALESCE(keywords, '')
+            keywords = COALESCE(keywords, ''),
+            persona_id = CASE
+                WHEN persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu' THEN 'amadeus_kurisu'
+                ELSE persona_id
+            END
         WHERE valid_from IS NULL OR confidence IS NULL OR access_count IS NULL OR keywords IS NULL
+           OR persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu'
         """
     )
+    cursor.execute(
+        "UPDATE sessions SET persona_id = 'amadeus_kurisu' WHERE persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu'"
+    )
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(source, valid_to)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_persona_active ON memories(persona_id, source, valid_to)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_sessions_persona_started ON sessions(persona_id, started_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_superseded ON memories(superseded_by)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_ts ON messages(session_id, timestamp)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_sender_ts ON messages(sender, timestamp)")

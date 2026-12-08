@@ -22,6 +22,7 @@ import {
   ClientTurnTelemetry,
   BackendMetricsSnapshot,
   McpToolsSnapshot,
+  PersonaSummary,
   VoiceEngineStatus,
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
@@ -64,6 +65,9 @@ interface SettingsModalProps {
   visionSettings?: VisionSettings;
   onSaveVisionSettings?: (patch: Partial<VisionSettings>) => void;
   onRevokeCloudConsents?: () => void;
+  activePersonaId?: string;
+  personas?: PersonaSummary[];
+  onSelectPersona?: (personaId: string) => void;
 }
 
 const CAPSULE_SECTIONS: { id: SettingsSectionId; label: string; icon: React.FC<{ className?: string }> }[] = [
@@ -102,6 +106,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   visionSettings = DEFAULT_VISION_SETTINGS,
   onSaveVisionSettings,
   onRevokeCloudConsents,
+  activePersonaId = 'amadeus_kurisu',
+  personas = [],
+  onSelectPersona,
 }) => {
   const ui = getUiText(uiLang || lang);
   const t = ui.settingsModal;
@@ -159,7 +166,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       BackendService.getMetrics(),
       BackendService.checkHealth(force),
       BackendService.listTools(),
-      BackendService.getAffectState(currentUiLang),
+      BackendService.getAffectState(currentUiLang, activePersonaId),
     ]).then(([m, h, tools, aff]) => {
       if (!mountedRef.current) return;
       setBackendMetrics(m);
@@ -181,7 +188,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleResetAffectPad = async () => {
     setIsResettingAffect(true);
     setAffectResetNotice(null);
-    const next = await BackendService.resetAffectState(false, currentUiLang);
+    const next = await BackendService.resetAffectState(false, currentUiLang, activePersonaId);
     if (!mountedRef.current) return;
     if (next) {
       setLocalAffect(next);
@@ -516,6 +523,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeSection === 'cortex' && (
               <CortexTab
                 t={t}
+                uiLang={currentUiLang}
+                activePersonaId={activePersonaId}
+                personas={personas}
+                onSelectPersona={onSelectPersona}
                 tempApiKey={tempApiKey}
                 setTempApiKey={setTempApiKey}
                 effectiveServerProvider={effectiveServerProvider}

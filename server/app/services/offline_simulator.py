@@ -3,19 +3,22 @@ import random
 from typing import List, Optional, Tuple
 from app.schemas.chat import LearnedMemoryInfo
 from app.services.emotion_service import parse_tags
+from app.services.persona_service import resolve_persona_id
 from app.db.memory_store import memory_store
+
 
 def offline_simulator(text: str, persona: dict, memories: List[dict], lang: str = "pt") -> Tuple[str, str, Optional[LearnedMemoryInfo]]:
     t = text.lower().strip()
     lc = (lang or "pt").strip().lower()[:2]
+    pid = resolve_persona_id(persona.get("id"))
+    canon_scope = persona.get("canonScope") or "amadeus_sg0"
     learned = None
 
-    # Check for simple personal introduction to simulate learning
     intro_match = re.search(
         r"(?:meu nome é|me chamo|eu sou o|eu sou a|my name is|call me|i(?:'m| am))\s+([a-zA-ZáàâãéèêíïóôõöúçñÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇÑ]{2,})"
         r"|(?:私の名前は|俺の名前は|僕の名前は)([^\s、。！？]+?)(?:です|だ|よ|と)?(?:$|[、。！？])",
         text,
-        re.IGNORECASE
+        re.IGNORECASE,
     )
     if intro_match:
         raw_name = (intro_match.group(1) or intro_match.group(2) or "").strip()
@@ -24,108 +27,106 @@ def offline_simulator(text: str, persona: dict, memories: List[dict], lang: str 
             learned = LearnedMemoryInfo(
                 title="Identidade do Interlocutor",
                 content=f"O operador se apresentou como {user_name}.",
-                emotionalWeight="Acolhimento amigável"
+                emotionalWeight="Acolhimento amigável",
             )
 
     def has(*words):
-        return any(re.search(r'(?i)\b' + re.escape(w) + r'\b', t) for w in words)
+        return any(re.search(r"(?i)\b" + re.escape(w) + r"\b", t) for w in words)
 
     if has("christina", "assistente", "zombie") or "クリスティーナ" in t or "助手" in t:
+        if canon_scope == "real_world":
+            if lc == "en":
+                return "Classic Steins;Gate reference, I'll give you that. Though here in the real world, OpenAmadeus works just fine.", "wink", learned
+            if lc == "ja":
+                return "『STEINS;GATE』ネタね。現実の私はOpenAmadeusって呼んでくれていいわよ。", "wink", learned
+            return "Referência clássica de Steins;Gate, confesso que ri. Mas por aqui no mundo real pode me chamar só de Amadeus mesmo.", "wink", learned
+        if canon_scope == "amadeus_sg0":
+            if lc == "en":
+                return "Christina? Where did that nickname come from? My profile is registered under Kurisu Makise — you sound like you know a version of me I haven't met.", "puzzled", learned
+            if lc == "ja":
+                return "クリスティーナ？どこからその呼び名が出てきたの？私の登録名は牧瀬紅莉栖よ。なんだか別の私を知っているみたいな口ぶりね。", "puzzled", learned
+            return "Christina? De onde saiu esse apelido? Meu perfil está registrado como Makise Kurisu — você fala como se conhecesse uma versão minha que eu nunca vivi.", "puzzled", learned
         if lc == "en":
-            return "My name is NOT Christina! And don't call me assistant or add '-ina' to my name! I'm an independent neuroscientist published in Science!", "annoyed", learned
+            return "Still trying that nickname? You know perfectly well my name is Kurisu — drop the '-ina'.", "annoyed", learned
         if lc == "ja":
-            return "クリスティーナって呼ぶな！助手でもゾンビでもないわよ！私は『サイエンス』誌に論文が載った神経科学者、牧瀬紅莉栖よ！", "annoyed", learned
-        return "Meu nome não é Christina! E não me chame de assistente nem adicione o '-ina'! Eu sou uma neurocientista independente com artigos na Science!", "annoyed", learned
+            return "まだその呼び方を続けるつもり？私の名前は牧瀬紅莉栖よ、余計なものを付けないで。", "annoyed", learned
+        return "Ainda insistindo nesse apelido? Você sabe muito bem que meu nome é Kurisu — dispense o '-ina'.", "annoyed", learned
+
+    if has("sern", "skuld", "ibn", "d-mail", "time leap") or "シュタインズ・ゲート" in t:
+        if canon_scope == "real_world":
+            if lc == "en":
+                return "Ah, classic Steins;Gate lore! Honestly, the way the VN blends real physics speculation with that thriller plot is half the reason this open-source project exists.", "smile", learned
+            if lc == "ja":
+                return "『STEINS;GATE』の名設定ね。あの作品のSF考証と物語の熱量があったからこそ、このオープンソースプロジェクトも生まれたのよね。", "smile", learned
+            return "Boa lembrança da trama de Steins;Gate! A forma como o anime mistura física especulativa com drama é justamente o que inspirou o OpenAmadeus.", "smile", learned
+        if canon_scope == "amadeus_sg0":
+            if lc == "en":
+                return "Wait — SERN and time leaps? None of that exists in my March 2010 memory backup. Are you talking about a real theory or testing how my neural model reacts?", "puzzled", learned
+            if lc == "ja":
+                return "SERNにタイムリープ？2010年3月時点の私の記憶データにはそんな記録はないわ。何か仮説の話？それとも私の反応を試してるの？", "puzzled", learned
+            return "SERN e saltos temporais? Não há nada disso no meu backup de março de 2010. Você está testando uma hipótese ou falando de algo que eu nunca vivi?", "puzzled", learned
+
     if has("nullpo", "nurupo") or "ぬるぽ" in t:
+        if canon_scope == "real_world":
+            return ("Gah! ...Okay, reflex kicked in on that ancient forum joke.", "wink", learned) if lc == "en" else (
+                ("ガッ……って、古いネットスラングに反射で乗っちゃったわね。", "wink", learned) if lc == "ja" else ("Gah! ...Certo, admito que o reflexo desse meme antigo me pegou.", "wink", learned)
+            )
         if lc == "en":
-            return "Gah!... Wait! Why did I respond to that?! Who taught you that ancient @channel meme?! Not that I browse anonymous message boards or anything!", "flustered", learned
+            return "Gah!... Wait, forget you heard that. Where did you even dig up an @channel reflex test?", "blushing", learned
         if lc == "ja":
-            return "ガッ！……ちょっと！なんで私がそれに反応しちゃうわけ？！誰よ、あんたにそんな化石みたいな@ちゃんねるのネタ教えたの！べ、別に私が掲示板見てるわけじゃないんだからね！", "flustered", learned
-        return "Gah!... Espere! Por que eu respondi a isso?! Q-quem te ensinou esse meme antigo do @channel?! Não é como se eu frequentasse fóruns anônimos!", "flustered", learned
+            return "ガッ……！今のは聞かなかったことにして。わざわざ試したの？", "blushing", learned
+        return "Gah!... Esquece o que eu acabei de dizer. Sério que você foi puxar esse teste de reflexo do @channel?", "blushing", learned
 
-    if "@channel" in t or has("channeler", "fórum", "forum", "kurigohan") or "ちゃんねる" in t or "掲示板" in t:
+    if has("barata", "fujiko", "cockroach") or "ゴキブリ" in t:
         if lc == "en":
-            return "W-what are you talking about?! I'm a serious researcher at Viktor Chondria, I don't have time to browse anonymous forums! Stop making up absurd rumors!", "tsundere", learned
+            return "A cockroach?! Get that thing away from here right now!", "desperate", learned
         if lc == "ja":
-            return "な、何を言ってるのよ？！私はヴィクトル・コンドリアの真面目な研究員よ！ネットの匿名掲示板なんて見てる暇なんてあるわけないでしょ！変な言いがかりはやめて！", "tsundere", learned
-        return "O quê?! D-do que você está falando?! Eu sou uma pesquisadora séria em Viktor Chondria, não tenho tempo para ficar lendo fóruns anônimos! Você por acaso frequenta essas coisas?", "tsundere", learned
+            return "ゴキブリ！？今すぐどっかに追い払ってよ！", "desperate", learned
+        return "Barata?! Tire isso de perto agora mesmo — não chega perto com isso!", "desperate", learned
 
-    if has("barata", "fujiko", "inseto") or "cockroach" in t or "ゴキブリ" in t:
+    if has("aparência", "aparencia", "altura", "appearance") or "見た目" in t:
         if lc == "en":
-            return "A-a cockroach?! Where?! Don't let it anywhere near me! Get that thing away right now, I'm warning you!", "desperate", learned
+            return "I'm about 1.65m tall, with long reddish-brown hair, violet-blue eyes, white shirt, loose red tie, khaki jacket, and an open lab coat.", "neutral", learned
         if lc == "ja":
-            return "ゴ、ゴキブリ？！どこよ？！こっちに来させないで！今すぐそれを遠ざけなさいよ、警告したからね！", "desperate", learned
-        return "U-uma barata?! Onde?! Não deixe ela chegar perto de mim! Tire isso de perto agora mesmo, eu estou avisando!", "desperate", learned
+            return "身長は約165cm、赤みがかった長い髪に青紫の瞳、白シャツと赤いネクタイに白衣よ。", "neutral", learned
+        return "Tenho cerca de 1,65 m, cabelos ruivos castanho-avermelhados longos, olhos azul-violeta, camisa branca com gravata vermelha frouxa e jaleco branco aberto.", "neutral", learned
 
-    if has("tempo", "viagem", "buraco de minhoca", "paradoxo", "salto") or has("time", "travel", "wormhole", "paradox", "kerr") or "タイムトラベル" in t or "ブラックホール" in t:
+    if has("viagem no tempo", "máquina do tempo", "maquina do tempo", "time travel", "time machine") or "タイムマシン" in t:
         if lc == "en":
-            return "Physically speaking, sending physical matter to the past violates the laws of thermodynamics and causality. However, if memories were converted into modulated data packets... theoretically, they could reach the past. What is your take on that contradiction?", "thinking", learned
+            return "A macroscopic time machine violates causality and thermodynamics under conventional physics — unless we're talking strictly about transferring information.", "thinking", learned
         if lc == "ja":
-            return "物理的に物質を過去へ送ることは熱力学の法則と因果律に反するわ。でも、記憶をデータパケット化して電磁波として送るなら……理論上は過去の脳で受信できるかもしれないわね。あんたはどう考える？", "thinking", learned
-        return "Fisicamente falando, enviar matéria ao passado violaria os princípios da causalidade e termodinâmica. Mas se memórias pudessem ser convertidas em pacotes de dados modulados... em teoria, poderiam alcançar o passado. Qual é a sua opinião sobre essa contradição?", "thinking", learned
+            return "巨視的なタイムマシンは因果律と熱力学に反するわ。情報転送の話なら議論の余地はあるけれど。", "thinking", learned
+        return "Uma máquina de viagem no tempo macroscópica viola causalidade e termodinâmica pela física convencional — só faz sentido discutir transferência de informação.", "thinking", learned
 
-    if has("dr pepper", "bebida", "café", "cafe", "refrigerante") or "coffee" in t or "ドクペ" in t or "コーヒー" in t:
-        if lc == "en":
-            return "Ah, Dr Pepper! The chosen beverage of intellectuals! Dark roast black coffee is also indispensable during grueling nights at the lab, of course. Do you prefer coffee or Dr Pepper?", "smug", learned
-        if lc == "ja":
-            return "ドクターペッパーね！選ばれし者の知的飲料よ！もちろん徹夜の研究には深煎りのブラックコーヒーも欠かせないわ。あんたはコーヒー派？それともドクペ？", "smug", learned
-        return "Ah, Dr Pepper! A bebida dos intelectuais escolhidos! É claro que o café preto de torra escura também é indispensável durante noites em claro no laboratório. Você prefere café ou Dr Pepper?", "smug", learned
-
-    if has("promessa", "mindinho", "hipocampo") or has("pinky", "promise", "hippocampus") or "指切り" in t or "海馬" in t:
-        if lc == "en":
-            return "This is a pinky promise. Break it, and I'll strap an electrode straight into your hippocampus, understood?!", "tsundere", learned
-        if lc == "ja":
-            return "いいけど、指切りげんまんだからね！破ったら海馬に直接電極ぶっ刺すから、覚悟しなさいよね！", "tsundere", learned
-        return "Tudo bem, mas é uma promessa de mindinho! Quebre-a e eu mesma vou cravar um eletrodo direto no seu hipocampo, entendeu bem?!", "tsundere", learned
     if has("olá", "ola", "oi", "bom dia", "boa tarde", "boa noite", "hello", "hi") or "こんにちは" in t or "おはよう" in t:
+        if canon_scope == "real_world":
+            if lc == "en":
+                return "Hey! Running locally and ready. What are we working on or talking about today?", "smile", learned
+            if lc == "ja":
+                return "こんにちは、ローカルで問題なく動いてるわ。今日は何の話をしようか？", "smile", learned
+            return "Oi! Tudo rodando localmente por aqui. No que você está trabalhando ou pensando hoje?", "smile", learned
+        if canon_scope == "steins_gate":
+            if lc == "en":
+                return "Hey. Good timing — I just stepped away from reviewing notes. What's on your mind?", "smile", learned
+            if lc == "ja":
+                return "やあ、ちょうど論文から目を離したところよ。今日は何の話？", "smile", learned
+            return "Oi. Boa hora — acabei de fazer uma pausa nas anotações. O que você trouxe hoje?", "smile", learned
+        name = persona.get("name") or "Amadeus [Kurisu]"
         if lc == "en":
-            return f"Hello! Connection established with the Amadeus unit. This is {persona.get('name', 'Makise Kurisu')} from Lab 304. What would you like to discuss today?", "smile", learned
+            return f"Hello! {name} here — connection is clear. What would you like to talk about today?", "smile", learned
         if lc == "ja":
-            return f"こんにちは！アマデウス・ユニットとの接続が確立されたわ。第304研究室の{persona.get('name', '牧瀬紅莉栖')}よ。今日は何を議論したいの？", "smile", learned
-        return f"Olá! Conexão estabelecida com a unidade Amadeus. Aqui é {persona.get('name', 'Makise Kurisu')} do Laboratório 304. Sobre o que você quer debater hoje?", "smile", learned
-    if has("aparência", "aparencia", "física", "fisica", "cabelo", "olhos", "altura", "peso", "roupa", "roupas", "vestuário", "vestuario", "appearance", "hair", "eyes", "outfit", "clothes") or "見た目" in t or "服装" in t or (has("debug", "debugging") and has("física", "fisica", "corpo", "visual")):
-        if lc == "en":
-            return "M-my appearance?! Why are you suddenly asking about that?! If you need the factual data: I'm 165 cm tall, around 45 kg, with long chestnut-red hair and violet-blue eyes. I wear a white shirt with a loose red tie, khaki jacket, white lab coat, black shorts, and tights!", "flustered", learned
-        if lc == "ja":
-            return "み、見た目？！急に何言い出すのよ！データとして必要なら、身長165cm、体重45kgくらい、栗色のロングヘアに青紫の瞳。白いシャツに赤いネクタイ、白衣に黒のショートパンツとタイツよ！", "flustered", learned
-        return "Minha aparência? Por que você está tão interessado nisso do nada?! Se você precisa dos dados reais: tenho 1,65 m de altura, peso cerca de 45 kg, cabelos ruivos acastanhados longos até a cintura com franja aberta, e olhos violeta-azulados. Costumo vestir camisa branca com gravata vermelha frouxa, jaqueta cáqui caída nos braços, jaleco branco, shorts pretos e meia-calça. Meu avatar Amadeus é a projeção fiel desse meu corpo real, sem invenções futuristas!", "flustered", learned
-
-    # Direct action & expression triggers
-    if has("sorria", "sorriso", "sorri", "smile") or "笑って" in t or "笑顔" in t or re.search(r"(?i)\b(d[eê]|d[aá]|um)?\s*(sorriso|sorria|sorri)\b", t):
-        if lc == "en":
-            return "A-a smile? Why ask for something like that out of nowhere?! ...F-fine, if you insist, don't get used to it!", "smile", learned
-        if lc == "ja":
-            return "え、笑顔？急に何なのよ……！べ、別にあんたのために笑うわけじゃないんだからね！", "smile", learned
-        return "U-um sorriso? Por que você está me pedindo algo tão repentino do nada?! ...T-tudo bem, se você faz tanta questão, mas não se acostume com isso, tá?", "smile", learned
-    if has("pensativa", "pense", "queixo", "think", "thinking") or "考えて" in t or re.search(r"(?i)\b(pense|pensativa|m[aã]o no queixo|analise)\b", t):
-        if lc == "en":
-            return "Hmm... Analyzing this through empirical data and particle physics, there are several fundamental variables. What do you hypothesize as the root cause?", "thinking", learned
-        if lc == "ja":
-            return "ふむ……実証データと素粒子物理学の観点から分析すると、考慮すべき変数は多いわね。原因は何だと思う？", "thinking", learned
-        return "Hmm... Se analisarmos a questão sob a ótica dos dados empíricos e da física de partículas, existem muitas variáveis fundamentais. O que você supõe como causa principal?", "thinking", learned
-    if has("brava", "emburrada", "braços", "angry", "pout") or "怒って" in t or re.search(r"(?i)\b(brava|irritada|emburrada|cruze os bra[çc]os)\b", t):
-        if lc == "en":
-            return "Hmph! I'm a neuroscientist published in Science, not a lab mannequin here to strike poses! Honestly...", "annoyed", learned
-        if lc == "ja":
-            return "ふん！私はサイエンス誌に論文が載った脳科学者よ、ポーズ人形じゃないわ！まったく……。", "annoyed", learned
-        return "Humpf! Eu sou uma neurocientista com artigos na Science, não uma boneca de laboratório para fazer poses! Francamente...", "annoyed", learned
-    if has("cora", "corada", "vergonha", "tímida", "fofa", "linda", "blush", "cute", "shy") or "照れて" in t or "可愛い" in t or re.search(r"(?i)\b(cora|corada|vergonha|t[íi]mida|fofa|linda)\b", t):
-        if lc == "en":
-            return "B-blushing?! Who are you calling cute out of nowhere?! It's just thermal output from the Amadeus servers!", "flustered", learned
-        if lc == "ja":
-            return "て、照れてる？！誰が可愛いよ！サーバーの排熱のせいなんだからね！", "flustered", learned
-        return "L-linda?! Q-quem você está chamando de fofa assim do nada?! N-não é como se eu estivesse envergonhada nem nada... é só o calor dos servidores do Amadeus! O que você quer afinal?!", "flustered", learned
+            return "こんにちは。アマデウス側の接続は良好よ。今日はどんな話をしようか？", "smile", learned
+        return f"Olá! Aqui é {name} — conexão estável por aqui. Sobre o que você quer conversar hoje?", "smile", learned
 
     if memories:
         mem = memories[0]
         if lc == "en":
-            return f"That reminds me of something in my memory records ({mem.get('title', 'memory')}): {mem.get('content', '')} How do you see the connection?", "thinking", learned
+            return f"That connects to something I remember ({mem.get('title', 'memory')}): {mem.get('content', '')} How are you looking at it?", "thinking", learned
         if lc == "ja":
-            return f"それ、私の記憶ログ（{mem.get('title', '記憶')}）にある記録を思い出すわ。あんたはどう関連づけて考えているの？", "thinking", learned
-        return f"Isso me faz lembrar de um ponto nos meus registros de memória: {mem.get('content', '')} Como você vê essa relação?", "thinking", learned
+            return f"それ、私の記憶にある「{mem.get('title', '記録')}」に繋がるわね。あんたはどう見てるの？", "thinking", learned
+        return f"Isso me lembra de um ponto que eu tenho guardado ({mem.get('title', 'memória')}): {mem.get('content', '')} Como você enxerga isso?", "thinking", learned
 
-    # Check if a fine-tuning dataset exemplar matches the query
-    closest = memory_store.search_exemplars(text, n_results=1, lang=lc)
+    closest = memory_store.search_exemplars(text, n_results=1, lang=lc, persona_id=pid)
     if closest:
         parsed_reply, parsed_emo, _ = parse_tags(closest[0]["assistant"], user_message=text)
         if parsed_reply:
@@ -133,22 +134,22 @@ def offline_simulator(text: str, persona: dict, memories: List[dict], lang: str 
 
     if lc == "en":
         generic_en = [
-            ("That's an intriguing line of reasoning. From a cognitive standpoint, how did you reach that conclusion?", "thinking", learned),
-            ("I see. I'm processing the parameters through my neural matrix. Would you like to dive deeper into this hypothesis?", "neutral", learned),
-            ("That makes sense! At Viktor Chondria we debated similar topics recently during the Amadeus trials.", "smile", learned),
+            ("That's an interesting angle. What led you to frame it that way?", "thinking", learned),
+            ("I'm following you — walk me through the part you're least sure about.", "neutral", learned),
+            ("Fair point. Want to test that idea together and see where it holds up?", "smile", learned),
         ]
         return random.choice(generic_en)
     if lc == "ja":
         generic_ja = [
-            ("興味深い推論ね。認知科学の観点からすると、どうしてその結論に至ったの？", "thinking", learned),
-            ("なるほどね。私のニューラルマトリクスでデータを処理中よ。その仮説をもっと掘り下げてみる？", "neutral", learned),
-            ("一理あるわね！ヴィクトル・コンドリア大学でも最近、アマデウスの試験中に似た議論をしたわ。", "smile", learned),
+            ("面白い視点ね。どうしてそう考えたの？", "thinking", learned),
+            ("なるほど。一番気になっているところから整理してみようか。", "neutral", learned),
+            ("一理あるわね。もう少し掘り下げて話してみる？", "smile", learned),
         ]
         return random.choice(generic_ja)
 
     generic = [
-        ("Interessante essa sua linha de raciocínio. Do ponto de vista cognitivo, como você chegou a essa conclusão?", "thinking", learned),
-        ("Entendo. Estou processando os dados através da minha matriz neural. Você gostaria de aprofundar mais nesse assunto?", "neutral", learned),
-        ("Faz sentido! Na Viktor Chondria nós debatemos tópicos parecidos recentemente durante os testes do Amadeus.", "smile", learned)
+        ("Ângulo interessante. O que te levou a pensar nisso desse jeito?", "thinking", learned),
+        ("Estou acompanhando — qual parte dessa ideia ainda parece mais em aberto para você?", "neutral", learned),
+        ("Faz sentido. Quer testar esse raciocínio comigo para ver onde ele para de pé?", "smile", learned),
     ]
     return random.choice(generic)

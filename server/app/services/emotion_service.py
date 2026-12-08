@@ -221,7 +221,7 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
             emotion = "flustered"
         elif any(w in lower for w in ["barata", "fujiko", "tirem isso de perto", "socorro", "ゴキブリ"]):
             emotion = "desperate"
-        elif any(w in lower for w in ["idiota", "não me entenda mal", "ora essa", "francamente", "baka", "勘違いしないで"]):
+        elif any(w in lower for w in ["idiota", "não me entenda mal", "baka", "勘違いしないで"]):
             emotion = "tsundere"
         elif any(w in lower for w in ["o quê", "como assim", "?!", "gah!"]):
             emotion = "surprised"
@@ -240,7 +240,7 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
 
     # 6. Sanitize robotic action narration phrases and parenthetical stage directions
     clean = re.sub(r"(?i)\((?:sorri|sorrindo|pensativa|pensando|brava|irritada|corada|envergonhada|com a mão no queixo|de braços cruzados)\)", "", clean)
-    clean = re.sub(r"(?i)^(?:claro[,. ]+)?aqui vai um sorriso para voc[eê][.,! ]*", "Um sorriso? Se você faz tanta questão... mas não se acostume com isso! ", clean)
+    clean = re.sub(r"(?i)^(?:claro[,. ]+)?aqui vai um sorriso para voc[eê][.,! ]*", "", clean)
     clean = re.sub(r"(?i)^(?:aqui est[aá] o meu sorriso|aqui vai o meu sorriso)[.,!:]*", "", clean)
     clean = re.sub(r"(?i)^(?:aqui est[aá] uma express[aã]o pensativa|aqui vai uma pose pensativa)[.,!:]*", "", clean)
     clean = re.sub(r"(?i)^(?:vou cruzar os bra[çc]os|estou de bra[çc]os cruzados)[.,!:]*", "", clean)

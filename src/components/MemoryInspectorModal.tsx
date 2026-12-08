@@ -21,7 +21,7 @@ import {
   History,
 } from 'lucide-react';
 import { AddMemoryForm } from './memory/AddMemoryForm';
-import { CORE_BLOCK_KEYS, CoreMemoryTab } from './memory/CoreMemoryTab';
+import { CORE_BLOCK_KEYS, PERSONA_DIARY_KEYS, CoreMemoryTab } from './memory/CoreMemoryTab';
 import { BeliefsTab } from './memory/BeliefsTab';
 
 type InspectorTab = 'all' | 'canonical' | 'learned' | 'custom' | 'core_memory' | 'beliefs';
@@ -59,6 +59,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   // Core Memory RAM editor state
   const [coreSnapshot, setCoreSnapshot] = useState<CoreMemorySnapshot | null>(null);
   const [coreDrafts, setCoreDrafts] = useState<Record<string, string>>({});
+  const [personaDrafts, setPersonaDrafts] = useState<Record<string, string>>({});
   const [coreBusyKey, setCoreBusyKey] = useState<string | null>(null);
   const [coreStatusMsg, setCoreStatusMsg] = useState<string | null>(null);
 
@@ -94,7 +95,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   useModalDialog(dialogRef, isOpen);
 
   const loadCoreMemory = async () => {
-    const snap = await BackendService.getCoreMemory();
+    const snap = await BackendService.getCoreMemory(persona.id);
     if (!mountedRef.current) return;
     if (snap) {
       setCoreSnapshot(snap);
@@ -103,6 +104,11 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
         nextDrafts[k] = snap.blocks[k]?.content || '';
       }
       setCoreDrafts(nextDrafts);
+      const nextPersonaDrafts: Record<string, string> = {};
+      for (const k of PERSONA_DIARY_KEYS) {
+        nextPersonaDrafts[k] = snap.personaBlocks?.[k]?.content || '';
+      }
+      setPersonaDrafts(nextPersonaDrafts);
     }
   };
 
@@ -144,7 +150,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     if (!isOpen || !backendAvailable || filterSource !== 'beliefs') return;
     let cancelled = false;
     if (includeHistory) {
-      BackendService.getMemories({ includeHistory: true })
+      BackendService.getMemories({ includeHistory: true, personaId: persona.id })
         .then((items) => {
           if (!cancelled && mountedRef.current) {
             setHistoryMemories(items.filter((m) => m.source === 'learned'));
@@ -190,8 +196,55 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     try {
       const updated = await BackendService.deleteCoreMemoryBlock(blockKey);
       if (!mountedRef.current) return;
-      setCoreSnapshot(updated);
+      setCoreSnapshot((prev) => ({ ...(prev || { blocks: {} }), ...updated }));
       setCoreDrafts((prev) => ({ ...prev, [blockKey]: '' }));
+      setCoreStatusMsg(t.coreMemorySec.clearedNotice);
+    } catch {
+      if (mountedRef.current) setCoreStatusMsg(t.coreMemorySec.errorNotice);
+    } finally {
+      if (mountedRef.current) setCoreBusyKey(null);
+    }
+  };
+
+  const handleSavePersonaBlock = async (blockKey: string) => {
+    if (!backendAvailable) return;
+    const val = (personaDrafts[blockKey] || '').trim();
+    setCoreBusyKey(`persona:${blockKey}`);
+    setCoreStatusMsg(null);
+    try {
+      const updated = val
+        ? await BackendService.updatePersonaMemory(persona.id, { [blockKey]: val })
+        : await BackendService.deletePersonaMemoryBlock(persona.id, blockKey);
+      if (!mountedRef.current) return;
+      setCoreSnapshot((prev) => ({
+        blocks: prev?.blocks || {},
+        ...prev,
+        personaId: updated.personaId || persona.id,
+        personaBlocks: updated.personaBlocks || {},
+      }));
+      setPersonaDrafts((prev) => ({ ...prev, [blockKey]: updated.personaBlocks?.[blockKey]?.content || '' }));
+      setCoreStatusMsg(val ? t.coreMemorySec.savedNotice : t.coreMemorySec.clearedNotice);
+    } catch {
+      if (mountedRef.current) setCoreStatusMsg(t.coreMemorySec.errorNotice);
+    } finally {
+      if (mountedRef.current) setCoreBusyKey(null);
+    }
+  };
+
+  const handleClearPersonaBlock = async (blockKey: string) => {
+    if (!backendAvailable) return;
+    setCoreBusyKey(`persona:${blockKey}`);
+    setCoreStatusMsg(null);
+    try {
+      const updated = await BackendService.deletePersonaMemoryBlock(persona.id, blockKey);
+      if (!mountedRef.current) return;
+      setCoreSnapshot((prev) => ({
+        blocks: prev?.blocks || {},
+        ...prev,
+        personaId: updated.personaId || persona.id,
+        personaBlocks: updated.personaBlocks || {},
+      }));
+      setPersonaDrafts((prev) => ({ ...prev, [blockKey]: '' }));
       setCoreStatusMsg(t.coreMemorySec.clearedNotice);
     } catch {
       if (mountedRef.current) setCoreStatusMsg(t.coreMemorySec.errorNotice);
@@ -244,6 +297,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
         triggerKeywords: keywords,
         emotionalWeight: (newEmotion.trim() || 'Factual / Neutro').slice(0, 80),
         source: 'custom',
+        personaId: persona.id,
       });
       if (!created) {
         if (mountedRef.current) setAddError('Falha ao salvar memória no servidor (verifique tamanho máx. 80/280).');
@@ -293,7 +347,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
       return;
     }
     try {
-      await BackendService.clearLearnedMemories();
+      await BackendService.clearLearnedMemories(persona.id);
     } catch {
       if (mountedRef.current) {
         setInspectorNotice({ kind: 'error', text: t.backendOfflineNotice });
@@ -686,15 +740,20 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
             {filterSource === 'core_memory' ? (
               <CoreMemoryTab
                 t={t}
+                personaName={persona.name}
                 backendAvailable={backendAvailable}
                 coreSnapshot={coreSnapshot}
                 coreDrafts={coreDrafts}
                 setCoreDrafts={setCoreDrafts}
+                personaDrafts={personaDrafts}
+                setPersonaDrafts={setPersonaDrafts}
                 coreBusyKey={coreBusyKey}
                 coreStatusMsg={coreStatusMsg}
                 maxCoreChars={maxCoreChars}
                 onSaveBlock={handleSaveCoreBlock}
                 onClearBlock={handleClearCoreBlock}
+                onSavePersonaBlock={handleSavePersonaBlock}
+                onClearPersonaBlock={handleClearPersonaBlock}
               />
             ) : filterSource === 'beliefs' ? (
               <BeliefsTab

@@ -21,7 +21,7 @@ from app.core.config import (
 )
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.db.memory_store import memory_store
-from app.services.persona_service import load_persona
+from app.services.persona_service import load_persona, resolve_persona_id
 from app.services.affect_engine import (
     pad_distance_from_baseline,
     update_affect,
@@ -100,7 +100,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         if needs_new:
             if self._http_client is not None and not self._http_client.is_closed and self._http_client_loop is loop:
                 await self._http_client.aclose()
-            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec))
+            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=5.0))
             self._http_client_loop = loop
             self._http_client_timeout = timeout_sec
         yield self._http_client
@@ -261,11 +261,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         redact_secrets: bool = True,
     ):
         """Shared by /chat and /chat/stream: session, history, semantic recall and the user-turn prompt."""
-        persona = load_persona(req.personaId or "kurisu")
+        persona_id = resolve_persona_id(getattr(req, "personaId", None))
+        persona = load_persona(persona_id)
 
         session_id = req.sessionId
         if not session_id:
-            session_id = memory_store.create_session()
+            session_id = memory_store.create_session(persona_id=persona_id)
 
         history_turns = self._resolve_history_turns(session_id, req.history)
         context_summary = memory_store.get_session_context_summary(session_id)
@@ -277,7 +278,6 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             req, char_budget=char_budget, redact_secrets=redact_secrets
         )
 
-        persona_id = getattr(req, "personaId", None) or "kurisu"
         req_lang_code = (req.lang or "pt").strip().lower()[:2]
         affect_state = memory_store.get_affect_state(persona_id=persona_id, lang=req_lang_code)
 
@@ -291,8 +291,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             search_query = req.message
             if is_system_event and history_turns:
                 search_query = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), req.message)
-            semantic_matches = match_lorebook(search_query) + memory_store.search_memories(
-                search_query, max_kurisu=2, max_learned=2, affect_state=affect_state
+            semantic_matches = match_lorebook(search_query, persona=persona) + memory_store.search_memories(
+                search_query,
+                max_kurisu=2,
+                max_learned=2,
+                affect_state=affect_state,
+                persona_id=persona_id,
             )
             recalled_ids = [m["id"] for m in semantic_matches]
 
@@ -300,11 +304,14 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             base_msg = (req.message or "").strip()
             db_suffix = visual_parts["db_suffix"]
             db_content = f"{base_msg} {db_suffix}".strip() if db_suffix else base_msg
-            memory_store.save_message(session_id, sender="user", content=db_content)
+            memory_store.save_message(session_id, sender="user", content=db_content, persona_id=persona_id)
 
-        temporal_ctx = memory_store.get_temporal_and_episodic_context(session_id, is_system_event=is_system_event)
+        temporal_ctx = memory_store.get_temporal_and_episodic_context(
+            session_id, is_system_event=is_system_event, persona_id=persona_id
+        )
         gap_seconds = temporal_ctx.get("gapSeconds")
         last_session_topic = temporal_ctx.get("lastSessionTopic") or ""
+        persona_diary = memory_store.get_persona_memory_snapshot(persona_id)
         if is_proactive_vision:
             effective_user_prompt = _build_vision_proactive_prompt(
                 lang=req.lang or "pt",
@@ -321,6 +328,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 last_session_topic,
                 lang=req.lang or "pt",
                 canonical_voice=bool(getattr(req, "canonicalVoice", False)),
+                persona=persona,
+                persona_diary=persona_diary,
             )
         else:
             base_msg = (req.message or "").strip()
@@ -376,20 +385,22 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         emotion: str,
         recalled_ids: List[str],
         learned: Optional[Any],
-        persona_id: str = "kurisu",
+        persona_id: str = "amadeus_kurisu",
         user_message: Optional[str] = None,
         is_system_event: bool = False,
         lang: str = "pt",
     ) -> Dict[str, Any]:
+        pid = resolve_persona_id(persona_id)
         with memory_store.connection_scope():
             if learned:
-                logger.info("[OpenAmadeus Core] Auto-consolidating memory: %s", learned.title)
+                logger.info("[OpenAmadeus Core] Auto-consolidating memory (%s): %s", pid, learned.title)
                 saved = memory_store.add_memory(
                     category="user",
                     title=learned.title,
                     content=learned.content,
                     emotional_weight=learned.emotionalWeight or "Factual",
                     source="learned",
+                    persona_id=pid,
                 )
                 learned.id = saved["id"]
 
@@ -397,7 +408,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 memory_store.touch_recalled_memories(recalled_ids)
 
             persisted_affect = memory_store.update_affect_state(
-                persona_id,
+                pid,
                 lambda cur: update_affect(
                     cur,
                     user_message=user_message or "",
@@ -414,6 +425,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 content=clean_text,
                 emotion=emotion,
                 recalled=recalled_ids,
+                persona_id=pid,
             )
             return persisted_affect
 
@@ -461,7 +473,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
     ) -> ChatResponse:
         """Parses tags, infers pose/camera, persists the turn and returns the ChatResponse."""
         user_ctx_for_tags = None if is_system_event else req.message
-        persona_id = getattr(req, "personaId", None) or "kurisu"
+        persona_id = resolve_persona_id(getattr(req, "personaId", None))
         lang_code = (req.lang or "pt").strip().lower()[:2]
         tts_resp = extract_ja_tts(raw_reply) if getattr(req, "canonicalVoice", False) else None
         clean_text, emotion, learned = parse_tags(raw_reply, user_message=user_ctx_for_tags)
@@ -471,7 +483,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         has_explicit_tag = bool(re.search(r"<!--[^>]*\bemotion\s*:", raw_reply or "", re.IGNORECASE))
         if emotion == "neutral" and not has_explicit_tag:
             cur_affect = await asyncio.to_thread(memory_store.get_affect_state, persona_id=persona_id, lang=lang_code)
-            if pad_distance_from_baseline(cur_affect["pleasure"], cur_affect["arousal"], cur_affect["dominance"]) >= 0.45:
+            if pad_distance_from_baseline(cur_affect["pleasure"], cur_affect["arousal"], cur_affect["dominance"], persona_id=persona_id) >= 0.45:
                 emotion = str(cur_affect.get("dominantEmotion") or "neutral")
 
         pose, camera = infer_pose_and_camera(raw_reply, emotion, user_message=user_ctx_for_tags)
@@ -569,9 +581,13 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 with memory_store.connection_scope():
                     tts_resp = None
                     if is_system_event:
-                        clean_text, emotion = _offline_system_event_reply(system_event, history_turns, gap_seconds, last_session_topic, req.lang or "pt")
+                        clean_text, emotion = _offline_system_event_reply(
+                            system_event, history_turns, gap_seconds, last_session_topic, req.lang or "pt", persona=persona
+                        )
                         if canonical_voice:
-                            tts_resp, _ = _offline_system_event_reply(system_event, history_turns, gap_seconds, last_session_topic, "ja")
+                            tts_resp, _ = _offline_system_event_reply(
+                                system_event, history_turns, gap_seconds, last_session_topic, "ja", persona=persona
+                            )
                         learned = None
                     else:
                         clean_text, emotion, learned = offline_simulator(req.message, persona, semantic_matches, lang=req.lang or "pt")
@@ -585,7 +601,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                         emotion,
                         recalled_ids,
                         learned,
-                        persona_id=req.personaId or "kurisu",
+                        persona_id=resolve_persona_id(req.personaId),
                         user_message=None if is_system_event else req.message,
                         is_system_event=is_system_event,
                         lang=lang_code,
@@ -754,6 +770,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     timeout_sec=45.0 if require_vision else 35.0,
                                     silent_no_comment=silent_no_comment,
                                     max_tokens=req_max_tokens,
+                                    enable_reasoning=bool(getattr(req, "enableReasoning", False)),
                                 )
                                 fallback_attempts += comp_fallbacks
                         break

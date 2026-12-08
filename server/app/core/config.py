@@ -45,8 +45,8 @@ API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 MAX_HISTORY_MESSAGES = 20
 
 PREFERRED_GEMINI_MODELS: List[str] = [
-    "gemini-flash-latest",
     "gemini-flash-lite-latest",
+    "gemini-flash-latest",
     "gemini-3.5-flash",
     "gemini-3.8-flash",
     "gemini-2.5-flash",
@@ -90,11 +90,27 @@ GROQ_BG_MODELS: List[str] = [
     "openai/gpt-oss-120b",
 ]
 
+# Persona Registry & Hybrid Memory (v0.6.0)
+DEFAULT_PERSONA_ID: str = "amadeus_kurisu"
+PERSONA_ALIASES: dict = {
+    "kurisu": "amadeus_kurisu",
+}
+
 CORE_MEMORY_BLOCK_KEYS: Tuple[str, ...] = (
     "operator_profile",
     "current_projects",
     "preferences",
     "open_loops",
+)
+SHARED_CORE_MEMORY_KEYS: Tuple[str, ...] = (
+    "operator_profile",
+    "preferences",
+)
+PERSONA_MEMORY_BLOCK_KEYS: Tuple[str, ...] = (
+    "relationship_notes",
+    "current_threads",
+    "open_curiosities",
+    "last_reflection",
 )
 CORE_MEMORY_MAX_BLOCK_CHARS: int = 400
 COGNITIVE_QUEUE_MAXSIZE: int = 32

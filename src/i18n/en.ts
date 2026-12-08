@@ -265,6 +265,14 @@ export const EN_UI_TEXT = {
         preferences: 'Preferences & Style',
         open_loops: 'Open Loops',
       },
+      personaDiaryTitle: 'PRIVATE PERSONA DIARY & CURIOSITIES',
+      personaDiarySubtitle: 'First-person reflections, rapport notes, and open curiosities isolated to the active persona.',
+      personaBlocks: {
+        relationship_notes: 'Relationship & Rapport',
+        current_threads: 'Active Persona Threads',
+        open_curiosities: 'Open Curiosities',
+        last_reflection: 'Latest Reflection (Diary)',
+      },
     },
     beliefsSec: {
       title: 'BITEMPORAL BELIEFS & RECONSOLIDATION',
@@ -363,6 +371,12 @@ export const EN_UI_TEXT = {
         silent: 'SILENT (TEXT + SPRITE)',
         voice: 'ACTIVE VOICE (TEXT + TTS)',
       },
+      personaSectionLabel: 'Active Identity & Persona',
+      personaSectionDesc: 'Separates canonical memories, diary, mood, and sessions across Amadeus (SG0), Makise Kurisu, and OpenAmadeus (Real World).',
+      subtextLabel: 'Private Subtext Beat Before Speaking (More Natural)',
+      subtextDesc: 'When ON, the persona drafts 1 brief hidden `<internal>` appraisal before replying to bypass cliché reactions (+~200-350ms TTFT).',
+      reasoningLabel: 'Deep Model Reasoning (Thinking Mode)',
+      reasoningDesc: 'When OFF (default), disables hidden Gemini/Groq thinking tokens for low-latency voice (~1–2s). Turn ON for highly complex coding, physics, or math questions.',
     },
     voiceSec: {
       primaryEngineLabel: 'Primary Voice Synthesis Engine',

@@ -170,7 +170,13 @@ export const SystemTab: React.FC<SystemTabProps> = ({
         {lastTurnTelemetry ? (() => {
           const b = lastTurnTelemetry.backend;
           const a = lastTurnTelemetry.audio;
-          const total = lastTurnTelemetry.e2eTtfaMs ?? b?.total_ms ?? 0;
+          const displayTtfa =
+            lastTurnTelemetry.e2eTtfaMs != null
+              ? Math.round(lastTurnTelemetry.e2eTtfaMs)
+              : (b?.llm_first_sentence_ms != null
+                  ? Math.round(b.llm_first_sentence_ms)
+                  : (b?.total_ms != null ? Math.round(b.total_ms) : null));
+          const total = displayTtfa ?? b?.total_ms ?? 0;
           const stages = [
             { label: 'STT (Whisper)', ms: lastTurnTelemetry.sttMs, color: 'bg-sky-400' },
             { label: 'RAG / ChromaDB', ms: b?.rag_ms ?? null, color: 'bg-emerald-400' },
@@ -184,7 +190,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
             <div className="space-y-2 pt-1 border-t border-amber-900/30">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-amber-200 font-bold">E2E TTFA: {lastTurnTelemetry.e2eTtfaMs ?? '-'}ms</span>
+                  <span className="text-amber-200 font-bold">E2E TTFA: {displayTtfa ?? '-'}ms</span>
                   {b && (
                     <span className={`px-1.5 py-0.5 text-[9px] border ${b.cold_start ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'}`}>
                       {b.cold_start ? t.systemSec.coldBadge : t.systemSec.warmBadge}

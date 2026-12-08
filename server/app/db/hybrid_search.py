@@ -14,6 +14,7 @@ from app.core.config import (
     RRF_K,
 )
 from app.services.affect_engine import compute_mood_congruence_boost
+from app.services.persona_service import resolve_persona_id
 
 _FTS_STOPWORDS = frozenset({
     "qual", "quais", "como", "para", "onde", "quem", "que", "por", "porque", "com", "sem",
@@ -124,12 +125,14 @@ class HybridSearchMixin:
         terms: List[str],
         is_learned: bool,
         limit: int,
+        persona_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if not terms or limit <= 0:
             return []
 
         match_expr = " OR ".join(f'"{t}"*' if len(t) >= 5 else f'"{t}"' for t in terms)
         src_clause = "m.source = 'learned'" if is_learned else "m.source != 'learned'"
+        persona_clause = " AND m.persona_id = ?" if persona_id else ""
         fetch_limit = max(int(limit) * 3, 6)
         sql = f"""
             SELECT m.id, m.category, m.title, m.content, m.emotional_weight, m.source,
@@ -137,14 +140,17 @@ class HybridSearchMixin:
                    bm25(memories_fts, 0.0, 0.0, 3.0, 1.0, 2.5) AS bm25_score
             FROM memories_fts
             JOIN memories m ON m.id = memories_fts.memory_id
-            WHERE memories_fts MATCH ? AND m.valid_to IS NULL AND {src_clause}
+            WHERE memories_fts MATCH ? AND m.valid_to IS NULL AND {src_clause}{persona_clause}
             ORDER BY bm25_score ASC
             LIMIT ?
         """
+        params: Tuple[Any, ...] = (
+            (match_expr, persona_id, fetch_limit) if persona_id else (match_expr, fetch_limit)
+        )
         try:
             with self._conn() as conn:
                 conn.row_factory = sqlite3.Row
-                rows = conn.execute(sql, (match_expr, fetch_limit)).fetchall()
+                rows = conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
             return []
 
@@ -272,19 +278,31 @@ class HybridSearchMixin:
         max_kurisu: int,
         max_learned: int,
         as_of: float,
+        persona_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         terms = _extract_fts_terms(query)
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT id, category, title, content, emotional_weight, source, created_at,
-                       confidence, valid_from, valid_to, superseded_by, access_count, COALESCE(keywords, '') AS keywords
-                FROM memories
-                WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
-                """,
-                (as_of, as_of),
-            ).fetchall()
+            if persona_id:
+                rows = conn.execute(
+                    """
+                    SELECT id, category, title, content, emotional_weight, source, created_at,
+                           confidence, valid_from, valid_to, superseded_by, access_count, COALESCE(keywords, '') AS keywords
+                    FROM memories
+                    WHERE persona_id = ? AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
+                    """,
+                    (persona_id, as_of, as_of),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, category, title, content, emotional_weight, source, created_at,
+                           confidence, valid_from, valid_to, superseded_by, access_count, COALESCE(keywords, '') AS keywords
+                    FROM memories
+                    WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
+                    """,
+                    (as_of, as_of),
+                ).fetchall()
 
         kurisu_cand: List[Dict[str, Any]] = []
         learned_cand: List[Dict[str, Any]] = []
@@ -333,18 +351,20 @@ class HybridSearchMixin:
         n_results: Optional[int] = None,
         as_of: Optional[float] = None,
         affect_state: Optional[Dict[str, Any]] = None,
+        persona_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Performs stratified Hybrid RRF search combining ChromaDB vector similarity,
         SQLite FTS5 BM25 lexical matching, and ACT-R belief weighting (active memories only,
-        or point-in-time snapshot when `as_of` is supplied).
+        or point-in-time snapshot when `as_of` is supplied), optionally scoped by `persona_id`.
         """
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         if n_results is not None:
             max_kurisu = n_results
             max_learned = n_results
 
         if as_of is not None:
-            return self._search_memories_as_of(query, max_kurisu, max_learned, float(as_of))
+            return self._search_memories_as_of(query, max_kurisu, max_learned, float(as_of), persona_id=eff_pid)
 
         if self.collection.count() == 0:
             return []
@@ -357,14 +377,21 @@ class HybridSearchMixin:
         vec_k_limit = max(max_kurisu, 4) if max_kurisu > 0 else 0
         vec_l_limit = max(max_learned, 4) if max_learned > 0 else 0
 
-        kurisu_vec = self._query_memory_group(query, {"source": {"$ne": "learned"}}, vec_k_limit, max_distance, query_embedding=query_vec)
-        learned_vec = self._query_memory_group(query, {"source": "learned"}, vec_l_limit, max_distance, query_embedding=query_vec)
+        if eff_pid:
+            k_where: Dict[str, Any] = {"$and": [{"persona_id": eff_pid}, {"source": {"$ne": "learned"}}]}
+            l_where: Dict[str, Any] = {"$and": [{"persona_id": eff_pid}, {"source": "learned"}]}
+        else:
+            k_where = {"source": {"$ne": "learned"}}
+            l_where = {"source": "learned"}
+
+        kurisu_vec = self._query_memory_group(query, k_where, vec_k_limit, max_distance, query_embedding=query_vec)
+        learned_vec = self._query_memory_group(query, l_where, vec_l_limit, max_distance, query_embedding=query_vec)
 
         vec_ids = list({m["id"] for m in (*kurisu_vec, *learned_vec)})
         if terms or vec_ids:
             with self.connection_scope():
-                kurisu_fts = self._fts_search_group(terms, is_learned=False, limit=max_kurisu) if terms else []
-                learned_fts = self._fts_search_group(terms, is_learned=True, limit=max_learned) if terms else []
+                kurisu_fts = self._fts_search_group(terms, is_learned=False, limit=max_kurisu, persona_id=eff_pid) if terms else []
+                learned_fts = self._fts_search_group(terms, is_learned=True, limit=max_learned, persona_id=eff_pid) if terms else []
                 meta_by_id = self._load_memory_meta_map(vec_ids)
         else:
             kurisu_fts, learned_fts, meta_by_id = [], [], {}

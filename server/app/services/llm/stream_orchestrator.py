@@ -331,12 +331,20 @@ class StreamOrchestratorMixin:
                                 }
 
                             t_llm0 = time.perf_counter()
-                            for step in range(max_loop_steps + 1):
+                            empty_retry_done = False
+                            for step in range(max_loop_steps + 2):
                                 include_tools = step < max_loop_steps
                                 step_candidates = [locked_raw_model] if locked_raw_model else candidates
                                 if is_groq or is_openrouter:
+                                    from app.services.llm.providers import apply_groq_latency_params
+                                    enable_reasoning = bool(getattr(req, "enableReasoning", False))
+
                                     def make_openai_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
                                         req_body = {**body, "model": m}
+                                        if is_groq:
+                                            apply_groq_latency_params(req_body, m, enable_reasoning=enable_reasoning)
+                                        else:
+                                            req_body["include_reasoning"] = enable_reasoning
                                         if inc and openai_tools:
                                             req_body["tools"] = openai_tools
                                             req_body["tool_choice"] = "auto"
@@ -348,10 +356,14 @@ class StreamOrchestratorMixin:
                                         collect_tool_calls=include_tools,
                                     )
                                 else:
+                                    enable_reasoning = bool(getattr(req, "enableReasoning", False))
+
                                     def make_gemini_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
                                         req_body: Dict[str, Any] = {
                                             **payload,
-                                            "generationConfig": build_gemini_generation_config(m),
+                                            "generationConfig": build_gemini_generation_config(
+                                                m, enable_reasoning=enable_reasoning
+                                            ),
                                         }
                                         if inc and gemini_decls:
                                             req_body["tools"] = [{"functionDeclarations": gemini_decls}]
@@ -401,6 +413,23 @@ class StreamOrchestratorMixin:
                                     step_tool_calls = extract_leaked_text_tool_calls(step_raw, mcp_registry)
 
                                 if not step_tool_calls:
+                                    # Guard against sporadic empty or thinking-only streams (e.g. Gemini Flash / Qwen3)
+                                    if not spoken and not empty_retry_done and not pending_approvals:
+                                        empty_retry_done = True
+                                        raw = ""
+                                        splitter = SentenceStream()
+                                        pending_ja_queue.clear()
+                                        if effective_allow_fb and locked_raw_model and len(candidates) > 1:
+                                            from app.services.llm.gemini import mark_model_cooldown
+                                            mark_model_cooldown(locked_raw_model)
+                                            candidates = [c for c in candidates if c != locked_raw_model]
+                                            locked_raw_model = None
+                                            fallback_attempts += 1
+                                        logger.warning(
+                                            "[OpenAmadeus Core] Empty/thinking-only stream on '%s'; retrying once...",
+                                            used_model or provider,
+                                        )
+                                        continue
                                     break
 
                                 clean_step_raw = strip_leaked_text_tool_calls(step_raw)

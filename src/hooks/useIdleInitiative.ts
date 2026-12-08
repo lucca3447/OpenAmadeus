@@ -19,6 +19,7 @@ const newIdleMsgId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 
 interface UseIdleInitiativeParams {
   callState: 'incoming' | 'connected' | 'disconnected';
   sessionId: string;
+  personaId: string;
   sessionIdRef: MutableRefObject<string>;
   activeTurnIdRef: MutableRefObject<number>;
   mountedRef: MutableRefObject<boolean>;
@@ -46,6 +47,7 @@ interface UseIdleInitiativeParams {
 export function useIdleInitiative({
   callState,
   sessionId,
+  personaId,
   sessionIdRef,
   activeTurnIdRef,
   mountedRef,
@@ -73,6 +75,7 @@ export function useIdleInitiative({
 
   // Keep latest values in a ref so the timeout never fires with stale mute/lang/model/key settings (#4)
   const latestRef = useRef({
+    personaId,
     backendHealth,
     apiKey,
     history,
@@ -81,7 +84,7 @@ export function useIdleInitiative({
     langOpts,
     speak,
   });
-  latestRef.current = { backendHealth, apiKey, history, currentModel, llmSettings, langOpts, speak };
+  latestRef.current = { personaId, backendHealth, apiKey, history, currentModel, llmSettings, langOpts, speak };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -150,6 +153,7 @@ export function useIdleInitiative({
           const result = await BackendService.queryTurn({
             message: '[SILENCIO]',
             sessionId: effectSessionId,
+            personaId: snap.personaId,
             apiKey: snap.apiKey,
             history: snap.history,
             selectedModel: snap.currentModel,

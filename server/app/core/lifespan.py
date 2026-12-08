@@ -19,31 +19,47 @@ def _seed_and_status_sync() -> None:
         print(f"[Amadeus Core] Tool approval startup sweep skipped: {e}")
 
     canonical_count = 0
-    kurisu_file = PERSONAS_DIR / "kurisu.json"
-    if kurisu_file.exists():
-        try:
-            with open(kurisu_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                memories = data.get("memories", [])
-                if memories:
-                    memory_store.seed_canonical_memories(memories)
-                    canonical_count = len(memories)
-        except Exception as e:
-            print(f"[Amadeus Core] Error seeding memories: {e}")
+    from app.services.persona_service import list_persona_files
 
-    # Seed fine-tuning exemplars for Dynamic Few-Shot prompting
-    ft_candidates = [
-        TRAINING_DIR / "kurisu_finetuning_dataset_enhanced.jsonl",
-        TRAINING_DIR / "kurisu_finetuning_dataset.jsonl",
-        SERVER_DIR / "kurisu_finetuning_pack" / "kurisu_finetuning_dataset_enhanced.jsonl",
-        SERVER_DIR / "kurisu_finetuning_pack" / "kurisu_finetuning_dataset.jsonl",
-    ]
-    ft_pack = next((p for p in ft_candidates if p.exists()), None)
-    if ft_pack:
-        try:
-            memory_store.seed_exemplars(ft_pack)
-        except Exception as e:
-            print(f"[Amadeus Core] Error seeding fine-tuning exemplars: {e}")
+    persona_docs = list_persona_files()
+    for pdata in persona_docs:
+        pid = pdata["id"]
+        memories = pdata.get("memories", [])
+        if memories:
+            try:
+                memory_store.seed_canonical_memories(memories, persona_id=pid)
+                canonical_count += len(memories)
+            except Exception as e:
+                print(f"[Amadeus Core] Error seeding memories for '{pid}': {e}")
+
+    # Seed per-persona dialogue exemplars (curated PT/EN/JA + mined VN scripts coexist via source_tag)
+    seeded_any_persona_exemplars = False
+    for pdata in persona_docs:
+        pid = pdata["id"]
+        for source_tag, pack_path in (
+            ("curated", TRAINING_DIR / f"exemplars_{pid}.jsonl"),
+            ("vn_local", TRAINING_DIR / f"exemplars_{pid}_local.jsonl"),
+        ):
+            if pack_path.exists():
+                try:
+                    memory_store.seed_exemplars(pack_path, persona_id=pid, source_tag=source_tag)
+                    seeded_any_persona_exemplars = True
+                except Exception as e:
+                    print(f"[Amadeus Core] Error seeding {source_tag} exemplars for '{pid}': {e}")
+
+    if not seeded_any_persona_exemplars:
+        ft_candidates = [
+            TRAINING_DIR / "kurisu_finetuning_dataset_enhanced.jsonl",
+            TRAINING_DIR / "kurisu_finetuning_dataset.jsonl",
+            SERVER_DIR / "kurisu_finetuning_pack" / "kurisu_finetuning_dataset_enhanced.jsonl",
+            SERVER_DIR / "kurisu_finetuning_pack" / "kurisu_finetuning_dataset.jsonl",
+        ]
+        ft_pack = next((p for p in ft_candidates if p.exists()), None)
+        if ft_pack:
+            try:
+                memory_store.seed_exemplars(ft_pack, persona_id="makise_kurisu")
+            except Exception as e:
+                print(f"[Amadeus Core] Error seeding fine-tuning exemplars: {e}")
 
     try:
         all_mems = memory_store.get_all_memories()
