@@ -95,9 +95,9 @@ class TestAffectAndSlice5(unittest.TestCase):
         self.assertGreater(s2["rapport"], state["rapport"])
 
         for lang, marker in (
-            ("pt", "Ambivalência Afetiva ATIVA"),
-            ("en", "Affective Ambivalence ACTIVE"),
-            ("ja", "感情的両価性 発動中"),
+            ("pt", "Contenção afetiva sutil"),
+            ("en", "Subtle self-consciousness"),
+            ("ja", "控えめな照れ"),
         ):
             line = format_affect_prompt(s2, lang=lang)
             self.assertIn(marker, line)
@@ -228,9 +228,11 @@ class TestAffectAndSlice5(unittest.TestCase):
             self.assertGreater(body["affectState"]["rapport"], g0.json()["rapport"])
 
             # 3. Reset PAD preserving rapport vs resetting rapport
+            from app.services.affect_engine import get_persona_affect_profile
             keep_r = client.post("/api/affect/reset", json={"resetRapport": False})
             self.assertEqual(keep_r.status_code, 200)
-            self.assertAlmostEqual(keep_r.json()["affect"]["pleasure"], BASELINE_PLEASURE, places=3)
+            expected_p = get_persona_affect_profile("amadeus_kurisu")["baseline"][0]
+            self.assertAlmostEqual(keep_r.json()["affect"]["pleasure"], expected_p, places=3)
             self.assertAlmostEqual(keep_r.json()["affect"]["rapport"], body["affectState"]["rapport"], places=3)
 
             wipe_r = client.post("/api/affect/reset", json={"resetRapport": True})

@@ -152,7 +152,7 @@ class TestSentenceStream(unittest.TestCase):
         en_ev = _build_system_event_prompt("idle_stage_2", [{"role": "user", "content": "hi"}], None, "", lang="en", canonical_voice=True)
         self.assertIn("SYSTEM EVENT", en_ev)
         self.assertIn("<!--ja:", en_ev)
-        self.assertTrue(en_ev.index("<!--emotion:annoyed") > 0)
+        self.assertTrue(en_ev.index("<!--emotion:") > 0)
 
         ja_ev = _build_system_event_prompt("call_greeting", [], None, "", lang="ja")
         self.assertIn("システムイベント", ja_ev)

@@ -366,16 +366,16 @@ class TestPromptOrderingAndEndpoints(unittest.TestCase):
         self.assertLess(pt_prompt.index("BASE_SYSTEM_PROMPT"), pt_prompt.index("PT_LANG_PROFILE"))
         self.assertLess(pt_prompt.index("PT_LANG_PROFILE"), pt_prompt.index("CANONICAL_VOICE_PROMPT"))
         self.assertLess(pt_prompt.index("CANONICAL_VOICE_PROMPT"), pt_prompt.index("[CORE MEMORY pt]"))
-        self.assertLess(pt_prompt.index("[CORE MEMORY pt]"), pt_prompt.index("MEMÓRIAS DIGITALIZADAS"))
-        self.assertLess(pt_prompt.index("MEMÓRIAS DIGITALIZADAS"), pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"))
-        self.assertLess(pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"), pt_prompt.index("[TELEMETRIA DA CHAMADA AMADEUS]"))
-        self.assertIn("Confiança (LabMem)", pt_prompt)
+        self.assertLess(pt_prompt.index("[CORE MEMORY pt]"), pt_prompt.index("MEMÓRIAS E REFERÊNCIAS RESGATADAS"))
+        self.assertLess(pt_prompt.index("MEMÓRIAS E REFERÊNCIAS RESGATADAS"), pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"))
+        self.assertLess(pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"), pt_prompt.index("[TELEMETRIA DA CHAMADA]"))
+        self.assertIn("Confiança Estabelecida", pt_prompt)
 
         self.assertLess(en_prompt.index("BASE_SYSTEM_PROMPT"), en_prompt.index("EN_LANG_PROFILE"))
         self.assertLess(en_prompt.index("EN_LANG_PROFILE"), en_prompt.index("[LANGUAGE ANCHOR]"))
         self.assertLess(en_prompt.index("[LANGUAGE ANCHOR]"), en_prompt.index("[CORE MEMORY en]"))
-        self.assertLess(en_prompt.index("[CORE MEMORY en]"), en_prompt.index("MEMÓRIAS DIGITALIZADAS"))
-        self.assertLess(en_prompt.index("MEMÓRIAS DIGITALIZADAS"), en_prompt.index("[AMADEUS CALL TELEMETRY]"))
+        self.assertLess(en_prompt.index("[CORE MEMORY en]"), en_prompt.index("RECALLED PERSONA MEMORIES"))
+        self.assertLess(en_prompt.index("RECALLED PERSONA MEMORIES"), en_prompt.index("[CALL TELEMETRY]"))
 
         # 2. Core Memory empty -> falls back seamlessly to get_learned_context()
         fallback_facts = [{"id": "mem_f1", "title": "Café", "content": "Toma café preto sem açúcar."}]

@@ -41,6 +41,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 server/data/
+server/training/vn_scripts/
+server/training/exemplars_*_local.jsonl
 scratch/
 
 # Python virtual environments & isolated voice runtimes (do NOT publish)
