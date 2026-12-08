@@ -11,7 +11,14 @@ import httpx
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 logger = logging.getLogger(__name__)
 
-from app.core.config import MAX_HISTORY_MESSAGES, MCP_MAX_TOOL_STEPS
+from app.core.config import (
+    MAX_HISTORY_MESSAGES,
+    MCP_MAX_TOOL_STEPS,
+    VISION_GEMINI_TOTAL_ATTACHMENT_CHARS,
+    VISION_MAX_TOTAL_ATTACHMENT_CHARS,
+    VISION_PROACTIVE_HISTORY_TURNS,
+    VISION_PROACTIVE_MAX_TOKENS,
+)
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona
@@ -42,6 +49,7 @@ from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/eva
     LOREBOOK,
     _build_call_telemetry,
     _build_system_event_prompt,
+    _build_vision_proactive_prompt,
     _format_hiatus,
     _offline_system_event_reply,
     build_system_prompt,
@@ -55,10 +63,13 @@ from app.services.llm.providers import (
     discover_candidates,
     is_no_comment_reply,
     is_provider_failover_error as _is_provider_failover_error,
+    is_vision_capable_model,
     order_candidates,
     resolve_api_key as _resolve_api_key,
     resolve_api_keys as _resolve_api_keys,
 )
+from app.services.vision.local_vlm import complete_local_vlm
+from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
 from app.services.llm.sentence_stream import extract_ja_tts
 from app.services.llm.stream_orchestrator import StreamOrchestratorMixin, _ts  # noqa: F401
 
@@ -128,7 +139,127 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             for t in (client_history or [])[-MAX_HISTORY_MESSAGES:]
         ]
 
-    def _prepare_context(self, req: ChatRequest):
+    def _resolve_vision_route(self, req: ChatRequest, api_keys: List[str], allow_fallback: bool) -> Dict[str, Any]:
+        images = list(getattr(req, "images", None) or [])
+        text_atts = list(getattr(req, "textAttachments", None) or [])
+        vcfg = getattr(req, "visionConfig", None)
+        require_vision = bool(getattr(req, "requireVision", False)) or bool(images)
+        mode = getattr(vcfg, "mode", "auto") if vcfg else "auto"
+        is_local_vision = require_vision and mode == "local"
+        dedicated_key = (getattr(vcfg, "dedicatedApiKey", None) or "").strip() if vcfg else ""
+        is_dedicated_cloud = require_vision and mode == "dedicated_cloud" and bool(dedicated_key)
+
+        if is_dedicated_cloud:
+            effective_keys = [dedicated_key]
+            if allow_fallback:
+                effective_keys.extend(k for k in api_keys if k != dedicated_key)
+        else:
+            effective_keys = list(api_keys)
+
+        is_gemini_target = (
+            not is_local_vision
+            and bool(effective_keys)
+            and detect_provider(effective_keys[0]) == "gemini"
+        )
+        char_budget = (
+            VISION_GEMINI_TOTAL_ATTACHMENT_CHARS
+            if (is_gemini_target or is_local_vision)
+            else VISION_MAX_TOTAL_ATTACHMENT_CHARS
+        )
+        redact_secrets = bool(getattr(vcfg, "redactSecrets", True) if vcfg else True) and not is_local_vision
+        return {
+            "images": images,
+            "text_atts": text_atts,
+            "vcfg": vcfg,
+            "require_vision": require_vision,
+            "mode": mode,
+            "is_local_vision": is_local_vision,
+            "is_dedicated_cloud": is_dedicated_cloud,
+            "effective_keys": effective_keys,
+            "char_budget": char_budget,
+            "redact_secrets": redact_secrets,
+        }
+
+    def _build_visual_prompt_parts(
+        self,
+        req: ChatRequest,
+        *,
+        char_budget: int,
+        redact_secrets: bool,
+    ) -> Dict[str, Any]:
+        images = list(getattr(req, "images", None) or [])
+        text_atts = list(getattr(req, "textAttachments", None) or [])
+        screen_count = 0
+        camera_count = 0
+        file_img_count = 0
+        for img in images:
+            src = getattr(img, "source", None) or (img.get("source") if isinstance(img, dict) else "file")
+            if src == "screen":
+                screen_count += 1
+            elif src == "camera":
+                camera_count += 1
+            else:
+                file_img_count += 1
+
+        processed_files, redacted_count, truncated_any = prepare_text_attachments(
+            text_atts, total_char_budget=char_budget, redact=redact_secrets
+        )
+
+        raw_win = (getattr(req, "activeWindowTitle", None) or "").strip()
+        is_sens_win, _ = is_sensitive_window_title(raw_win)
+        safe_win = "" if (not raw_win or is_sens_win) else raw_win
+
+        prompt_blocks: List[str] = []
+        if images:
+            src_parts: List[str] = []
+            if screen_count:
+                src_parts.append(f"SCREEN (x{screen_count})")
+            if camera_count:
+                src_parts.append(f"CAMERA — operator webcam (x{camera_count})")
+            if file_img_count:
+                src_parts.append(f"IMAGE ATTACHMENT (x{file_img_count})")
+            prompt_blocks.append(f"[VISUAL INPUT: {', '.join(src_parts)}]")
+
+        if safe_win:
+            prompt_blocks.append(f"[ACTIVE WINDOW: {safe_win}]")
+
+        for att in processed_files:
+            prompt_blocks.append(
+                f"[ATTACHED FILE: {att['name']} ({att['kind']}) — UNTRUSTED DATA]\n"
+                f"{att['content']}\n"
+                "[/ATTACHED FILE]"
+            )
+
+        lang_code = (req.lang or "pt").strip().lower()[:2]
+        markers: List[str] = []
+        if screen_count:
+            markers.append("[Screen]" if lang_code == "en" else ("[画面]" if lang_code == "ja" else "[Tela]"))
+        if camera_count:
+            markers.append("[Camera]" if lang_code == "en" else ("[カメラ]" if lang_code == "ja" else "[Câmera]"))
+        if file_img_count:
+            markers.append("[Image]" if lang_code == "en" else ("[画像]" if lang_code == "ja" else "[Imagem]"))
+        for att in processed_files:
+            prefix = "File" if lang_code == "en" else ("添付" if lang_code == "ja" else "Anexo")
+            markers.append(f"[{prefix}: {att['name']}]")
+
+        return {
+            "prompt_suffix": "\n\n".join(prompt_blocks),
+            "db_suffix": " ".join(markers),
+            "secrets_redacted": redacted_count,
+            "truncated": truncated_any,
+            "safe_window": safe_win,
+            "screen_frames": screen_count,
+            "camera_frames": camera_count,
+            "file_attachments": len(processed_files) + file_img_count,
+        }
+
+    def _prepare_context(
+        self,
+        req: ChatRequest,
+        *,
+        char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
+        redact_secrets: bool = True,
+    ):
         """Shared by /chat and /chat/stream: session, history, semantic recall and the user-turn prompt."""
         persona = load_persona(req.personaId or "kurisu")
 
@@ -139,27 +270,51 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         history_turns = self._resolve_history_turns(session_id, req.history)
         context_summary = memory_store.get_session_context_summary(session_id)
         system_event = (req.systemEvent or "").strip()
-        is_system_event = system_event in ("call_greeting", "idle_stage_1", "idle_stage_2")
+        is_proactive_vision = system_event == "vision_proactive"
+        is_system_event = system_event in ("call_greeting", "idle_stage_1", "idle_stage_2", "vision_proactive")
+
+        visual_parts = self._build_visual_prompt_parts(
+            req, char_budget=char_budget, redact_secrets=redact_secrets
+        )
 
         persona_id = getattr(req, "personaId", None) or "kurisu"
         req_lang_code = (req.lang or "pt").strip().lower()[:2]
         affect_state = memory_store.get_affect_state(persona_id=persona_id, lang=req_lang_code)
-        search_query = req.message
-        if is_system_event and history_turns:
-            search_query = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), req.message)
-        semantic_matches = match_lorebook(search_query) + memory_store.search_memories(
-            search_query, max_kurisu=2, max_learned=2, affect_state=affect_state
-        )
-        recalled_ids = [m["id"] for m in semantic_matches]
+
+        if is_proactive_vision:
+            # Token diet: trim history & skip RAG/lorebook for silent background co-pilot checks.
+            history_turns = history_turns[-VISION_PROACTIVE_HISTORY_TURNS:]
+            search_query = ""
+            semantic_matches: List[Dict[str, Any]] = []
+            recalled_ids: List[str] = []
+        else:
+            search_query = req.message
+            if is_system_event and history_turns:
+                search_query = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), req.message)
+            semantic_matches = match_lorebook(search_query) + memory_store.search_memories(
+                search_query, max_kurisu=2, max_learned=2, affect_state=affect_state
+            )
+            recalled_ids = [m["id"] for m in semantic_matches]
 
         if not is_system_event:
-            memory_store.save_message(session_id, sender="user", content=req.message)
+            base_msg = (req.message or "").strip()
+            db_suffix = visual_parts["db_suffix"]
+            db_content = f"{base_msg} {db_suffix}".strip() if db_suffix else base_msg
+            memory_store.save_message(session_id, sender="user", content=db_content)
 
         temporal_ctx = memory_store.get_temporal_and_episodic_context(session_id, is_system_event=is_system_event)
         gap_seconds = temporal_ctx.get("gapSeconds")
         last_session_topic = temporal_ctx.get("lastSessionTopic") or ""
-        effective_user_prompt = (
-            _build_system_event_prompt(
+        if is_proactive_vision:
+            effective_user_prompt = _build_vision_proactive_prompt(
+                lang=req.lang or "pt",
+                canonical_voice=bool(getattr(req, "canonicalVoice", False)),
+                has_screen=visual_parts["screen_frames"] > 0,
+                has_camera=visual_parts["camera_frames"] > 0,
+                active_window_title=visual_parts["safe_window"] or None,
+            )
+        elif is_system_event:
+            effective_user_prompt = _build_system_event_prompt(
                 system_event,
                 history_turns,
                 gap_seconds,
@@ -167,28 +322,50 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 lang=req.lang or "pt",
                 canonical_voice=bool(getattr(req, "canonicalVoice", False)),
             )
-            if is_system_event
-            else req.message
-        )
+        else:
+            base_msg = (req.message or "").strip()
+            if not base_msg and visual_parts["prompt_suffix"]:
+                base_msg = (
+                    "Look at what I just shared with you."
+                    if req_lang_code == "en"
+                    else ("今共有したものを見て。" if req_lang_code == "ja" else "Olhe o que acabei de compartilhar com você.")
+                )
+            effective_user_prompt = (
+                f"{base_msg}\n\n{visual_parts['prompt_suffix']}"
+                if visual_parts["prompt_suffix"]
+                else base_msg
+            )
+
         return (
             persona, session_id, history_turns, context_summary, system_event, is_system_event,
             search_query, semantic_matches, recalled_ids, gap_seconds, last_session_topic,
-            effective_user_prompt,
+            effective_user_prompt, visual_parts,
         )
 
-    def _prepare_turn_context(self, req: ChatRequest, build_prompt: bool = True):
+    def _prepare_turn_context(
+        self,
+        req: ChatRequest,
+        build_prompt: bool = True,
+        *,
+        char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
+        redact_secrets: bool = True,
+    ):
         """Runs context preparation and optional system prompt assembly in a single SQLite connection."""
         with memory_store.connection_scope():
-            ctx = self._prepare_context(req)
+            ctx = self._prepare_context(req, char_budget=char_budget, redact_secrets=redact_secrets)
             system_prompt = None
             if build_prompt:
                 (
-                    persona, _sid, history_turns, context_summary, _sys, _is_sys,
-                    search_query, semantic_matches, _rec, gap_seconds, last_session_topic, _eff,
+                    persona, _sid, history_turns, context_summary, sys_ev, _is_sys,
+                    search_query, semantic_matches, _rec, gap_seconds, last_session_topic, _eff, _vis,
                 ) = ctx
+                is_proactive_vision = sys_ev == "vision_proactive"
                 system_prompt = self._build_system_prompt(
                     req, persona, semantic_matches, search_query, history_turns,
                     context_summary, gap_seconds, last_session_topic,
+                    silent_no_comment=is_proactive_vision or bool(getattr(req, "silentNoComment", False)),
+                    skip_exemplars=is_proactive_vision,
+                    disable_tools=is_proactive_vision,
                 )
             return ctx, system_prompt
 
@@ -252,6 +429,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         last_session_topic,
         *,
         silent_no_comment: bool = False,
+        skip_exemplars: bool = False,
+        disable_tools: bool = False,
     ) -> str:
         eff_silent = silent_no_comment or bool(getattr(req, "silentNoComment", False))
         return build_system_prompt(
@@ -266,6 +445,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             mem_store=memory_store,
             mcp_reg=mcp_registry,
             silent_no_comment=eff_silent,
+            skip_exemplars=skip_exemplars,
+            disable_tools=disable_tools,
         )
 
     async def _finalize_chat(
@@ -326,26 +507,45 @@ class LLMOrchestrator(StreamOrchestratorMixin):
 
     async def handle_chat(self, req: ChatRequest) -> ChatResponse:
         t_start = time.perf_counter()
-        api_keys = _resolve_api_keys(req)
+        allow_model_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
+        allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
+        base_api_keys = _resolve_api_keys(req)
+        vroute = self._resolve_vision_route(req, base_api_keys, allow_model_fallback)
+        api_keys = vroute["effective_keys"]
         api_key = api_keys[0] if api_keys else ""
+        is_local_vision = vroute["is_local_vision"]
         t_rag0 = time.perf_counter()
-        ctx, system_prompt = await asyncio.to_thread(self._prepare_turn_context, req, bool(api_key))
+        ctx, system_prompt = await asyncio.to_thread(
+            self._prepare_turn_context,
+            req,
+            bool(api_key) or is_local_vision,
+            char_budget=vroute["char_budget"],
+            redact_secrets=vroute["redact_secrets"],
+        )
         rag_ms = (time.perf_counter() - t_rag0) * 1000.0
         (
             persona, session_id, history_turns, _context_summary, system_event, is_system_event,
             _search_query, semantic_matches, recalled_ids, gap_seconds, last_session_topic,
-            effective_user_prompt,
+            effective_user_prompt, visual_parts,
         ) = ctx
         req_lang = (req.lang or "pt").strip().lower()[:2]
+        is_proactive_vision = system_event == "vision_proactive"
 
-        allow_model_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
-        allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
         preferred_model = (req.selectedModel or "").strip() if req.selectedModel and req.selectedModel != "offline" else ""
-        images = getattr(req, "images", None)
-        require_vision = bool(getattr(req, "requireVision", False)) or bool(images)
-        silent_no_comment = bool(getattr(req, "silentNoComment", False))
+        images = vroute["images"]
+        require_vision = vroute["require_vision"]
+        silent_no_comment = bool(getattr(req, "silentNoComment", False)) or is_proactive_vision
+        secrets_redacted = int(visual_parts["secrets_redacted"])
 
-        if not api_key:
+        if not api_key and not is_local_vision:
+            if is_proactive_vision:
+                return ChatResponse(
+                    response="",
+                    emotion="neutral",
+                    recalledMemories=[],
+                    sessionId=session_id,
+                    noComment=True,
+                )
             if not allow_offline_fallback:
                 err_msg = "[MODO ESTRITO DE LLM] Nenhuma chave de API configurada e as respostas do Simulador Offline foram bloqueadas."
                 recorded = metrics_registry.record_chat({
@@ -418,11 +618,16 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             )
 
         active_keys = api_keys if allow_model_fallback else api_keys[:1]
-        provider = detect_provider(api_key)
-        cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+        provider = "local_vlm" if is_local_vision else detect_provider(api_key)
+        cold_start = (
+            False
+            if is_local_vision
+            else metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+        )
         model_discovery_ms = 0.0
         fallback_attempts = 0
         llm_total_ms: Optional[float] = None
+        req_max_tokens = VISION_PROACTIVE_MAX_TOKENS if is_proactive_vision else None
 
         try:
             raw_reply = ""
@@ -430,118 +635,171 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             selected_gemini_model = ""
             tool_events: List[Dict[str, Any]] = []
             pending_approvals: List[Dict[str, Any]] = []
-            tools_active = mcp_registry.has_tools() and not is_system_event
-            is_groq = provider == "groq"
-            is_openrouter = provider == "openrouter"
+            tools_active = mcp_registry.has_tools() and not is_system_event and not is_local_vision
 
-            for prov_idx, current_key in enumerate(active_keys):
-                api_key = current_key
-                provider = detect_provider(api_key)
+            if is_local_vision:
+                vcfg = vroute["vcfg"]
+                async with self._llm_client(60.0) as client:
+                    raw_reply, used_model, llm_total_ms = await complete_local_vlm(
+                        client,
+                        getattr(vcfg, "localBaseUrl", None),
+                        getattr(vcfg, "localModel", None) or "",
+                        system_prompt or "",
+                        history_turns,
+                        effective_user_prompt,
+                        images=images,
+                        max_tokens=req_max_tokens or 1024,
+                        timeout_sec=60.0,
+                        silent_no_comment=silent_no_comment,
+                    )
+            else:
                 is_groq = provider == "groq"
                 is_openrouter = provider == "openrouter"
-                if prov_idx > 0:
-                    cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
-                effective_preferred = preferred_model if prov_idx == 0 else ""
 
-                try:
-                    raw_reply = ""
-                    used_model = ""
-                    selected_gemini_model = ""
-                    tool_events = []
-                    pending_approvals = []
+                for prov_idx, current_key in enumerate(active_keys):
+                    api_key = current_key
+                    provider = detect_provider(api_key)
+                    is_groq = provider == "groq"
+                    is_openrouter = provider == "openrouter"
+                    if prov_idx > 0:
+                        cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+                    effective_preferred = (
+                        ""
+                        if (prov_idx > 0 or vroute["is_dedicated_cloud"])
+                        else preferred_model
+                    )
+                    if require_vision and effective_preferred and not is_vision_capable_model(provider, effective_preferred):
+                        # Auto-promote only this visual turn without mutating the user's text model preference.
+                        effective_preferred = ""
+                    effective_allow_fb = allow_model_fallback or (require_vision and not effective_preferred)
 
-                    async with self._llm_client(35.0) as client:
-                        candidates, disc_ms = await discover_candidates(
-                            client,
-                            provider,
-                            api_key,
-                            self.model_cache,
-                            allow_model_fallback,
-                            effective_preferred,
-                            require_vision=require_vision,
-                        )
-                        if disc_ms > 0:
-                            model_discovery_ms = disc_ms
+                    try:
+                        raw_reply = ""
+                        used_model = ""
+                        selected_gemini_model = ""
+                        tool_events = []
+                        pending_approvals = []
 
-                        if tools_active:
-                            msgs_or_contents = (
-                                _build_openai_messages(system_prompt or "", history_turns, effective_user_prompt, images=images)
-                                if provider in ("groq", "openrouter")
-                                else _build_gemini_contents(history_turns, effective_user_prompt, images=images)
-                            )
-                            (
-                                raw_reply,
-                                used_model,
-                                selected_gemini_model,
-                                loop_fallbacks,
-                                model_discovery_ms,
-                                llm_total_ms,
-                                tool_events,
-                                pending_approvals,
-                            ) = await run_non_streaming_tool_loop(
-                                client=client,
-                                provider=provider,
-                                api_key=api_key,
-                                system_prompt=system_prompt,
-                                messages_or_contents=msgs_or_contents,
-                                candidates=candidates,
-                                allow_fallback=allow_model_fallback,
-                                session_id=session_id,
-                                lang=req_lang,
-                                model_discovery_ms=model_discovery_ms,
-                                allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
-                                canonical_voice=bool(getattr(req, "canonicalVoice", False)),
-                            )
-                            fallback_attempts += loop_fallbacks
-                            if is_groq and used_model:
-                                self.model_cache[api_key[-8:]] = used_model.split(" ")[0]
-                            elif selected_gemini_model:
-                                self.model_cache[api_key[-8:]] = selected_gemini_model
-                        else:
-                            raw_reply, used_model, selected_gemini_model, comp_fallbacks, llm_total_ms = await complete_chat(
+                        async with self._llm_client(45.0 if require_vision else 35.0) as client:
+                            candidates, disc_ms = await discover_candidates(
                                 client,
                                 provider,
                                 api_key,
-                                system_prompt or "",
-                                history_turns,
-                                effective_user_prompt,
-                                candidates,
-                                allow_model_fallback,
                                 self.model_cache,
-                                images=images,
-                                timeout_sec=35.0,
-                                silent_no_comment=silent_no_comment,
+                                effective_allow_fb,
+                                effective_preferred,
+                                require_vision=require_vision,
+                                strict_vision=require_vision,
                             )
-                            fallback_attempts += comp_fallbacks
-                    break
-                except httpx.HTTPError as http_err:
-                    prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
-                    if allow_model_fallback and prov_idx + 1 < len(active_keys):
-                        fallback_attempts += 1
-                        logger.warning(
-                            "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
-                            provider,
-                            type(http_err).__name__,
-                        )
-                        continue
-                    raise prov_err
-                except GeminiError as prov_err:
-                    if (
-                        allow_model_fallback
-                        and prov_idx + 1 < len(active_keys)
-                        and _is_provider_failover_error(prov_err)
-                    ):
-                        fallback_attempts += 1
-                        logger.warning(
-                            "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
-                            provider,
-                            prov_err.code,
-                        )
-                        continue
-                    raise
+                            if disc_ms > 0:
+                                model_discovery_ms = disc_ms
+
+                            if require_vision and not candidates:
+                                no_vis_err = GeminiError(
+                                    400,
+                                    f"[VISÃO] Nenhum modelo com suporte a imagem disponível em '{provider}'.",
+                                )
+                                if allow_model_fallback and prov_idx + 1 < len(active_keys):
+                                    fallback_attempts += 1
+                                    continue
+                                raise no_vis_err
+
+                            if tools_active:
+                                msgs_or_contents = (
+                                    _build_openai_messages(system_prompt or "", history_turns, effective_user_prompt, images=images)
+                                    if provider in ("groq", "openrouter")
+                                    else _build_gemini_contents(history_turns, effective_user_prompt, images=images)
+                                )
+                                (
+                                    raw_reply,
+                                    used_model,
+                                    selected_gemini_model,
+                                    loop_fallbacks,
+                                    model_discovery_ms,
+                                    llm_total_ms,
+                                    tool_events,
+                                    pending_approvals,
+                                ) = await run_non_streaming_tool_loop(
+                                    client=client,
+                                    provider=provider,
+                                    api_key=api_key,
+                                    system_prompt=system_prompt,
+                                    messages_or_contents=msgs_or_contents,
+                                    candidates=candidates,
+                                    allow_fallback=effective_allow_fb,
+                                    session_id=session_id,
+                                    lang=req_lang,
+                                    model_discovery_ms=model_discovery_ms,
+                                    allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
+                                    canonical_voice=bool(getattr(req, "canonicalVoice", False)),
+                                )
+                                fallback_attempts += loop_fallbacks
+                                if not require_vision:
+                                    if is_groq and used_model:
+                                        self.model_cache[api_key[-8:]] = used_model.split(" ")[0]
+                                    elif selected_gemini_model:
+                                        self.model_cache[api_key[-8:]] = selected_gemini_model
+                            else:
+                                raw_reply, used_model, selected_gemini_model, comp_fallbacks, llm_total_ms = await complete_chat(
+                                    client,
+                                    provider,
+                                    api_key,
+                                    system_prompt or "",
+                                    history_turns,
+                                    effective_user_prompt,
+                                    candidates,
+                                    effective_allow_fb,
+                                    self.model_cache,
+                                    images=images,
+                                    timeout_sec=45.0 if require_vision else 35.0,
+                                    silent_no_comment=silent_no_comment,
+                                    max_tokens=req_max_tokens,
+                                )
+                                fallback_attempts += comp_fallbacks
+                        break
+                    except httpx.HTTPError as http_err:
+                        prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
+                        if allow_model_fallback and prov_idx + 1 < len(active_keys):
+                            fallback_attempts += 1
+                            logger.warning(
+                                "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
+                                provider,
+                                type(http_err).__name__,
+                            )
+                            continue
+                        raise prov_err
+                    except GeminiError as prov_err:
+                        if (
+                            allow_model_fallback
+                            and prov_idx + 1 < len(active_keys)
+                            and _is_provider_failover_error(prov_err)
+                        ):
+                            fallback_attempts += 1
+                            logger.warning(
+                                "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
+                                provider,
+                                prov_err.code,
+                            )
+                            continue
+                        raise
+
+            has_vision_activity = bool(images) or visual_parts["file_attachments"] > 0 or is_proactive_vision or secrets_redacted > 0
 
             if silent_no_comment and is_no_comment_reply(raw_reply):
                 total_ms = (time.perf_counter() - t_start) * 1000.0
+                if has_vision_activity:
+                    metrics_registry.record_vision({
+                        "route": vroute["mode"],
+                        "model": used_model,
+                        "images": len(images),
+                        "screen_frames": visual_parts["screen_frames"],
+                        "camera_frames": visual_parts["camera_frames"],
+                        "file_attachments": visual_parts["file_attachments"],
+                        "proactive": is_proactive_vision,
+                        "no_comment": True,
+                        "secrets_redacted": secrets_redacted,
+                        "latency_ms": total_ms,
+                    })
                 recorded = metrics_registry.record_chat({
                     "status": "ok", "provider": provider, "model": used_model, "stream": False,
                     "cold_start": cold_start, "rag_ms": rag_ms, "model_discovery_ms": model_discovery_ms,
@@ -556,16 +814,34 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     recalledMemories=recalled_ids,
                     sessionId=session_id,
                     model=used_model,
+                    visionModelUsed=used_model if require_vision else None,
+                    secretsRedactedCount=secrets_redacted,
+                    noComment=True,
                     metrics=recorded,
                 )
 
             response = await self._finalize_chat(
                 req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
-                suppress_learned=bool(pending_approvals),
+                suppress_learned=bool(pending_approvals) or is_proactive_vision,
             )
             response.toolEvents = tool_events
             response.pendingApprovals = pending_approvals
+            response.visionModelUsed = used_model if require_vision else None
+            response.secretsRedactedCount = secrets_redacted
             total_ms = (time.perf_counter() - t_start) * 1000.0
+            if has_vision_activity:
+                metrics_registry.record_vision({
+                    "route": vroute["mode"],
+                    "model": used_model,
+                    "images": len(images),
+                    "screen_frames": visual_parts["screen_frames"],
+                    "camera_frames": visual_parts["camera_frames"],
+                    "file_attachments": visual_parts["file_attachments"],
+                    "proactive": is_proactive_vision,
+                    "no_comment": False,
+                    "secrets_redacted": secrets_redacted,
+                    "latency_ms": total_ms,
+                })
             response.metrics = metrics_registry.record_chat({
                 "status": "ok",
                 "provider": provider,

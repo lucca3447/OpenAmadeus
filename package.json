@@ -2,14 +2,14 @@
   "name": "openamadeus-companion",
   "description": "OpenAmadeus Companion: Real-time multimodal neural companion runtime (open-source fan tribute)",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts && node --experimental-strip-types src/services/llmCatalog.check.ts",
+    "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts && node --experimental-strip-types src/services/llmCatalog.check.ts && node --experimental-strip-types src/services/vision/frameDiff.check.ts && node --experimental-strip-types src/services/vision/voiceTrigger.check.ts && node --experimental-strip-types src/services/vision/secretRedactor.check.ts",
     "postinstall": "node scripts/copy-vad-assets.mjs"
   },
   "dependencies": {

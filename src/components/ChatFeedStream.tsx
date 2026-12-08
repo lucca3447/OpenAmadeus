@@ -356,6 +356,28 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
               : 'widescreen-steel-deck text-zinc-100'
           }`}
         >
+          {isUser && msg.attachments && msg.attachments.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5 mb-2.5">
+              {msg.attachments.map((att) => (
+                <span
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-black/70 border border-amber-900/60 text-[10px] font-mono text-amber-200"
+                >
+                  {att.previewDataUrl && (
+                    <img
+                      src={att.previewDataUrl}
+                      alt={att.label}
+                      className="w-8 h-6 object-cover rounded-sm border border-zinc-700"
+                    />
+                  )}
+                  <span className="max-w-[140px] truncate">{att.label}</span>
+                  {att.redactedCount ? (
+                    <span className="text-[9px] text-emerald-300">({att.redactedCount} redacted)</span>
+                  ) : null}
+                </span>
+              ))}
+            </div>
+          )}
           {renderFormattedContent(msg.content, msg.id, copiedCodeId, onCopyCode, t)}
         </div>
 

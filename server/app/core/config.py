@@ -37,7 +37,7 @@ TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
 # System Meta
 APP_TITLE = "Amadeus System Core API"
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
 APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, and neural speech synthesis for Amadeus."
 
 # LLM Config
@@ -69,6 +69,11 @@ GROQ_FALLBACK_MODELS: List[str] = [
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
     "llama-3.1-8b-instant"
+]
+
+GROQ_VISION_FALLBACK_MODELS: List[str] = [
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
 ]
 
 # Cognitive Core & Sleep-Time Compute (v0.4.0)
@@ -121,3 +126,24 @@ def get_mcp_config_path() -> Path:
 def is_mcp_enabled() -> bool:
     raw = (os.environ.get("AMADEUS_MCP_ENABLED") or "true").strip().lower()
     return raw not in ("0", "false", "no", "off")
+
+
+# Multimodal Vision, Token Budget & Privacy (v0.5.0)
+VISION_MAX_IMAGES_PER_TURN: int = 4
+VISION_MAX_IMAGE_BYTES: int = 2 * 1024 * 1024
+VISION_ALLOWED_MIMES: Tuple[str, ...] = ("image/jpeg", "image/png", "image/webp")
+VISION_MAX_TEXT_ATTACHMENTS: int = 4
+VISION_MAX_SINGLE_ATTACHMENT_CHARS: int = 12_000
+VISION_MAX_TOTAL_ATTACHMENT_CHARS: int = 12_000
+VISION_GEMINI_TOTAL_ATTACHMENT_CHARS: int = 24_000
+VISION_PROACTIVE_HISTORY_TURNS: int = 4
+VISION_PROACTIVE_MAX_TOKENS: int = 256
+VISION_MAX_PDF_UPLOAD_BYTES: int = 10 * 1024 * 1024
+DEFAULT_LOCAL_VISION_URL: str = "http://127.0.0.1:11434/v1"
+
+
+def get_vision_allowed_hosts() -> List[str]:
+    raw = (os.environ.get("AMADEUS_VISION_ALLOWED_HOSTS") or "").strip()
+    if not raw:
+        return []
+    return [h.strip().lower() for h in raw.split(",") if h.strip()]

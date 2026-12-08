@@ -12,6 +12,7 @@ import {
   Mic,
   Sliders,
   Activity,
+  Eye,
 } from 'lucide-react';
 import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
@@ -43,6 +44,8 @@ interface CallHeaderProps {
   onChangeUiLang?: (lang: AppLanguage) => void;
   onChangeConvLang?: (lang: AppLanguage) => void;
   onToggleCanonicalJp?: () => void;
+  visionLive?: boolean;
+  visionModeLabel?: string;
 }
 
 export const CallHeader: React.FC<CallHeaderProps> = ({
@@ -70,6 +73,8 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   onChangeUiLang,
   onChangeConvLang,
   onToggleCanonicalJp,
+  visionLive = false,
+  visionModeLabel,
 }) => {
   const effectiveUiLang = uiLang ? normalizeAppLang(uiLang) : normalizeAppLang(lang);
   const effectiveConvLang = convLang ? normalizeAppLang(convLang) : normalizeAppLang(voiceSettings?.lang || lang);
@@ -260,6 +265,30 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             );
           })()}
         </div>
+
+        {/* Whisper STT Subsystem Pill */}
+        <button
+          type="button"
+          onClick={() => onOpenSettingsWithSection?.('vision')}
+          title={getUiText(effectiveUiLang).vision.headerPillTitle}
+          className={`hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded border transition-colors ${
+            visionLive
+              ? 'bg-sky-950/60 border-sky-400/60 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.25)]'
+              : 'bg-zinc-900/90 border-zinc-800 hover:border-orange-500/50 text-zinc-200'
+          }`}
+        >
+          <Eye className={`w-3.5 h-3.5 ${visionLive ? 'text-sky-400 animate-pulse' : 'text-amber-400'}`} />
+          <span className="text-[11px] font-medium">Vision</span>
+          <span
+            className={`text-[9px] px-1.5 py-0.2 rounded border uppercase ${
+              visionLive
+                ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+            }`}
+          >
+            {visionLive ? 'LIVE' : visionModeLabel || 'AUTO'}
+          </span>
+        </button>
 
         {/* Whisper STT Subsystem Pill */}
         <button

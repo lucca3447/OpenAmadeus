@@ -116,7 +116,42 @@ export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): str
 }
 
 const WHISPER_HALLUCINATION_RE =
-  /^(?:obrigad[oa](?:\s+por\s+assistir)?|legendas?\s+pela\s+comunidade.*|inscreva-se(?:\s+no\s+canal)?|amara\.org.*|subtitles\s+by.*|thank\s+you\s+for\s+watching.*|you|ご視聴ありがとうございました[。.]*|チャンネル登録.*|字幕.*|おやすみなさい[。.]*|\.+|,|\?+|!+|\s*)$/i;
+  /^(?:obrigad[oa](?:\s+por\s+assistir)?|legendas?\s+pela\s+comunidade.*|inscreva-se(?:\s+no\s+canal)?|amara\.org.*|subtitles\s+by.*|thank\s+you\s+for\s+watching.*|you|m[uú]sica|music|aplausos|applause|risos|laughter|sil[eê]ncio|silence|[\[(]\s*(?:m[uú]sica|music|aplausos|risos|sil[eê]ncio|inaud[ií]vel|barulho|ru[ií]do)[^\]\)]*[\])]|♪+|ご視聴ありがとうございました[。.]*|チャンネル登録.*|字幕.*|おやすみなさい[。.]*|\.+|,|\?+|!+|\s*)$/i;
+
+export interface WhisperVerboseSegment {
+  text?: string;
+  no_speech_prob?: number;
+  avg_logprob?: number;
+  compression_ratio?: number;
+}
+
+/**
+ * Rejects low-confidence Whisper silence/noise hallucinations using verbose_json segment metrics.
+ */
+export function isLowConfidenceWhisperOutput(
+  text: string,
+  segments?: WhisperVerboseSegment[] | null
+): boolean {
+  const clean = (text || '').trim();
+  if (!clean) return true;
+  if (!Array.isArray(segments) || segments.length === 0) return false;
+
+  const allNoSpeech = segments.every(
+    (s) => typeof s.no_speech_prob === 'number' && s.no_speech_prob >= 0.72
+  );
+  if (allNoSpeech) return true;
+
+  const wordCount = clean.split(/\s+/).filter(Boolean).length;
+  const allVeryLowProb = segments.every(
+    (s) => typeof s.avg_logprob === 'number' && s.avg_logprob <= -1.15
+  );
+  if (allVeryLowProb && wordCount <= 3) return true;
+
+  const extremeRepetition = segments.every(
+    (s) => typeof s.compression_ratio === 'number' && s.compression_ratio >= 2.6
+  );
+  return extremeRepetition;
+}
 
 /** Filters silence hallucinations and fixes phonetic PT-BR STT transcriptions for lore/tech terms. */
 export function normalizeTranscriptLore(rawText: string): string {
@@ -130,6 +165,8 @@ export function normalizeTranscriptLore(rawText: string): string {
     .replace(/\b(?:ocabe|okabi|ocabi)\b/gi, 'Okabe')
     .replace(/\b(?:estains?\s*gate|steins?\s*gate|stains?\s*gate|steins\s*gueite)\b/gi, 'Steins;Gate')
     .replace(/\b(?:amadeu)\b/gi, 'Amadeus')
+    .replace(/\b(oi|ol[aá]|e\s+a[ií]|ei|fala|bom\s+dia|boa\s+tarde|boa\s+noite),?\s+amados\b/gi, '$1, Amadeus')
+    .replace(/\b(?:sileiro)\b/gi, 'Silero')
     .replace(/\b(?:nulpo|nurupo|nupo)\b/gi, 'Nullpo')
     .replace(/\b(?:v[ií]ctor\s+c[oô]ndria|viktor\s+condria)\b/gi, 'Viktor Chondria')
     .replace(/\b(?:croma\s*d\s*b|chroma\s*d\s*b)\b/gi, 'ChromaDB')

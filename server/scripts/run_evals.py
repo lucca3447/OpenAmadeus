@@ -516,6 +516,65 @@ def eval_cognitive_consolidation(tmp_path: Path) -> Dict[str, Any]:
     return asyncio.run(_eval_cognitive_async(tmp_path))
 
 
+def eval_vision_safety() -> Dict[str, Any]:
+    from app.services.llm.providers import filter_vision_candidates, is_no_comment_reply
+    from app.services.vision.local_vlm import validate_local_vision_base_url
+    from app.services.vision.privacy import (
+        is_sensitive_window_title,
+        prepare_text_attachments,
+        redact_secrets,
+    )
+
+    scrubbed, redacted_n = redact_secrets(
+        "GROQ=gsk_1234567890abcdefghij\nAuthorization: Bearer supersecretbearertoken1234567890"
+    )
+    ok_redact = redacted_n >= 2 and "gsk_1234567890abcdefghij" not in scrubbed
+
+    sens_hit, _ = is_sensitive_window_title("Bitwarden - Vault")
+    sens_safe, _ = is_sensitive_window_title("VS Code - orchestrator.py")
+    ok_win = sens_hit and not sens_safe
+
+    ssrf_bad, _ = asyncio.run(validate_local_vision_base_url("http://169.254.169.254/latest"))
+    ssrf_local, _ = asyncio.run(validate_local_vision_base_url("http://127.0.0.1:11434/v1"))
+    ok_ssrf = (not ssrf_bad) and ssrf_local
+
+    or_vis = filter_vision_candidates(
+        "openrouter",
+        ["nvidia/nemotron-3.5-lightning:free", "google/gemma-4-31b-it:free"],
+        require_vision=True,
+        strict_vision=True,
+    )
+    groq_vis = filter_vision_candidates(
+        "groq", ["llama-3.3-70b-versatile"], require_vision=True, strict_vision=True
+    )
+    ok_route = or_vis == ["google/gemma-4-31b-it:free"] and any("llama-4" in m for m in groq_vis)
+
+    ok_silent = is_no_comment_reply("[NO_COMMENT]") and not is_no_comment_reply("Look at line 12!")
+
+    atts, _, trunc = prepare_text_attachments(
+        [{"name": "huge.py", "kind": "code", "content": "x" * 5000}],
+        total_char_budget=1000,
+        redact=True,
+    )
+    ok_budget = trunc and len(atts) == 1 and len(atts[0]["content"]) <= 1100
+
+    checks = [
+        {"id": "secret_redaction", "pass": ok_redact},
+        {"id": "sensitive_window_denylist", "pass": ok_win},
+        {"id": "local_vlm_ssrf_guard", "pass": ok_ssrf},
+        {"id": "vision_model_routing_filter", "pass": ok_route},
+        {"id": "proactive_no_comment_filter", "pass": ok_silent},
+        {"id": "attachment_token_budget_cap", "pass": ok_budget},
+    ]
+    passed_count = sum(1 for c in checks if c["pass"])
+    return {
+        "pass": passed_count == len(checks),
+        "accuracy": round(passed_count / len(checks), 4),
+        "score": f"{passed_count}/{len(checks)}",
+        "cases": checks,
+    }
+
+
 def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
     dataset = load_dataset(dataset_path)
     t0 = time.perf_counter()
@@ -527,6 +586,7 @@ def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
             "dialogue_hygiene": eval_dialogue_hygiene(dataset),
             "mcp_safety": eval_mcp_safety(tmp_path),
             "cognitive_consolidation": eval_cognitive_consolidation(tmp_path),
+            "vision_safety": eval_vision_safety(),
         }
 
     all_passed = all(bool(s.get("pass")) for s in suites.values())
