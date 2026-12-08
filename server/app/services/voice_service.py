@@ -471,7 +471,7 @@ async def synthesize_speech(
 
         # Next cascade step from Qwen3 (fast capability check avoids 10s stalls on unconfigured engines)
         rvc_ready = RVCManager.is_ready_to_spawn()
-        if "kokoro" in permitted and eff_lang_code == "pt" and KokoroTTSManager.is_available():
+        if "kokoro" in permitted and KokoroTTSManager.supports_language(eff_lang_code):
             fallback_chain.append("kokoro")
             print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 offline; cascading to Kokoro-TTS.")
             active_engine = "kokoro"
@@ -490,17 +490,17 @@ async def synthesize_speech(
             )
 
     # =========================================================================
-    # STEP 2: Kokoro-TTS (Lightweight local 82M)
+    # STEP 2: Kokoro-TTS (Lightweight local 82M — Trilingual ONNX or legacy PT-BR)
     # =========================================================================
-    if active_engine == "kokoro" and eff_lang_code != "pt":
+    if active_engine == "kokoro" and not KokoroTTSManager.supports_language(eff_lang_code) and eff_lang_code != "pt":
         if allow_fallback and "edge_rvc" in permitted:
             fallback_chain.append("edge_rvc")
-            print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS supports PT-BR only; skipping to Edge-TTS for lang '{eff_lang_code}'.")
+            print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS does not support '{eff_lang_code}' in current backend; skipping to Edge-TTS.")
             active_engine = "edge_rvc"
         else:
             _fail(
                 503,
-                "Kokoro-TTS local suporta apenas Português (pf_dora) nesta configuração.",
+                "Kokoro-TTS local suporta apenas Português (pf_dora) nesta configuração. Instale Kokoro ONNX no Voice Hub para PT/EN/JA.",
                 "kokoro",
                 "local",
             )
@@ -508,12 +508,14 @@ async def synthesize_speech(
     if active_engine == "kokoro":
         kokoro_err = None
         if KokoroTTSManager.is_available():
-            print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS Synthesis | Text: \"{clean_text}\"")
+            kokoro_voice, _ = KokoroTTSManager.resolve_voice_and_lang(eff_lang_code)
+            print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS Synthesis ({eff_lang_code}/{kokoro_voice}) | Text: \"{clean_text}\"")
             try:
                 kokoro_wav = await KokoroTTSManager.synthesize(
                     text=clean_text,
-                    voice="pf_dora",
+                    voice=kokoro_voice,
                     speed=_rate_to_kokoro_speed(rate),
+                    lang=eff_lang_code,
                 )
                 if kokoro_wav:
                     if use_rvc:

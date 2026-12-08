@@ -4,6 +4,7 @@ import { VoiceSettings } from '../../types/amadeus';
 import { getUiText } from '../../i18n';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
+import { VoiceHubPanel } from './VoiceHubPanel';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -98,6 +99,9 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
         onSaveVoiceSettings({ ...voiceSettings, vadSensitivity: val })
       }
     />
+
+    {/* 1-Click Local Offline Whisper (faster-whisper CPU) + Smart Turn */}
+    <VoiceHubPanel filterMode="stt" />
 
     <EngravedToggleRow
       className="space-y-1.5 pt-3 border-t border-amber-900/30"

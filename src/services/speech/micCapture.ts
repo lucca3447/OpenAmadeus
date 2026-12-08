@@ -40,6 +40,7 @@ export class MicCaptureController {
   private voiceStartTime = 0;
   private recordCycleStart = 0;
   private usingGroqRecorder = false;
+  private localSttAvailable = false;
 
   // Silero neural VAD (ONNX in public/vad); null prob until loaded or if it fails -> RMS gate
   private silero: MicVAD | null = null;
@@ -151,6 +152,10 @@ export class MicCaptureController {
     } catch {
       return '';
     }
+  }
+
+  setLocalSttAvailable(available: boolean): void {
+    this.localSttAvailable = Boolean(available);
   }
 
   getMicAnalyser(): AnalyserNode | null {
@@ -334,7 +339,35 @@ export class MicCaptureController {
 
   private async transcribeWithGroq(audioBlob: Blob): Promise<void> {
     const key = this.getEffectiveGroqKey();
-    if (!key) return;
+    const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+
+    if (!key) {
+      if (!this.localSttAvailable) return;
+      this.groqAbortCtrl?.abort();
+      const ctrl = new AbortController();
+      this.groqAbortCtrl = ctrl;
+      this.onUtteranceEndCb?.();
+      this.onInterimCb?.('Transcrevendo fala (Whisper Local CPU)...');
+      try {
+        const tStt0 = performance.now();
+        const data = await BackendService.transcribeLocalAudio(audioBlob, whisperLang, ctrl.signal);
+        this.onInterimCb?.('');
+        if (ctrl.signal.aborted) return;
+        const cleaned = normalizeTranscriptLore(data?.text || '');
+        if (cleaned) {
+          this.lastSttMs = Math.round(performance.now() - tStt0);
+          this.onResultCb?.(cleaned);
+        }
+      } catch (err: any) {
+        this.onInterimCb?.('');
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+        console.warn('[SpeechService] Local Whisper STT failed:', err);
+        this.onErrorCb?.(`Falha na transcrição local (${err?.message || 'erro'}).`);
+      } finally {
+        if (this.groqAbortCtrl === ctrl) this.groqAbortCtrl = null;
+      }
+      return;
+    }
 
     this.groqAbortCtrl?.abort();
     const ctrl = new AbortController();
@@ -348,7 +381,6 @@ export class MicCaptureController {
         : audioBlob.type.includes('mp4')
           ? 'm4a'
           : 'webm';
-      const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
       const domainPrompt =
         whisperLang === 'ja'
           ? 'Amadeus, 牧瀬紅莉栖, Steins;Gate, Silero VAD, ChromaDB, OBS, Discord, VS Code, Ollama.'
@@ -659,9 +691,10 @@ export class MicCaptureController {
     }
 
     const groqKey = this.getEffectiveGroqKey();
-    const canUseGroq = Boolean(
-      groqKey && typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function'
-    );
+    const hasRecorderApi =
+      typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function';
+    const canUseGroq = Boolean(groqKey && hasRecorderApi);
+    const canUseLocalStt = Boolean(!canUseGroq && this.localSttAvailable && hasRecorderApi);
 
     const stream = await this.setupMicAnalyser();
     if (epoch !== this.listenEpoch) {
@@ -686,7 +719,7 @@ export class MicCaptureController {
     this.isListening = true;
     this.onStateChangeCb?.(true);
 
-    if (canUseGroq && stream) {
+    if ((canUseGroq || canUseLocalStt) && stream) {
       this.usingGroqRecorder = true;
       this.startRecorderCycle(stream);
       this.startVadLoop();
@@ -697,7 +730,7 @@ export class MicCaptureController {
     if (!this.allowSttWebSpeechFallback) {
       this.stopListening(true);
       this.onErrorCb?.(
-        '[MODO ESTRITO STT] Nenhuma chave Groq (gsk_...) ativa para o Whisper e o fallback para reconhecimento do navegador está desativado.'
+        '[MODO ESTRITO STT] Configure uma chave Groq (gsk_...) ou instale o Whisper Local Offline em Setup → WHISPER.'
       );
       return false;
     }

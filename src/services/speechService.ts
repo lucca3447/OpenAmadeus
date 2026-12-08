@@ -68,6 +68,10 @@ export class SpeechService {
     micCapture.setMicConfig(config);
   }
 
+  static setLocalSttAvailable(available: boolean): void {
+    micCapture.setLocalSttAvailable(available);
+  }
+
   static getEffectiveGroqKey(): string {
     return micCapture.getEffectiveGroqKey();
   }
