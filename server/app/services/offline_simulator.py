@@ -77,6 +77,27 @@ def offline_simulator(text: str, persona: dict, memories: List[dict], lang: str 
             return "ガッ……！今のは聞かなかったことにして。わざわざ試したの？", "blushing", learned
         return "Gah!... Esquece o que eu acabei de dizer. Sério que você foi puxar esse teste de reflexo do @channel?", "blushing", learned
 
+    if has("barata", "fujiko", "cockroach") or "ゴキブリ" in t:
+        if lc == "en":
+            return "A cockroach?! Get that thing away from here right now!", "desperate", learned
+        if lc == "ja":
+            return "ゴキブリ！？今すぐどっかに追い払ってよ！", "desperate", learned
+        return "Barata?! Tire isso de perto agora mesmo — não chega perto com isso!", "desperate", learned
+
+    if has("aparência", "aparencia", "altura", "appearance") or "見た目" in t:
+        if lc == "en":
+            return "I'm about 1.65m tall, with long reddish-brown hair, violet-blue eyes, white shirt, loose red tie, khaki jacket, and an open lab coat.", "neutral", learned
+        if lc == "ja":
+            return "身長は約165cm、赤みがかった長い髪に青紫の瞳、白シャツと赤いネクタイに白衣よ。", "neutral", learned
+        return "Tenho cerca de 1,65 m, cabelos ruivos castanho-avermelhados longos, olhos azul-violeta, camisa branca com gravata vermelha frouxa e jaleco branco aberto.", "neutral", learned
+
+    if has("viagem no tempo", "máquina do tempo", "maquina do tempo", "time travel", "time machine") or "タイムマシン" in t:
+        if lc == "en":
+            return "A macroscopic time machine violates causality and thermodynamics under conventional physics — unless we're talking strictly about transferring information.", "thinking", learned
+        if lc == "ja":
+            return "巨視的なタイムマシンは因果律と熱力学に反するわ。情報転送の話なら議論の余地はあるけれど。", "thinking", learned
+        return "Uma máquina de viagem no tempo macroscópica viola causalidade e termodinâmica pela física convencional — só faz sentido discutir transferência de informação.", "thinking", learned
+
     if has("olá", "ola", "oi", "bom dia", "boa tarde", "boa noite", "hello", "hi") or "こんにちは" in t or "おはよう" in t:
         if canon_scope == "real_world":
             if lc == "en":
