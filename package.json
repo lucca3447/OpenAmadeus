@@ -9,16 +9,21 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts && node --experimental-strip-types src/services/llmCatalog.check.ts && node --experimental-strip-types src/services/sessionCache.check.ts && node --experimental-strip-types src/services/vision/frameDiff.check.ts && node --experimental-strip-types src/services/vision/voiceTrigger.check.ts && node --experimental-strip-types src/services/vision/secretRedactor.check.ts && node --experimental-strip-types src/services/spriteCatalog.check.ts",
+    "tauri": "tauri",
+    "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts && node --experimental-strip-types src/services/llmCatalog.check.ts && node --experimental-strip-types src/services/sessionCache.check.ts && node --experimental-strip-types src/services/vision/frameDiff.check.ts && node --experimental-strip-types src/services/vision/voiceTrigger.check.ts && node --experimental-strip-types src/services/vision/secretRedactor.check.ts && node --experimental-strip-types src/services/spriteCatalog.check.ts && node --experimental-strip-types src/services/desktopBridge.check.ts",
     "postinstall": "node scripts/copy-vad-assets.mjs"
   },
   "dependencies": {
     "@ricky0123/vad-web": "^0.0.31",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-global-shortcut": "^2.4.1",
     "lucide-react": "^1.16.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^22.13.9",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.10",

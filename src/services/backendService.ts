@@ -1,5 +1,6 @@
 import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import { OFFLINE_MODEL_ID, type AIResult } from './llmCatalog';
+import { resolveDesktopBackendUrl } from './desktopBridge';
 import type {
   VisionImagePayload,
   VisionRequestConfigPayload,
@@ -43,8 +44,19 @@ export const DEFAULT_PERSONA_STUB: PersonaProfile = {
   memories: [],
 };
 
-export const BACKEND_URL =
+const INITIAL_BACKEND_URL =
   (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL || 'http://localhost:8000';
+
+export let BACKEND_URL = INITIAL_BACKEND_URL;
+
+export function getBackendUrl(): string {
+  return BACKEND_URL;
+}
+
+export async function initDesktopBackendUrl(): Promise<string> {
+  BACKEND_URL = await resolveDesktopBackendUrl(INITIAL_BACKEND_URL);
+  return BACKEND_URL;
+}
 
 export interface BackendHealth {
   status: string;
