@@ -40,7 +40,7 @@ export const VoiceHubPanel: React.FC<VoiceHubPanelProps> = ({
   const [savingWeightsDir, setSavingWeightsDir] = useState(false);
   const unsubRef = useRef<(() => void) | null>(null);
 
-  const loadCatalog = async (force = false) => {
+  const loadCatalog = async (force = false): Promise<boolean> => {
     setLoading(true);
     const data = await BackendService.getVoiceHubCatalog(force);
     if (data) {
@@ -49,13 +49,30 @@ export const VoiceHubPanel: React.FC<VoiceHubPanelProps> = ({
       const localStt = data.items.find((i) => i.id === 'whisper_local')?.installed ?? false;
       SpeechService.setLocalSttAvailable(localStt);
       onCatalogUpdated?.(data);
+      setLoading(false);
+      return true;
     }
     setLoading(false);
+    return false;
   };
 
   useEffect(() => {
-    void loadCatalog(false);
+    let cancelled = false;
+    let timer: number | null = null;
+    let attempts = 0;
+
+    const poll = async () => {
+      const ok = await loadCatalog(false);
+      if (!ok && !cancelled && attempts < 12) {
+        attempts += 1;
+        timer = window.setTimeout(() => void poll(), 2000);
+      }
+    };
+
+    void poll();
     return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
       unsubRef.current?.();
     };
   }, []);

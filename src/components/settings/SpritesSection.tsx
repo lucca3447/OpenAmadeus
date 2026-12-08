@@ -48,16 +48,35 @@ export const SpritesSection: React.FC<SpritesSectionProps> = ({
     onSpritesUpdated?.(next);
   };
 
-  const refresh = async (probeSteam = true) => {
+  const refresh = async (probeSteam = true): Promise<boolean> => {
     setLoading(true);
     const data = await BackendService.getSpritesStatus(probeSteam);
-    if (data) applyStatus(data);
+    if (data) {
+      applyStatus(data);
+      setLoading(false);
+      return true;
+    }
     setLoading(false);
+    return false;
   };
 
   useEffect(() => {
-    void refresh(true);
+    let cancelled = false;
+    let timer: number | null = null;
+    let attempts = 0;
+
+    const poll = async () => {
+      const ok = await refresh(true);
+      if (!ok && !cancelled && attempts < 12) {
+        attempts += 1;
+        timer = window.setTimeout(() => void poll(), 2000);
+      }
+    };
+
+    void poll();
     return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
       unsubRef.current?.();
     };
   }, []);

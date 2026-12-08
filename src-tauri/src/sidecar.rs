@@ -162,11 +162,21 @@ fn find_server_dir(app: &AppHandle) -> Option<PathBuf> {
             return Some(bundled);
         }
     }
-    // Dev mode fallback relative to repo root
+    // Walk up ancestors from executable path and current_dir (handles target/release/*.exe & dev mode)
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            roots.push(parent.to_path_buf());
+        }
+    }
     if let Ok(cwd) = std::env::current_dir() {
-        for candidate in [cwd.join("server"), cwd.join("..").join("server")] {
-            if candidate.join("main.py").is_file() {
-                return Some(candidate);
+        roots.push(cwd);
+    }
+    for root in roots {
+        for ancestor in root.ancestors().take(6) {
+            let cand = ancestor.join("server");
+            if cand.join("main.py").is_file() {
+                return Some(cand);
             }
         }
     }
@@ -245,6 +255,21 @@ pub fn spawn_backend_sidecar(app: &AppHandle, state: &SidecarState) {
         return;
     };
 
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    let log_path = state.data_dir.join("sidecar.log");
+    let stdout_cfg = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    let stderr_cfg = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+
     let mut cmd = Command::new(py_exe);
     cmd.arg("main.py")
         .current_dir(&server_dir)
@@ -253,8 +278,9 @@ pub fn spawn_backend_sidecar(app: &AppHandle, state: &SidecarState) {
         .env("AMADEUS_DESKTOP", "1")
         .env("AMADEUS_DATA_DIR", &state.data_dir)
         .env("AMADEUS_RUNTIME_DIR", &runtime_dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .env("PYTHONUNBUFFERED", "1")
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg);
 
     if let Ok(cfg) = state.config.lock() {
         if let Some(ref wdir) = cfg.weights_dir {
