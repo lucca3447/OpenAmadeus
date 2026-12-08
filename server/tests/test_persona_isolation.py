@@ -132,6 +132,53 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
         self.assertNotIn("Ambivalência Afetiva ATIVA", format_affect_prompt(st, "pt"))
         self.assertEqual(classify_turn_intent("Você se sente real ou uma IA?"), "existential")
 
+    def test_coexisting_curated_and_vn_exemplars_with_lang_and_ja_fallback(self):
+        import json
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = Path(tmp)
+            store = MemoryStore(sqlite_path=tmp_path / "ex.db", chroma_dir=tmp_path / "chroma")
+
+            curated = tmp_path / "curated.jsonl"
+            curated.write_text(
+                json.dumps({
+                    "persona_id": "amadeus_kurisu",
+                    "lang": "pt",
+                    "intent": "existential",
+                    "messages": [
+                        {"role": "user", "content": "Você se sente real falando comigo?"},
+                        {"role": "assistant", "content": "<!--emotion:thinking--> <!--ja:本物かどうかはともかく、この会話は確かよ。--> Essa conversa pelo menos é real."},
+                    ],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            vn_local = tmp_path / "vn_local.jsonl"
+            vn_local.write_text(
+                json.dumps({
+                    "persona_id": "amadeus_kurisu",
+                    "lang": "en",
+                    "intent": "casual",
+                    "messages": [
+                        {"role": "user", "content": "Are you busy right now, Amadeus?"},
+                        {"role": "assistant", "content": "<!--emotion:smile--> Not at all. What did you want to talk about?"},
+                    ],
+                }) + "\n",
+                encoding="utf-8",
+            )
+
+            store.seed_exemplars(curated, persona_id="amadeus_kurisu", source_tag="curated")
+            store.seed_exemplars(vn_local, persona_id="amadeus_kurisu", source_tag="vn_local")
+            self.assertEqual(store.exemplars_collection.count(), 2)
+
+            # Portuguese query gets PT curated + backfills EN VN cadence exemplar
+            pt_hits = store.search_exemplars("Você está ocupada agora?", n_results=2, max_distance=1.5, lang="pt", persona_id="amadeus_kurisu")
+            self.assertEqual(len(pt_hits), 2)
+            self.assertEqual({h["lang"] for h in pt_hits}, {"pt", "en"})
+
+            # require_ja=True strictly returns only <!--ja:--> tagged exemplars
+            ja_hits = store.search_exemplars("Are you busy?", n_results=2, max_distance=1.5, lang="pt", persona_id="amadeus_kurisu", require_ja=True)
+            self.assertEqual(len(ja_hits), 1)
+            self.assertIn("<!--ja:", ja_hits[0]["assistant"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,7 +57,8 @@ _NOISE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _HEAVY_SPOILER_RE = re.compile(
-    r"\b(stratfor|durpa|kagari|valkyrie|ww3|world\s+war\s+iii|reeyes|reyes|rounders|moeka\s+shot|dead\s+body)\b",
+    r"\b(stratfor|durpa|kagari|valkyrie|ww3|world\s+war\s+iii|reeyes|reyes|rounders|moeka\s+shot|dead\s+body|"
+    r"initiating\s+file\s+copy|file\s+copy\s+complete|reboot\s+complete|matching\s+voice|top-level\s+administrator)\b",
     re.IGNORECASE,
 )
 
@@ -66,9 +67,33 @@ def clean_sc3_text(raw: str) -> str:
     text = raw or ""
     text = text.replace("[linebreak]", " ").replace("[%p]", " ").replace("[%e]", " ").replace("\\n", " ")
     text = _SC3_CTRL_RE.sub(" ", text)
+    text = re.sub(r"<[0-9a-fA-F]{4}>", "", text)
+    text = re.sub(r"\{([^{}]{1,40})\}", r"\1", text)
+    text = re.sub(r"^[\s\)\]]+(?=[\"'A-Za-z])", "", text)
     text = _MULTI_SPACE_RE.sub(" ", text).strip()
     text = _QUOTE_WRAP_RE.sub("", text).strip()
     return text
+
+
+def _merge_consecutive_turns(turns: List[Tuple[str, str]], max_chars: int = 300) -> List[Tuple[str, str]]:
+    """Coalesces up to 3 consecutive short lines by the same speaker into one natural utterance."""
+    if not turns:
+        return []
+    merged: List[Tuple[str, str]] = []
+    cur_sp, cur_parts = turns[0][0], [turns[0][1]]
+    for sp, line in turns[1:]:
+        joined_len = sum(len(p) for p in cur_parts) + len(cur_parts)
+        if (
+            sp.strip().lower() == cur_sp.strip().lower()
+            and len(cur_parts) < 3
+            and joined_len + len(line) <= max_chars
+        ):
+            cur_parts.append(line)
+        else:
+            merged.append((cur_sp, " ".join(cur_parts)))
+            cur_sp, cur_parts = sp, [line]
+    merged.append((cur_sp, " ".join(cur_parts)))
+    return merged
 
 
 def parse_script_lines(text: str) -> List[Tuple[str, str]]:
@@ -93,7 +118,7 @@ def parse_script_lines(text: str) -> List[Tuple[str, str]]:
             dialogue = clean_sc3_text(m_colon.group(2))
             if speaker and dialogue:
                 turns.append((speaker, dialogue))
-    return turns
+    return _merge_consecutive_turns(turns)
 
 
 def _is_target_speaker(speaker: str, persona_id: str, strict_amadeus_tags: bool) -> bool:

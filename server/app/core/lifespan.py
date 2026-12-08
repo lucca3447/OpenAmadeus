@@ -32,21 +32,20 @@ def _seed_and_status_sync() -> None:
             except Exception as e:
                 print(f"[Amadeus Core] Error seeding memories for '{pid}': {e}")
 
-    # Seed per-persona dialogue exemplars (preferring mined VN/curated packs over legacy fallback)
+    # Seed per-persona dialogue exemplars (curated PT/EN/JA + mined VN scripts coexist via source_tag)
     seeded_any_persona_exemplars = False
     for pdata in persona_docs:
         pid = pdata["id"]
-        persona_ft_candidates = [
-            TRAINING_DIR / f"exemplars_{pid}_local.jsonl",
-            TRAINING_DIR / f"exemplars_{pid}.jsonl",
-        ]
-        p_pack = next((p for p in persona_ft_candidates if p.exists()), None)
-        if p_pack:
-            try:
-                memory_store.seed_exemplars(p_pack, persona_id=pid)
-                seeded_any_persona_exemplars = True
-            except Exception as e:
-                print(f"[Amadeus Core] Error seeding exemplars for '{pid}': {e}")
+        for source_tag, pack_path in (
+            ("curated", TRAINING_DIR / f"exemplars_{pid}.jsonl"),
+            ("vn_local", TRAINING_DIR / f"exemplars_{pid}_local.jsonl"),
+        ):
+            if pack_path.exists():
+                try:
+                    memory_store.seed_exemplars(pack_path, persona_id=pid, source_tag=source_tag)
+                    seeded_any_persona_exemplars = True
+                except Exception as e:
+                    print(f"[Amadeus Core] Error seeding {source_tag} exemplars for '{pid}': {e}")
 
     if not seeded_any_persona_exemplars:
         ft_candidates = [

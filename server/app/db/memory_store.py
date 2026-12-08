@@ -242,22 +242,31 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             metadata={"description": "Fine-tuning dialogue exemplars for Dynamic Few-Shot prompting"}
         )
 
-    def seed_exemplars(self, dataset_path: Path, persona_id: Optional[str] = None):
+    def seed_exemplars(
+        self,
+        dataset_path: Path,
+        persona_id: Optional[str] = None,
+        source_tag: str = "default",
+    ):
         """
-        Seeds dialogue exemplars from a JSONL dataset into ChromaDB scoped by persona_id and intent.
-        Safe to call once per persona without clobbering other personas' exemplars.
+        Seeds dialogue exemplars from a JSONL dataset into ChromaDB scoped by persona_id,
+        source_tag ('curated' vs 'vn_local'), and intent so curated & mined VN packs coexist.
         """
         if not dataset_path.exists():
             return
 
         pid = resolve_persona_id(persona_id)
+        tag = re.sub(r"[^a-zA-Z0-9_-]", "", source_tag or "default") or "default"
         raw_bytes = dataset_path.read_bytes()
         dataset_hash = hashlib.sha256(raw_bytes).hexdigest()[:12]
         lines = [line.strip() for line in raw_bytes.decode("utf-8").splitlines() if line.strip()]
         total_lines = len(lines)
 
         try:
-            existing = self.exemplars_collection.get(where={"persona_id": pid}, include=["metadatas"]) or {}
+            existing = self.exemplars_collection.get(
+                where={"$and": [{"persona_id": pid}, {"source_tag": tag}]},
+                include=["metadatas"],
+            ) or {}
         except Exception:
             existing = {}
         existing_ids = existing.get("ids") or []
@@ -281,7 +290,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 intent = (data.get("intent") or "general").strip().lower()
                 row_pid = resolve_persona_id(data.get("persona_id") or pid)
                 if user_text and asst_text:
-                    ex_id = f"{row_pid}_ex_{idx}"
+                    ex_id = f"{row_pid}_{tag}_ex_{idx}"
                     ids.append(ex_id)
                     documents.append(user_text)
                     metadatas.append({
@@ -289,6 +298,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         "assistant": asst_text,
                         "lang": lang,
                         "persona_id": row_pid,
+                        "source_tag": tag,
+                        "has_ja": "<!--ja:" in asst_text,
                         "intent": intent,
                         "dataset_hash": dataset_hash,
                     })
@@ -308,7 +319,30 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 documents=documents,
                 metadatas=metadatas,
             )
-            logger.info("[Amadeus Core] ChromaDB seeded with %d exemplars for persona '%s'.", len(ids), pid)
+            logger.info(
+                "[Amadeus Core] ChromaDB seeded with %d exemplars for persona '%s' (%s).",
+                len(ids),
+                pid,
+                tag,
+            )
+
+    def _run_exemplar_query(
+        self,
+        query: str,
+        query_vec: Optional[List[float]],
+        limit: int,
+        filters: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        q_kwargs: Dict[str, Any] = (
+            {"query_embeddings": [query_vec], "n_results": limit}
+            if query_vec is not None
+            else {"query_texts": [query], "n_results": limit}
+        )
+        if len(filters) == 1:
+            q_kwargs["where"] = filters[0]
+        elif len(filters) > 1:
+            q_kwargs["where"] = {"$and": filters}
+        return self.exemplars_collection.query(**q_kwargs) or {}
 
     def search_exemplars(
         self,
@@ -318,10 +352,12 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         lang: Optional[str] = None,
         persona_id: Optional[str] = None,
         intent: Optional[str] = None,
+        require_ja: bool = False,
     ) -> List[Dict[str, str]]:
         """
         Retrieves semantically relevant dialogue exemplars within max_distance,
-        filtered by persona_id and language, with optional situational intent boost.
+        filtered by persona_id and language, falling back to English VN cadence exemplars
+        or <!--ja:...-->-tagged exemplars when needed.
         """
         count = self.exemplars_collection.count()
         if count == 0:
@@ -329,67 +365,83 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         eff_lang = lang.strip().lower()[:2] if lang else None
-        fetch_limit = min(max(n_results * 2, n_results), count)
+        fetch_limit = min(max(n_results * 3, 6), count)
         query_vec = self._embed_query(query)
-        query_kwargs: Dict[str, Any] = (
-            {"query_embeddings": [query_vec], "n_results": fetch_limit}
-            if query_vec is not None
-            else {"query_texts": [query], "n_results": fetch_limit}
-        )
+
+        def _collect(
+            res: Dict[str, Any],
+            dist_limit: float = max_distance,
+            lang_bonus: float = 0.0,
+        ) -> List[tuple[float, Dict[str, str]]]:
+            out: List[tuple[float, Dict[str, str]]] = []
+            metas = (res.get("metadatas") or [[]])[0]
+            distances = (res.get("distances") or [[]])[0]
+            for i, meta in enumerate(metas):
+                dist = float(distances[i]) if i < len(distances) else 999.0
+                if dist > dist_limit:
+                    continue
+                asst = meta.get("assistant", "")
+                if require_ja and "<!--ja:" not in asst:
+                    continue
+                ex_intent = str(meta.get("intent") or "general")
+                eff_dist = dist - lang_bonus - (0.08 if intent and ex_intent == intent else 0.0)
+                out.append((
+                    eff_dist,
+                    {
+                        "user": meta.get("user", ""),
+                        "assistant": asst,
+                        "lang": meta.get("lang", "pt"),
+                        "personaId": meta.get("persona_id", DEFAULT_PERSONA_ID),
+                        "intent": ex_intent,
+                    },
+                ))
+            return out
 
         filters: List[Dict[str, Any]] = []
         if eff_pid:
             filters.append({"persona_id": eff_pid})
         if eff_lang:
             filters.append({"lang": eff_lang})
-        if len(filters) == 1:
-            query_kwargs["where"] = filters[0]
-        elif len(filters) > 1:
-            query_kwargs["where"] = {"$and": filters}
+        if require_ja:
+            filters.append({"has_ja": True})
 
+        candidates: List[tuple[float, Dict[str, str]]] = []
         try:
-            results = self.exemplars_collection.query(**query_kwargs)
+            candidates.extend(_collect(self._run_exemplar_query(query, query_vec, fetch_limit, filters), max_distance, lang_bonus=0.25))
         except Exception:
-            if eff_pid:
-                # Strict persona isolation: fallback to persona-only (drop lang filter) before giving up
-                try:
-                    p_kwargs: Dict[str, Any] = (
-                        {"query_embeddings": [query_vec], "n_results": fetch_limit, "where": {"persona_id": eff_pid}}
-                        if query_vec is not None
-                        else {"query_texts": [query], "n_results": fetch_limit, "where": {"persona_id": eff_pid}}
-                    )
-                    results = self.exemplars_collection.query(**p_kwargs)
-                except Exception:
-                    return []
-            else:
-                fallback_kwargs: Dict[str, Any] = (
-                    {"query_embeddings": [query_vec], "n_results": fetch_limit}
-                    if query_vec is not None
-                    else {"query_texts": [query], "n_results": fetch_limit}
-                )
-                results = self.exemplars_collection.query(**fallback_kwargs)
+            pass
 
-        matched: List[tuple[float, Dict[str, str]]] = []
-        if results and results.get("metadatas") and len(results["metadatas"]) > 0:
-            metas = results["metadatas"][0]
-            distances = results["distances"][0] if results.get("distances") else []
-            for i, meta in enumerate(metas):
-                dist = float(distances[i]) if i < len(distances) else 999.0
-                if dist <= max_distance:
-                    ex_intent = str(meta.get("intent") or "general")
-                    eff_dist = dist - (0.08 if intent and ex_intent == intent else 0.0)
-                    matched.append((
-                        eff_dist,
-                        {
-                            "user": meta.get("user", ""),
-                            "assistant": meta.get("assistant", ""),
-                            "lang": meta.get("lang", "pt"),
-                            "personaId": meta.get("persona_id", DEFAULT_PERSONA_ID),
-                            "intent": ex_intent,
-                        },
-                    ))
-        matched.sort(key=lambda pair: pair[0])
-        return [item for _, item in matched[:n_results]]
+        # Backfill remaining slots for the same persona (EN mined VN cadence exemplars or <!--ja:--> tagged ones)
+        if len(candidates) < n_results and eff_pid:
+            seen_asst = {c[1]["assistant"] for c in candidates}
+            backfill_queries: List[Tuple[List[Dict[str, Any]], float]] = []
+            if require_ja:
+                if intent:
+                    backfill_queries.append(([{"persona_id": eff_pid}, {"has_ja": True}, {"intent": intent}], max(max_distance, 1.95)))
+                backfill_queries.append(([{"persona_id": eff_pid}, {"has_ja": True}], max(max_distance, 1.95)))
+            elif eff_lang and eff_lang != "en":
+                if intent:
+                    backfill_queries.append(([{"persona_id": eff_pid}, {"lang": "en"}, {"intent": intent}], max(max_distance, 1.95)))
+                backfill_queries.append(([{"persona_id": eff_pid}, {"lang": "en"}], max(max_distance, 1.85)))
+            for fb_filters, fb_limit in backfill_queries:
+                if len(candidates) >= n_results:
+                    break
+                try:
+                    fb_res = self._run_exemplar_query(query, query_vec, fetch_limit, fb_filters)
+                    for score, item in _collect(fb_res, dist_limit=fb_limit, lang_bonus=0.0):
+                        if item["assistant"] not in seen_asst:
+                            candidates.append((score, item))
+                            seen_asst.add(item["assistant"])
+                except Exception:
+                    continue
+        elif not candidates and not eff_pid:
+            try:
+                candidates.extend(_collect(self._run_exemplar_query(query, query_vec, fetch_limit, []), max_distance, lang_bonus=0.0))
+            except Exception:
+                pass
+
+        candidates.sort(key=lambda pair: pair[0])
+        return [item for _, item in candidates[:n_results]]
 
     def rebuild_index(self, canonical_memories: Optional[List[Dict[str, Any]]] = None) -> int:
         """

@@ -25,11 +25,11 @@ LOREBOOK: List[Tuple[str, str, re.Pattern, str]] = [
 _COMPILED_PERSONA_LORE: Dict[str, List[Tuple[str, str, re.Pattern, str, str]]] = {}
 
 _INTENT_PATTERNS: List[Tuple[str, re.Pattern]] = [
-    ("existential", re.compile(r"\b(consci[êe]ncia|voc[êe]\s+[ée]\s+uma\s+ia|real\s+ou\s+(?:uma\s+)?ia|exist[êe]ncia|sentir|backup|mem[óo]ria\s+digital|consciousness|being\s+an\s+ai|real\s+person)\b|意識|人工知能|存在", re.I)),
-    ("empathy", re.compile(r"\b(cansad[oa]|exaust[oa]|triste|ansios[oa]|estressad[oa]|desanimad[oa]|sozinh[oa]|dormir|tired|exhausted|sad|anxious|burned\s+out|lonely)\b|疲れ|悲し|不安|寂し", re.I)),
-    ("science", re.compile(r"\b(f[íi]sica|neuroci[êe]ncia|c[óo]digo|python|rust|tauri|bug|arquitetura|teoria|hip[óo]tese|algoritmo|entropia|sinapse|physics|neuroscience|code|theory|algorithm)\b|物理|神経科学|コード|理論|仮説", re.I)),
-    ("teasing", re.compile(r"\b(christina|assistente|zombie|nullpo|@channel|tsundere|boba|chata|assistant|nerd)\b|クリスティーナ|助手|ぬるぽ|ツンデレ", re.I)),
-    ("banter", re.compile(r"\b(haha+|kkkk+|rsrs+|piada|brincadeira|caf[ée]|dr\s*pepper|lol|joke|coffee)\b|笑|冗談|コーヒー|ドクペ", re.I)),
+    ("existential", re.compile(r"\b(consci[êe]ncia|voc[êe]\s+[ée]\s+uma\s+ia|real\s+ou\s+(?:uma\s+)?ia|exist[êe]ncia|sentir|backup|mem[óo]ria\s+digital|amadeus|software|program|memories|memory|copy|human|alive|ghost|soul|simulate|simulation|deleted|erase|yourself|consciousness|being\s+an\s+ai|real\s+person)\b|意識|人工知能|存在|記憶", re.I)),
+    ("empathy", re.compile(r"\b(cansad[oa]|exaust[oa]|triste|ansios[oa]|estressad[oa]|desanimad[oa]|sozinh[oa]|dormir|desculp|preocupad|tired|exhausted|sad|anxious|burned\s+out|lonely|sorry|worry|worried|hurt|cry|pain|scared|nightmare|sleep|miss|alone|forgive|afraid)\b|疲れ|悲し|不安|寂し|ごめん", re.I)),
+    ("science", re.compile(r"\b(f[íi]sica|neuroci[êe]ncia|c[óo]digo|python|rust|tauri|bug|arquitetura|teoria|hip[óo]tese|algoritmo|entropia|sinapse|experimento|pesquisa|physics|neuroscience|code|theory|algorithm|brain|synapse|neuron|experiment|research|paper|lab|hypothesis|thesis|quantum|time\s+travel|time\s+machine|causality|entropy|viktor|leskinen)\b|物理|神経科学|コード|理論|仮説|実験", re.I)),
+    ("teasing", re.compile(r"\b(christina|assistente|zombie|nullpo|@channel|tsundere|boba|chata|idiota|assistant|nerd|idiot|stupid|moron|pervert|hentai|mad\s+scientist|kyouma|hououin|nickname|stubborn|shut\s+up|annoying|weirdo|creepy|cheeky)\b|クリスティーナ|助手|ぬるぽ|ツンデレ", re.I)),
+    ("banter", re.compile(r"\b(haha+|kkkk+|rsrs+|piada|brincadeira|caf[ée]|dr\.?\s*pepper|lol|joke|kidding|funny|coffee|soda|tea|drink|hungry|lunch|dinner|party|weird|crazy)\b|笑|冗談|コーヒー|ドクペ", re.I)),
 ]
 
 
@@ -637,27 +637,36 @@ def build_system_prompt(
             exemplars = mem_store.search_exemplars(
                 search_query,
                 n_results=2,
+                max_distance=1.25,
                 lang=lang_code,
                 persona_id=persona_id,
                 intent=turn_intent,
+                require_ja=canonical_voice,
             )
         except TypeError:
-            exemplars = mem_store.search_exemplars(search_query, n_results=2, lang=lang_code)
+            try:
+                exemplars = mem_store.search_exemplars(
+                    search_query,
+                    n_results=2,
+                    lang=lang_code,
+                    persona_id=persona_id,
+                    intent=turn_intent,
+                )
+            except TypeError:
+                exemplars = mem_store.search_exemplars(search_query, n_results=2, lang=lang_code)
     if canonical_voice:
         exemplars = [ex for ex in exemplars if "<!--ja:" in ex.get("assistant", "")]
     if exemplars:
         speaker_op = "Operator" if lang_code == "en" else ("オペレーター" if lang_code == "ja" else "Operador")
         speaker_asst = persona_name
+        has_cross_lang = any((ex.get("lang") or lang_code) != lang_code for ex in exemplars)
         ex_lines = [f"{speaker_op}: \"{ex['user']}\"\n{speaker_asst}: \"{ex['assistant']}\"" for ex in exemplars]
-        header = (
-            f"[VOICE & CADENCE EXEMPLARS — {persona_name.upper()}]"
-            if lang_code == "en"
-            else (
-                f"[対話トーン参照サンプル — {persona_name}]"
-                if lang_code == "ja"
-                else f"[EXEMPLOS DE CADÊNCIA E TOM — {persona_name.upper()}]"
-            )
-        )
+        if lang_code == "en":
+            header = f"[VOICE & CADENCE EXEMPLARS — {persona_name.upper()}]"
+        elif lang_code == "ja":
+            header = f"[対話トーン参照サンプル — {persona_name}]" + ("（※英語サンプルはニュアンスのみ日本語で自然に表現すること）" if has_cross_lang else "")
+        else:
+            header = f"[EXEMPLOS DE CADÊNCIA E TOM — {persona_name.upper()}]" + (" (adapte o tom/atitude naturalmente para português brasileiro)" if has_cross_lang else "")
         block = f"{header}:\n" + "\n\n".join(ex_lines)
         dynamic_blocks.append(block)
 
