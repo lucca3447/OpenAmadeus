@@ -384,22 +384,27 @@ def _build_vision_proactive_prompt(
         ja = " Include <!--ja:セリフ--> before each spoken sentence." if canonical_voice else ""
         return (
             f"[SYSTEM EVENT: PROACTIVE VISUAL CHECK ({src})]{win} "
-            "Observe briefly. ONLY speak (1 to 2 natural sentences) if you spot a clear error/stacktrace, "
-            "completed build, obvious distraction, or something genuinely worth commenting on. "
-            f"Otherwise reply strictly with `[NO_COMMENT]` and nothing else.{ja}"
+            "Observe briefly. First check the recent conversation history: if you ALREADY commented on this same app, window, or event, "
+            "DO NOT repeat yourself — reply strictly with `[NO_COMMENT]`. "
+            "Otherwise, ONLY speak (1 to 2 natural sentences, varying your openings) if you spot a NEW clear error/stacktrace, "
+            "completed build, obvious distraction, or genuinely new notable change. "
+            f"If nothing new stands out, reply strictly with `[NO_COMMENT]` and nothing else.{ja}"
         )
     if lc == "ja":
         return (
             f"[システムイベント: プロアクティブ視覚チェック ({src})]{win} "
-            "短く観察し、明確なエラー・ビルド完了・明らかな脱線など本当に触れる価値がある変化がある場合のみ1〜2文で自然に声をかけてください。"
-            "特にない場合は必ず `[NO_COMMENT]` のみを返してください。"
+            "まず直近の会話履歴を確認し、同じアプリや画面・話題について既にコメント済みなら絶対に繰り返さず必ず `[NO_COMMENT]` のみを返してください。"
+            "新しく明確なエラー・ビルド完了・明らかな変化がある場合のみ、言い出しを変えつつ1〜2文で自然に声をかけてください。"
+            "特に新しい変化がなければ必ず `[NO_COMMENT]` のみを返してください。"
         )
     ja = " Inclua <!--ja:セリフ--> antes de cada frase falada." if canonical_voice else ""
     return (
         f"[EVENTO DO SISTEMA: OBSERVAÇÃO VISUAL PROATIVA ({src})]{win} "
-        "Observe brevemente. Fale APENAS (1 a 2 frases naturais) se detectar um erro/stacktrace claro, "
-        "build concluído, distração óbvia ou algo realmente curioso que valha comentar. "
-        f"Caso contrário, responda estritamente `[NO_COMMENT]` e mais nada.{ja}"
+        "Primeiro verifique o histórico recente: se você JÁ comentou sobre esse mesmo aplicativo, aba ou assunto, "
+        "NÃO se repita — responda estritamente `[NO_COMMENT]`. "
+        "Caso haja algo realmente NOVO (erro/stacktrace novo, build concluído, distração óbvia ou mudança relevante), "
+        "fale em 1 a 2 frases naturais variando a abertura (evite repetir 'Olha só'). "
+        f"Se nada novo merecer comentário, responda estritamente `[NO_COMMENT]` e mais nada.{ja}"
     )
 
 

@@ -1,6 +1,6 @@
 import type { MicVAD } from '@ricky0123/vad-web';
 import { BackendService } from '../backendService';
-import { encodePcm16Wav, normalizeTranscriptLore } from '../speechDsp';
+import { encodePcm16Wav, isLowConfidenceWhisperOutput, normalizeTranscriptLore } from '../speechDsp';
 import { isVoiced } from '../vadGate';
 import type { SpeechAudioEngine } from './audioEngine';
 import { PcmCaptureBuffer, SMART_TURN_MIN_SAMPLES } from './pcmCaptureBuffer';
@@ -349,11 +349,17 @@ export class MicCaptureController {
           ? 'm4a'
           : 'webm';
       const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+      const domainPrompt =
+        whisperLang === 'ja'
+          ? 'Amadeus, 牧瀬紅莉栖, Steins;Gate, Silero VAD, ChromaDB, OBS, Discord, VS Code, Ollama.'
+          : 'Amadeus, Makise Kurisu, Steins;Gate, Silero VAD, ChromaDB, OBS, Discord, CapCut, VS Code, Ollama.';
       const formData = new FormData();
       formData.append('file', audioBlob, `speech.${ext}`);
       formData.append('model', 'whisper-large-v3-turbo');
       formData.append('language', whisperLang);
       formData.append('temperature', '0');
+      formData.append('response_format', 'verbose_json');
+      formData.append('prompt', domainPrompt);
 
       const tStt0 = performance.now();
       const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -381,6 +387,9 @@ export class MicCaptureController {
 
       const data = await res.json();
       if (ctrl.signal.aborted) return;
+      if (isLowConfidenceWhisperOutput(data?.text || '', data?.segments)) {
+        return;
+      }
       const cleaned = normalizeTranscriptLore(data?.text || '');
       if (cleaned) {
         this.lastSttMs = Math.round(performance.now() - tStt0);

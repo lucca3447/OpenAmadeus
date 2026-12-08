@@ -91,6 +91,7 @@ export function useVisionCoPilot({
   const [proactivePausedReason, setProactivePausedReason] = useState<string | null>(null);
   const lastTypingAtRef = useRef<number>(0);
   const lastSpokeAtRef = useRef<number>(0);
+  const lastCommentedWindowRef = useRef<string | null>(null);
   const checkTimestampsRef = useRef<number[]>([]);
   const prevLumaRef = useRef<{ screen: Float32Array | null; camera: Float32Array | null }>({
     screen: null,
@@ -224,9 +225,13 @@ export function useVisionCoPilot({
             ? frameSource.captureLumaGrid('camera')
             : null;
 
+        const sameWindowAsLastComment = Boolean(
+          win?.title && lastCommentedWindowRef.current && win.title === lastCommentedWindowRef.current
+        );
+        const screenDelta = nextScreenLuma !== null ? computeFrameDelta(prevLumaRef.current.screen, nextScreenLuma) : 0;
         const screenChanged =
           nextScreenLuma !== null &&
-          hasSignificantChange(computeFrameDelta(prevLumaRef.current.screen, nextScreenLuma), 'screen');
+          (sameWindowAsLastComment ? screenDelta >= 0.085 : hasSignificantChange(screenDelta, 'screen'));
         const camChanged =
           nextCamLuma !== null &&
           hasSignificantChange(computeFrameDelta(prevLumaRef.current.camera, nextCamLuma), 'camera');
@@ -285,6 +290,7 @@ export function useVisionCoPilot({
         }
 
         lastSpokeAtRef.current = Date.now();
+        lastCommentedWindowRef.current = win?.title || null;
         const finalPose = result.pose || 'default';
         preloadEmotionSprites(result.emotion, finalPose, result.camera);
         setCurrentSubtitle(result.response);
