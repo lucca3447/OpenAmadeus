@@ -58,9 +58,16 @@ _NOISE_LINE_RE = re.compile(
 )
 _HEAVY_SPOILER_RE = re.compile(
     r"\b(stratfor|durpa|kagari|valkyrie|ww3|world\s+war\s+iii|reeyes|reyes|rounders|moeka\s+shot|dead\s+body|"
-    r"initiating\s+file\s+copy|file\s+copy\s+complete|reboot\s+complete|matching\s+voice|top-level\s+administrator)\b",
+    r"initiating\s+file\s+copy|file\s+copy\s+complete|reboot\s+complete|matching\s+voice|top-level\s+administrator|"
+    r"save\s+folder|molestation|wanna\s+die|motherfucker|bii+tch|uguisudani|love\s+hotel|underwear|loto\s+six|comima)\b",
     re.IGNORECASE,
 )
+_PLOT_NOISE_RE = re.compile(
+    r"\b(kiryu|moeka|lukako|urushibara|hashida-san|mayushii-san|mayuri-san|yanabayashi|nae-chan|shining\s+finger)\b",
+    re.IGNORECASE,
+)
+_EARLY_SG1_RE = re.compile(r"^SG0[0-3]_", re.IGNORECASE)
+_PRIMARY_PARTNERS = {"rintaro", "okabe", "okabe rintaro", "岡部", "倫太郎"}
 
 
 def clean_sc3_text(raw: str) -> str:
@@ -132,18 +139,26 @@ def _infer_natural_directive(reply: str, intent: str) -> str:
     low = reply.lower()
     if intent == "existential":
         return "<!--emotion:thinking,pose:default,camera:closeup-->"
+    if intent == "affection":
+        if any(w in low for w in ("thank", "thanks", "glad", "ありがとう", "嬉し")):
+            return "<!--emotion:blushing,pose:default,camera:closeup-->"
+        return "<!--emotion:look_side,pose:default,camera:closeup-->"
     if intent == "empathy":
         return "<!--emotion:worried,pose:default,camera:closeup-->"
     if intent == "science":
         return "<!--emotion:analytical,pose:crossed_arms,camera:medium-->"
+    if any(w in low for w in ("gah!", "aaah", "uwwahh", "ガッ")):
+        return "<!--emotion:blushing,pose:default,camera:closeup-->"
+    if any(w in low for w in ("joke", "kidding", "haha", "funny", "theory 1", "冗談", "笑")):
+        return "<!--emotion:wink,pose:default,camera:closeup-->"
+    if intent == "teasing":
+        if "?" in reply or "？" in reply:
+            return "<!--emotion:wink,pose:crossed_arms,camera:closeup-->"
+        return "<!--emotion:annoyed,pose:crossed_arms,camera:medium-->"
     if "?" in reply or "？" in reply:
         return "<!--emotion:thinking,pose:default,camera:closeup-->"
     if any(w in low for w in ("sorry", "sad", "miss", "apolog", "ごめん", "寂し")):
         return "<!--emotion:sad,pose:default,camera:closeup-->"
-    if any(w in low for w in ("joke", "kidding", "haha", "funny", "冗談", "笑")):
-        return "<!--emotion:wink,pose:default,camera:closeup-->"
-    if intent == "teasing":
-        return "<!--emotion:annoyed,pose:crossed_arms,camera:medium-->"
     return "<!--emotion:smile,pose:default,camera:closeup-->"
 
 
@@ -156,7 +171,17 @@ def _is_good_pair(user_text: str, reply_text: str) -> bool:
         return False
     if _HEAVY_SPOILER_RE.search(user_text) or _HEAVY_SPOILER_RE.search(reply_text):
         return False
+    if _PLOT_NOISE_RE.search(user_text) or _PLOT_NOISE_RE.search(reply_text):
+        return False
     return True
+
+
+def _script_priority(path: Path, persona_id: str) -> Tuple[int, str]:
+    """Prioritizes bonded mid/late Steins;Gate chapters (SG04-SG11) over early hostile SG00-SG03."""
+    if persona_id == "makise_kurisu":
+        is_early = 1 if _EARLY_SG1_RE.match(path.name) else 0
+        return (is_early, path.name)
+    return (0, path.name)
 
 
 def mine_directory(
@@ -187,11 +212,14 @@ def mine_directory(
         for jpath in sorted(ja_mirror_dir.rglob("*.txt")):
             ja_by_name[jpath.name] = parse_script_lines(jpath.read_text(encoding="utf-8", errors="replace"))
 
-    buckets: Dict[str, List[Dict[str, object]]] = defaultdict(list)
+    buckets: Dict[str, List[Tuple[int, Dict[str, object]]]] = defaultdict(list)
     seen_replies = set()
+    early_sg1_cap = max(1, int(max_exemplars * 0.15))
+    early_sg1_used = 0
 
-    for path, turns in all_parsed:
+    for path, turns in sorted(all_parsed, key=lambda item: _script_priority(item[0], persona_id)):
         ja_turns = ja_by_name.get(path.name)
+        is_early_sg1 = persona_id == "makise_kurisu" and bool(_EARLY_SG1_RE.match(path.name))
         for idx in range(1, len(turns)):
             prev_sp, prev_line = turns[idx - 1]
             cur_sp, cur_line = turns[idx]
@@ -208,6 +236,9 @@ def mine_directory(
             seen_replies.add(norm_key)
 
             intent = classify_turn_intent(f"{prev_line} {cur_line}")
+            # Avoid misclassifying brief sarcastic "Sorry, I'll try that again" lines as deep empathy
+            if intent == "empathy" and "try that again" in cur_line.lower():
+                intent = "banter"
             directive = _infer_natural_directive(cur_line, intent)
             asst_payload = f"{directive} {cur_line}"
             if lang != "ja" and ja_turns and idx < len(ja_turns):
@@ -215,21 +246,32 @@ def mine_directory(
                 if ja_line and len(ja_line) >= 6:
                     asst_payload = f"{directive} <!--ja:{ja_line}--> {cur_line}"
 
-            buckets[intent].append({
-                "persona_id": persona_id,
-                "lang": lang,
-                "intent": intent,
-                "source_script": path.name,
-                "messages": [
-                    {"role": "user", "content": prev_line},
-                    {"role": "assistant", "content": asst_payload},
-                ],
-            })
+            partner_rank = 0 if prev_sp.strip().lower() in _PRIMARY_PARTNERS else 1
+            priority_rank = (2 if is_early_sg1 else 0) + partner_rank
+            buckets[intent].append((
+                priority_rank,
+                {
+                    "persona_id": persona_id,
+                    "lang": lang,
+                    "intent": intent,
+                    "source_script": path.name,
+                    "messages": [
+                        {"role": "user", "content": prev_line},
+                        {"role": "assistant", "content": asst_payload},
+                    ],
+                },
+            ))
+
+    # Sort each bucket so 1-on-1 bonded exchanges always come before early/third-party lines
+    sorted_buckets: Dict[str, List[Dict[str, object]]] = {}
+    for k, items in buckets.items():
+        items.sort(key=lambda pair: pair[0])
+        sorted_buckets[k] = [rec for _, rec in items]
 
     # Round-robin balance across situational intents so one topic never dominates retrieval
     selected: List[Dict[str, object]] = []
-    intent_order = ["existential", "empathy", "science", "banter", "teasing", "casual"]
-    for key in sorted(buckets):
+    intent_order = ["affection", "existential", "empathy", "science", "banter", "teasing", "casual"]
+    for key in sorted(sorted_buckets):
         if key not in intent_order:
             intent_order.append(key)
 
@@ -237,14 +279,20 @@ def mine_directory(
     while len(selected) < max_exemplars:
         added_round = False
         for k in intent_order:
-            items = buckets.get(k) or []
-            pos = cursors[k]
-            if pos < len(items):
-                selected.append(items[pos])
-                cursors[k] = pos + 1
+            items = sorted_buckets.get(k) or []
+            while cursors[k] < len(items):
+                rec = items[cursors[k]]
+                cursors[k] += 1
+                is_early = persona_id == "makise_kurisu" and bool(_EARLY_SG1_RE.match(str(rec.get("source_script", ""))))
+                if is_early and early_sg1_used >= early_sg1_cap:
+                    continue
+                if is_early:
+                    early_sg1_used += 1
+                selected.append(rec)
                 added_round = True
-                if len(selected) >= max_exemplars:
-                    break
+                break
+            if len(selected) >= max_exemplars:
+                break
         if not added_round:
             break
 

@@ -63,6 +63,27 @@ class TestVnUnpackerAndMiner(unittest.TestCase):
             self.assertTrue(all(m["persona_id"] == "amadeus_kurisu" for m in mined))
             self.assertTrue(all("<!--emotion:" in m["messages"][1]["content"] for m in mined))
 
+    def test_sg1_chapter_stratification_and_noise_filter(self):
+        early_script = "\n".join(
+            f"000{i}: [name]Rintaro[line]Tell me what you think about this strange phenomenon #{i}?[%p]\n"
+            f"001{i}: [name]Kurisu[line]I barely even know you yet, stop bothering me about phenomenon #{i}.[%p]"
+            for i in range(1, 6)
+        )
+        late_script = "\n".join(
+            f"000{i}: [name]Rintaro[line]Hey Kurisu, thanks for staying up late to help me with experiment #{i}.[%p]\n"
+            f"001{i}: [name]Kurisu[line]W-what's gotten into you all of a sudden? Well, you're welcome for #{i}.[%p]"
+            for i in range(1, 6)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "SG01_01.txt").write_text(early_script, encoding="utf-8")
+            (tmp_path / "SG08_05.txt").write_text(late_script, encoding="utf-8")
+            mined = mine_directory(tmp_path, persona_id="makise_kurisu", lang="en", max_exemplars=6)
+            late_count = sum(1 for m in mined if m["source_script"] == "SG08_05.txt")
+            early_count = sum(1 for m in mined if m["source_script"] == "SG01_01.txt")
+            self.assertGreaterEqual(late_count, 5)
+            self.assertLessEqual(early_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
