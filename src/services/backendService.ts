@@ -1084,11 +1084,14 @@ export class BackendService {
   }
 
   static async extractPdf(file: File, redact = true): Promise<PdfExtractionResult> {
-    const form = new FormData();
-    form.append('file', file);
-    const res = await fetch(`${BACKEND_URL}/api/vision/extract-pdf?redact=${redact ? 'true' : 'false'}`, {
+    const params = new URLSearchParams({
+      filename: file.name || 'document.pdf',
+      redact: redact ? 'true' : 'false',
+    });
+    const res = await fetch(`${BACKEND_URL}/api/vision/extract-pdf?${params.toString()}`, {
       method: 'POST',
-      body: form,
+      headers: { 'Content-Type': 'application/pdf' },
+      body: file,
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);

@@ -107,8 +107,9 @@ class TestVisionEndpoints(unittest.TestCase):
     def test_05_extract_pdf_validation_and_mocked_pypdf(self):
         # Non-PDF header rejected
         res_bad = self.client.post(
-            "/api/vision/extract-pdf",
-            files={"file": ("fake.pdf", b"not a pdf", "application/pdf")},
+            "/api/vision/extract-pdf?filename=fake.pdf",
+            content=b"not a pdf",
+            headers={"Content-Type": "application/pdf"},
         )
         self.assertEqual(res_bad.status_code, 400)
 
@@ -127,12 +128,14 @@ class TestVisionEndpoints(unittest.TestCase):
         fake_mod = types.SimpleNamespace(PdfReader=_FakeReader)
         with patch.dict(sys.modules, {"pypdf": fake_mod}):
             res_ok = self.client.post(
-                "/api/vision/extract-pdf",
-                files={"file": ("paper.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")},
+                "/api/vision/extract-pdf?filename=paper.pdf",
+                content=b"%PDF-1.4\n%%EOF",
+                headers={"Content-Type": "application/pdf"},
             )
         self.assertEqual(res_ok.status_code, 200)
         body = res_ok.json()
         self.assertTrue(body["ok"])
+        self.assertEqual(body["name"], "paper.pdf")
         self.assertEqual(body["redactedCount"], 1)
         self.assertIn("Paper abstract.", body["text"])
         self.assertNotIn("gsk_1234567890abcdefghij", body["text"])
@@ -147,8 +150,9 @@ class TestVisionEndpoints(unittest.TestCase):
 
         with patch.dict(sys.modules, {"pypdf": None}), patch("builtins.__import__", side_effect=_deny_pypdf):
             res_missing = self.client.post(
-                "/api/vision/extract-pdf",
-                files={"file": ("paper.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")},
+                "/api/vision/extract-pdf?filename=paper.pdf",
+                content=b"%PDF-1.4\n%%EOF",
+                headers={"Content-Type": "application/pdf"},
             )
         self.assertEqual(res_missing.status_code, 501)
 

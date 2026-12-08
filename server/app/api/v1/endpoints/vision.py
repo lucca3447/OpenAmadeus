@@ -7,7 +7,7 @@ import os
 from typing import Any, Dict, Optional
 
 import httpx
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.core.config import (
@@ -83,22 +83,28 @@ async def vision_active_window() -> Dict[str, Any]:
 
 @router.post("/vision/extract-pdf")
 async def vision_extract_pdf(
-    file: UploadFile = File(...),
+    request: Request,
+    filename: str = Query(default="document.pdf", max_length=120),
     redact: bool = Query(default=True),
 ) -> Dict[str, Any]:
-    # Read bounded chunk (+1 byte) so oversized uploads fail fast without buffering unbounded memory.
-    raw = await file.read(VISION_MAX_PDF_UPLOAD_BYTES + 1)
-    if len(raw) > VISION_MAX_PDF_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"PDF exceeds maximum allowed size ({VISION_MAX_PDF_UPLOAD_BYTES // (1024 * 1024)} MB).",
-        )
+    # Stream bounded raw PDF bytes (zero python-multipart dependency; fail fast on >10 MB).
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        buf.extend(chunk)
+        if len(buf) > VISION_MAX_PDF_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"PDF exceeds maximum allowed size ({VISION_MAX_PDF_UPLOAD_BYTES // (1024 * 1024)} MB).",
+            )
+    raw = bytes(buf)
     result = await asyncio.to_thread(extract_pdf_text, raw, redact=redact)
     if not result.get("ok"):
         raise HTTPException(status_code=int(result.get("code") or 422), detail=result.get("error") or "PDF extraction failed.")
     return {
         "ok": True,
-        "name": (file.filename or "document.pdf")[:120],
+        "name": (filename or "document.pdf")[:120],
         "text": result["text"],
         "totalPages": result["totalPages"],
         "pagesRead": result["pagesRead"],
