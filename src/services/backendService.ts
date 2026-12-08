@@ -22,20 +22,22 @@ import {
   CallSession,
   PendingToolApproval,
   PersonaProfile,
+  PersonaSummary,
   QwenWorkerStatus,
   ToolExecutionEvent,
   TurnCheckResult,
   VoiceEngineStatus,
 } from '../types/amadeus';
 
-/** Lightweight UI placeholder before GET /api/personas/kurisu responds (or while backend is offline). */
+/** Lightweight UI placeholder before GET /api/personas/{id} responds (or while backend is offline). */
 export const DEFAULT_PERSONA_STUB: PersonaProfile = {
-  id: 'kurisu',
-  name: 'Makise Kurisu',
-  codeName: 'Amadeus Kurisu',
-  title: 'Pesquisadora em Neurociência',
-  affiliation: 'Viktor Chondria University - Lab 304',
-  description: 'Mente digitalizada de Makise Kurisu no sistema OpenAmadeus.',
+  id: 'amadeus_kurisu',
+  name: 'Amadeus [Kurisu]',
+  codeName: 'Amadeus [Kurisu] — SG0',
+  title: 'IA Cognitiva (Backup de Março/2010)',
+  affiliation: 'Viktor Chondria University — Lab 304',
+  canonScope: 'amadeus_sg0',
+  description: 'IA construída a partir do backup sináptico de Makise Kurisu em março de 2010.',
   avatarPrefix: 'CRS_JLD_',
   systemPrompt: '',
   memories: [],
@@ -212,7 +214,9 @@ export class BackendService {
     lang?: string,
     canonicalVoice?: boolean,
     allowAutoOpenMedia: boolean = false,
-    visionOpts?: VisionChatOptions
+    visionOpts?: VisionChatOptions,
+    personaId: string = 'amadeus_kurisu',
+    enableSubtext: boolean = false
   ): string {
     const formattedHistory = history.slice(-20).map((msg) => ({
       role: msg.sender === 'user' ? 'user' : 'model',
@@ -225,9 +229,10 @@ export class BackendService {
     return JSON.stringify({
       message,
       sessionId,
-      personaId: 'kurisu',
+      personaId: personaId || 'amadeus_kurisu',
       lang: (lang || 'pt').slice(0, 2).toLowerCase(),
       canonicalVoice: Boolean(canonicalVoice),
+      enableSubtext: Boolean(enableSubtext),
       systemEvent: systemEvent || null,
       apiKey: apiKey || null,
       history: formattedHistory,
@@ -258,7 +263,9 @@ export class BackendService {
     canonicalVoice?: boolean,
     allowAutoOpenMedia: boolean = false,
     signal?: AbortSignal,
-    visionOpts?: VisionChatOptions
+    visionOpts?: VisionChatOptions,
+    personaId: string = 'amadeus_kurisu',
+    enableSubtext: boolean = false
   ): Promise<BackendChatResponse> {
     const res = await fetch(`${BACKEND_URL}/api/chat`, {
       method: 'POST',
@@ -276,7 +283,9 @@ export class BackendService {
         lang,
         canonicalVoice,
         allowAutoOpenMedia,
-        visionOpts
+        visionOpts,
+        personaId,
+        enableSubtext
       ),
     });
 
@@ -311,7 +320,9 @@ export class BackendService {
     lang?: string,
     canonicalVoice?: boolean,
     allowAutoOpenMedia: boolean = false,
-    visionOpts?: VisionChatOptions
+    visionOpts?: VisionChatOptions,
+    personaId: string = 'amadeus_kurisu',
+    enableSubtext: boolean = false
   ): Promise<BackendChatResponse> {
     this.cancelChatStream();
     const ctrl = new AbortController();
@@ -393,7 +404,9 @@ export class BackendService {
           lang,
           canonicalVoice,
           allowAutoOpenMedia,
-          visionOpts
+          visionOpts,
+          personaId,
+          enableSubtext
         ),
       });
       if (!res.ok || !res.body) {
@@ -468,9 +481,23 @@ export class BackendService {
   }
 
   /**
+   * Lists all available personas from the FastAPI backend (`server/personas/*.json`).
+   */
+  static async listPersonas(): Promise<PersonaSummary[]> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/personas`);
+      if (!res.ok) return [];
+      const data = (await res.json()) as { personas?: PersonaSummary[] };
+      return Array.isArray(data?.personas) ? data.personas : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
    * Fetches the canonical persona profile from the FastAPI backend (`server/personas/{id}.json`).
    */
-  static async getPersona(personaId = 'kurisu'): Promise<PersonaProfile | null> {
+  static async getPersona(personaId = 'amadeus_kurisu'): Promise<PersonaProfile | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}`);
       if (!res.ok) return null;
@@ -498,6 +525,8 @@ export class BackendService {
     allowModelFallback?: boolean;
     allowOfflineSimulatorFallback?: boolean;
     allowAutoOpenMedia?: boolean;
+    enableSubtext?: boolean;
+    personaId?: string;
     systemEvent?: AutonomousEventType;
     lang?: string;
     canonicalVoice?: boolean;
@@ -542,7 +571,9 @@ export class BackendService {
             params.lang,
             params.canonicalVoice,
             allowAutoOpenMedia,
-            params.vision
+            params.vision,
+            params.personaId || 'amadeus_kurisu',
+            Boolean(params.enableSubtext)
           ).catch((streamErr) => {
             if (streamErr?.name === 'AbortError') {
               return { response: '', emotion: 'neutral' as Emotion, recalledMemories: [], aborted: true };
@@ -561,7 +592,9 @@ export class BackendService {
               params.canonicalVoice,
               allowAutoOpenMedia,
               undefined,
-              params.vision
+              params.vision,
+              params.personaId || 'amadeus_kurisu',
+              Boolean(params.enableSubtext)
             );
           })
         : await this.queryChat(
@@ -577,7 +610,9 @@ export class BackendService {
             params.canonicalVoice,
             allowAutoOpenMedia,
             undefined,
-            params.vision
+            params.vision,
+            params.personaId || 'amadeus_kurisu',
+            Boolean(params.enableSubtext)
           );
 
       const isOfflineSim =
@@ -639,10 +674,15 @@ export class BackendService {
   /**
    * Retrieves memories from ChromaDB + SQLite (with optional bitemporal history)
    */
-  static async getMemories(opts?: { includeHistory?: boolean; asOf?: number }): Promise<MemoryItem[]> {
+  static async getMemories(opts?: {
+    includeHistory?: boolean;
+    asOf?: number;
+    personaId?: string;
+  }): Promise<MemoryItem[]> {
     const params = new URLSearchParams();
     if (opts?.includeHistory) params.set('include_history', 'true');
     if (opts?.asOf != null) params.set('as_of', String(opts.asOf));
+    if (opts?.personaId) params.set('persona_id', opts.personaId);
     const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await fetch(`${BACKEND_URL}/api/memories${qs}`);
     if (!res.ok) throw new Error('Falha ao buscar memórias do servidor');
@@ -664,14 +704,49 @@ export class BackendService {
   /**
    * Reads RAM-resident Core Memory blocks
    */
-  static async getCoreMemory(): Promise<CoreMemorySnapshot | null> {
+  static async getCoreMemory(personaId?: string): Promise<CoreMemorySnapshot | null> {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/core-memory`);
+      const qs = personaId ? `?persona_id=${encodeURIComponent(personaId)}` : '';
+      const res = await fetch(`${BACKEND_URL}/api/core-memory${qs}`);
       if (res.ok) return (await res.json()) as CoreMemorySnapshot;
     } catch {
       // ignore
     }
     return null;
+  }
+
+  static async updatePersonaMemory(
+    personaId: string,
+    patch: Record<string, string>
+  ): Promise<CoreMemorySnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/persona-memory/${encodeURIComponent(personaId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => 'Falha ao atualizar Diário da Persona');
+      throw new Error(text);
+    }
+    return (await res.json()) as CoreMemorySnapshot;
+  }
+
+  static async deletePersonaMemoryBlock(
+    personaId: string,
+    blockKey: string
+  ): Promise<CoreMemorySnapshot> {
+    const res = await fetch(
+      `${BACKEND_URL}/api/persona-memory/${encodeURIComponent(personaId)}/${encodeURIComponent(blockKey)}`,
+      {
+        method: 'DELETE',
+        headers: { 'X-Amadeus-Request': '1' },
+      }
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => 'Falha ao limpar bloco do Diário');
+      throw new Error(text);
+    }
+    return (await res.json()) as CoreMemorySnapshot;
   }
 
   /**
@@ -708,9 +783,10 @@ export class BackendService {
   /**
    * Reads continuous 3D PAD + Rapport affective state
    */
-  static async getAffectState(lang: string = 'pt'): Promise<AffectState | null> {
+  static async getAffectState(lang: string = 'pt', personaId: string = 'amadeus_kurisu'): Promise<AffectState | null> {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/affect?lang=${encodeURIComponent(lang)}`);
+      const params = new URLSearchParams({ lang, persona_id: personaId });
+      const res = await fetch(`${BACKEND_URL}/api/affect?${params.toString()}`);
       if (res.ok) return (await res.json()) as AffectState;
     } catch {
       // ignore
@@ -719,14 +795,18 @@ export class BackendService {
   }
 
   /**
-   * Resets Kurisu's PAD coordinates to baseline (preserving rapport by default)
+   * Resets active persona's PAD coordinates to baseline (preserving rapport by default)
    */
-  static async resetAffectState(resetRapport: boolean = false, lang: string = 'pt'): Promise<AffectState | null> {
+  static async resetAffectState(
+    resetRapport: boolean = false,
+    lang: string = 'pt',
+    personaId: string = 'amadeus_kurisu'
+  ): Promise<AffectState | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/affect/reset`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
-        body: JSON.stringify({ resetRapport, lang }),
+        body: JSON.stringify({ resetRapport, lang, personaId }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -833,6 +913,7 @@ export class BackendService {
     triggerKeywords?: string[];
     emotionalWeight?: string;
     source?: string;
+    personaId?: string;
   }): Promise<MemoryItem> {
     const res = await fetch(`${BACKEND_URL}/api/memories`, {
       method: 'POST',
@@ -855,10 +936,11 @@ export class BackendService {
   }
 
   /**
-   * Clears all learned memories from ChromaDB + SQLite
+   * Clears learned memories from ChromaDB + SQLite (scoped to personaId when provided)
    */
-  static async clearLearnedMemories(): Promise<boolean> {
-    const res = await fetch(`${BACKEND_URL}/api/memories`, {
+  static async clearLearnedMemories(personaId?: string): Promise<boolean> {
+    const qs = personaId ? `?persona_id=${encodeURIComponent(personaId)}` : '';
+    const res = await fetch(`${BACKEND_URL}/api/memories${qs}`, {
       method: 'DELETE',
       headers: { 'X-Amadeus-Request': '1' },
     });
@@ -866,10 +948,11 @@ export class BackendService {
   }
 
   /**
-   * Lists all sessions from SQLite
+   * Lists sessions from SQLite (scoped to personaId when provided)
    */
-  static async listSessions(): Promise<CallSession[]> {
-    const res = await fetch(`${BACKEND_URL}/api/sessions`);
+  static async listSessions(personaId?: string): Promise<CallSession[]> {
+    const qs = personaId ? `?persona_id=${encodeURIComponent(personaId)}` : '';
+    const res = await fetch(`${BACKEND_URL}/api/sessions${qs}`);
     if (!res.ok) return [];
     return res.json();
   }

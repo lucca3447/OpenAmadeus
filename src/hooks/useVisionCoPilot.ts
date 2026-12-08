@@ -28,6 +28,7 @@ const TYPING_QUIET_MS = 12_000;
 interface UseVisionCoPilotParams {
   callState: 'incoming' | 'connected' | 'disconnected';
   sessionId: string;
+  personaId: string;
   sessionIdRef: MutableRefObject<string>;
   activeTurnIdRef: MutableRefObject<number>;
   mountedRef: MutableRefObject<boolean>;
@@ -60,6 +61,7 @@ interface UseVisionCoPilotParams {
 export function useVisionCoPilot({
   callState,
   sessionId,
+  personaId,
   sessionIdRef,
   activeTurnIdRef,
   mountedRef,
@@ -100,6 +102,7 @@ export function useVisionCoPilot({
   const inFlightRef = useRef<boolean>(false);
 
   const latestRef = useRef({
+    personaId,
     history,
     backendHealth,
     apiKey,
@@ -118,6 +121,7 @@ export function useVisionCoPilot({
     speak,
   });
   latestRef.current = {
+    personaId,
     history,
     backendHealth,
     apiKey,
@@ -263,6 +267,7 @@ export function useVisionCoPilot({
         const result = await BackendService.queryTurn({
           message: '[PROACTIVE_VISION]',
           sessionId: effectSessionId,
+          personaId: snap.personaId,
           apiKey: snap.apiKey,
           history: snap.history,
           selectedModel: snap.currentModel,

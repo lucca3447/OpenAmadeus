@@ -6,6 +6,7 @@ import {
   ChatMessage,
   Emotion,
   PersonaProfile,
+  PersonaSummary,
   CallSession,
   SettingsSectionId,
   ClientTurnTelemetry,
@@ -60,6 +61,7 @@ export const App: React.FC = () => {
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
   const [backendChecked, setBackendChecked] = useState<boolean>(false);
   const [persona, setPersona] = useState<PersonaProfile>(DEFAULT_PERSONA_STUB);
+  const [personas, setPersonas] = useState<PersonaSummary[]>([]);
   const [currentEmotion, setCurrentEmotion] = useState<Emotion>('neutral');
   const [currentPose, setCurrentPose] = useState<CharacterPose>('default');
   const [currentCamera, setCurrentCamera] = useState<CameraFraming | undefined>(undefined);
@@ -108,6 +110,8 @@ export const App: React.FC = () => {
   });
 
   const {
+    activePersonaId,
+    handleSelectPersona,
     viewMode,
     isSidebarOpen,
     setIsSidebarOpen,
@@ -159,6 +163,7 @@ export const App: React.FC = () => {
     handleRejectTool,
   } = useToolApprovals({
     sessionId,
+    personaId: activePersonaId,
     sessionIdRef,
     mountedRef,
     convLang,
@@ -210,36 +215,42 @@ export const App: React.FC = () => {
     setIsSpeaking(false);
   }, []);
 
-  const refreshPersonaMemories = useCallback(async (precheckedHealth?: BackendHealth | null) => {
-    const health = precheckedHealth !== undefined ? precheckedHealth : await BackendService.checkHealth();
-    if (!mountedRef.current) return;
-    setBackendHealth(health);
-    setBackendChecked(true);
-    if (!health) return;
+  const refreshPersonaMemories = useCallback(
+    async (precheckedHealth?: BackendHealth | null, targetPersonaId?: string) => {
+      const health = precheckedHealth !== undefined ? precheckedHealth : await BackendService.checkHealth();
+      if (!mountedRef.current) return;
+      setBackendHealth(health);
+      setBackendChecked(true);
+      if (!health) return;
 
-    const [remotePersona, remoteMemories] = await Promise.all([
-      BackendService.getPersona('kurisu'),
-      BackendService.getMemories().catch(() => []),
-    ]);
-    if (!mountedRef.current) return;
+      const pid = targetPersonaId || activePersonaId;
+      const [remotePersona, remoteMemories, remoteCatalog] = await Promise.all([
+        BackendService.getPersona(pid),
+        BackendService.getMemories({ personaId: pid }).catch(() => []),
+        BackendService.listPersonas().catch(() => []),
+      ]);
+      if (!mountedRef.current) return;
+      if (remoteCatalog.length > 0) setPersonas(remoteCatalog);
 
-    const basePersona = remotePersona ?? DEFAULT_PERSONA_STUB;
-    if (remoteMemories.length > 0) {
-      const canonicalKeywords = new Map(
-        basePersona.memories.map((m) => [m.id, m.triggerKeywords])
-      );
-      const hydrated = remoteMemories.map((m) => ({
-        ...m,
-        triggerKeywords:
-          m.triggerKeywords && m.triggerKeywords.length > 0
-            ? m.triggerKeywords
-            : canonicalKeywords.get(m.id) || [],
-      }));
-      setPersona({ ...basePersona, memories: hydrated });
-    } else {
-      setPersona(basePersona);
-    }
-  }, []);
+      const basePersona = remotePersona ?? DEFAULT_PERSONA_STUB;
+      if (remoteMemories.length > 0) {
+        const canonicalKeywords = new Map(
+          basePersona.memories.map((m) => [m.id, m.triggerKeywords])
+        );
+        const hydrated = remoteMemories.map((m) => ({
+          ...m,
+          triggerKeywords:
+            m.triggerKeywords && m.triggerKeywords.length > 0
+              ? m.triggerKeywords
+              : canonicalKeywords.get(m.id) || [],
+        }));
+        setPersona({ ...basePersona, memories: hydrated });
+      } else {
+        setPersona(basePersona);
+      }
+    },
+    [activePersonaId]
+  );
 
   const handleRetryBackend = useCallback(async () => {
     if (bootRetryTimerRef.current !== null) {
@@ -252,16 +263,58 @@ export const App: React.FC = () => {
     setBackendChecked(true);
     if (health) {
       setErrorNotice(null);
-      void refreshPersonaMemories(health);
-      void hydrateCognitiveState(uiLang, sessionIdRef.current);
-      BackendService.listSessions().then((remoteSessions) => {
+      void refreshPersonaMemories(health, activePersonaId);
+      void hydrateCognitiveState(uiLang, sessionIdRef.current, activePersonaId);
+      BackendService.listSessions(activePersonaId).then((remoteSessions) => {
         if (!mountedRef.current || !remoteSessions || remoteSessions.length === 0) return;
         setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
       });
     } else {
       setErrorNotice(t.appNotices.backendOffline);
     }
-  }, [refreshPersonaMemories, hydrateCognitiveState, uiLang, t.appNotices.backendOffline]);
+  }, [refreshPersonaMemories, hydrateCognitiveState, activePersonaId, uiLang, t.appNotices.backendOffline]);
+
+  const handleSwitchPersona = useCallback(
+    async (nextPersonaId: string) => {
+      if (!nextPersonaId || nextPersonaId === activePersonaId) return;
+      resetActiveTurn(false);
+      if (history.length > 0) {
+        SessionCache.saveActiveSession(sessionId, history, false);
+        void BackendService.closeSession(sessionId);
+      }
+      handleSelectPersona(nextPersonaId);
+      setRecalledMemoryIds([]);
+      setCurrentEmotion('neutral');
+      setCurrentPose('default');
+      setCurrentCamera('closeup');
+
+      const freshSessionId = SessionCache.archiveAndStartNewSession(history, true);
+      sessionIdRef.current = freshSessionId;
+      setSessionId(freshSessionId);
+      setHistory([]);
+      setCurrentSubtitle('');
+
+      if (backendHealth) {
+        void refreshPersonaMemories(backendHealth, nextPersonaId);
+        void hydrateCognitiveState(uiLang, freshSessionId, nextPersonaId);
+        BackendService.listSessions(nextPersonaId).then((remoteSessions) => {
+          if (!mountedRef.current) return;
+          setSessions(remoteSessions);
+        });
+      }
+    },
+    [
+      activePersonaId,
+      backendHealth,
+      handleSelectPersona,
+      history,
+      hydrateCognitiveState,
+      refreshPersonaMemories,
+      resetActiveTurn,
+      sessionId,
+      uiLang,
+    ]
+  );
 
   // Boot health check (with bounded local-sidecar cold-start retry), sprite preload & session sync
   useEffect(() => {
@@ -280,13 +333,13 @@ export const App: React.FC = () => {
             bootRetryTimerRef.current = null;
           }
           const bootSessionId = sessionIdRef.current;
-          void refreshPersonaMemories(health);
+          void refreshPersonaMemories(health, activePersonaId);
           let bootLang = 'pt';
           try {
             bootLang = localStorage.getItem('amadeus_ui_lang') || 'pt';
           } catch {}
-          void hydrateCognitiveState(normalizeAppLang(bootLang), bootSessionId);
-          BackendService.listSessions().then((remoteSessions) => {
+          void hydrateCognitiveState(normalizeAppLang(bootLang), bootSessionId, activePersonaId);
+          BackendService.listSessions(activePersonaId).then((remoteSessions) => {
             if (cancelled || !mountedRef.current) return;
             if (remoteSessions && remoteSessions.length > 0) {
               setSessions(SessionCache.mergeRemoteSessions(remoteSessions));
@@ -335,6 +388,7 @@ export const App: React.FC = () => {
 
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
     sessionId,
+    personaId: activePersonaId,
     sessionIdRef,
     activeTurnIdRef,
     mountedRef,
@@ -408,6 +462,7 @@ export const App: React.FC = () => {
   useIdleInitiative({
     callState,
     sessionId,
+    personaId: activePersonaId,
     sessionIdRef,
     activeTurnIdRef,
     mountedRef,
@@ -435,6 +490,7 @@ export const App: React.FC = () => {
   const { proactivePausedReason } = useVisionCoPilot({
     callState,
     sessionId,
+    personaId: activePersonaId,
     sessionIdRef,
     activeTurnIdRef,
     mountedRef,
@@ -925,6 +981,9 @@ export const App: React.FC = () => {
           visionSettings={vision.visionSettings}
           onSaveVisionSettings={vision.updateVisionSettings}
           onRevokeCloudConsents={vision.revokeAllCloudConsents}
+          activePersonaId={activePersonaId}
+          personas={personas}
+          onSelectPersona={(pid) => void handleSwitchPersona(pid)}
         />
       )}
 

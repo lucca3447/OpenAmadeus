@@ -45,6 +45,7 @@ export interface LLMFallbackSettings {
   allowOfflineSimulatorFallback: boolean;
   idleInitiativeMode?: IdleInitiativeMode;
   allowAutoOpenMedia?: boolean;
+  enableSubtext?: boolean;
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom';
@@ -89,7 +90,9 @@ export interface CoreMemoryBlock {
 
 export interface CoreMemorySnapshot {
   blocks: Record<string, CoreMemoryBlock>;
-  maxBlockChars: number;
+  personaId?: string;
+  personaBlocks?: Record<string, CoreMemoryBlock>;
+  maxBlockChars?: number;
 }
 
 export type ToolRiskLevel = 'read_only' | 'mutating' | 'blocked';
@@ -146,14 +149,20 @@ export interface McpToolsSnapshot {
   tools: McpToolSpec[];
 }
 
-export interface PersonaProfile {
+export interface PersonaSummary {
   id: string;
   name: string;
   codeName: string;
   title: string;
   description: string;
+  descriptions?: Record<string, string>;
   affiliation: string;
+  canonScope?: 'amadeus_sg0' | 'steins_gate' | 'real_world' | string;
   avatarPrefix: string;
+  isDefault?: boolean;
+}
+
+export interface PersonaProfile extends PersonaSummary {
   systemPrompt: string;
   languageProfiles?: Record<string, string>;
   canonicalVoicePrompt?: string;

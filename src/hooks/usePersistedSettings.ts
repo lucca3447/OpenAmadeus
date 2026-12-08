@@ -33,6 +33,7 @@ export const DEFAULT_LLM_SETTINGS: LLMFallbackSettings = {
   allowOfflineSimulatorFallback: true,
   idleInitiativeMode: 'voice',
   allowAutoOpenMedia: false,
+  enableSubtext: false,
 };
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
@@ -94,6 +95,12 @@ export function usePersistedSettings({
   setTtfaMs,
   setErrorNotice,
 }: UsePersistedSettingsParams) {
+  const [activePersonaId, setActivePersonaId] = useState<string>(() => {
+    const saved = (safeGet('amadeus_persona_id') || '').trim();
+    if (!saved || saved === 'kurisu') return 'amadeus_kurisu';
+    return saved;
+  });
+
   const [viewMode, setViewMode] = useState<'terminal' | 'call'>(() =>
     safeGet('amadeus_view_mode') === 'call' ? 'call' : 'terminal'
   );
@@ -245,6 +252,12 @@ export function usePersistedSettings({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const handleSelectPersona = useCallback((personaId: string) => {
+    const clean = (personaId || '').trim() || 'amadeus_kurisu';
+    setActivePersonaId(clean);
+    safeSet('amadeus_persona_id', clean);
   }, []);
 
   const handleSaveLlmSettings = useCallback((next: LLMFallbackSettings) => {
@@ -419,6 +432,8 @@ export function usePersistedSettings({
   );
 
   return {
+    activePersonaId,
+    handleSelectPersona,
     viewMode,
     isSidebarOpen,
     setIsSidebarOpen,

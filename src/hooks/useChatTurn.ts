@@ -24,6 +24,7 @@ const newId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 interface UseChatTurnParams {
   sessionId: string;
+  personaId: string;
   sessionIdRef: React.MutableRefObject<string>;
   activeTurnIdRef: React.MutableRefObject<number>;
   mountedRef: React.MutableRefObject<boolean>;
@@ -83,6 +84,7 @@ interface UseChatTurnParams {
 export function useChatTurn(params: UseChatTurnParams) {
   const {
     sessionId,
+    personaId,
     sessionIdRef,
     activeTurnIdRef,
     mountedRef,
@@ -290,6 +292,7 @@ export function useChatTurn(params: UseChatTurnParams) {
       const result = await BackendService.queryTurn({
         message: cleanInput,
         sessionId,
+        personaId,
         apiKey,
         history: nextHistory,
         selectedModel: currentModel,
@@ -641,6 +644,7 @@ export function useChatTurn(params: UseChatTurnParams) {
       const result = await BackendService.queryTurn({
         message: '[ATENDIMENTO]',
         sessionId: targetSessionId,
+        personaId,
         apiKey,
         history: [],
         selectedModel: currentModel,

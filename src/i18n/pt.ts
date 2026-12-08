@@ -265,6 +265,14 @@ export const PT_UI_TEXT = {
         preferences: 'Preferências & Estilo',
         open_loops: 'Tópicos em Aberto',
       },
+      personaDiaryTitle: 'DIÁRIO PRIVADO & CURIOSIDADES DA PERSONA',
+      personaDiarySubtitle: 'Impressões em 1ª pessoa e vínculo isolados apenas para a persona ativa.',
+      personaBlocks: {
+        relationship_notes: 'Dinâmica & Vínculo',
+        current_threads: 'Fios Ativos desta Persona',
+        open_curiosities: 'Curiosidades Abertas',
+        last_reflection: 'Última Reflexão (Diário)',
+      },
     },
     beliefsSec: {
       title: 'CRENÇAS BITEMPORAIS & RECONSOLIDAÇÃO',
@@ -363,6 +371,10 @@ export const PT_UI_TEXT = {
         silent: 'SILENCIOSO (TEXTO + SPRITE)',
         voice: 'VOZ ATIVA (TEXTO + TTS)',
       },
+      personaSectionLabel: 'Identidade & Persona Ativa',
+      personaSectionDesc: 'Separa memórias canônicas, diário, humor e conversas entre Amadeus (SG0), Makise Kurisu e OpenAmadeus (Mundo Real).',
+      subtextLabel: 'Subtexto Interno Antes de Falar (Mais Naturalidade)',
+      subtextDesc: 'Quando ON, a persona formula 1 frase oculta (<internal>) antes de responder para evitar respostas genéricas (~200-350ms extras no TTFT).',
     },
     voiceSec: {
       primaryEngineLabel: 'Motor Primário de Síntese Vocal',

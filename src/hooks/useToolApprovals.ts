@@ -17,6 +17,7 @@ const newApprovalMsgId = () => `${Date.now()}_${Math.random().toString(36).slice
 
 interface UseToolApprovalsParams {
   sessionId: string;
+  personaId: string;
   sessionIdRef: MutableRefObject<string>;
   mountedRef: MutableRefObject<boolean>;
   convLang: AppLanguage;
@@ -32,6 +33,7 @@ interface UseToolApprovalsParams {
 
 export function useToolApprovals({
   sessionId,
+  personaId,
   sessionIdRef,
   mountedRef,
   convLang,
@@ -48,9 +50,13 @@ export function useToolApprovals({
   const [sessionPendingApprovals, setSessionPendingApprovals] = useState<PendingToolApproval[]>([]);
 
   const hydrateCognitiveState = useCallback(
-    async (langCode: string = 'pt', targetSessionId: string = sessionIdRef.current) => {
+    async (
+      langCode: string = 'pt',
+      targetSessionId: string = sessionIdRef.current,
+      targetPersonaId: string = personaId
+    ) => {
       const [aff, pending] = await Promise.all([
-        BackendService.getAffectState(langCode),
+        BackendService.getAffectState(langCode, targetPersonaId),
         BackendService.listToolApprovals('pending', 30, targetSessionId),
       ]);
       if (!mountedRef.current || sessionIdRef.current !== targetSessionId) return;
@@ -98,7 +104,7 @@ export function useToolApprovals({
         return changed ? next : prev;
       });
     },
-    [sessionIdRef, mountedRef, setAffectState, setHistory]
+    [personaId, sessionIdRef, mountedRef, setAffectState, setHistory]
   );
 
   const mergeUpdatedApproval = useCallback(

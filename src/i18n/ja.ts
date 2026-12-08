@@ -265,6 +265,14 @@ export const JA_UI_TEXT = {
         preferences: '好み・スタイル',
         open_loops: '継続中の話題',
       },
+      personaDiaryTitle: 'ペルソナ固有の日記・気になること',
+      personaDiarySubtitle: '選択中のペルソナだけが持つ一人称の振り返り・関係メモ・疑問。',
+      personaBlocks: {
+        relationship_notes: '関係性メモ',
+        current_threads: 'このペルソナとの話題',
+        open_curiosities: '次に聞いてみたいこと',
+        last_reflection: '直近の振り返り（日記）',
+      },
     },
     beliefsSec: {
       title: 'バイテンポラル信念 & 再固定化',
@@ -363,6 +371,10 @@ export const JA_UI_TEXT = {
         silent: 'サイレント (テキスト+表情)',
         voice: '音声発話 (テキスト+TTS)',
       },
+      personaSectionLabel: 'アクティブなペルソナ（人格）',
+      personaSectionDesc: 'Amadeus (SG0)・牧瀬紅莉栖・OpenAmadeus (現実世界) ごとに記憶・日記・感情・通話履歴を分離します。',
+      subtextLabel: '発話前の内部サブテキスト（より自然な応答）',
+      subtextDesc: 'ONにすると発話前に短い非表示の思考（<internal>）を挟み、定型的な反応を抑えます（TTFT +約200〜350ms）。',
     },
     voiceSec: {
       primaryEngineLabel: 'メイン音声合成エンジン',
