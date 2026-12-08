@@ -27,6 +27,10 @@ _CSRF_ACTION_PREFIXES = (
     "/metrics/reset",
     "/api/sessions/",
     "/sessions/",
+    "/api/setup/",
+    "/setup/",
+    "/api/sprites/",
+    "/sprites/",
 )
 
 
@@ -60,6 +64,7 @@ app.add_middleware(
         "X-TTS-Fallback",
         "X-TTS-Mode",
         "X-TTS-Handshake-Ms",
+        "X-TTS-Remote-Stale",
     ],
 )
 

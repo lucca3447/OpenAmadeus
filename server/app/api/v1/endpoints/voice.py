@@ -60,6 +60,8 @@ async def text_to_speech(req: TTSRequest):
         headers["X-TTS-Mode"] = str(tts_meta.get("mode", "unknown"))
         if tts_meta.get("handshake_ms") is not None:
             headers["X-TTS-Handshake-Ms"] = str(tts_meta["handshake_ms"])
+        if tts_meta.get("remote_stale"):
+            headers["X-TTS-Remote-Stale"] = "true"
     if "L16" in content_type:
         headers["X-Audio-Format"] = "pcm_s16le"
         headers["X-Sample-Rate"] = "24000"

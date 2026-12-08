@@ -1,14 +1,24 @@
-import os
-import sys
-import subprocess
 import asyncio
+import logging
+import os
+import subprocess
+import sys
+import time
 from typing import Optional
 import httpx
+
+from app.core import config
+
+logger = logging.getLogger(__name__)
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", ".."))
 CANDIDATE_RVC_PYTHONS = [
     os.environ.get("RVC_PYTHON", ""),
+    os.path.join(str(config.RUNTIME_DIR), ".venv-gpu", "Scripts", "python.exe"),
+    os.path.join(str(config.RUNTIME_DIR), ".venv-gpu", "bin", "python"),
+    os.path.join(SERVER_DIR, ".venv-gpu", "Scripts", "python.exe"),
+    os.path.join(SERVER_DIR, ".venv-gpu", "bin", "python"),
     os.path.join(SERVER_DIR, ".venv-rvc", "Scripts", "python.exe"),
     os.path.join(SERVER_DIR, ".venv-rvc", "bin", "python"),
     os.path.join(SERVER_DIR, "rvc_env", "Scripts", "python.exe"),
@@ -24,6 +34,7 @@ WORKER_URL = "http://127.0.0.1:8001"
 
 _worker_process: Optional[subprocess.Popen] = None
 _spawn_lock: Optional[asyncio.Lock] = None
+_last_used_at: Optional[float] = None
 
 
 def _get_spawn_lock() -> asyncio.Lock:
@@ -33,7 +44,21 @@ def _get_spawn_lock() -> asyncio.Lock:
     return _spawn_lock
 
 
+def _weight_search_roots() -> list[str]:
+    primary = str(config.get_weights_dir())
+    legacy = os.path.join(SERVER_DIR, "weights")
+    return [primary] if os.path.abspath(primary) == os.path.abspath(legacy) else [primary, legacy]
+
+
 class RVCManager:
+    @classmethod
+    def is_running(cls) -> bool:
+        return _worker_process is not None and _worker_process.poll() is None
+
+    @classmethod
+    def get_last_used_at(cls) -> Optional[float]:
+        return _last_used_at
+
     @classmethod
     async def is_worker_healthy(cls) -> bool:
         try:
@@ -48,10 +73,24 @@ class RVCManager:
 
     @classmethod
     def get_python_executable(cls) -> Optional[str]:
-        for candidate in CANDIDATE_RVC_PYTHONS:
+        dynamic_first = [
+            os.environ.get("RVC_PYTHON", ""),
+            os.path.join(str(config.RUNTIME_DIR), ".venv-gpu", "Scripts", "python.exe"),
+            os.path.join(str(config.RUNTIME_DIR), ".venv-gpu", "bin", "python"),
+        ]
+        for candidate in dynamic_first + CANDIDATE_RVC_PYTHONS:
             if candidate and os.path.exists(candidate):
                 return candidate
         return None
+
+    @classmethod
+    def is_ready_to_spawn(cls) -> bool:
+        """Fast (<1ms) capability check so voice_service skips RVC without a 10s timeout when weights are absent."""
+        if cls.is_running():
+            return True
+        if not cls.list_available_models():
+            return False
+        return bool(cls.get_python_executable() and os.path.exists(WORKER_SCRIPT))
 
     @classmethod
     def start_worker_process(cls) -> bool:
@@ -60,19 +99,22 @@ class RVCManager:
             return True
         py_exe = cls.get_python_executable()
         if not py_exe or not os.path.exists(WORKER_SCRIPT):
-            print(f"[RVC Manager] Cannot start worker: python or script missing ({py_exe})")
+            logger.warning("[RVC Manager] Cannot start worker: python or script missing (%s)", py_exe)
             return False
 
         try:
-            print(f"[RVC Manager] Launching background RVC worker via {py_exe} on port 8001...")
-            # On Windows, DETACHED_PROCESS flag allows worker to run independently
+            logger.info("[RVC Manager] Launching background RVC worker via %s on port 8001...", py_exe)
             creationflags = 0
             if sys.platform == "win32":
-                creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                if os.environ.get("AMADEUS_DESKTOP", "0").strip() in ("1", "true", "yes"):
+                    creationflags = subprocess.CREATE_NO_WINDOW
+                else:
+                    creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
             env = os.environ.copy()
             for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
                 env.pop(secret_key, None)
+            env["AMADEUS_WEIGHTS_DIR"] = str(config.get_weights_dir())
 
             _worker_process = subprocess.Popen(
                 [py_exe, WORKER_SCRIPT],
@@ -84,12 +126,12 @@ class RVCManager:
             )
             return True
         except Exception as e:
-            print(f"[RVC Manager] Error spawning worker process: {e}")
+            logger.error("[RVC Manager] Error spawning worker process: %s", e)
             return False
 
     @classmethod
     def shutdown(cls) -> None:
-        global _worker_process
+        global _worker_process, _last_used_at
         if _worker_process is not None and _worker_process.poll() is None:
             try:
                 _worker_process.terminate()
@@ -101,6 +143,14 @@ class RVCManager:
                 except Exception:
                     pass
         _worker_process = None
+        _last_used_at = None
+
+    @classmethod
+    def unload(cls) -> bool:
+        """Releases RVC worker and its VRAM immediately."""
+        was_running = cls.is_running()
+        cls.shutdown()
+        return was_running
 
     @classmethod
     async def ensure_worker(cls, max_wait_sec: float = 8.0) -> bool:
@@ -108,35 +158,32 @@ class RVCManager:
             return True
 
         async with _get_spawn_lock():
-            # Re-check under lock in case another coroutine just started the worker
             if await cls.is_worker_healthy():
                 return True
 
             if not cls.start_worker_process():
                 return False
 
-            # Poll until worker is ready or timeout expires
             start_time = asyncio.get_event_loop().time()
             while asyncio.get_event_loop().time() - start_time < max_wait_sec:
                 await asyncio.sleep(0.5)
                 if await cls.is_worker_healthy():
-                    print("[RVC Manager] RVC Worker is online and healthy!")
+                    logger.info("[RVC Manager] RVC Worker is online and healthy!")
                     return True
 
-            print("[RVC Manager] Worker did not report ready within timeout.")
+            logger.warning("[RVC Manager] Worker did not report ready within timeout.")
             return False
 
     @classmethod
     def list_available_models(cls) -> list[str]:
-        weights_dir = os.path.join(SERVER_DIR, "weights")
         models = []
-        if os.path.isdir(weights_dir):
-            for root, _, files in os.walk(weights_dir):
-                for f in files:
-                    if f.endswith(".pth") and not f.startswith("hubert") and not f.startswith("rmvpe"):
-                        models.append(os.path.splitext(f)[0])
-        res = sorted(list(set(models)))
-        return res if res else ["KurisuRVCv147"]
+        for weights_dir in _weight_search_roots():
+            if os.path.isdir(weights_dir):
+                for _, _, files in os.walk(weights_dir):
+                    for f in files:
+                        if f.endswith(".pth") and not f.startswith("hubert") and not f.startswith("rmvpe"):
+                            models.append(os.path.splitext(f)[0])
+        return sorted(list(set(models)))
 
     @classmethod
     async def convert(
@@ -147,12 +194,15 @@ class RVCManager:
         protect: float = 0.33,
         model_name: Optional[str] = None,
     ) -> Optional[bytes]:
+        global _last_used_at
         is_healthy = await cls.is_worker_healthy()
         if not is_healthy:
+            if not cls.is_ready_to_spawn():
+                return None
             is_healthy = await cls.ensure_worker(max_wait_sec=10.0)
 
         if not is_healthy:
-            print("[RVC Manager] Worker is offline; falling back to direct Edge-TTS audio.")
+            logger.warning("[RVC Manager] Worker is offline; falling back to base TTS audio.")
             return None
 
         params = {
@@ -172,10 +222,11 @@ class RVCManager:
                     headers={"Content-Type": "application/octet-stream"},
                 )
                 if res.status_code == 200:
+                    _last_used_at = time.monotonic()
                     return res.content
-                print(f"[RVC Manager] Worker conversion error ({res.status_code}): {res.text}")
+                logger.warning("[RVC Manager] Worker conversion error (%s): %s", res.status_code, res.text)
                 return None
         except Exception as e:
-            print(f"[RVC Manager] Exception during voice conversion request: {e}")
+            logger.warning("[RVC Manager] Exception during voice conversion request: %s", e)
             return None
 

@@ -168,10 +168,16 @@ def _resolve_model_source() -> str:
     current_file_dir = os.path.dirname(os.path.abspath(__file__))
     server_root = os.path.abspath(os.path.join(current_file_dir, "..", "..", ".."))
 
-    for local_dir in [
+    custom_weights = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
+    local_candidates = []
+    if custom_weights:
+        local_candidates.append(os.path.join(custom_weights, "kurisu_qwen3"))
+    local_candidates.extend([
         os.path.join(server_root, "weights", "kurisu_qwen3"),
         os.path.join(server_root, "Kurisu_Qwen3_TTS"),
-    ]:
+    ])
+
+    for local_dir in local_candidates:
         if os.path.isdir(local_dir) and any(fname.endswith(".safetensors") for fname in os.listdir(local_dir)):
             print(f"[Qwen3 Worker] Found local model override: {local_dir}")
             return local_dir
