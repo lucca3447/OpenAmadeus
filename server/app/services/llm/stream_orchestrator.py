@@ -336,8 +336,15 @@ class StreamOrchestratorMixin:
                                 include_tools = step < max_loop_steps
                                 step_candidates = [locked_raw_model] if locked_raw_model else candidates
                                 if is_groq or is_openrouter:
+                                    from app.services.llm.providers import apply_groq_latency_params
+                                    enable_reasoning = bool(getattr(req, "enableReasoning", False))
+
                                     def make_openai_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
                                         req_body = {**body, "model": m}
+                                        if is_groq:
+                                            apply_groq_latency_params(req_body, m, enable_reasoning=enable_reasoning)
+                                        else:
+                                            req_body["include_reasoning"] = enable_reasoning
                                         if inc and openai_tools:
                                             req_body["tools"] = openai_tools
                                             req_body["tool_choice"] = "auto"
@@ -349,10 +356,14 @@ class StreamOrchestratorMixin:
                                         collect_tool_calls=include_tools,
                                     )
                                 else:
+                                    enable_reasoning = bool(getattr(req, "enableReasoning", False))
+
                                     def make_gemini_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
                                         req_body: Dict[str, Any] = {
                                             **payload,
-                                            "generationConfig": build_gemini_generation_config(m),
+                                            "generationConfig": build_gemini_generation_config(
+                                                m, enable_reasoning=enable_reasoning
+                                            ),
                                         }
                                         if inc and gemini_decls:
                                             req_body["tools"] = [{"functionDeclarations": gemini_decls}]

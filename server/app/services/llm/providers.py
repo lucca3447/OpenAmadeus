@@ -229,6 +229,23 @@ async def discover_candidates(
     return partition_cooled_models(vision_filtered), disc_ms
 
 
+def apply_groq_latency_params(
+    payload: Dict[str, Any],
+    model: str,
+    *,
+    enable_reasoning: bool = False,
+) -> Dict[str, Any]:
+    """Disables or minimizes hidden chain-of-thought on Groq reasoning models unless deep reasoning is requested."""
+    if enable_reasoning:
+        return payload
+    low = (model or "").lower()
+    if "qwen3" in low:
+        payload["reasoning_effort"] = "none"
+    elif "gpt-oss" in low:
+        payload["reasoning_effort"] = "low"
+    return payload
+
+
 async def _complete_openai_compat(
     client: httpx.AsyncClient,
     provider: str,
@@ -240,6 +257,7 @@ async def _complete_openai_compat(
     timeout_sec: float,
     silent_no_comment: bool = False,
     max_tokens: int = 2048,
+    enable_reasoning: bool = False,
 ) -> Tuple[str, str, int, float]:
     is_groq = provider == "groq"
     url = "https://api.groq.com/openai/v1/chat/completions" if is_groq else "https://openrouter.ai/api/v1/chat/completions"
@@ -268,8 +286,10 @@ async def _complete_openai_compat(
                 "presence_penalty": 0.4,
                 "frequency_penalty": 0.4,
             }
-            if not is_groq:
-                payload["include_reasoning"] = False
+            if is_groq:
+                apply_groq_latency_params(payload, candidate, enable_reasoning=enable_reasoning)
+            else:
+                payload["include_reasoning"] = bool(enable_reasoning)
             res = await client.post(url, headers=headers, json=payload, timeout=timeout_sec)
 
             if res.status_code != 200:
@@ -357,6 +377,7 @@ async def complete_chat(
     timeout_sec: float = 35.0,
     silent_no_comment: bool = False,
     max_tokens: Optional[int] = None,
+    enable_reasoning: bool = False,
 ) -> Tuple[str, str, str, int, float]:
     """Executes non-streaming completion on Groq, OpenRouter, or Gemini."""
     if provider in ("groq", "openrouter"):
@@ -372,6 +393,7 @@ async def complete_chat(
             timeout_sec,
             silent_no_comment=silent_no_comment,
             max_tokens=max_tokens or 2048,
+            enable_reasoning=enable_reasoning,
         )
         return raw_reply, used_model, "", fallbacks, llm_ms
 
@@ -389,7 +411,9 @@ async def complete_chat(
             payload = {
                 **base_payload,
                 "generationConfig": build_gemini_generation_config(
-                    candidate_model, max_output_tokens=max_tokens or 4096
+                    candidate_model,
+                    max_output_tokens=max_tokens or 4096,
+                    enable_reasoning=enable_reasoning,
                 ),
             }
             data = await gemini_request(client, "POST", f"models/{candidate_model}:generateContent", api_key, payload)

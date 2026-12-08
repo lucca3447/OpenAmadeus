@@ -69,6 +69,7 @@ class SentenceStream:
         self._pending = ""
         self._emitted = 0
         self._ja_mode = False
+        self._ja_expected = 1
         self.directive = ""
 
     def _is_abbrev(self, text: str, end: int) -> bool:
@@ -109,16 +110,35 @@ class SentenceStream:
                     jm = _JA_TAG.match(raw_c)
                     if jm and jm.group(1).strip():
                         self._ja_mode = True
+                        self._ja_expected = max(1, len(split_ja_sentences(jm.group(1).strip())))
                         out.append(("ja", jm.group(1).strip()))
                 self._pending = self._pending.lstrip()[cm.end() :]
 
             if self._ja_mode:
                 nxt_tag = _JA_OR_EMO_COMMENT.search(self._pending)
-                if not nxt_tag:
+                comment_spans = [cm.span() for cm in _COMMENT.finditer(self._pending)]
+                bnds = [
+                    b for b in _BOUNDARY.finditer(self._pending)
+                    if not self._is_abbrev(self._pending, b.end())
+                    and not any(cs <= b.start() < ce for cs, ce in comment_spans)
+                ]
+                bnd = bnds[self._ja_expected - 1] if len(bnds) >= self._ja_expected else None
+                if nxt_tag and (not bnd or nxt_tag.start() <= bnd.end()):
+                    piece = self._pending[: nxt_tag.start()].strip()
+                    self._pending = self._pending[nxt_tag.start() :]
+                    self._ja_mode = False
+                elif bnd:
+                    cand = self._pending[: bnd.end()].strip()
+                    cleaned_cand = self._clean(cand)
+                    has_cjk = bool(_CJK_RE.search(cleaned_cand))
+                    threshold = (6 if has_cjk else FIRST_MIN_CHARS) if self._emitted == 0 else (10 if has_cjk else NEXT_MIN_CHARS)
+                    if len(cleaned_cand) < threshold:
+                        break
+                    piece = cand
+                    self._pending = self._pending[bnd.end() :]
+                    self._ja_mode = False
+                else:
                     break
-                piece = self._pending[: nxt_tag.start()].strip()
-                self._pending = self._pending[nxt_tag.start() :]
-                self._ja_mode = False
             else:
                 # Find next sentence boundary outside any inline <!-- ... --> comments
                 comment_spans = [cm.span() for cm in _COMMENT.finditer(self._pending)]

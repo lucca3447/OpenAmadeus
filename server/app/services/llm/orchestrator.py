@@ -100,7 +100,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         if needs_new:
             if self._http_client is not None and not self._http_client.is_closed and self._http_client_loop is loop:
                 await self._http_client.aclose()
-            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec))
+            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=5.0))
             self._http_client_loop = loop
             self._http_client_timeout = timeout_sec
         yield self._http_client
@@ -770,6 +770,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     timeout_sec=45.0 if require_vision else 35.0,
                                     silent_no_comment=silent_no_comment,
                                     max_tokens=req_max_tokens,
+                                    enable_reasoning=bool(getattr(req, "enableReasoning", False)),
                                 )
                                 fallback_attempts += comp_fallbacks
                         break

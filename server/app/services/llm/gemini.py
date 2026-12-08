@@ -48,12 +48,20 @@ def build_gemini_generation_config(
     *,
     temperature: float = 0.85,
     max_output_tokens: int = 4096,
+    enable_reasoning: bool = False,
 ) -> Dict[str, Any]:
     # Active Gemini aliases (flash-latest / 3.x) reject presence/frequency penalties with HTTP 400.
-    return {
+    cfg: Dict[str, Any] = {
         "temperature": temperature,
         "maxOutputTokens": max_output_tokens,
     }
+    # Disable hidden thinking on real-time Flash/Lite chat turns unless the user explicitly enabled deep reasoning.
+    low = (model or "").lower()
+    if not enable_reasoning and low and "pro" not in low and re.search(
+        r"gemini-(?:2\.5|3|4)|flash-latest|flash-lite", low
+    ):
+        cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    return cfg
 
 
 def is_gemini_retryable_400(code: int, message: str) -> bool:
@@ -70,6 +78,10 @@ def is_gemini_retryable_400(code: int, message: str) -> bool:
             "not supported for this model",
             "not supported",
             "is not found",
+            "thinkingconfig",
+            "thinking_budget",
+            "thinking budget",
+            "thinking is not",
         )
     )
 

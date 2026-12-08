@@ -92,6 +92,7 @@ class ChatRequest(BaseModel):
     lang: Optional[str] = "pt"
     canonicalVoice: Optional[bool] = False
     enableSubtext: Optional[bool] = False
+    enableReasoning: Optional[bool] = False
     systemEvent: Optional[str] = None
     apiKey: Optional[str] = None
     history: List[HistoryTurn] = Field(default_factory=list)

@@ -115,6 +115,28 @@ class TestSentenceStream(unittest.TestCase):
             "これ以上ゾンビ扱いするなら、データストリームを書き換えてあげるわ。",
         ])
 
+    def test_canonical_ja_emits_first_sentence_before_second_tag(self):
+        s = SentenceStream()
+        ev = s.feed("<!--emotion:smile--> <!--ja:こんにちは、調子はどう？--> Oi, tudo bem por aí? ")
+        self.assertIn(("ja", "こんにちは、調子はどう？"), ev)
+        self.assertIn(("sentence", "Oi, tudo bem por aí?"), ev)
+
+    def test_latency_reasoning_toggle_configs(self):
+        from app.services.llm.gemini import build_gemini_generation_config
+        from app.services.llm.providers import apply_groq_latency_params
+
+        fast_gem = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=False)
+        deep_gem = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=True)
+        self.assertEqual(fast_gem.get("thinkingConfig"), {"thinkingBudget": 0})
+        self.assertNotIn("thinkingConfig", deep_gem)
+
+        qwen_fast = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=False)
+        qwen_deep = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=True)
+        oss_fast = apply_groq_latency_params({}, "openai/gpt-oss-120b", enable_reasoning=False)
+        self.assertEqual(qwen_fast.get("reasoning_effort"), "none")
+        self.assertNotIn("reasoning_effort", qwen_deep)
+        self.assertEqual(oss_fast.get("reasoning_effort"), "low")
+
     def test_qwen_language_resolution_and_sanitizer(self):
         self.assertEqual(resolve_qwen_language("pt-BR", "Olá"), "Portuguese")
         self.assertEqual(resolve_qwen_language("en-US", "Hello"), "English")
