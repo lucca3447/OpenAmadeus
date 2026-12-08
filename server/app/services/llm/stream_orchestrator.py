@@ -331,7 +331,8 @@ class StreamOrchestratorMixin:
                                 }
 
                             t_llm0 = time.perf_counter()
-                            for step in range(max_loop_steps + 1):
+                            empty_retry_done = False
+                            for step in range(max_loop_steps + 2):
                                 include_tools = step < max_loop_steps
                                 step_candidates = [locked_raw_model] if locked_raw_model else candidates
                                 if is_groq or is_openrouter:
@@ -401,6 +402,23 @@ class StreamOrchestratorMixin:
                                     step_tool_calls = extract_leaked_text_tool_calls(step_raw, mcp_registry)
 
                                 if not step_tool_calls:
+                                    # Guard against sporadic empty or thinking-only streams (e.g. Gemini Flash / Qwen3)
+                                    if not spoken and not empty_retry_done and not pending_approvals:
+                                        empty_retry_done = True
+                                        raw = ""
+                                        splitter = SentenceStream()
+                                        pending_ja_queue.clear()
+                                        if effective_allow_fb and locked_raw_model and len(candidates) > 1:
+                                            from app.services.llm.gemini import mark_model_cooldown
+                                            mark_model_cooldown(locked_raw_model)
+                                            candidates = [c for c in candidates if c != locked_raw_model]
+                                            locked_raw_model = None
+                                            fallback_attempts += 1
+                                        logger.warning(
+                                            "[OpenAmadeus Core] Empty/thinking-only stream on '%s'; retrying once...",
+                                            used_model or provider,
+                                        )
+                                        continue
                                     break
 
                                 clean_step_raw = strip_leaked_text_tool_calls(step_raw)
