@@ -163,7 +163,8 @@ class TestMetrics(unittest.TestCase):
                 yield pcm_chunk[24000:]
             return "audio/L16;rate=24000", _gen()
 
-        with patch.object(QwenTTSManager, "synthesize_stream", side_effect=fake_stream):
+        with patch.object(QwenTTSManager, "has_local_runtime", return_value=True), \
+             patch.object(QwenTTSManager, "synthesize_stream", side_effect=fake_stream):
             res = self.client.post(
                 "/api/tts",
                 json={"text": "Teste de métricas de voz.", "engine": "qwen3", "qwenMode": "remote", "stream": True},

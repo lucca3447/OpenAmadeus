@@ -15,6 +15,7 @@ from app.services.filler_service import get_cached_filler, warm_filler_cache
 from app.services.voice_service import synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
+from app.services.local_stt import LocalSTTService, MAX_STT_AUDIO_BYTES
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.turn_detector import (
     MAX_PCM_BYTES,
@@ -60,6 +61,8 @@ async def text_to_speech(req: TTSRequest):
         headers["X-TTS-Mode"] = str(tts_meta.get("mode", "unknown"))
         if tts_meta.get("handshake_ms") is not None:
             headers["X-TTS-Handshake-Ms"] = str(tts_meta["handshake_ms"])
+        if tts_meta.get("remote_stale"):
+            headers["X-TTS-Remote-Stale"] = "true"
     if "L16" in content_type:
         headers["X-Audio-Format"] = "pcm_s16le"
         headers["X-Sample-Rate"] = "24000"
@@ -225,12 +228,40 @@ async def warm_filler_endpoint(req: FillerWarmRequest):
         raise HTTPException(status_code=503, detail=f"Filler warm unavailable: {exc}")
 
 
+@router.post("/voice/transcribe")
+async def transcribe_local_audio(
+    request: Request,
+    lang: str = Query(default="pt"),
+):
+    """Offline CPU speech-to-text via faster-whisper (unlocks offline mic STT without Groq)."""
+    if not LocalSTTService.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail="Whisper Local (faster-whisper) nao instalado. Instale em Setup -> VOICE / WHISPER.",
+        )
+    chunks = bytearray()
+    async for chunk in request.stream():
+        if len(chunks) + len(chunk) > MAX_STT_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="Audio excede limite de 10 MB.")
+        chunks.extend(chunk)
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Audio vazio para transcricao.")
+
+    mime_type = request.headers.get("content-type", "audio/webm")
+    try:
+        return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Falha na transcricao local: {exc}")
+
+
 @router.get("/voice/models")
 @router.get("/models")
 async def get_voice_models():
     """Returns available RVC voice timbre models discovered in server/weights/"""
     return {
         "rvc_models": RVCManager.list_available_models(),
-        "kokoro_voices": ["pf_dora"],
-        "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "ja-JP-NanamiNeural"]
+        "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha"],
+        "kokoro_onnx_available": KokoroTTSManager.is_onnx_available(),
+        "local_stt_available": LocalSTTService.is_available(),
+        "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "en-US-JennyNeural", "ja-JP-NanamiNeural"]
     }

@@ -134,6 +134,14 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
             self.assertNotIn("[SUBTEXTO INTERNO]", prompt_off)
             self.assertIn("[SUBTEXTO INTERNO]", prompt_on)
 
+            req_en_jp = SimpleNamespace(lang="en", canonicalVoice=True, enableSubtext=False, personaId="amadeus_kurisu")
+            prompt_en_jp = build_system_prompt(
+                req_en_jp, load_persona("amadeus_kurisu"), [], "Just testing you", [], "", None, "", mem_store=store, mcp_reg=_NoopMCP()
+            )
+            self.assertIn("[JAPANESE VOICE + ENGLISH SUBTITLES MODE]", prompt_en_jp)
+            self.assertIn("[OUTPUT LANGUAGE LOCK]", prompt_en_jp)
+            self.assertNotIn("Faz sentido visto por esse ângulo", prompt_en_jp)
+
         # All 3 personas preserve Kurisu's light flustered ambivalence on compliments and avoid annoyed spirals
         for pid in ("makise_kurisu", "amadeus_kurisu", "amadeus_real"):
             st = default_affect_state(persona_id=pid)

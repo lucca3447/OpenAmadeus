@@ -1,4 +1,4 @@
-import {
+import type {
   CameraFraming,
   CanonicalEmotion,
   CharacterPose,
@@ -10,6 +10,98 @@ import {
 export const SPRITE_BASE_PATH = '/assets/sprites/kurisu';
 
 export const KURISU_AVATAR_DEFAULT = `${SPRITE_BASE_PATH}/CRS_JLD_40000100.png`;
+
+export interface CustomEmotionMap {
+  closed?: string;
+  half?: string;
+  open?: string;
+  blink?: string;
+}
+
+export interface CustomSpriteManifest {
+  schema_version?: number;
+  id: string;
+  name: string;
+  author?: string;
+  default_sprite: string;
+  emotions: Record<string, CustomEmotionMap>;
+}
+
+export interface SpriteRuntimeConfig {
+  backendBaseUrl: string;
+  activePackId: string;
+  revision: number;
+  customManifest: CustomSpriteManifest | null;
+}
+
+let spriteRuntimeConfig: SpriteRuntimeConfig = {
+  backendBaseUrl: '',
+  activePackId: 'kurisu',
+  revision: 1,
+  customManifest: null,
+};
+
+export function getSpriteRuntimeConfig(): SpriteRuntimeConfig {
+  return { ...spriteRuntimeConfig };
+}
+
+export function resetSpritePreloadCache(): void {
+  preloadedCameras.clear();
+  preloadedEmotionCache.clear();
+}
+
+export function configureSpriteRuntime(patch: Partial<SpriteRuntimeConfig>): void {
+  const prevPack = spriteRuntimeConfig.activePackId;
+  const prevRev = spriteRuntimeConfig.revision;
+  const prevBase = spriteRuntimeConfig.backendBaseUrl;
+  spriteRuntimeConfig = {
+    ...spriteRuntimeConfig,
+    ...patch,
+    backendBaseUrl:
+      patch.backendBaseUrl !== undefined
+        ? patch.backendBaseUrl.trim().replace(/\/+$/, '')
+        : spriteRuntimeConfig.backendBaseUrl,
+  };
+  if (
+    spriteRuntimeConfig.activePackId !== prevPack ||
+    spriteRuntimeConfig.revision !== prevRev ||
+    spriteRuntimeConfig.backendBaseUrl !== prevBase
+  ) {
+    resetSpritePreloadCache();
+  }
+}
+
+function buildSpriteUrl(packId: string, filename: string): string {
+  const base = spriteRuntimeConfig.backendBaseUrl;
+  const rev = spriteRuntimeConfig.revision || 1;
+  if (base) {
+    return `${base}/api/assets/sprites/${encodeURIComponent(packId)}/${encodeURIComponent(filename)}?v=${rev}`;
+  }
+  if (packId === 'kurisu') {
+    return `${SPRITE_BASE_PATH}/${filename}`;
+  }
+  return `/api/assets/sprites/${encodeURIComponent(packId)}/${encodeURIComponent(filename)}?v=${rev}`;
+}
+
+function resolveCustomPackFile(
+  manifest: CustomSpriteManifest,
+  canonical: CanonicalEmotion,
+  mouthState: MouthState,
+  isBlinking: boolean
+): string {
+  const entry = manifest.emotions[canonical] || manifest.emotions.neutral;
+  if (!entry) return manifest.default_sprite;
+  if (isBlinking) {
+    return entry.blink || entry.closed || manifest.default_sprite;
+  }
+  if (mouthState === 'half') {
+    return entry.half || entry.open || entry.closed || manifest.default_sprite;
+  }
+  if (mouthState === 'open') {
+    return entry.open || entry.half || entry.closed || manifest.default_sprite;
+  }
+  return entry.closed || manifest.default_sprite;
+}
 
 export const EMOTION_ALIASES: Record<LegacyEmotion, CanonicalEmotion> = {
   smile: 'happy',
@@ -101,13 +193,28 @@ export function resolveKurisuSprite(
   poseOverride?: CharacterPose,
   camera: CameraFraming = 'closeup'
 ): string {
-  const camCode = CAMERA_PREFIX[camera] || 'JM';
-
-  if (poseOverride === 'backview') {
-    return `${SPRITE_BASE_PATH}/CRS_${camCode}F_00000001.png`;
+  if (spriteRuntimeConfig.activePackId === 'hologram') {
+    return '';
   }
 
   const canonical = normalizeEmotion(emotion);
+
+  if (spriteRuntimeConfig.activePackId !== 'kurisu' && spriteRuntimeConfig.customManifest) {
+    const file = resolveCustomPackFile(
+      spriteRuntimeConfig.customManifest,
+      canonical,
+      mouthState,
+      isBlinking
+    );
+    return buildSpriteUrl(spriteRuntimeConfig.activePackId, file);
+  }
+
+  const camCode = CAMERA_PREFIX[camera] || 'JM';
+
+  if (poseOverride === 'backview') {
+    return buildSpriteUrl('kurisu', `CRS_${camCode}F_00000001.png`);
+  }
+
   const isCrossedArms = poseOverride === 'crossed_arms';
 
   if (isCrossedArms) {
@@ -115,7 +222,7 @@ export function resolveKurisuSprite(
     const blinkSlot = canonical === 'happy' ? '3' : '7';
     const slot = isBlinking ? blinkSlot : (POSE_E_SLOTS[canonical] || '1');
     const mouth = isBlinking ? '00' : MOUTH_INDEX[mouthState];
-    return `${SPRITE_BASE_PATH}/CRS_${camCode}E_40000${slot}${mouth}.png`;
+    return buildSpriteUrl('kurisu', `CRS_${camCode}E_40000${slot}${mouth}.png`);
   }
 
   const baseSlot = POSE_D_SLOTS[canonical] || '1';
@@ -125,7 +232,7 @@ export function resolveKurisuSprite(
   else if (canonical === 'wink') blinkSlot = '2';
   const slot = isBlinking ? blinkSlot : baseSlot;
   const mouth = isBlinking ? '00' : MOUTH_INDEX[mouthState];
-  return `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000${slot}${mouth}.png`;
+  return buildSpriteUrl('kurisu', `CRS_${camCode}D_40000${slot}${mouth}.png`);
 }
 
 const preloadedCameras = new Set<CameraFraming>();
@@ -141,12 +248,13 @@ export function preloadEmotionSprites(
   camera: CameraFraming = 'closeup'
 ): void {
   if (typeof window === 'undefined' || pose === 'backview') return;
+  if (spriteRuntimeConfig.activePackId !== 'kurisu') return;
   const camCode = CAMERA_PREFIX[camera] || 'JL';
   const canonical = normalizeEmotion(emotion);
   const isCrossed = pose === 'crossed_arms';
   const poseCode = isCrossed ? 'E' : 'D';
   const slot = isCrossed ? (POSE_E_SLOTS[canonical] || '1') : (POSE_D_SLOTS[canonical] || '1');
-  const key = `${camCode}_${poseCode}_${slot}`;
+  const key = `${spriteRuntimeConfig.revision}_${camCode}_${poseCode}_${slot}`;
 
   if (preloadedEmotionCache.has(key)) return;
   preloadedEmotionCache.add(key);
@@ -155,7 +263,7 @@ export function preloadEmotionSprites(
   frames.forEach((mouth) => {
     const img = new Image() as HTMLImageElement & { fetchPriority?: string };
     if ('fetchPriority' in img) img.fetchPriority = 'high';
-    img.src = `${SPRITE_BASE_PATH}/CRS_${camCode}${poseCode}_40000${slot}${mouth}.png`;
+    img.src = buildSpriteUrl('kurisu', `CRS_${camCode}${poseCode}_40000${slot}${mouth}.png`);
   });
 }
 
@@ -165,6 +273,7 @@ export function preloadEmotionSprites(
  */
 export function preloadPrimarySprites(camera: CameraFraming = 'closeup'): void {
   if (typeof window === 'undefined' || preloadedCameras.has(camera)) return;
+  if (spriteRuntimeConfig.activePackId !== 'kurisu') return;
   preloadedCameras.add(camera);
 
   const camCode = CAMERA_PREFIX[camera] || 'JL';
@@ -177,25 +286,25 @@ export function preloadPrimarySprites(camera: CameraFraming = 'closeup'): void {
   };
 
   // Tier 1 (immediate): baseline neutral mouth flap frames
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000100.png`, 'high');
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000101.png`, 'high');
-  loadImg(`${SPRITE_BASE_PATH}/CRS_${camCode}D_40000102.png`, 'high');
+  loadImg(buildSpriteUrl('kurisu', `CRS_${camCode}D_40000100.png`), 'high');
+  loadImg(buildSpriteUrl('kurisu', `CRS_${camCode}D_40000101.png`), 'high');
+  loadImg(buildSpriteUrl('kurisu', `CRS_${camCode}D_40000102.png`), 'high');
 
   // Tier 2 (idle): blink, greeting smile, and other core emotions
   const deferredUrls = [
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000a00.png`, // blink
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000600.png`, // happy/smile
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000601.png`,
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000602.png`,
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000900.png`, // thinking (calculating)
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000b00.png`, // surprised (wide eyes)
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000500.png`, // sad (hurt downcast)
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000700.png`, // stern / determined
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000800.png`, // blushing / tsundere
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000300.png`, // annoyed / jitome
-    `${SPRITE_BASE_PATH}/CRS_${camCode}D_40000400.png`, // worried / empathetic
-    `${SPRITE_BASE_PATH}/CRS_${camCode}E_40000100.png`, // crossed arms analytical
-    `${SPRITE_BASE_PATH}/CRS_${camCode}E_40000400.png`, // crossed arms disdain
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000a00.png`), // blink
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000600.png`), // happy/smile
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000601.png`),
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000602.png`),
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000900.png`), // thinking (calculating)
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000b00.png`), // surprised (wide eyes)
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000500.png`), // sad (hurt downcast)
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000700.png`), // stern / determined
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000800.png`), // blushing / tsundere
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000300.png`), // annoyed / jitome
+    buildSpriteUrl('kurisu', `CRS_${camCode}D_40000400.png`), // worried / empathetic
+    buildSpriteUrl('kurisu', `CRS_${camCode}E_40000100.png`), // crossed arms analytical
+    buildSpriteUrl('kurisu', `CRS_${camCode}E_40000400.png`), // crossed arms disdain
   ];
 
   const loadDeferred = () => {

@@ -55,11 +55,9 @@ def build_gemini_generation_config(
         "temperature": temperature,
         "maxOutputTokens": max_output_tokens,
     }
-    # Disable hidden thinking on real-time Flash/Lite chat turns unless the user explicitly enabled deep reasoning.
+    # Only explicit gemini-2.5-flash* models accept thinkingBudget=0; *-latest and 3.x/4.x reject it with 400 INVALID_ARGUMENT.
     low = (model or "").lower()
-    if not enable_reasoning and low and "pro" not in low and re.search(
-        r"gemini-(?:2\.5|3|4)|flash-latest|flash-lite", low
-    ):
+    if not enable_reasoning and low and "pro" not in low and re.search(r"gemini-2\.5-flash", low):
         cfg["thinkingConfig"] = {"thinkingBudget": 0}
     return cfg
 
@@ -82,6 +80,7 @@ def is_gemini_retryable_400(code: int, message: str) -> bool:
             "thinking_budget",
             "thinking budget",
             "thinking is not",
+            "invalid argument",
         )
     )
 

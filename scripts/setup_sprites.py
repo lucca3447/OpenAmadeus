@@ -26,48 +26,33 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
         pass
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SPRITES_DIR = REPO_ROOT / "public" / "assets" / "sprites" / "kurisu"
+SERVER_DIR = REPO_ROOT / "server"
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+from app.services.sprites import sprite_manager
+from app.services.sprites.steam_locator import find_sg0_chara_mpk
+
+SPRITES_DIR = sprite_manager._kurisu_dir()
 SPRI_RESOURCE_URL = "https://www.spriters-resource.com/pc_computer/steinsgate0/asset/108143/"
 
 
 def import_from_archive_or_dir(source_path: Path):
-    """Import PNG files from a zip archive or directory into SPRITES_DIR."""
+    """Delegates .mpk, .zip, or folder import to the shared backend sprite_manager."""
     if not source_path.exists():
         print(f"[!] ERRO: O caminho informado não existe: {source_path}")
         return False
-
-    SPRITES_DIR.mkdir(parents=True, exist_ok=True)
-    imported_count = 0
-
-    if source_path.is_file() and zipfile.is_zipfile(source_path):
-        print(f"[*] Extraindo arquivo ZIP: {source_path.name}...")
-        with zipfile.ZipFile(source_path, "r") as zf:
-            for member in zf.infolist():
-                if member.is_dir():
-                    continue
-                filename = Path(member.filename).name
-                if filename.lower().endswith(".png"):
-                    target_file = SPRITES_DIR / filename
-                    with zf.open(member) as src_file, open(target_file, "wb") as dst_file:
-                        shutil.copyfileobj(src_file, dst_file)
-                    imported_count += 1
-    elif source_path.is_dir():
-        print(f"[*] Copiando arquivos PNG da pasta: {source_path}...")
-        for p in source_path.rglob("*.png"):
-            target_file = SPRITES_DIR / p.name
-            shutil.copy2(p, target_file)
-            imported_count += 1
-    else:
-        print("[!] ERRO: Formato inválido. Forneça um arquivo .zip ou uma pasta com os sprites.")
-        return False
-
-    print(f"[OK] {imported_count} sprites importados com sucesso para:\n     {SPRITES_DIR}")
     try:
-        from optimize_sprites import optimize_sprites
-        optimize_sprites(SPRITES_DIR)
-    except Exception:
-        pass
-    return True
+        def _cb(stage: str, cur: int, tot: int, msg: str) -> None:
+            if cur in (1, tot) or (tot > 0 and cur % 25 == 0):
+                print(f"    [{stage}] {cur}/{tot} — {msg}")
+
+        res = sprite_manager.import_from_path(source_path, progress_cb=_cb)
+        print(f"[OK] {res.get('imported', 0)} sprites importados (pack: {res.get('pack_id')}) em:\n     {SPRITES_DIR}")
+        return True
+    except Exception as exc:
+        print(f"[!] ERRO na importação: {exc}")
+        return False
 
 def main():
     parser = argparse.ArgumentParser(
@@ -77,7 +62,12 @@ def main():
         "--import",
         dest="import_path",
         type=str,
-        help="Caminho para um arquivo .zip ou diretório contendo os sprites para importação automática.",
+        help="Caminho para chara.mpk, arquivo .zip ou diretório contendo os sprites para importação automática.",
+    )
+    parser.add_argument(
+        "--steam",
+        action="store_true",
+        help="Detecta e extrai automaticamente os 174 sprites da sua cópia Steam de STEINS;GATE 0.",
     )
     args = parser.parse_args()
 
@@ -85,6 +75,16 @@ def main():
     print(" OpenAmadeus Companion — Gestor de Assets Visuais da Persona")
     print("=" * 70)
     print(f"Diretório de destino: {SPRITES_DIR}\n")
+
+    if args.steam:
+        mpk = find_sg0_chara_mpk()
+        if not mpk:
+            print("[!] ERRO: STEINS;GATE 0 (USRDIR/chara.mpk) não detectado na Steam.")
+            return 1
+        print(f"[*] Detectado chara.mpk: {mpk}")
+        if not import_from_archive_or_dir(mpk):
+            return 1
+        return 0
 
     if args.import_path:
         success = import_from_archive_or_dir(Path(args.import_path).expanduser().resolve())

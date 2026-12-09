@@ -5,6 +5,7 @@ import { getBcp47Lang, getUiText } from '../../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../../hooks/usePersistedSettings';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
+import { VoiceHubPanel } from './VoiceHubPanel';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -148,6 +149,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         />
       )}
     </div>
+
+    {/* 1-Click Voice & Model Hub (3-Tier + VRAM + Disk Picker) */}
+    <VoiceHubPanel filterMode="all" />
 
     {/* Primary Engine Row */}
     <div className="space-y-2">

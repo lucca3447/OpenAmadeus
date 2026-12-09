@@ -12,7 +12,7 @@ from fastapi.responses import Response
 # Ensure path to rvc package is available
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", ".."))
-WEIGHTS_DIR = os.path.join(SERVER_DIR, "weights")
+WEIGHTS_DIR = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip() or os.path.join(SERVER_DIR, "weights")
 
 if SERVER_DIR not in sys.path:
     sys.path.insert(0, SERVER_DIR)

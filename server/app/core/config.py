@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from typing import List, Tuple
@@ -7,12 +8,58 @@ from dotenv import load_dotenv
 CORE_DIR = Path(__file__).resolve().parent
 APP_DIR = CORE_DIR.parent
 SERVER_DIR = APP_DIR.parent
+REPO_ROOT = SERVER_DIR.parent
 load_dotenv(SERVER_DIR / ".env")
 
 DATA_DIR = Path((os.environ.get("AMADEUS_DATA_DIR") or "").strip() or str(SERVER_DIR / "data"))
 PERSONAS_DIR = SERVER_DIR / "personas"
-WEIGHTS_DIR = SERVER_DIR / "weights"
 TRAINING_DIR = SERVER_DIR / "training"
+SPRITES_DIR = DATA_DIR / "sprites"
+PUBLIC_SPRITES_DIR = REPO_ROOT / "public" / "assets" / "sprites"
+RUNTIME_DIR = Path((os.environ.get("AMADEUS_RUNTIME_DIR") or "").strip() or str(SERVER_DIR))
+STORAGE_CONFIG_PATH = DATA_DIR / "storage_config.json"
+
+
+def _read_storage_config() -> dict:
+    try:
+        if STORAGE_CONFIG_PATH.is_file():
+            data = json.loads(STORAGE_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def get_weights_dir() -> Path:
+    """Resolves weights directory: AMADEUS_WEIGHTS_DIR env > storage_config.json > DATA_DIR/weights (desktop) > server/weights."""
+    env_dir = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir)
+    cfg_dir = str(_read_storage_config().get("weights_dir") or "").strip()
+    if cfg_dir:
+        return Path(cfg_dir)
+    if os.environ.get("AMADEUS_DESKTOP", "0").strip().lower() in ("1", "true", "yes") and (
+        os.environ.get("AMADEUS_DATA_DIR") or ""
+    ).strip():
+        return DATA_DIR / "weights"
+    return SERVER_DIR / "weights"
+
+
+def set_weights_dir(new_dir: Path) -> Path:
+    """Persists a custom weights_dir into storage_config.json and updates runtime WEIGHTS_DIR."""
+    global WEIGHTS_DIR
+    resolved = new_dir.resolve()
+    resolved.mkdir(parents=True, exist_ok=True)
+    cfg = _read_storage_config()
+    cfg["weights_dir"] = str(resolved)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    STORAGE_CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    WEIGHTS_DIR = resolved
+    return resolved
+
+
+WEIGHTS_DIR = get_weights_dir()
 
 # Runtime Database Paths
 SQLITE_PATH = DATA_DIR / "amadeus.db"
@@ -31,13 +78,18 @@ GRAPH_RECALL_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_GRAPH_TIMEOUT_SE
 
 # Ensure runtime directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+SPRITES_DIR.mkdir(parents=True, exist_ok=True)
 PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
-WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    # Custom drive might be temporarily unmounted; fall back lazily when accessed.
+    pass
 TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
 # System Meta
 APP_TITLE = "Amadeus System Core API"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, and neural speech synthesis for Amadeus."
 
 # LLM Config
@@ -45,11 +97,10 @@ API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 MAX_HISTORY_MESSAGES = 20
 
 PREFERRED_GEMINI_MODELS: List[str] = [
-    "gemini-flash-lite-latest",
-    "gemini-flash-latest",
-    "gemini-3.5-flash",
-    "gemini-3.8-flash",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
 ]
 
 OPENROUTER_FREE_MODELS: List[str] = [

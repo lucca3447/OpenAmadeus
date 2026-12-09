@@ -18,6 +18,9 @@ from app.services.voice_service import _rate_to_kokoro_speed, synthesize_speech
 
 
 class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        QwenTTSManager.clear_remote_breaker()
+
     async def test_qwen_stream_handshake_failure_raises_synchronously(self):
         """
         Validates that synthesize_stream raises RuntimeError synchronously
@@ -46,8 +49,11 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
         """
         mock_wav = b"RIFFmockwavcontent"
         
-        with patch("app.services.voice_service.QwenTTSManager.synthesize_stream", new_callable=AsyncMock) as mock_qwen, \
+        with patch("app.services.voice_service.QwenTTSManager.resolve_target_url_async", new_callable=AsyncMock, return_value="https://icq-locked-iowa-temple.trycloudflare.com"), \
+             patch("app.services.voice_service.QwenTTSManager.synthesize_stream", new_callable=AsyncMock) as mock_qwen, \
+             patch("app.services.voice_service.KokoroTTSManager.is_available", return_value=True), \
              patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock, return_value=mock_wav), \
+             patch("app.services.voice_service.RVCManager.is_ready_to_spawn", return_value=True), \
              patch("app.services.voice_service.RVCManager.convert", new_callable=AsyncMock, return_value=mock_wav):
             
             mock_qwen.side_effect = RuntimeError("Qwen3 worker stream handshake failed")
@@ -158,8 +164,10 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
             yield b"ID3mockmp3"
 
         with patch("app.services.voice_service.QwenTTSManager.synthesize", new_callable=AsyncMock, return_value=None), \
+             patch("app.services.voice_service.KokoroTTSManager.is_available", return_value=True), \
              patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock) as mock_kokoro, \
              patch("app.services.voice_service.generate_edge_tts_stream", side_effect=fake_edge_stream), \
+             patch("app.services.voice_service.RVCManager.is_ready_to_spawn", return_value=True), \
              patch("app.services.voice_service.RVCManager.convert", new_callable=AsyncMock, return_value=b"RIFFrvcwav"):
             for lang_code, sample_text in (("en-US", "Hello, this is a voice test."), ("ja-JP", "こんにちは、紅莉栖よ。")):
                 ct, gen = await synthesize_speech(
@@ -185,7 +193,9 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
 
     async def test_kokoro_forwards_clamped_speed_without_mutating_rvc_params(self):
         mock_wav = b"RIFFmockkokorowav"
-        with patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock, return_value=mock_wav) as mock_kokoro, \
+        with patch("app.services.voice_service.KokoroTTSManager.is_available", return_value=True), \
+             patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock, return_value=mock_wav) as mock_kokoro, \
+             patch("app.services.voice_service.RVCManager.is_ready_to_spawn", return_value=True), \
              patch("app.services.voice_service.RVCManager.convert", new_callable=AsyncMock, return_value=mock_wav) as mock_rvc:
             ct, gen = await synthesize_speech(
                 text="Teste de velocidade controlada.",
@@ -257,7 +267,9 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
                 yield b"ID3_EDGE_MP3"
 
             with patch.object(filler_service, "FILLER_CACHE_DIR", cache_dir), \
+                 patch("app.services.voice_service.KokoroTTSManager.is_available", return_value=True), \
                  patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock, return_value=b"RIFF_KOKORO"), \
+                 patch("app.services.voice_service.RVCManager.is_ready_to_spawn", return_value=True), \
                  patch("app.services.voice_service.RVCManager.convert", new_callable=AsyncMock, return_value=b"RIFF_KOKORO_RVC"), \
                  patch("app.services.voice_service.generate_edge_tts_stream", side_effect=fake_edge_stream):
                 res_krvc = await filler_service.warm_filler_cache(

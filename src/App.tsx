@@ -12,11 +12,17 @@ import {
   ClientTurnTelemetry,
 } from './types/amadeus';
 import { SessionCache } from './services/sessionCache';
-import { BackendService, BackendHealth, DEFAULT_PERSONA_STUB } from './services/backendService';
+import {
+  BACKEND_URL,
+  BackendService,
+  BackendHealth,
+  DEFAULT_PERSONA_STUB,
+  type SpritesStatusSnapshot,
+} from './services/backendService';
 import { SpeechService } from './services/speechService';
 import { CallHeader } from './components/CallHeader';
 import { AmadeusSpriteView } from './components/AmadeusSpriteView';
-import { preloadPrimarySprites } from './services/spriteCatalog';
+import { configureSpriteRuntime, preloadPrimarySprites } from './services/spriteCatalog';
 import { AudioOscilloscope } from './components/AudioOscilloscope';
 import { SubtitleBox } from './components/SubtitleBox';
 import { ControlBar } from './components/ControlBar';
@@ -37,6 +43,7 @@ import { useChatTurn } from './hooks/useChatTurn';
 import { useVision } from './hooks/useVision';
 import { useVisionCoPilot } from './hooks/useVisionCoPilot';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
+import { DesktopSourcePickerModal } from './components/vision/DesktopSourcePickerModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
 import { AttachmentPreviewModal } from './components/vision/AttachmentPreviewModal';
 import type { PreviewableAttachment } from './components/vision/AttachmentTray';
@@ -44,12 +51,24 @@ import type { PreviewableAttachment } from './components/vision/AttachmentTray';
 import { MemoryInspectorModal } from './components/MemoryInspectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
+import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
+import { FloatingMascotView } from './components/FloatingMascotView';
+import { onDesktopEvent } from './services/desktopBridge';
 
-// Bounded cold-start retries for local FastAPI/Tauri sidecar boot (non-blocking)
+// Bounded cold-start retries for local FastAPI/Electron sidecar boot (non-blocking)
 const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
 
 export const App: React.FC = () => {
-  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
+  const [isFloatingMascot, setIsFloatingMascot] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('floating') === '1';
+  });
+  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
+      return 'connected';
+    }
+    return 'incoming';
+  });
   const activeTurnIdRef = useRef(0);
   const mountedRef = useRef(true);
   const lastUserSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
@@ -98,8 +117,42 @@ export const App: React.FC = () => {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('cortex');
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => {
+    try {
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
+        return false;
+      }
+      return localStorage.getItem('amadeus_onboarding_done') !== 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [spriteRevision, setSpriteRevision] = useState<number>(1);
   const [previewAttachment, setPreviewAttachment] = useState<PreviewableAttachment | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  const handleSpritesUpdated = useCallback((status: SpritesStatusSnapshot) => {
+    configureSpriteRuntime({
+      backendBaseUrl: BACKEND_URL,
+      activePackId: status.active_pack_id,
+      revision: status.revision,
+      customManifest: status.active_manifest ?? null,
+    });
+    setSpriteRevision(status.revision);
+  }, []);
+
+  // Hydrate Sprite Studio runtime & Local Offline STT availability when backend is online
+  useEffect(() => {
+    if (!backendHealth) return;
+    void BackendService.getSpritesStatus(false).then((st) => {
+      if (st && mountedRef.current) handleSpritesUpdated(st);
+    });
+    void BackendService.getVoiceHubCatalog(false).then((cat) => {
+      if (!cat || !mountedRef.current) return;
+      const localStt = cat.items.find((i) => i.id === 'whisper_local')?.installed ?? false;
+      SpeechService.setLocalSttAvailable(localStt);
+    });
+  }, [backendHealth, handleSpritesUpdated]);
 
   const settings = usePersistedSettings({
     backendHealth,
@@ -625,6 +678,90 @@ export const App: React.FC = () => {
     setCallState('disconnected');
   };
 
+  const toggleMicRef = useRef(handleToggleMic);
+  toggleMicRef.current = handleToggleMic;
+
+  useEffect(() => {
+    const unsubFloating = onDesktopEvent<boolean>('amadeus://floating-mode', (enabled) => {
+      const next = Boolean(enabled);
+      setIsFloatingMascot(next);
+      if (next) setCallState('connected');
+    });
+    const unsubPtt = onDesktopEvent('amadeus://global-ptt', () => {
+      toggleMicRef.current();
+    });
+    return () => {
+      unsubFloating();
+      unsubPtt();
+    };
+  }, []);
+
+  if (isFloatingMascot) {
+    return (
+      <>
+        <FloatingMascotView
+          lang={uiLang}
+          personaName={persona.name}
+          emotion={currentEmotion}
+          pose={currentPose}
+          camera={currentCamera}
+          cameraMode={defaultCamera}
+          spriteRevision={spriteRevision}
+          isSpeaking={isSpeaking}
+          isListening={isListening}
+          isProcessing={isProcessing}
+          memoryPulse={memoryPulse}
+          currentSubtitle={currentSubtitle}
+          interimTranscript={interimTranscript}
+          screenActive={vision.screenActive}
+          pendingApprovals={sessionPendingApprovals}
+          onToggleMic={handleToggleMic}
+          onStopSpeaking={handleStopSpeaking}
+          onSendMessage={handleSendMessage}
+          onToggleScreen={() => void vision.toggleScreen()}
+          onApproveTool={handleApproveTool}
+          onRejectTool={handleRejectTool}
+          onDismissApproval={handleDismissApproval}
+        />
+        {vision.visionError && (
+          <div className="fixed top-2 left-2 right-2 z-50 pointer-events-auto">
+            <div className="flex items-start gap-2 p-2 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-[11px] font-sans shadow-lg">
+              <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+              <span className="flex-1">{vision.visionError}</span>
+              <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+        {vision.pendingConsent && (
+          <CloudVisionConsentModal
+            isOpen={Boolean(vision.pendingConsent)}
+            provider={vision.pendingConsent.provider}
+            onApprove={vision.approveCloudConsent}
+            onConfigureLocal={() => {
+              vision.dismissCloudConsent();
+              vision.updateVisionSettings({ engineMode: 'local' });
+            }}
+            onCancel={vision.dismissCloudConsent}
+            lang={uiLang}
+          />
+        )}
+        {vision.desktopSources && (
+          <DesktopSourcePickerModal
+            isOpen={Boolean(vision.desktopSources)}
+            sources={vision.desktopSources}
+            isLoading={vision.isLoadingDesktopSources}
+            onSelect={(id) => void vision.confirmDesktopSource(id)}
+            onRefresh={() => void vision.refreshDesktopSources()}
+            onCancel={vision.cancelDesktopSourcePicker}
+            lang={uiLang}
+          />
+        )}
+      </>
+    );
+  }
+
   if (callState === 'incoming') {
     return (
       <IncomingCallScreen
@@ -863,6 +1000,8 @@ export const App: React.FC = () => {
               affectState={affectState}
               showEmotionHud={showEmotionHud}
               onToggleEmotionHud={() => handleToggleEmotionHud()}
+              onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
+              spriteRevision={spriteRevision}
             />
           </>
         ) : (
@@ -875,6 +1014,8 @@ export const App: React.FC = () => {
                 camera={currentCamera}
                 cameraMode={defaultCamera}
                 onChangeCameraMode={handleSaveDefaultCamera}
+                onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
+                spriteRevision={spriteRevision}
                 isListening={isListening}
                 isProcessing={isProcessing}
                 memoryPulse={memoryPulse}
@@ -1006,6 +1147,26 @@ export const App: React.FC = () => {
           activePersonaId={activePersonaId}
           personas={personas}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
+          onSpritesUpdated={handleSpritesUpdated}
+          onReopenOnboarding={() => setIsOnboardingOpen(true)}
+        />
+      )}
+
+      {isOnboardingOpen && (
+        <OnboardingWizard
+          isOpen={isOnboardingOpen}
+          onClose={() => setIsOnboardingOpen(false)}
+          uiLang={uiLang}
+          convLang={convLang}
+          onChangeUiLang={handleSelectUiLang}
+          voiceSettings={voiceSettings}
+          onSaveVoiceSettings={handleSaveVoiceSettings}
+          apiKey={apiKey}
+          onSaveApiKey={handleSaveApiKey}
+          personas={personas}
+          activePersonaId={activePersonaId}
+          onSelectPersona={(pid) => void handleSwitchPersona(pid)}
+          onSpritesUpdated={handleSpritesUpdated}
         />
       )}
 
@@ -1034,6 +1195,18 @@ export const App: React.FC = () => {
             handleOpenSettingsWithSection('vision');
           }}
           onCancel={vision.dismissCloudConsent}
+          lang={uiLang}
+        />
+      )}
+
+      {vision.desktopSources && (
+        <DesktopSourcePickerModal
+          isOpen={Boolean(vision.desktopSources)}
+          sources={vision.desktopSources}
+          isLoading={vision.isLoadingDesktopSources}
+          onSelect={(id) => void vision.confirmDesktopSource(id)}
+          onRefresh={() => void vision.refreshDesktopSources()}
+          onCancel={vision.cancelDesktopSourcePicker}
           lang={uiLang}
         />
       )}

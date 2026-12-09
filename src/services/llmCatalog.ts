@@ -9,12 +9,14 @@ import type {
 } from '../types/amadeus';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const KEY_TEST_TIMEOUT_MS = 8000;
+const KEY_TEST_MAX_PROBES = 3;
 
 const PREFERRED_GEMINI_MODELS = [
   'gemini-2.5-flash',
-  'gemini-1.5-flash',
-  'gemini-3.8-flash',
+  'gemini-2.5-flash-lite',
   'gemini-flash-latest',
+  'gemini-flash-lite-latest',
 ];
 
 const MODEL_CACHE_KEY = 'amadeus_model';
@@ -255,6 +257,7 @@ async function fetchCandidateGroqModels(apiKey: string): Promise<string[]> {
   try {
     const res = await fetch('https://api.groq.com/openai/v1/models', {
       headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(KEY_TEST_TIMEOUT_MS),
     });
     if (res.ok) {
       const data = await res.json();
@@ -336,8 +339,9 @@ async function fetchCandidateOpenRouterModels(apiKey: string): Promise<string[]>
 }
 
 async function fetchCandidateGeminiModels(apiKey: string): Promise<string[]> {
-  const res = await fetch(`${GEMINI_API_BASE}/models?pageSize=1000`, {
+  const res = await fetch(`${GEMINI_API_BASE}/models?pageSize=200`, {
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    signal: AbortSignal.timeout(KEY_TEST_TIMEOUT_MS),
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
@@ -415,9 +419,9 @@ export async function testApiKeyConnection(
     const url = isGroq
       ? 'https://api.groq.com/openai/v1/chat/completions'
       : 'https://openrouter.ai/api/v1/chat/completions';
-    const candidates = isGroq
-      ? await fetchCandidateGroqModels(key)
-      : OPENROUTER_DEFAULT_MODELS.map((m) => m.id);
+    const candidates = (
+      isGroq ? await fetchCandidateGroqModels(key) : OPENROUTER_DEFAULT_MODELS.map((m) => m.id)
+    ).slice(0, KEY_TEST_MAX_PROBES);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${key}`,
@@ -429,7 +433,8 @@ export async function testApiKeyConnection(
         const res = await fetch(url, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 10 }),
+          signal: AbortSignal.timeout(KEY_TEST_TIMEOUT_MS),
+          body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8 }),
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
@@ -454,15 +459,17 @@ export async function testApiKeyConnection(
   }
 
   try {
-    const candidates = await fetchCandidateGeminiModels(key);
+    const candidates = (await fetchCandidateGeminiModels(key)).slice(0, KEY_TEST_MAX_PROBES);
     let lastMsg = 'Nenhum modelo Gemini disponível para esta chave.';
+    let sawRateLimit = false;
     for (const model of candidates) {
       const res = await fetch(`${GEMINI_API_BASE}/models/${model}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        signal: AbortSignal.timeout(KEY_TEST_TIMEOUT_MS),
         body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: 'Responda apenas: ok' }] }],
-          generationConfig: { maxOutputTokens: 32 },
+          contents: [{ role: 'user', parts: [{ text: 'ok' }] }],
+          generationConfig: { maxOutputTokens: 8 },
         }),
       });
       if (res.ok) {
@@ -474,8 +481,12 @@ export async function testApiKeyConnection(
       }
       const errData = await res.json().catch(() => ({}));
       lastMsg = `[${res.status}] ${errData?.error?.message || res.statusText}`;
+      if (res.status === 429) sawRateLimit = true;
       if ([404, 429, 503].includes(res.status)) continue;
       break;
+    }
+    if (sawRateLimit) {
+      return { ok: false, message: `Chave válida, mas cota excedida (429): ${lastMsg}` };
     }
     return { ok: false, message: lastMsg };
   } catch (err: any) {

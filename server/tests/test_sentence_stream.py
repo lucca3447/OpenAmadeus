@@ -125,10 +125,12 @@ class TestSentenceStream(unittest.TestCase):
         from app.services.llm.gemini import build_gemini_generation_config
         from app.services.llm.providers import apply_groq_latency_params
 
-        fast_gem = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=False)
-        deep_gem = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=True)
-        self.assertEqual(fast_gem.get("thinkingConfig"), {"thinkingBudget": 0})
-        self.assertNotIn("thinkingConfig", deep_gem)
+        fast_gem_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=False)
+        deep_gem_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=True)
+        latest_lite = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=False)
+        self.assertEqual(fast_gem_25.get("thinkingConfig"), {"thinkingBudget": 0})
+        self.assertNotIn("thinkingConfig", deep_gem_25)
+        self.assertNotIn("thinkingConfig", latest_lite)
 
         qwen_fast = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=False)
         qwen_deep = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=True)

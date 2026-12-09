@@ -531,14 +531,14 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   }, []);
 
   const handleCopy = useCallback((id: string, text: string) => {
-    navigator.clipboard?.writeText(text);
+    void navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(id);
     if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => setCopiedId(null), 2000);
   }, []);
 
   const handleCopyCode = useCallback((codeKey: string, codeText: string) => {
-    navigator.clipboard?.writeText(codeText);
+    void navigator.clipboard?.writeText(codeText).catch(() => {});
     setCopiedCodeId(codeKey);
     if (copyCodeTimerRef.current !== null) clearTimeout(copyCodeTimerRef.current);
     copyCodeTimerRef.current = setTimeout(() => setCopiedCodeId(null), 2000);
