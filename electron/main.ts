@@ -35,6 +35,7 @@ if (!gotSingleInstanceLock) {
   let trayCtrl: TrayController | null = null;
   let staticServer: StaticUiServer | null = null;
   let cleanupStarted = false;
+  let cleanupDone = false;
 
   const cleanupAndExit = async () => {
     if (cleanupStarted) return;
@@ -54,21 +55,32 @@ if (!gotSingleInstanceLock) {
     overlay?.showAndFocus();
   });
 
-  app.on('before-quit', () => {
-    void cleanupAndExit();
+  app.on('before-quit', (event) => {
+    if (cleanupDone) return;
+    event.preventDefault();
+    void cleanupAndExit().finally(() => {
+      cleanupDone = true;
+      app.exit(0);
+    });
   });
 
   app.on('window-all-closed', () => {
     if (!sidecar?.closeToTray) {
-      void cleanupAndExit().finally(() => app.quit());
+      app.quit();
     }
   });
 
   process.on('SIGINT', () => {
-    void cleanupAndExit().finally(() => app.quit());
+    void cleanupAndExit().finally(() => {
+      cleanupDone = true;
+      app.exit(0);
+    });
   });
   process.on('SIGTERM', () => {
-    void cleanupAndExit().finally(() => app.quit());
+    void cleanupAndExit().finally(() => {
+      cleanupDone = true;
+      app.exit(0);
+    });
   });
 
   void app.whenReady().then(async () => {

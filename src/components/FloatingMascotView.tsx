@@ -229,7 +229,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
   const showBubble = subtitleVisible && Boolean(displayBubbleText);
 
   return (
-    <div className="group relative w-full h-screen bg-transparent overflow-hidden select-none flex flex-col justify-end">
+    <div className="group relative w-full h-screen bg-[#09090b] border border-orange-500/45 overflow-hidden select-none flex flex-col justify-end">
       {/* Transparent Cutout Kurisu Stage (draggable when click-through is OFF) */}
       <div className={`absolute inset-0 ${clickThrough ? 'pointer-events-none' : 'amadeus-drag-region'}`}>
         <AmadeusSpriteView

@@ -158,28 +158,32 @@ export class SidecarManager {
     this.shuttingDown = true;
 
     const child = this.child;
-    if (!child || child.exitCode !== null) return;
+    if (!child) return;
 
+    // Explicitly unload GPU voice workers (Qwen3 / RVC / Local STT) before tearing down FastAPI
+    await this.postLocal('/api/voice/hub/unload-vram', 1500);
     await this.postLocal('/api/system/shutdown', 600);
 
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-      child.once('exit', done);
-      setTimeout(done, 800);
-    });
+    if (child.exitCode === null) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        child.once('exit', done);
+        setTimeout(done, 800);
+      });
+    }
 
-    if (child.exitCode === null && child.pid) {
+    if (child.pid) {
       if (process.platform === 'win32') {
         spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
           windowsHide: true,
           stdio: 'ignore',
         });
-      } else {
+      } else if (child.exitCode === null) {
         try {
           child.kill('SIGKILL');
         } catch {
