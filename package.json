@@ -12,8 +12,8 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "preview": "vite preview",
     "electron:dev": "node scripts/electron-dev.mjs",
-    "electron:pack": "npm run build && npm run build:electron && electron-builder --dir",
-    "electron:dist": "npm run build && npm run build:electron && electron-builder --win nsis",
+    "electron:pack": "npm run build && npm run build:electron && node scripts/fetch-uv.mjs && electron-builder --dir",
+    "electron:dist": "npm run build && npm run build:electron && node scripts/fetch-uv.mjs && electron-builder --win nsis",
     "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts && node --experimental-strip-types src/services/llmCatalog.check.ts && node --experimental-strip-types src/services/sessionCache.check.ts && node --experimental-strip-types src/services/vision/frameDiff.check.ts && node --experimental-strip-types src/services/vision/voiceTrigger.check.ts && node --experimental-strip-types src/services/vision/secretRedactor.check.ts && node --experimental-strip-types src/services/spriteCatalog.check.ts && node --experimental-strip-types src/services/desktopBridge.check.ts && node --experimental-strip-types electron/sidecarHelpers.check.ts",
     "postinstall": "node scripts/copy-vad-assets.mjs"
   },

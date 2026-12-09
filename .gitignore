@@ -69,6 +69,9 @@ CONTEXT.md
 # Silero VAD + onnxruntime assets (copied by scripts/copy-vad-assets.mjs on npm install)
 public/vad/
 
+# Bundled desktop tools fetched during electron:pack / electron:dist (uv.exe)
+build/bin/
+
 # Local test videos and scratch audio artifacts
 videosteste/
 temp_test_audio*/
