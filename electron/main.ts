@@ -278,7 +278,7 @@ if (!gotSingleInstanceLock) {
     });
 
     overlay.createWindow(false);
-    sidecar.spawn(uiOrigin, (msg) => {
+    void sidecar.spawn(uiOrigin, (msg) => {
       logger.info('Sidecar', msg);
       overlay?.emit('amadeus://boot-progress', msg);
     });

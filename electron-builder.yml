@@ -9,6 +9,8 @@ files:
   - build/icons/**/*
   - package.json
 extraResources:
+  - from: build/bin/uv.exe
+    to: uv.exe
   - from: server
     to: server
     filter:
