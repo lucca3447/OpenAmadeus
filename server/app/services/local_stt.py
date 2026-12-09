@@ -82,17 +82,22 @@ class LocalSTTService:
         lc = (lang or "pt").strip().lower()[:2]
         whisper_lang = lc if lc in ("pt", "en", "ja") else "pt"
 
-        with tempfile.NamedTemporaryFile(prefix="amadeus_stt_", suffix=suffix, delete=True) as tmp:
-            tmp.write(audio_bytes)
-            tmp.flush()
+        tmp_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="amadeus_stt_", suffix=suffix, delete=False) as tmp:
+                tmp.write(audio_bytes)
+                tmp_path = Path(tmp.name)
             with _model_lock:
                 segments, info = model.transcribe(
-                    tmp.name,
+                    str(tmp_path),
                     language=whisper_lang,
                     beam_size=1,
                     vad_filter=True,
                 )
                 text = " ".join(seg.text.strip() for seg in segments if seg.text and seg.text.strip()).strip()
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return {

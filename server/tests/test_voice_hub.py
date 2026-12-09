@@ -107,6 +107,29 @@ class TestVoiceHubAndSlice3(unittest.TestCase):
         with self.assertRaises(ValueError):
             asyncio.run(LocalSTTService.transcribe(b"x" * (10 * 1024 * 1024 + 1), lang="pt"))
 
+    def test_local_stt_closes_temp_file_before_transcribe_and_cleans_up(self):
+        seen_paths = []
+
+        class _FakeSeg:
+            text = "ola amadeus"
+
+        class _FakeInfo:
+            language = "pt"
+
+        class _FakeModel:
+            def transcribe(self, path, **_kwargs):
+                p = Path(path)
+                seen_paths.append(p)
+                # Opening and reading the temp path verifies it is closed on Windows (no Errno 13)
+                assert p.read_bytes() == b"RIFFfakewav"
+                return [_FakeSeg()], _FakeInfo()
+
+        with patch.object(LocalSTTService, "_get_model", return_value=_FakeModel()):
+            res = asyncio.run(LocalSTTService.transcribe(b"RIFFfakewav", lang="pt", mime_type="audio/wav"))
+        self.assertEqual(res["text"], "ola amadeus")
+        self.assertEqual(len(seen_paths), 1)
+        self.assertFalse(seen_paths[0].exists())
+
 
 if __name__ == "__main__":
     unittest.main()
