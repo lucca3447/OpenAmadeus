@@ -3,17 +3,72 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+export type FloatingSize = 'sm' | 'md' | 'lg';
+
 export interface DesktopConfig {
   weights_dir?: string | null;
   close_to_tray: boolean;
   global_ptt_shortcut?: string | null;
+  floating_size?: FloatingSize;
+  floating_x?: number | null;
+  floating_y?: number | null;
+}
+
+export const FLOATING_SIZE_PRESETS: Record<FloatingSize, { width: number; height: number }> = {
+  sm: { width: 280, height: 400 },
+  md: { width: 360, height: 500 },
+  lg: { width: 440, height: 620 },
+};
+
+export interface WorkAreaRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   weights_dir: null,
   close_to_tray: false,
   global_ptt_shortcut: null,
+  floating_size: 'md',
+  floating_x: null,
+  floating_y: null,
 };
+
+export function normalizeFloatingSize(raw: unknown): FloatingSize {
+  return raw === 'sm' || raw === 'lg' ? raw : 'md';
+}
+
+export function resolveFloatingBounds(
+  savedX: number | null | undefined,
+  savedY: number | null | undefined,
+  size: FloatingSize,
+  workAreas: WorkAreaRect[]
+): { x: number; y: number; width: number; height: number } {
+  const { width, height } = FLOATING_SIZE_PRESETS[size] || FLOATING_SIZE_PRESETS.md;
+  const primary = workAreas[0] || { x: 0, y: 0, width: 1280, height: 800 };
+
+  if (typeof savedX === 'number' && Number.isFinite(savedX) && typeof savedY === 'number' && Number.isFinite(savedY)) {
+    const cx = savedX + width / 2;
+    const cy = savedY + height / 2;
+    const host = workAreas.find(
+      (a) => cx >= a.x && cx <= a.x + a.width && cy >= a.y && cy <= a.y + a.height
+    );
+    if (host) {
+      const clampedX = Math.max(host.x, Math.min(savedX, host.x + host.width - width));
+      const clampedY = Math.max(host.y, Math.min(savedY, host.y + host.height - height));
+      return { x: Math.round(clampedX), y: Math.round(clampedY), width, height };
+    }
+  }
+
+  return {
+    x: Math.round(primary.x + Math.max(0, primary.width - width - 20)),
+    y: Math.round(primary.y + Math.max(0, primary.height - height - 16)),
+    width,
+    height,
+  };
+}
 
 export function resolveDataDir(env: NodeJS.ProcessEnv = process.env): string {
   const envDir = (env.AMADEUS_DATA_DIR || '').trim();
@@ -33,6 +88,9 @@ export function loadDesktopConfig(dataDir: string): DesktopConfig {
       close_to_tray: Boolean(parsed.close_to_tray),
       global_ptt_shortcut:
         typeof parsed.global_ptt_shortcut === 'string' ? parsed.global_ptt_shortcut : null,
+      floating_size: normalizeFloatingSize(parsed.floating_size),
+      floating_x: typeof parsed.floating_x === 'number' && Number.isFinite(parsed.floating_x) ? parsed.floating_x : null,
+      floating_y: typeof parsed.floating_y === 'number' && Number.isFinite(parsed.floating_y) ? parsed.floating_y : null,
     };
   } catch {
     return { ...DEFAULT_DESKTOP_CONFIG };

@@ -4,6 +4,8 @@
  * and inside the Electron desktop shell via `window.amadeusDesktop`.
  */
 
+export type FloatingMascotSize = 'sm' | 'md' | 'lg';
+
 export interface DesktopRect {
   x: number;
   y: number;
@@ -82,6 +84,26 @@ export async function getFloatingMascotMode(): Promise<boolean> {
 export async function setFloatingMascotMode(enabled: boolean): Promise<boolean> {
   const res = await invokeDesktop<boolean>('set_floating_mode', { enabled });
   return Boolean(res);
+}
+
+export async function getFloatingMascotSize(): Promise<FloatingMascotSize> {
+  const res = await invokeDesktop<FloatingMascotSize>('get_floating_size');
+  return res === 'sm' || res === 'lg' ? res : 'md';
+}
+
+export async function setFloatingMascotSize(size: FloatingMascotSize): Promise<FloatingMascotSize> {
+  const res = await invokeDesktop<FloatingMascotSize>('set_floating_size', { size });
+  return res === 'sm' || res === 'lg' ? res : 'md';
+}
+
+export async function getClickThroughState(): Promise<boolean> {
+  const res = await invokeDesktop<boolean>('get_click_through');
+  return Boolean(res);
+}
+
+export async function hideDesktopWindow(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop('hide_window');
 }
 
 export async function setAlwaysOnTop(enabled: boolean): Promise<boolean> {

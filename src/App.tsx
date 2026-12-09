@@ -51,12 +51,23 @@ import { MemoryInspectorModal } from './components/MemoryInspectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
+import { FloatingMascotView } from './components/FloatingMascotView';
+import { onDesktopEvent } from './services/desktopBridge';
 
 // Bounded cold-start retries for local FastAPI/Electron sidecar boot (non-blocking)
 const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
 
 export const App: React.FC = () => {
-  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
+  const [isFloatingMascot, setIsFloatingMascot] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('floating') === '1';
+  });
+  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
+      return 'connected';
+    }
+    return 'incoming';
+  });
   const activeTurnIdRef = useRef(0);
   const mountedRef = useRef(true);
   const lastUserSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
@@ -107,6 +118,9 @@ export const App: React.FC = () => {
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => {
     try {
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
+        return false;
+      }
       return localStorage.getItem('amadeus_onboarding_done') !== 'true';
     } catch {
       return false;
@@ -662,6 +676,68 @@ export const App: React.FC = () => {
     }
     setCallState('disconnected');
   };
+
+  const toggleMicRef = useRef(handleToggleMic);
+  toggleMicRef.current = handleToggleMic;
+
+  useEffect(() => {
+    const unsubFloating = onDesktopEvent<boolean>('amadeus://floating-mode', (enabled) => {
+      const next = Boolean(enabled);
+      setIsFloatingMascot(next);
+      if (next) setCallState('connected');
+    });
+    const unsubPtt = onDesktopEvent('amadeus://global-ptt', () => {
+      toggleMicRef.current();
+    });
+    return () => {
+      unsubFloating();
+      unsubPtt();
+    };
+  }, []);
+
+  if (isFloatingMascot) {
+    return (
+      <>
+        <FloatingMascotView
+          lang={uiLang}
+          personaName={persona.name}
+          emotion={currentEmotion}
+          pose={currentPose}
+          camera={currentCamera}
+          cameraMode={defaultCamera}
+          spriteRevision={spriteRevision}
+          isSpeaking={isSpeaking}
+          isListening={isListening}
+          isProcessing={isProcessing}
+          memoryPulse={memoryPulse}
+          currentSubtitle={currentSubtitle}
+          interimTranscript={interimTranscript}
+          screenActive={vision.screenActive}
+          pendingApprovals={sessionPendingApprovals}
+          onToggleMic={handleToggleMic}
+          onStopSpeaking={handleStopSpeaking}
+          onSendMessage={handleSendMessage}
+          onToggleScreen={() => void vision.toggleScreen()}
+          onApproveTool={handleApproveTool}
+          onRejectTool={handleRejectTool}
+          onDismissApproval={handleDismissApproval}
+        />
+        {vision.pendingConsent && (
+          <CloudVisionConsentModal
+            isOpen={Boolean(vision.pendingConsent)}
+            provider={vision.pendingConsent.provider}
+            onApprove={vision.approveCloudConsent}
+            onConfigureLocal={() => {
+              vision.dismissCloudConsent();
+              vision.updateVisionSettings({ engineMode: 'local' });
+            }}
+            onCancel={vision.dismissCloudConsent}
+            lang={uiLang}
+          />
+        )}
+      </>
+    );
+  }
 
   if (callState === 'incoming') {
     return (

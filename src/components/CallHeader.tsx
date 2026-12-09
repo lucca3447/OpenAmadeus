@@ -13,7 +13,9 @@ import {
   Sliders,
   Activity,
   Eye,
+  PictureInPicture2,
 } from 'lucide-react';
+import { isDesktopApp, setFloatingMascotMode } from '../services/desktopBridge';
 import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
 import { AppLanguage, ClientTurnTelemetry, LLMFallbackSettings, SettingsSectionId, VoiceSettings } from '../types/amadeus';
@@ -187,6 +189,17 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
               <Video className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{t.viewCall}</span>
             </button>
+            {isDesktopApp() && (
+              <button
+                type="button"
+                onClick={() => void setFloatingMascotMode(true)}
+                title={t.viewMascotTitle}
+                className="px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 text-zinc-400 hover:text-amber-200 transition-all"
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5 text-orange-400" />
+                <span className="hidden sm:inline">{t.viewMascot}</span>
+              </button>
+            )}
           </div>
         )}
       </div>

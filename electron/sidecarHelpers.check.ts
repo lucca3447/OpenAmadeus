@@ -7,6 +7,7 @@ import {
   loadDesktopConfig,
   normalizeAccelerator,
   resolveDataDir,
+  resolveFloatingBounds,
   resolveSafeStaticPath,
   saveDesktopConfig,
 } from './sidecarHelpers.ts';
@@ -48,5 +49,20 @@ const fakeDist = path.resolve(os.tmpdir(), 'amadeus-fake-dist');
 assert.equal(resolveSafeStaticPath(fakeDist, '/'), path.join(fakeDist, 'index.html'));
 assert.equal(resolveSafeStaticPath(fakeDist, '/vad/silero.onnx?v=1'), path.join(fakeDist, 'vad', 'silero.onnx'));
 assert.equal(resolveSafeStaticPath(fakeDist, '/../../Windows/System32/cmd.exe'), null);
+
+// 6. resolveFloatingBounds anchors to bottom-right by default and clamps disconnected displays
+const primaryArea = { x: 0, y: 0, width: 1920, height: 1040 };
+const defBounds = resolveFloatingBounds(null, null, 'md', [primaryArea]);
+assert.equal(defBounds.width, 360);
+assert.equal(defBounds.height, 500);
+assert.equal(defBounds.x, 1920 - 360 - 20);
+assert.equal(defBounds.y, 1040 - 500 - 16);
+
+const validSaved = resolveFloatingBounds(120, 80, 'sm', [primaryArea]);
+assert.deepEqual(validSaved, { x: 120, y: 80, width: 280, height: 400 });
+
+const offscreenSaved = resolveFloatingBounds(3200, 100, 'lg', [primaryArea]);
+assert.equal(offscreenSaved.x, 1920 - 440 - 20);
+assert.equal(offscreenSaved.y, 1040 - 620 - 16);
 
 console.log('sidecarHelpers checks passed.');

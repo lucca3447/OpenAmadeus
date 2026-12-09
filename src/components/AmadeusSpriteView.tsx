@@ -24,6 +24,7 @@ interface AmadeusSpriteViewProps {
   isProcessing?: boolean;
   memoryPulse?: number;
   scanlines?: boolean;
+  floating?: boolean;
   className?: string;
   lang?: string;
 }
@@ -56,6 +57,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
   isProcessing = false,
   memoryPulse = 0,
   scanlines = false,
+  floating = false,
   className = '',
   lang,
 }) => {
@@ -388,59 +390,65 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
       }}
     >
       {/* Corner Optical Reticles (+) */}
-      <div className="absolute top-2.5 left-2.5 w-3 h-3 border-t border-l border-orange-500/50 pointer-events-none z-20" />
-      <div className="absolute top-2.5 right-2.5 w-3 h-3 border-t border-r border-orange-500/50 pointer-events-none z-20" />
-      <div className="absolute bottom-2.5 left-2.5 w-3 h-3 border-b border-l border-orange-500/50 pointer-events-none z-20" />
-      <div className="absolute bottom-2.5 right-2.5 w-3 h-3 border-b border-r border-orange-500/50 pointer-events-none z-20" />
+      {!floating && (
+        <>
+          <div className="absolute top-2.5 left-2.5 w-3 h-3 border-t border-l border-orange-500/50 pointer-events-none z-20" />
+          <div className="absolute top-2.5 right-2.5 w-3 h-3 border-t border-r border-orange-500/50 pointer-events-none z-20" />
+          <div className="absolute bottom-2.5 left-2.5 w-3 h-3 border-b border-l border-orange-500/50 pointer-events-none z-20" />
+          <div className="absolute bottom-2.5 right-2.5 w-3 h-3 border-b border-r border-orange-500/50 pointer-events-none z-20" />
 
-      {/* Top Centered Position & Camera Control Bar */}
-      <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={handleCyclePose}
-          title={t.togglePoseTitle}
-          className="copper-capsule flex items-center gap-1.5 px-3 py-1 text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap"
-        >
-          <User className="w-3 h-3 text-orange-400 shrink-0" />
-          <span className="engraved-serif font-bold tracking-wider">
-            {(t.poses as Record<string, string>)[poseOverride] || POSE_LABELS[poseOverride]}
-          </span>
-        </button>
+          {/* Top Centered Position & Camera Control Bar */}
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCyclePose}
+              title={t.togglePoseTitle}
+              className="copper-capsule flex items-center gap-1.5 px-3 py-1 text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap"
+            >
+              <User className="w-3 h-3 text-orange-400 shrink-0" />
+              <span className="engraved-serif font-bold tracking-wider">
+                {(t.poses as Record<string, string>)[poseOverride] || POSE_LABELS[poseOverride]}
+              </span>
+            </button>
 
-        <button
-          type="button"
-          onClick={handleCycleCamera}
-          title={t.toggleCameraTitle}
-          className="copper-capsule flex items-center gap-1.5 px-3 py-1 text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap"
-        >
-          <Camera className="w-3 h-3 text-orange-400 shrink-0" />
-          <span className="engraved-serif font-bold tracking-wider">
-            {cameraMode === 'auto'
-              ? `AUTO · ${(t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}`
-              : (t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}
-          </span>
-        </button>
-      </div>
+            <button
+              type="button"
+              onClick={handleCycleCamera}
+              title={t.toggleCameraTitle}
+              className="copper-capsule flex items-center gap-1.5 px-3 py-1 text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap"
+            >
+              <Camera className="w-3 h-3 text-orange-400 shrink-0" />
+              <span className="engraved-serif font-bold tracking-wider">
+                {cameraMode === 'auto'
+                  ? `AUTO · ${(t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}`
+                  : (t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}
+              </span>
+            </button>
+          </div>
 
-      {/* Concentric Clockwork Astrolabe Rings behind Kurisu (centered) */}
-      <div
-        ref={ringStageRef}
-        className="absolute inset-0 flex items-center justify-center pointer-events-none transition-transform duration-300 ease-out"
-      >
-        <svg className="w-72 h-72 md:w-80 md:h-80 spin-cw-slow opacity-25" viewBox="0 0 260 260">
-          <circle cx="130" cy="130" r="120" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="8 4" />
-          <circle cx="130" cy="130" r="102" fill="none" stroke="#fbbf24" strokeWidth="0.75" />
-          <path d="M130 4 L130 18 M130 242 L130 256 M4 130 L18 130 M242 130 L256 130" stroke="#f97316" strokeWidth="1.5" />
-        </svg>
-        <svg className="absolute w-56 h-56 md:w-64 md:h-64 spin-ccw-med opacity-20" viewBox="0 0 200 200">
-          <circle cx="100" cy="100" r="90" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="18 10" />
-        </svg>
-      </div>
+          {/* Concentric Clockwork Astrolabe Rings behind Kurisu (centered) */}
+          <div
+            ref={ringStageRef}
+            className="absolute inset-0 flex items-center justify-center pointer-events-none transition-transform duration-300 ease-out"
+          >
+            <svg className="w-72 h-72 md:w-80 md:h-80 spin-cw-slow opacity-25" viewBox="0 0 260 260">
+              <circle cx="130" cy="130" r="120" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="8 4" />
+              <circle cx="130" cy="130" r="102" fill="none" stroke="#fbbf24" strokeWidth="0.75" />
+              <path d="M130 4 L130 18 M130 242 L130 256 M4 130 L18 130 M242 130 L256 130" stroke="#f97316" strokeWidth="1.5" />
+            </svg>
+            <svg className="absolute w-56 h-56 md:w-64 md:h-64 spin-ccw-med opacity-20" viewBox="0 0 200 200">
+              <circle cx="100" cy="100" r="90" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="18 10" />
+            </svg>
+          </div>
+        </>
+      )}
 
       {/* Centered Character Sprite Stage */}
       <div
         ref={spriteStageRef}
-        className="relative z-10 w-full h-full flex items-center justify-center pointer-events-none pt-11 pb-2 px-2 transition-transform duration-150 ease-out"
+        className={`relative z-10 w-full h-full flex ${
+          floating ? 'items-end justify-center pt-1 pb-0 px-1' : 'items-center justify-center pt-11 pb-2 px-2'
+        } pointer-events-none transition-transform duration-150 ease-out`}
       >
         {currentFrameUrl && !imageError ? (
           <div
@@ -552,15 +560,17 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
       </div>
 
       {/* Neural Processing Scan Beam when LLM is thinking */}
-      {isProcessing && (
+      {!floating && isProcessing && (
         <div className="absolute inset-x-0 h-16 bg-gradient-to-b from-transparent via-orange-500/15 to-transparent animate-pulse pointer-events-none z-20" />
       )}
 
       {/* Local Scanline Overlay if enabled */}
-      {scanlines && <div className="absolute inset-0 crt-scanlines pointer-events-none z-20" />}
+      {!floating && scanlines && <div className="absolute inset-0 crt-scanlines pointer-events-none z-20" />}
 
       {/* Subtle Depth Vignette */}
-      <div className="absolute inset-0 pointer-events-none z-20 shadow-[inset_0_0_85px_rgba(0,0,0,0.88)]" />
+      {!floating && (
+        <div className="absolute inset-0 pointer-events-none z-20 shadow-[inset_0_0_85px_rgba(0,0,0,0.88)]" />
+      )}
     </div>
   );
 });

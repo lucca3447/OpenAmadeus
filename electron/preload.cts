@@ -4,16 +4,22 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'get_backend_port',
   'get_floating_mode',
   'set_floating_mode',
+  'get_floating_size',
+  'set_floating_size',
   'set_always_on_top',
+  'get_click_through',
   'set_click_through',
   'update_interactive_rects',
   'set_close_to_tray',
   'set_global_ptt_shortcut',
   'pick_folder_dialog',
+  'hide_window',
 ]);
 
 const ALLOWED_EVENT_CHANNELS = new Set([
   'amadeus://floating-mode',
+  'amadeus://floating-size',
+  'amadeus://click-through',
   'amadeus://boot-progress',
   'amadeus://global-ptt',
 ]);

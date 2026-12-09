@@ -36,6 +36,8 @@ export const JA_UI_TEXT = {
     viewCall: 'VN通話',
     viewTerminalTitle: '分割ターミナルモード（チャット＋サイドステージ）',
     viewCallTitle: 'ビジュアルノベル通話モード（フルスクリーン）',
+    viewMascot: 'マスコット',
+    viewMascotTitle: '透過フローティングマスコットモード（常に最前面）',
     scanlinesTitle: 'CRTスキャンライン効果の切替',
     newSessionTitle: '新しい対話セッションを開始',
     legalTitle: '法的通知および知的財産権について',

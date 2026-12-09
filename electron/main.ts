@@ -5,7 +5,13 @@ import { app, desktopCapturer, dialog, globalShortcut, ipcMain, session } from '
 import { DEFAULT_PTT_SHORTCUT, registerGlobalPtt } from './hotkeys.js';
 import { InteractiveRect, OverlayController } from './overlay.js';
 import { SidecarManager } from './sidecar.js';
-import { allocateBackendPort, loadDesktopConfig, resolveDataDir } from './sidecarHelpers.js';
+import {
+  allocateBackendPort,
+  FloatingSize,
+  loadDesktopConfig,
+  normalizeFloatingSize,
+  resolveDataDir,
+} from './sidecarHelpers.js';
 import { startStaticUiServer, StaticUiServer } from './staticServer.js';
 import { setupSystemTray, TrayController } from './tray.js';
 
@@ -121,6 +127,18 @@ if (!gotSingleInstanceLock) {
       iconPath,
       uiOrigin,
       shouldCloseToTray: () => Boolean(sidecar?.closeToTray),
+      getFloatingPrefs: () => ({
+        size: normalizeFloatingSize(sidecar?.config.floating_size),
+        x: sidecar?.config.floating_x ?? null,
+        y: sidecar?.config.floating_y ?? null,
+      }),
+      saveFloatingPrefs: (patch) => {
+        sidecar?.updateConfig({
+          ...(patch.size !== undefined ? { floating_size: patch.size } : {}),
+          ...(patch.x !== undefined ? { floating_x: patch.x } : {}),
+          ...(patch.y !== undefined ? { floating_y: patch.y } : {}),
+        });
+      },
       onStateChanged: () => trayCtrl?.refreshMenu(),
     });
 
@@ -129,14 +147,22 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('set_floating_mode', (_e, args: { enabled?: boolean }) =>
       overlay?.setFloatingMode(Boolean(args?.enabled)) ?? false
     );
+    ipcMain.handle('get_floating_size', () => overlay?.getFloatingSize() ?? 'md');
+    ipcMain.handle('set_floating_size', (_e, args: { size?: FloatingSize }) =>
+      overlay?.setFloatingSize(normalizeFloatingSize(args?.size)) ?? 'md'
+    );
     ipcMain.handle('set_always_on_top', (_e, args: { enabled?: boolean }) =>
       overlay?.setAlwaysOnTop(Boolean(args?.enabled)) ?? false
     );
+    ipcMain.handle('get_click_through', () => overlay?.isClickThrough() ?? false);
     ipcMain.handle('set_click_through', (_e, args: { enabled?: boolean }) =>
       overlay?.setClickThrough(Boolean(args?.enabled)) ?? false
     );
     ipcMain.handle('update_interactive_rects', (_e, args: { rects?: InteractiveRect[] }) => {
       overlay?.updateInteractiveRects(args?.rects ?? []);
+    });
+    ipcMain.handle('hide_window', () => {
+      overlay?.hide();
     });
     ipcMain.handle('set_close_to_tray', (_e, args: { enabled?: boolean }) => {
       sidecar?.updateConfig({ close_to_tray: Boolean(args?.enabled) });

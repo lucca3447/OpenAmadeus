@@ -1,4 +1,10 @@
 import { BrowserWindow, screen, shell } from 'electron';
+import {
+  FLOATING_SIZE_PRESETS,
+  FloatingSize,
+  normalizeFloatingSize,
+  resolveFloatingBounds,
+} from './sidecarHelpers.js';
 
 export interface InteractiveRect {
   x: number;
@@ -12,22 +18,27 @@ export interface OverlayWindowHooks {
   iconPath?: string;
   uiOrigin: string;
   shouldCloseToTray: () => boolean;
+  getFloatingPrefs: () => { size: FloatingSize; x: number | null; y: number | null };
+  saveFloatingPrefs: (patch: { size?: FloatingSize; x?: number | null; y?: number | null }) => void;
   onStateChanged?: () => void;
 }
 
 export class OverlayController {
   private window: BrowserWindow | null = null;
   private floatingMode = false;
+  private floatingSize: FloatingSize = 'md';
   private alwaysOnTop = false;
   private clickThrough = false;
   private interactiveRects: InteractiveRect[] = [];
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private moveSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private lastIgnoring = false;
   private quitting = false;
   private readonly hooks: OverlayWindowHooks;
 
   constructor(hooks: OverlayWindowHooks) {
     this.hooks = hooks;
+    this.floatingSize = normalizeFloatingSize(hooks.getFloatingPrefs().size);
   }
 
   public getWindow(): BrowserWindow | null {
@@ -36,6 +47,10 @@ export class OverlayController {
 
   public isFloatingMode(): boolean {
     return this.floatingMode;
+  }
+
+  public getFloatingSize(): FloatingSize {
+    return this.floatingSize;
   }
 
   public isAlwaysOnTop(): boolean {
@@ -66,13 +81,19 @@ export class OverlayController {
       this.clickThrough = false;
     }
 
+    const prefs = this.hooks.getFloatingPrefs();
+    this.floatingSize = normalizeFloatingSize(prefs.size);
+    const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+    const floatingBounds = resolveFloatingBounds(prefs.x, prefs.y, this.floatingSize, workAreas);
+
     const win = new BrowserWindow({
       title: 'OpenAmadeus Companion',
-      width: floating ? 420 : 1280,
-      height: floating ? 620 : 800,
-      minWidth: floating ? 320 : 420,
-      minHeight: floating ? 420 : 520,
-      resizable: true,
+      width: floating ? floatingBounds.width : 1280,
+      height: floating ? floatingBounds.height : 800,
+      ...(floating ? { x: floatingBounds.x, y: floatingBounds.y } : { center: true }),
+      minWidth: floating ? 240 : 420,
+      minHeight: floating ? 340 : 520,
+      resizable: !floating,
       frame: !floating,
       transparent: floating,
       hasShadow: !floating,
@@ -80,7 +101,6 @@ export class OverlayController {
       backgroundColor: floating ? '#00000000' : '#09090b',
       autoHideMenuBar: true,
       icon: this.hooks.iconPath,
-      center: true,
       show: false,
       webPreferences: {
         preload: this.hooks.preloadPath,
@@ -89,6 +109,22 @@ export class OverlayController {
         sandbox: true,
       },
     });
+
+    if (floating && this.alwaysOnTop) {
+      win.setAlwaysOnTop(true, 'screen-saver');
+    }
+
+    if (floating) {
+      win.on('moved', () => {
+        if (this.moveSaveTimer) clearTimeout(this.moveSaveTimer);
+        this.moveSaveTimer = setTimeout(() => {
+          if (!win.isDestroyed()) {
+            const b = win.getBounds();
+            this.hooks.saveFloatingPrefs({ x: b.x, y: b.y });
+          }
+        }, 300);
+      });
+    }
 
     win.webContents.setWindowOpenHandler(({ url }) => {
       try {
@@ -194,11 +230,31 @@ export class OverlayController {
     return true;
   }
 
+  public setFloatingSize(nextSize: FloatingSize): FloatingSize {
+    const normalized = normalizeFloatingSize(nextSize);
+    this.floatingSize = normalized;
+    this.hooks.saveFloatingPrefs({ size: normalized });
+
+    const win = this.getWindow();
+    if (win && this.floatingMode) {
+      const prev = win.getBounds();
+      const target = FLOATING_SIZE_PRESETS[normalized];
+      const anchorX = prev.x + prev.width - target.width;
+      const anchorY = prev.y + prev.height - target.height;
+      const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+      const nextBounds = resolveFloatingBounds(anchorX, anchorY, normalized, workAreas);
+      win.setBounds(nextBounds);
+      this.hooks.saveFloatingPrefs({ x: nextBounds.x, y: nextBounds.y });
+    }
+    this.emit('amadeus://floating-size', normalized);
+    return normalized;
+  }
+
   public setAlwaysOnTop(enabled: boolean): boolean {
     this.alwaysOnTop = enabled;
     const win = this.getWindow();
     if (!win) return false;
-    win.setAlwaysOnTop(enabled);
+    win.setAlwaysOnTop(enabled, enabled ? 'screen-saver' : 'normal');
     this.hooks.onStateChanged?.();
     return true;
   }
@@ -216,6 +272,7 @@ export class OverlayController {
       this.stopWatchdog();
       win.setIgnoreMouseEvents(false);
       this.lastIgnoring = false;
+      this.emit('amadeus://click-through', false);
       this.hooks.onStateChanged?.();
       return true;
     }
@@ -223,6 +280,7 @@ export class OverlayController {
     win.setIgnoreMouseEvents(true, { forward: true });
     this.lastIgnoring = true;
     this.startWatchdog();
+    this.emit('amadeus://click-through', true);
     this.hooks.onStateChanged?.();
     return true;
   }

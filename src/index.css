@@ -14,8 +14,17 @@
   }
 
   html.amadeus-floating,
-  html.amadeus-floating body {
+  html.amadeus-floating body,
+  html.amadeus-floating #root {
     background-color: transparent !important;
+  }
+
+  .amadeus-drag-region {
+    -webkit-app-region: drag;
+  }
+
+  .amadeus-no-drag {
+    -webkit-app-region: no-drag;
   }
 }
 

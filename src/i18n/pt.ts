@@ -36,6 +36,8 @@ export const PT_UI_TEXT = {
     viewCall: 'CHAMADA VN',
     viewTerminalTitle: 'Modo Terminal Split-View (Chat + Palco Lateral)',
     viewCallTitle: 'Modo Videochamada Visual Novel (Tela Cheia)',
+    viewMascot: 'Mascote',
+    viewMascotTitle: 'Modo Mascote Flutuante Transparente (Always-on-Top)',
     scanlinesTitle: 'Alternar Filtro CRT / Scanlines',
     newSessionTitle: 'Iniciar Nova Sessão de Diálogo',
     legalTitle: 'Avisos Legais e Propriedade Intelectual',

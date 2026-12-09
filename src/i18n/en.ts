@@ -36,6 +36,8 @@ export const EN_UI_TEXT = {
     viewCall: 'VN CALL',
     viewTerminalTitle: 'Split-View Terminal Mode (Chat + Side Stage)',
     viewCallTitle: 'Visual Novel Video Call Mode (Fullscreen)',
+    viewMascot: 'Mascot',
+    viewMascotTitle: 'Transparent Floating Mascot Mode (Always-on-Top)',
     scanlinesTitle: 'Toggle CRT Scanlines Filter',
     newSessionTitle: 'Start New Dialogue Session',
     legalTitle: 'Legal Notices & Intellectual Property',
