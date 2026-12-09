@@ -193,10 +193,10 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
               <button
                 type="button"
                 onClick={() => void setFloatingMascotMode(true)}
-                title={t.viewMascotTitle}
-                className="px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 text-zinc-400 hover:text-amber-200 transition-all"
+                title={`${t.viewMascotTitle} (Ctrl+Shift+M)`}
+                className="ml-0.5 px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 border border-orange-500/45 bg-orange-500/15 text-amber-100 hover:bg-orange-500 hover:text-black transition-all"
               >
-                <PictureInPicture2 className="w-3.5 h-3.5 text-orange-400" />
+                <PictureInPicture2 className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">{t.viewMascot}</span>
               </button>
             )}

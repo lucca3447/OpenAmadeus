@@ -268,7 +268,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
 
         {showBubble && (
           <div
-            className={`w-full rounded-sm bg-[#0b0a0c]/85 backdrop-blur-md border border-orange-500/35 border-l-2 border-l-orange-500 px-3 py-2 shadow-[0_6px_24px_rgba(0,0,0,0.75)] transition-opacity duration-200 ${
+            className={`w-full rounded-sm bg-[#0b0a0d]/96 backdrop-blur-md border border-orange-400/80 border-l-[3px] border-l-orange-400 ring-1 ring-black/90 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)] transition-opacity duration-200 ${
               clickThrough ? 'pointer-events-none' : 'pointer-events-auto amadeus-no-drag'
             }`}
           >
@@ -282,10 +282,10 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
                         ? 'bg-amber-300 animate-pulse'
                         : isSpeaking
                           ? 'bg-orange-400 shadow-[0_0_6px_#fb923c]'
-                          : 'bg-zinc-500'
+                          : 'bg-zinc-400'
                   }`}
                 />
-                <span className="engraved-serif text-[10px] font-bold text-amber-200 tracking-wider truncate">
+                <span className="engraved-serif text-[10px] font-bold text-amber-100 tracking-wider truncate">
                   {personaName}
                 </span>
               </div>
@@ -296,9 +296,9 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
                       type="button"
                       onClick={onStopSpeaking}
                       title="Parar fala"
-                      className="p-0.5 text-zinc-400 hover:text-rose-400 transition-colors"
+                      className="p-0.5 text-zinc-200 hover:text-rose-400 transition-colors"
                     >
-                      <VolumeX className="w-3 h-3" />
+                      <VolumeX className="w-3.5 h-3.5" />
                     </button>
                   )}
                   <button
@@ -306,15 +306,15 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
                     onClick={() => setPinSubtitle((prev) => !prev)}
                     title={pinSubtitle ? 'Desafixar legenda' : 'Fixar legenda'}
                     className={`p-0.5 transition-colors ${
-                      pinSubtitle ? 'text-orange-400' : 'text-zinc-500 hover:text-zinc-200'
+                      pinSubtitle ? 'text-orange-400' : 'text-zinc-300 hover:text-white'
                     }`}
                   >
-                    {pinSubtitle ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
+                    {pinSubtitle ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
                   </button>
                 </div>
               )}
             </div>
-            <p className="text-xs leading-snug text-slate-100 font-sans line-clamp-4 break-words">
+            <p className="text-xs leading-snug text-white font-sans line-clamp-4 break-words">
               {displayBubbleText}
             </p>
           </div>
@@ -323,7 +323,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
         {chatOpen && !clickThrough && (
           <form
             onSubmit={handleSubmitDraft}
-            className="w-full flex items-center gap-1.5 rounded-sm bg-[#0b0a0c]/92 backdrop-blur-md border border-orange-500/50 px-2 py-1.5 shadow-[0_6px_20px_rgba(0,0,0,0.8)] pointer-events-auto amadeus-no-drag"
+            className="w-full flex items-center gap-1.5 rounded-sm bg-[#0b0a0d]/96 backdrop-blur-md border border-orange-400/85 ring-1 ring-black/90 px-2.5 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.85)] pointer-events-auto amadeus-no-drag"
           >
             <input
               ref={inputRef}
@@ -335,7 +335,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               }}
               placeholder="Falar com Amadeus..."
               disabled={isProcessing}
-              className="flex-1 bg-transparent text-xs text-slate-100 placeholder-zinc-500 focus:outline-none font-sans"
+              className="flex-1 bg-transparent text-xs text-white placeholder-zinc-400 focus:outline-none font-sans"
             />
             <button
               type="submit"
@@ -355,17 +355,15 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               type="button"
               onClick={handleToggleClickThrough}
               title="Destravar Click-Through"
-              className="pointer-events-auto amadeus-no-drag inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0b0a0c]/85 border border-orange-500/45 text-[10px] font-mono text-amber-200 hover:text-white hover:border-orange-400 shadow-md transition-colors"
+              className="pointer-events-auto amadeus-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0b0a0d]/96 border border-orange-400 ring-1 ring-black/90 text-[11px] font-mono font-bold text-amber-100 hover:bg-orange-500 hover:text-black shadow-[0_6px_20px_rgba(0,0,0,0.85)] transition-colors"
             >
-              <LockOpen className="w-3 h-3 text-orange-400" />
-              <span>Click-Through</span>
+              <LockOpen className="w-3.5 h-3.5 text-orange-400" />
+              <span>Destravar</span>
             </button>
           </div>
         ) : (
           <div
-            className={`pointer-events-auto amadeus-no-drag flex items-center gap-1 px-2 py-1 rounded-full bg-[#0b0a0c]/88 backdrop-blur-md border border-orange-500/35 shadow-[0_4px_18px_rgba(0,0,0,0.85)] transition-opacity duration-150 ${
-              chatOpen || isListening ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
-            }`}
+            className="pointer-events-auto amadeus-no-drag flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0b0a0d]/96 backdrop-blur-md border border-orange-400/80 ring-1 ring-black/90 shadow-[0_8px_24px_rgba(0,0,0,0.85)] opacity-90 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"
           >
             <button
               type="button"
@@ -373,8 +371,8 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               title="Microfone / Push-to-Talk (Ctrl+Shift+Space)"
               className={`p-1.5 rounded-full transition-colors ${
                 isListening
-                  ? 'bg-rose-500/25 text-rose-400 animate-pulse'
-                  : 'text-zinc-300 hover:text-orange-400 hover:bg-white/5'
+                  ? 'bg-rose-500/30 text-rose-300 animate-pulse'
+                  : 'text-zinc-100 hover:text-orange-300 hover:bg-white/10'
               }`}
             >
               {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
@@ -386,8 +384,8 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               title="Mensagem rápida"
               className={`p-1.5 rounded-full transition-colors ${
                 chatOpen
-                  ? 'bg-orange-500/20 text-orange-300'
-                  : 'text-zinc-300 hover:text-orange-400 hover:bg-white/5'
+                  ? 'bg-orange-500/30 text-amber-200'
+                  : 'text-zinc-100 hover:text-orange-300 hover:bg-white/10'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
@@ -399,8 +397,8 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               title={screenActive ? 'Parar visão de tela' : 'Compartilhar tela'}
               className={`p-1.5 rounded-full transition-colors ${
                 screenActive
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'text-zinc-300 hover:text-orange-400 hover:bg-white/5'
+                  ? 'bg-emerald-500/25 text-emerald-300'
+                  : 'text-zinc-100 hover:text-orange-300 hover:bg-white/10'
               }`}
             >
               {screenActive ? <Eye className="w-3.5 h-3.5" /> : <Monitor className="w-3.5 h-3.5" />}
@@ -410,7 +408,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               type="button"
               onClick={handleCycleSize}
               title="Alternar tamanho (P / M / G)"
-              className="px-1.5 py-0.5 rounded-full font-mono text-[10px] font-bold text-amber-200 hover:text-white hover:bg-white/10 transition-colors"
+              className="px-2 py-0.5 rounded-full bg-orange-500/25 border border-orange-400/70 font-mono text-[10px] font-bold text-amber-100 hover:bg-orange-500 hover:text-black transition-colors"
             >
               {SIZE_LABELS[size]}
             </button>
@@ -419,18 +417,18 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               type="button"
               onClick={handleToggleClickThrough}
               title="Ativar Click-Through (cliques atravessam a mascote)"
-              className="p-1.5 rounded-full text-zinc-300 hover:text-orange-400 hover:bg-white/5 transition-colors"
+              className="p-1.5 rounded-full text-zinc-100 hover:text-orange-300 hover:bg-white/10 transition-colors"
             >
               <Ghost className="w-3.5 h-3.5" />
             </button>
 
-            <span className="w-px h-3.5 bg-zinc-700/80 mx-0.5" />
+            <span className="w-px h-3.5 bg-zinc-600 mx-0.5" />
 
             <button
               type="button"
               onClick={() => void setFloatingMascotMode(false)}
-              title="Voltar para o Workbench"
-              className="p-1.5 rounded-full text-zinc-300 hover:text-amber-200 hover:bg-white/5 transition-colors"
+              title="Voltar para o Workbench (Ctrl+Shift+M)"
+              className="p-1.5 rounded-full text-zinc-100 hover:text-amber-200 hover:bg-white/10 transition-colors"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
@@ -439,7 +437,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               type="button"
               onClick={() => void hideDesktopWindow()}
               title="Ocultar para a bandeja"
-              className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+              className="p-1.5 rounded-full text-zinc-200 hover:text-white hover:bg-white/10 transition-colors"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>

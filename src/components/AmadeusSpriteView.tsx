@@ -472,7 +472,9 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
               alt="OpenAmadeus Companion Sprite"
               className="mx-auto my-auto max-h-full max-w-full w-auto h-auto object-contain object-center transition-opacity duration-150"
               style={{
-                filter: 'drop-shadow(0 0 28px rgba(249, 115, 22, 0.24))',
+                filter: floating
+                  ? 'drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45)) drop-shadow(0 0 18px rgba(249, 115, 22, 0.28))'
+                  : 'drop-shadow(0 0 28px rgba(249, 115, 22, 0.24))',
               }}
               draggable={false}
               onError={() => setImageError(true)}

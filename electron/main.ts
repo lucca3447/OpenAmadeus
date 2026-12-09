@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, desktopCapturer, dialog, globalShortcut, ipcMain, session } from 'electron';
-import { DEFAULT_PTT_SHORTCUT, registerGlobalPtt } from './hotkeys.js';
+import { DEFAULT_PTT_SHORTCUT, registerGlobalPtt, registerMascotToggleShortcut } from './hotkeys.js';
 import { InteractiveRect, OverlayController } from './overlay.js';
 import { SidecarManager } from './sidecar.js';
 import {
@@ -195,6 +195,10 @@ if (!gotSingleInstanceLock) {
     const pttShortcut = cfg.global_ptt_shortcut || DEFAULT_PTT_SHORTCUT;
     registerGlobalPtt(pttShortcut, () => {
       overlay?.emit('amadeus://global-ptt', { pressed: true, mode: 'toggle' });
+    });
+    registerMascotToggleShortcut(() => {
+      if (!overlay) return;
+      overlay.setFloatingMode(!overlay.isFloatingMode());
     });
 
     overlay.createWindow(false);
