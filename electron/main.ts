@@ -9,9 +9,12 @@ import { SidecarManager } from './sidecar.js';
 import {
   allocateBackendPort,
   FloatingSize,
+  isTrustedElectronPermission,
   loadDesktopConfig,
   normalizeFloatingSize,
+  normalizeOrigin,
   resolveDataDir,
+  selectDesktopCaptureSource,
 } from './sidecarHelpers.js';
 import { startStaticUiServer, StaticUiServer } from './staticServer.js';
 import { setupSystemTray, TrayController } from './tray.js';
@@ -93,40 +96,6 @@ if (!gotSingleInstanceLock) {
       uiOrigin = staticServer.origin;
     }
 
-    const trustedOrigin = new URL(uiOrigin).origin;
-    const isAllowedPermission = (permission: string): boolean =>
-      permission === 'media' ||
-      permission === 'mediaKeySystem' ||
-      permission === 'clipboard-sanitized-write' ||
-      permission === 'clipboard-read';
-    session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
-      if (requestingOrigin !== trustedOrigin) return false;
-      return isAllowedPermission(permission);
-    });
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
-      const reqOrigin = details.requestingUrl ? new URL(details.requestingUrl).origin : '';
-      if (reqOrigin !== trustedOrigin) {
-        callback(false);
-        return;
-      }
-      callback(isAllowedPermission(permission));
-    });
-    session.defaultSession.setDisplayMediaRequestHandler(
-      async (_request, callback) => {
-        try {
-          const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-          if (sources.length > 0) {
-            callback({ video: sources[0] });
-            return;
-          }
-        } catch {
-          // fallback below
-        }
-        callback({});
-      },
-      { useSystemPicker: true }
-    );
-
     const dataDir = resolveDataDir();
     const logger = new AppLogger(dataDir);
     logger.info('Main', `OpenAmadeus Electron starting (uiOrigin=${uiOrigin}, dataDir=${dataDir})`);
@@ -136,6 +105,61 @@ if (!gotSingleInstanceLock) {
     process.on('unhandledRejection', (reason) => {
       logger.error('Main', `unhandledRejection: ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`);
     });
+
+    const trustedOrigin = normalizeOrigin(uiOrigin);
+    let pendingDisplaySource: { id: string; expiresAt: number } | null = null;
+    const consumePendingDisplaySource = (): string | null => {
+      if (!pendingDisplaySource) return null;
+      const { id, expiresAt } = pendingDisplaySource;
+      pendingDisplaySource = null;
+      return Date.now() <= expiresAt ? id : null;
+    };
+
+    session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
+      const origin = normalizeOrigin(requestingOrigin || details?.requestingUrl);
+      if (origin !== trustedOrigin) return false;
+      return isTrustedElectronPermission(permission);
+    });
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+      const reqOrigin = normalizeOrigin(details.requestingUrl);
+      if (reqOrigin !== trustedOrigin) {
+        callback(false);
+        return;
+      }
+      callback(isTrustedElectronPermission(permission));
+    });
+
+    const handleDisplayMediaRequest = async (
+      request: Electron.DisplayMediaRequestHandlerHandlerRequest,
+      callback: (streams: Electron.Streams) => void
+    ) => {
+      const reqOrigin = normalizeOrigin(request.frame?.url || request.securityOrigin);
+      if (reqOrigin && reqOrigin !== trustedOrigin) {
+        logger.warn('Vision', `Blocked display media request from untrusted origin: ${reqOrigin}`);
+        callback({});
+        return;
+      }
+      const preferredId = consumePendingDisplaySource();
+      try {
+        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+        const chosen = selectDesktopCaptureSource(sources, preferredId);
+        if (chosen) {
+          callback({ video: chosen });
+          return;
+        }
+        logger.warn('Vision', 'No desktop capture sources available for getDisplayMedia');
+      } catch (err) {
+        logger.error('Vision', `desktopCapturer.getSources failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      callback({});
+    };
+
+    // useSystemPicker is only supported on macOS 15+; omitting it on Windows/Linux avoids broken native picker paths.
+    if (process.platform === 'darwin') {
+      session.defaultSession.setDisplayMediaRequestHandler(handleDisplayMediaRequest, { useSystemPicker: true });
+    } else {
+      session.defaultSession.setDisplayMediaRequestHandler(handleDisplayMediaRequest);
+    }
 
     const cfg = loadDesktopConfig(dataDir);
     const port = await allocateBackendPort(8000);
@@ -212,6 +236,31 @@ if (!gotSingleInstanceLock) {
       const result = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
       if (result.canceled || result.filePaths.length === 0) return null;
       return result.filePaths[0];
+    });
+    ipcMain.handle('list_desktop_sources', async () => {
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen', 'window'],
+          thumbnailSize: { width: 320, height: 180 },
+        });
+        return sources
+          .filter((s) => Boolean(s.name && s.name.trim()))
+          .map((s) => ({
+            id: s.id,
+            name: s.name.trim(),
+            kind: s.id.startsWith('screen:') ? ('screen' as const) : ('window' as const),
+            thumbnailDataUrl: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(),
+          }))
+          .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'screen' ? -1 : 1));
+      } catch (err) {
+        logger.error('Vision', `list_desktop_sources failed: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      }
+    });
+    ipcMain.handle('select_desktop_source', (_e, args: { sourceId?: string | null }) => {
+      const id = typeof args?.sourceId === 'string' ? args.sourceId.trim() : '';
+      pendingDisplaySource = id ? { id, expiresAt: Date.now() + 15_000 } : null;
+      return Boolean(pendingDisplaySource);
     });
 
     trayCtrl = setupSystemTray(iconPath, overlay, sidecar, () => {

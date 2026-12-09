@@ -4,12 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   allocateBackendPort,
+  isTrustedElectronPermission,
   loadDesktopConfig,
   normalizeAccelerator,
+  normalizeOrigin,
   resolveDataDir,
   resolveFloatingBounds,
   resolveSafeStaticPath,
   saveDesktopConfig,
+  selectDesktopCaptureSource,
 } from './sidecarHelpers.ts';
 
 // 1. resolveDataDir respects AMADEUS_DATA_DIR override
@@ -64,5 +67,24 @@ assert.deepEqual(validSaved, { x: 120, y: 80, width: 280, height: 400 });
 const offscreenSaved = resolveFloatingBounds(3200, 100, 'lg', [primaryArea]);
 assert.equal(offscreenSaved.x, 1920 - 440 - 20);
 assert.equal(offscreenSaved.y, 1040 - 620 - 16);
+
+// 7. Electron permission & origin helpers allow display-capture for trusted origin only
+assert.equal(normalizeOrigin('http://127.0.0.1:5173/index.html?floating=1'), 'http://127.0.0.1:5173');
+assert.equal(normalizeOrigin('not-a-url'), '');
+assert.equal(normalizeOrigin(null), '');
+assert.equal(isTrustedElectronPermission('display-capture'), true);
+assert.equal(isTrustedElectronPermission('media'), true);
+assert.equal(isTrustedElectronPermission('geolocation'), false);
+
+// 8. selectDesktopCaptureSource respects preferred ID and falls back to screen before window
+const mockSources = [
+  { id: 'window:10:0', name: 'Browser' },
+  { id: 'screen:1:0', name: 'Screen 1' },
+  { id: 'screen:2:0', name: 'Screen 2' },
+];
+assert.equal(selectDesktopCaptureSource(mockSources, 'window:10:0')?.id, 'window:10:0');
+assert.equal(selectDesktopCaptureSource(mockSources, 'missing:id')?.id, 'screen:1:0');
+assert.equal(selectDesktopCaptureSource(mockSources, null)?.id, 'screen:1:0');
+assert.equal(selectDesktopCaptureSource([], null), null);
 
 console.log('sidecarHelpers checks passed.');

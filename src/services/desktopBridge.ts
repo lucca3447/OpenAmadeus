@@ -13,6 +13,13 @@ export interface DesktopRect {
   height: number;
 }
 
+export interface DesktopDisplaySource {
+  id: string;
+  name: string;
+  kind: 'screen' | 'window';
+  thumbnailDataUrl: string;
+}
+
 export interface DesktopRuntimeState {
   isDesktop: boolean;
   backendUrl: string;
@@ -43,6 +50,10 @@ function getDesktopBridge(): ElectronDesktopBridge | null {
 
 export function isDesktopApp(): boolean {
   return getDesktopBridge() !== null;
+}
+
+export function getDesktopPlatform(): string | null {
+  return getDesktopBridge()?.platform ?? null;
 }
 
 export async function invokeDesktop<T = unknown>(
@@ -134,4 +145,16 @@ export async function setGlobalPttShortcut(shortcut: string): Promise<boolean> {
 export async function pickFolderDialog(defaultPath?: string): Promise<string | null> {
   if (!isDesktopApp()) return null;
   return await invokeDesktop<string | null>('pick_folder_dialog', { defaultPath: defaultPath || null });
+}
+
+export async function listDesktopSources(): Promise<DesktopDisplaySource[]> {
+  if (!isDesktopApp()) return [];
+  const res = await invokeDesktop<DesktopDisplaySource[]>('list_desktop_sources');
+  return Array.isArray(res) ? res : [];
+}
+
+export async function selectDesktopSource(sourceId: string | null): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  const res = await invokeDesktop<boolean>('select_desktop_source', { sourceId });
+  return Boolean(res);
 }

@@ -556,6 +556,15 @@ export const PT_UI_TEXT = {
       allowBtn: 'Autorizar Cloud',
       cancelBtn: 'Cancelar',
     },
+    picker: {
+      title: 'Escolher Tela ou Janela',
+      screensHeading: 'Telas',
+      windowsHeading: 'Janelas',
+      refreshBtn: 'Atualizar',
+      cancelBtn: 'Cancelar',
+      emptySourcesError: 'Nenhuma tela ou janela disponível para captura.',
+      captureFailedError: 'Não foi possível iniciar a transmissão de tela.',
+    },
     settings: {
       engineSectionLabel: 'Motor de Visão (3-Tier)',
       engineAutoTitle: 'Unificado Automático (Cloud)',

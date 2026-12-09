@@ -43,6 +43,7 @@ import { useChatTurn } from './hooks/useChatTurn';
 import { useVision } from './hooks/useVision';
 import { useVisionCoPilot } from './hooks/useVisionCoPilot';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
+import { DesktopSourcePickerModal } from './components/vision/DesktopSourcePickerModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
 import { AttachmentPreviewModal } from './components/vision/AttachmentPreviewModal';
 import type { PreviewableAttachment } from './components/vision/AttachmentTray';
@@ -722,6 +723,17 @@ export const App: React.FC = () => {
           onRejectTool={handleRejectTool}
           onDismissApproval={handleDismissApproval}
         />
+        {vision.visionError && (
+          <div className="fixed top-2 left-2 right-2 z-50 pointer-events-auto">
+            <div className="flex items-start gap-2 p-2 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-[11px] font-sans shadow-lg">
+              <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+              <span className="flex-1">{vision.visionError}</span>
+              <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {vision.pendingConsent && (
           <CloudVisionConsentModal
             isOpen={Boolean(vision.pendingConsent)}
@@ -732,6 +744,17 @@ export const App: React.FC = () => {
               vision.updateVisionSettings({ engineMode: 'local' });
             }}
             onCancel={vision.dismissCloudConsent}
+            lang={uiLang}
+          />
+        )}
+        {vision.desktopSources && (
+          <DesktopSourcePickerModal
+            isOpen={Boolean(vision.desktopSources)}
+            sources={vision.desktopSources}
+            isLoading={vision.isLoadingDesktopSources}
+            onSelect={(id) => void vision.confirmDesktopSource(id)}
+            onRefresh={() => void vision.refreshDesktopSources()}
+            onCancel={vision.cancelDesktopSourcePicker}
             lang={uiLang}
           />
         )}
@@ -1172,6 +1195,18 @@ export const App: React.FC = () => {
             handleOpenSettingsWithSection('vision');
           }}
           onCancel={vision.dismissCloudConsent}
+          lang={uiLang}
+        />
+      )}
+
+      {vision.desktopSources && (
+        <DesktopSourcePickerModal
+          isOpen={Boolean(vision.desktopSources)}
+          sources={vision.desktopSources}
+          isLoading={vision.isLoadingDesktopSources}
+          onSelect={(id) => void vision.confirmDesktopSource(id)}
+          onRefresh={() => void vision.refreshDesktopSources()}
+          onCancel={vision.cancelDesktopSourcePicker}
           lang={uiLang}
         />
       )}

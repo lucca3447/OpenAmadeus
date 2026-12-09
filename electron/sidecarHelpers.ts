@@ -185,3 +185,36 @@ export function resolveSafeStaticPath(distRoot: string, urlPath: string): string
   }
   return candidate;
 }
+
+const TRUSTED_ELECTRON_PERMISSIONS = new Set([
+  'media',
+  'mediaKeySystem',
+  'display-capture',
+  'clipboard-sanitized-write',
+  'clipboard-read',
+]);
+
+export function normalizeOrigin(raw: string | null | undefined): string {
+  if (!raw) return '';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return '';
+  }
+}
+
+export function isTrustedElectronPermission(permission: string): boolean {
+  return TRUSTED_ELECTRON_PERMISSIONS.has(permission);
+}
+
+export function selectDesktopCaptureSource<T extends { id: string }>(
+  sources: readonly T[],
+  preferredId?: string | null
+): T | null {
+  if (sources.length === 0) return null;
+  if (preferredId) {
+    const match = sources.find((s) => s.id === preferredId);
+    if (match) return match;
+  }
+  return sources.find((s) => s.id.startsWith('screen:')) ?? sources[0];
+}

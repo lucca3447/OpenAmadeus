@@ -14,6 +14,13 @@ import {
 } from '../services/vision/types';
 import { detectVisualVoiceTrigger } from '../services/vision/voiceTrigger';
 import { webFrameSource } from '../services/vision/webFrameSource';
+import {
+  getDesktopPlatform,
+  isDesktopApp,
+  listDesktopSources,
+  selectDesktopSource,
+  type DesktopDisplaySource,
+} from '../services/desktopBridge';
 import type { ChatAttachmentMeta } from '../types/amadeus';
 
 const STORAGE_VISION_SETTINGS = 'amadeus_vision_settings';
@@ -100,6 +107,8 @@ export function useVision({
   const [visionError, setVisionError] = useState<string | null>(null);
   const [isExtractingFile, setIsExtractingFile] = useState(false);
   const [pendingConsent, setPendingConsent] = useState<PendingCloudConsent | null>(null);
+  const [desktopSources, setDesktopSources] = useState<DesktopDisplaySource[] | null>(null);
+  const [isLoadingDesktopSources, setIsLoadingDesktopSources] = useState(false);
 
   const settingsRef = useRef(visionSettings);
   settingsRef.current = visionSettings;
@@ -203,13 +212,8 @@ export function useVision({
     };
   }, [frameSource]);
 
-  const toggleScreen = useCallback(async () => {
-    setVisionError(null);
-    if (screenActive) {
-      stopScreen();
-      return;
-    }
-    const startNow = async () => {
+  const startScreenStreamNow = useCallback(
+    async (surfaceNotAllowed: boolean) => {
       try {
         const stream = await frameSource.startScreenStream(() => {
           setScreenActive(false);
@@ -219,15 +223,61 @@ export function useVision({
         setScreenActive(true);
         setIsPaused(false);
       } catch (err: any) {
-        if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
+        console.warn('[Vision] startScreenStream failed:', err);
+        const isUserCancel = err?.name === 'AbortError' || (!surfaceNotAllowed && err?.name === 'NotAllowedError');
+        if (!isUserCancel) {
           setVisionError(err?.message || 'Failed to start screen sharing.');
         }
       }
-    };
+    },
+    [frameSource]
+  );
+
+  const openDesktopSourcePicker = useCallback(async () => {
+    setIsLoadingDesktopSources(true);
+    try {
+      const sources = await listDesktopSources();
+      if (sources.length === 0) {
+        setDesktopSources(null);
+        setVisionError('No screen or window available for capture.');
+        return;
+      }
+      setDesktopSources(sources);
+    } finally {
+      setIsLoadingDesktopSources(false);
+    }
+  }, []);
+
+  const confirmDesktopSource = useCallback(
+    async (sourceId: string) => {
+      setVisionError(null);
+      setDesktopSources(null);
+      await selectDesktopSource(sourceId);
+      await startScreenStreamNow(true);
+    },
+    [startScreenStreamNow]
+  );
+
+  const cancelDesktopSourcePicker = useCallback(() => {
+    setDesktopSources(null);
+    void selectDesktopSource(null);
+  }, []);
+
+  const toggleScreen = useCallback(async () => {
+    setVisionError(null);
+    if (screenActive) {
+      stopScreen();
+      return;
+    }
+    const useCustomDesktopPicker = isDesktopApp() && getDesktopPlatform() !== 'darwin';
     requestConsentIfNeeded('screen', () => {
-      void startNow();
+      if (useCustomDesktopPicker) {
+        void openDesktopSourcePicker();
+      } else {
+        void startScreenStreamNow(false);
+      }
     });
-  }, [frameSource, requestConsentIfNeeded, screenActive, stopScreen]);
+  }, [openDesktopSourcePicker, requestConsentIfNeeded, screenActive, startScreenStreamNow, stopScreen]);
 
   const toggleCamera = useCallback(async () => {
     setVisionError(null);
@@ -280,7 +330,7 @@ export function useVision({
   // In-app Alt+S shortcut for quick snapshot (OS-wide global hotkey lands in v0.6.0 Tauri)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (callState !== 'connected' || anyModalOpen) return;
+      if (callState !== 'connected' || anyModalOpen || desktopSources) return;
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void captureManualSnapshot();
@@ -288,7 +338,7 @@ export function useVision({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [anyModalOpen, callState, captureManualSnapshot]);
+  }, [anyModalOpen, callState, captureManualSnapshot, desktopSources]);
 
   const addFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -524,6 +574,11 @@ export function useVision({
     approveCloudConsent,
     dismissCloudConsent,
     revokeAllCloudConsents,
+    desktopSources,
+    isLoadingDesktopSources,
+    confirmDesktopSource,
+    cancelDesktopSourcePicker,
+    refreshDesktopSources: openDesktopSourcePicker,
     toggleScreen,
     toggleCamera,
     stopScreen,

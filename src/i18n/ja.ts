@@ -556,6 +556,15 @@ export const JA_UI_TEXT = {
       allowBtn: 'クラウドを許可',
       cancelBtn: 'キャンセル',
     },
+    picker: {
+      title: '画面またはウィンドウを選択',
+      screensHeading: '画面',
+      windowsHeading: 'ウィンドウ',
+      refreshBtn: '更新',
+      cancelBtn: 'キャンセル',
+      emptySourcesError: 'キャプチャ可能な画面やウィンドウが見つかりません。',
+      captureFailedError: '画面共有を開始できませんでした。',
+    },
     settings: {
       engineSectionLabel: '視覚エンジン (3-Tier)',
       engineAutoTitle: '統合オート (クラウド)',

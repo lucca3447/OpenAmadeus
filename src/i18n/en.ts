@@ -556,6 +556,15 @@ export const EN_UI_TEXT = {
       allowBtn: 'Allow Cloud',
       cancelBtn: 'Cancel',
     },
+    picker: {
+      title: 'Choose Screen or Window',
+      screensHeading: 'Screens',
+      windowsHeading: 'Windows',
+      refreshBtn: 'Refresh',
+      cancelBtn: 'Cancel',
+      emptySourcesError: 'No screen or window available for capture.',
+      captureFailedError: 'Failed to start screen sharing.',
+    },
     settings: {
       engineSectionLabel: 'Vision Engine (3-Tier)',
       engineAutoTitle: 'Unified Auto (Cloud)',

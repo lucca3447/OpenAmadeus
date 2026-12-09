@@ -13,6 +13,8 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'set_close_to_tray',
   'set_global_ptt_shortcut',
   'pick_folder_dialog',
+  'list_desktop_sources',
+  'select_desktop_source',
   'hide_window',
   'open_logs_folder',
 ]);
