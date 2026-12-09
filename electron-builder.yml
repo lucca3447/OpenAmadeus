@@ -22,6 +22,8 @@ extraResources:
       - "!weights/**"
       - "!data/**"
       - "!tests/**"
+      - "!training/vn_scripts/**"
+      - "!training/exemplars_*_local.jsonl"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
       - "!**/*.db*"
