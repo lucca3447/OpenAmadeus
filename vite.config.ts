@@ -5,8 +5,8 @@ import path from 'path';
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
-  // entries: scan only our app, not HTML inside server/rvc_env (gradio) — ORT loads its WASM glue (.mjs) at runtime from public/vad; pre-bundling breaks that lookup
-  optimizeDeps: { entries: ['index.html'], exclude: ['onnxruntime-web'] },
+  // entries: scan only our app, not HTML inside server/rvc_env (gradio) — exclude vad-web & ORT so Vite doesn't emit a broken CJS Dynamic require for onnxruntime-web/wasm
+  optimizeDeps: { entries: ['index.html'], exclude: ['@ricky0123/vad-web', 'onnxruntime-web', 'onnxruntime-web/wasm'] },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

@@ -20,6 +20,7 @@ export interface OverlayWindowHooks {
   shouldCloseToTray: () => boolean;
   getFloatingPrefs: () => { size: FloatingSize; x: number | null; y: number | null };
   saveFloatingPrefs: (patch: { size?: FloatingSize; x?: number | null; y?: number | null }) => void;
+  onLog?: (level: 'INFO' | 'WARN' | 'ERROR', source: string, message: string) => void;
   onStateChanged?: () => void;
 }
 
@@ -151,14 +152,16 @@ export class OverlayController {
     });
 
     win.webContents.on('did-fail-load', (_event, code, desc, validatedUrl) => {
-      console.error(`[Electron] did-fail-load (${code}): ${desc} -> ${validatedUrl}`);
+      this.hooks.onLog?.('ERROR', 'Overlay', `did-fail-load (${code}): ${desc} -> ${validatedUrl}`);
     });
     win.webContents.on('render-process-gone', (_event, details) => {
-      console.error('[Electron] render-process-gone:', details.reason, details.exitCode);
+      this.hooks.onLog?.('ERROR', 'Overlay', `render-process-gone: ${details.reason} (exit=${details.exitCode})`);
     });
     win.webContents.on('console-message', (details) => {
-      if (details.level === 'error' || details.level === 'warning') {
-        console.error(`[Renderer ${details.level}] ${details.message} (${details.sourceId}:${details.lineNumber})`);
+      if (details.level === 'error') {
+        this.hooks.onLog?.('ERROR', 'Renderer', `${details.message} (${details.sourceId}:${details.lineNumber})`);
+      } else if (details.level === 'warning') {
+        this.hooks.onLog?.('WARN', 'Renderer', `${details.message} (${details.sourceId}:${details.lineNumber})`);
       }
     });
     win.webContents.on('before-input-event', (event, input) => {

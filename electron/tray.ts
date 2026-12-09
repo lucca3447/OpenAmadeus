@@ -1,4 +1,4 @@
-import { app, Menu, nativeImage, Tray } from 'electron';
+import { app, Menu, nativeImage, shell, Tray } from 'electron';
 import { OverlayController } from './overlay.js';
 import { SidecarManager } from './sidecar.js';
 
@@ -59,6 +59,12 @@ export function setupSystemTray(
       {
         label: 'Ocultar para Bandeja',
         click: () => overlay.hide(),
+      },
+      {
+        label: 'Abrir Pasta de Logs',
+        click: () => {
+          void shell.openPath(sidecar.dataDir);
+        },
       },
       { type: 'separator' },
       {

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, desktopCapturer, dialog, globalShortcut, ipcMain, session } from 'electron';
+import { app, desktopCapturer, dialog, globalShortcut, ipcMain, session, shell } from 'electron';
 import { DEFAULT_PTT_SHORTCUT, registerGlobalPtt, registerMascotToggleShortcut } from './hotkeys.js';
+import { AppLogger } from './logger.js';
 import { InteractiveRect, OverlayController } from './overlay.js';
 import { SidecarManager } from './sidecar.js';
 import {
@@ -127,8 +128,18 @@ if (!gotSingleInstanceLock) {
     );
 
     const dataDir = resolveDataDir();
+    const logger = new AppLogger(dataDir);
+    logger.info('Main', `OpenAmadeus Electron starting (uiOrigin=${uiOrigin}, dataDir=${dataDir})`);
+    process.on('uncaughtException', (err) => {
+      logger.error('Main', `uncaughtException: ${err?.stack || String(err)}`);
+    });
+    process.on('unhandledRejection', (reason) => {
+      logger.error('Main', `unhandledRejection: ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`);
+    });
+
     const cfg = loadDesktopConfig(dataDir);
     const port = await allocateBackendPort(8000);
+    logger.info('Main', `Allocated backend port ${port}`);
     sidecar = new SidecarManager(port, dataDir, cfg);
 
     const iconPath = resolveIconPath();
@@ -151,6 +162,7 @@ if (!gotSingleInstanceLock) {
           ...(patch.y !== undefined ? { floating_y: patch.y } : {}),
         });
       },
+      onLog: (level, source, msg) => logger.write(level, source, msg),
       onStateChanged: () => trayCtrl?.refreshMenu(),
     });
 
@@ -175,6 +187,9 @@ if (!gotSingleInstanceLock) {
     });
     ipcMain.handle('hide_window', () => {
       overlay?.hide();
+    });
+    ipcMain.handle('open_logs_folder', async () => {
+      await shell.openPath(dataDir);
     });
     ipcMain.handle('set_close_to_tray', (_e, args: { enabled?: boolean }) => {
       sidecar?.updateConfig({ close_to_tray: Boolean(args?.enabled) });
@@ -214,6 +229,9 @@ if (!gotSingleInstanceLock) {
     });
 
     overlay.createWindow(false);
-    sidecar.spawn(uiOrigin, (msg) => overlay?.emit('amadeus://boot-progress', msg));
+    sidecar.spawn(uiOrigin, (msg) => {
+      logger.info('Sidecar', msg);
+      overlay?.emit('amadeus://boot-progress', msg);
+    });
   });
 }

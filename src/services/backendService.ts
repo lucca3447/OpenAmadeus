@@ -354,7 +354,7 @@ export class BackendService {
     let timedOut = false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let idleTimer: number | null = null;
-    const IDLE_TIMEOUT_MS = 45000;
+    const IDLE_TIMEOUT_MS = 60000;
 
     const resetIdleTimer = () => {
       if (idleTimer !== null) window.clearTimeout(idleTimer);

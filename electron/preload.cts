@@ -14,6 +14,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'set_global_ptt_shortcut',
   'pick_folder_dialog',
   'hide_window',
+  'open_logs_folder',
 ]);
 
 const ALLOWED_EVENT_CHANNELS = new Set([
