@@ -19,19 +19,17 @@ A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)**
 
 ## 📸 Interface & Demonstrations
 
-| Conversational HUD & Active Sprite | Immersive Japanese Visual Novel Call Mode |
+| Neural Workbench HUD & 3D PAD Continuity | Electron Floating Mascot (Always-on-Top Overlay) |
 | :---: | :---: |
-| ![Chat Interface - Workbench HUD](docs/screenshots/01_workbench_terminal_hud.png)<br><sub>*Workbench HUD showing decoupled UI & Conversation languages (`UI: EN` / `TALK: PT` / `JP VOICE`), Silero VAD badge, and audio-reactive Kurisu sprite*</sub> | ![Visual Novel Call Mode (JA)](docs/screenshots/02_call_mode_visual_novel.png)<br><sub>*Full-screen Visual Novel call mode in Japanese (`UI: JA` / `対話: JA`) with Silero VAD listening and canonical dialogue cadence*</sub> |
+| ![Workbench HUD](docs/screenshots/01_workbench_terminal_hud.png)<br><sub>*Workbench HUD showing `AMADEUS [KURISU]`, live `PAD` & `Rapport` telemetry, `Mascot` quick toggle, Screen/Camera/Attach controls, and audio-reactive sprite*</sub> | ![Floating Mascot Overlay](docs/screenshots/02_floating_mascot_overlay.png)<br><sub>*Transparent Always-on-Top Floating Mascot (`Ctrl+Shift+M`) reacting visually to a figurine on screen with click-through & quick-chat controls*</sub> |
 
-| Cortex & Trilingual Synaptic Inspector (JA / EN / PT) | Multilingual Voice & Neural TTS Settings |
+| Visual Novel Call Mode + Live Camera PiP | VN Sprite Studio & Electron Desktop Shell |
 | :---: | :---: |
-| ![Cortex & Synaptic Inspector](docs/screenshots/03_cortex_synaptic_inspector.png)<br><sub>*Japanese UI Synaptic Inspector displaying ChromaDB vector memories with trilingual JA/EN/PT retrieval tags and SQLite session counts*</sub> | ![System Settings Modal](docs/screenshots/06_settings_neural_voice_tts.png)<br><sub>*Independent Interface vs. Conversation language controls, Japanese Voice + Translated Subtitles toggle, and Qwen3-TTS 1.7B streaming*</sub> |
+| ![VN Call Mode & Live Vision](docs/screenshots/03_call_mode_vision_pip.png)<br><sub>*Full-screen Visual Novel call mode with `Vision LIVE` webcam PiP (`CAM`), real-time object recognition, and synchronized sprite expressions*</sub> | ![VN Sprite Studio & Display Settings](docs/screenshots/07_settings_display_sprite_studio.png)<br><sub>*Pure-Python VN Sprite Studio with 1-click Steam `chara.mpk` extraction (`174/174`), Custom Pack hot-reload, and Electron Desktop Shell toggles*</sub> |
 
-<p align="center">
-  <img src="docs/screenshots/05_settings_llm_credentials.png" alt="Cortex LLM Credentials & Impatience Telemetry" width="760">
-  <br>
-  <em>Cortex Configuration Modal — Multi-provider LLM routing (Groq, Gemini, OpenRouter), strict model pinning, and 2-stage contextual impatience telemetry.</em>
-</p>
+| 3-Persona Cortex & Deep Reasoning | Trilingual Voice & 1-Click Model Hub |
+| :---: | :---: |
+| ![Cortex Personas & Credentials](docs/screenshots/05_settings_cortex_personas.png)<br><sub>*Setup → CORTEX featuring 3 isolated personas (`Amadeus [Kurisu]`, `Makise Kurisu`, `OpenAmadeus`), Deep Reasoning, Subtext Beat, and multi-provider key routing*</sub> | ![Voice & 1-Click Model Hub](docs/screenshots/06_settings_voice_model_hub.png)<br><sub>*Independent UI/Conversation language selectors, Japanese Voice + Subtitles, and the hardware-aware 1-Click Voice & STT Model Hub (`Kokoro ONNX`, `Smart Turn`, `RVC`, `Qwen3-TTS`)*</sub> |
 
 ## 🔬 Overview
 
@@ -322,9 +320,9 @@ The `server/training/` directory ships with a complete persona alignment toolkit
 - **Optional Local VN Script Miner (`server/scripts/mine_vn_exemplars.py`)**: If you own Committee of Zero `sc3tools` VN script dumps locally under `server/training/vn_scripts/sg0/` or `sg1/`, you can mine stratified, anti-cliché `exemplars_*_local.jsonl` files that coexist seamlessly with the curated packs via `source_tag`.
 
 <p align="center">
-  <img src="docs/screenshots/04_cortex_memory_injection.png" alt="Synaptic Memory Block Injection" width="880">
+  <img src="docs/screenshots/04_cortex_synaptic_inspector.png" alt="Synaptic Inspector — Core Memory, Beliefs & Active Synapses" width="840">
   <br>
-  <em>Cortex Synaptic Injector — Injecting structured episodic memories into ChromaDB with cognitive domains, emotional valence, and lexical triggers.</em>
+  <em>Synaptic Inspector — Unified ChromaDB + SQLite memory explorer with RAM Blocks, Bitemporal Beliefs, Core Memory, Learned memories, and live Active Synapse recall highlights.</em>
 </p>
 - **Local Ollama Model Creation**:
   ```bash
@@ -487,9 +485,9 @@ OpenAmadeus/
 Live runtime diagnostics are available directly in the UI (**click the TTFA latency pill in the top bar** or open **Setup → SYSTEM**) showing the per-turn waterfall (`STT` → `RAG` → `Model Discovery` → `LLM TTFT / 1st Sentence` → `TTS TTFB`), rolling `p50`/`p95` stats, PCM underrun counts, and cold vs. warm averages.
 
 <p align="center">
-  <img src="docs/screenshots/07_settings_live_telemetry_diagnostics.png" alt="Live Latency Telemetry & Diagnostics Panel" width="760">
+  <img src="docs/screenshots/08_settings_system_telemetry_doctor.png" alt="System Doctor, Backup & Live Latency Telemetry" width="840">
   <br>
-  <em>Setup → SYSTEM (native &lt;dialog&gt; modal) — Live Latency Telemetry &amp; Diagnostics (p50/p95 percentiles, cold vs. warm averages, 1-click subsystem probes) paired with the Active Runtime Stack ledger for v0.3.3.</em>
+  <em>Setup → SYSTEM — System Doctor hardware & storage checks, SQLite/ChromaDB <code>.zip</code> Backup/Restore, E2E TTFA waterfall, Cognitive Core, and MCP Tools telemetry (AMADEUS OS v0.6.0).</em>
 </p>
 
 Run the automated test and benchmark suites before submitting pull requests:
