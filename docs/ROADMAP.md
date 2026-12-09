@@ -69,7 +69,7 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
    - Eliminates false barge-in triggers from keyboard typing, mouse clicks, and breathing, avoiding unnecessary Groq Whisper API calls.
 2. ✅ **End-of-Call Session Summarization & Canonical Lorebook**:
    - Automatic single-pass episodic summary generated in `memory_store.py` upon call hangup / session close (zero per-turn LLM overhead during conversation).
-   - Lightweight, deterministic keyword/regex JSON *Lorebook* (~25 lines in `orchestrator.py`) injecting exact canonical lore when key terms are mentioned (*IBN 5100*, *SERN*, *Leskinen*, *Kerr Black Hole*, *Operação Skuld*).
+   - Lightweight, deterministic keyword/regex JSON *Lorebook* (~25 lines in `orchestrator.py`) injecting exact canonical lore when key terms are mentioned (*IBN 5100*, *SERN*, *Leskinen*, *Kerr Black Hole*, *Operation Skuld*).
 3. ✅ **Multilingual, Formant Lip-Sync & Cloud-Trained Acoustic Upgrades**:
    - Cultural persona adaptation and 100% complete UI localization across `PT-BR`, `EN`, and `JA` via zero-dependency typed dictionary (`src/i18n.ts`).
    - Canonical Japanese dubbing mode (`canonicalJpVoice`) emitting Japanese speech via single-pass inline `<!--ja:...-->` tags while displaying subtitles in the user's chosen language.
@@ -137,7 +137,7 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 4. ✅ **Bitemporal SQLite Memory, FTS5 Hybrid RRF & Beliefs (Slice 4 — Completed)**:
    - Added local bitemporal history (`valid_from`/`valid_to`, non-destructive superseding), SQLite FTS5 + ChromaDB Reciprocal Rank Fusion, ACT-R/Ebbinghaus confidence-weighted Beliefs, and a pluggable Graphiti/external-graph adapter interface.
 5. ✅ **Continuous PAD + Rapport Engine & Cognitive/HITL React UI (Slice 5 — Completed)**:
-   - Added 3D continuous emotional state (**PAD + Rapport** / *Vínculo Amadeus* mapped across the 22 expressions, plus an opt-in hide toggle), Core Memory & Beliefs inspector tabs in `MemoryInspectorModal.tsx`, interactive single-use HITL approval cards in chat with natural spoken confirmations, and Cognitive/MCP/PAD telemetry in `Setup → SYSTEM`.
+   - Added 3D continuous emotional state (**PAD + Rapport** mapped across the 22 expressions, plus an opt-in hide toggle), Core Memory & Beliefs inspector tabs in `MemoryInspectorModal.tsx`, interactive single-use HITL approval cards in chat with natural spoken confirmations, and Cognitive/MCP/PAD telemetry in `Setup → SYSTEM`.
 6. ✅ **Semantic End-of-Turn & Local Micro-Fillers (Slice 6 — Completed)**:
    - Added pure-NumPy Whisper log-mel + CPU ONNX `SmartTurnDetector` (`pipecat-ai/smart-turn-v3`, `POST /api/voice/turn-check`) wired into Hands-Free VAD via gapless `16 kHz` PCM16 WAV capture with Silero `MicVAD` pre-roll (holding incomplete pauses up to 2s with a Setup toggle) alongside opt-in disk-cached micro-fillers strictly keyed by active voice timbre (default OFF).
 7. ✅ **Safe First-Party Web & Media MCP (`web_media` — Completed)**:
@@ -152,8 +152,8 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
    - **Tier 2 (Local GPU — 100% Private):** SSRF-guarded OpenAI-compatible client (`local_vlm.py`) connecting directly to **Ollama (`http://127.0.0.1:11434/v1`) / LM Studio** (`qwen2.5vl:7b`, `gemma3:4b`) with 1-click model discovery (`/api/vision/local/models`) and 1×1 PNG live probe (`/api/vision/local/test`) — zero extra CUDA/PyTorch bloat in `requirements.txt`.
    - **Tier 3 (Ultra-Light CPU):** Pure-Python `pypdf` extraction (`/api/vision/extract-pdf`) with graceful fallback + opt-in Windows `ctypes` foreground window title sensor (`/api/vision/active-window`).
    - Strict token & privacy guardrails: max 4 images (2 MB each), total 12k-char attachment budget (24k on Gemini/Local), automatic secret redaction (`privacy.py`), zero base64/file persistence in SQLite/ChromaDB, and 0 extra prompt tokens on text-only turns.
-2. ✅ **Tauri-Ready `FrameSource`, Capture Pipeline & Pure Checks (Slice 2 — Completed)**:
-   - Portable `FrameSource` interface (`src/services/vision/types.ts` + `webFrameSource.ts`) isolating `getDisplayMedia`/`getUserMedia` so `v0.6.0` Tauri v2 swaps in native desktop capture without rewriting backend/UI.
+2. ✅ **Electron-Ready `FrameSource`, Capture Pipeline & Pure Checks (Slice 2 — Completed)**:
+   - Portable `FrameSource` interface (`src/services/vision/types.ts` + `webFrameSource.ts`) isolating `getDisplayMedia`/`getUserMedia` so the `v0.6.0` Electron desktop shell swaps in native `desktopCapturer` capture without rewriting backend/UI.
    - Quality/token presets (`Eco` ~260 tok / `Balanced` ~520 tok / `HD Code`), `32×18` luma `frameDiff.ts`, trilingual `voiceTrigger.ts`, client `secretRedactor.ts`, `fileIntake.ts`, and `useVision.ts` (guaranteeing webcam LED shutdown on call end/unmount).
 3. ✅ **Privacy-First Cloud Consent, HUD Controls, PiP & Lightbox (Slice 3 — Completed)**:
    - First-time per-provider `CloudVisionConsentModal` (`<dialog>`) with 1-click switch to Local Ollama, collapsible `VisionPipOverlay` (with 1-click 0-token Pause), Screen/Camera/Attach controls in both Workbench & Call Mode, `Alt+S` snapshot, `Ctrl+V` paste, Drag & Drop, and `AttachmentTray` + `AttachmentPreviewModal`.
@@ -164,8 +164,8 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 
 ---
 
-### 🟢 `v0.6.0`: Turnkey End-User Experience, Voice & STT Hub, VN Sprite Studio & Native Tauri v2 Desktop (Completed — `feat/v060-turnkey-desktop`)
-*Focus: Making OpenAmadeus effortless for end users with zero terminal friction, legal 1-click VN sprite extraction, hardware-aware voice/STT provisioning, and a native Windows desktop shell.*
+### 🟢 `v0.6.0`: Turnkey End-User Experience, Voice & STT Hub, VN Sprite Studio, 3 Personas & Electron Desktop (Completed — `feat/v060-turnkey-desktop` → `main`)
+*Focus: Making OpenAmadeus effortless for end users with zero terminal friction, legal 1-click VN sprite extraction, hardware-aware voice/STT provisioning, multi-persona isolation, and a native Windows Electron desktop shell.*
 1. ✅ **Foundation, Hardware Probe, Portable Paths & First-Boot Voice Fixes**:
    - Portable `AMADEUS_DATA_DIR`, dynamic `AMADEUS_WEIGHTS_DIR` (relocate heavy weights to any drive via UI), `GET /api/setup/status`, `PUT /api/setup/storage`, and atomic SQLite/ChromaDB `.zip` backup/restore (`/api/setup/backup`, `/api/setup/restore`).
    - Fixed first-boot 10s voice stalls (safe Edge-TTS defaults, `RVCManager.list_available_models() -> []`, conditional `HF_HUB_OFFLINE`, `<1 ms` capability pre-checks, mutual VRAM unload, and expired Colab tunnel circuit-breaker).
@@ -173,22 +173,21 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
    - Streaming MAGES. MPK v2 reader (`seek()`, zero full-file RAM load) + read-only Steam locator (`STEINS;GATE 0/USRDIR/chara.mpk`) + 3-layer `.lay` compositor (`0x1` body + `0x2000000x` face + `0x40000xxx` mouth) with Pillow `FASTOCTREE` optimization (**174/174 sprites in ~9 s, ~19.6 MB**).
    - Drag & Drop `.mpk`/`.zip`/folder import, Custom Avatar Packs (`manifest.json` + downloadable `.zip` template), backend-served hot-reload (`?v=<rev>`), and audio-reactive Amadeus Holographic Core v2.
 3. ✅ **1-Click Voice & STT Model Hub (`kokoro-onnx` Trilingual + `faster-whisper` CPU + `.venv-gpu`)**:
-   - Upgraded Kokoro to `kokoro-onnx` + `espeakng-loader` (CPU offline in `PT`, `EN`, and `JA`) and added offline CPU `faster-whisper` (`POST /api/voice/transcribe`) unlocking microphone input in Tauri WebView2 without requiring a Groq key.
+   - Upgraded Kokoro to `kokoro-onnx` + `espeakng-loader` (CPU offline in `PT`, `EN`, and `JA`) and added offline CPU `faster-whisper` (`POST /api/voice/transcribe`, with Windows temp audio handle close fix) unlocking microphone input in Desktop builds without requiring a Groq key.
    - Immutable anti-SSRF catalog (`kokoro_onnx`, `whisper_local`, `smart_turn`, `kurisu_rvc`, `kurisu_qwen3`), atomic `.part` download/resume/cancel with SSE progress, unified `.venv-gpu` via `uv`, and manual + idle VRAM unload.
-4. ✅ **First-Run Onboarding Wizard, System Doctor & Native Tauri v2 Desktop Shell**:
-   - 4-step Onboarding Wizard (`pt`/`en`/`ja` parity), System Doctor, and `Start-Amadeus.bat` portable launcher.
-   - Native Tauri v2 shell (`src-tauri/`) with Win32 Job Object sidecar (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), System Tray, Always-on-Top Floating Mascot with `GetCursorPos` click-through watchdog, and Global Push-to-Talk (`Ctrl+Shift+Space`).
+4. ✅ **3 Canon-Scoped Personas, Stratified VN Exemplars & Deep Reasoning Toggle**:
+   - Isolated memory, session caches, Core Memory diary blocks, and PAD affect across **`amadeus_kurisu`** (SG0 AI), **`makise_kurisu`** (*Steins;Gate* LabMem 004), and **`amadeus_real`** (real-world open-source AI companion), plus `server/scripts/mine_vn_exemplars.py` for optional local `sc3tools` exemplar mining and a `Deep Reasoning` (`enableReasoning`) toggle in `Setup → CÓRTEX`.
+5. ✅ **First-Run Onboarding Wizard, System Doctor & Electron Windows Desktop Shell**:
+   - 4-step Onboarding Wizard (`pt`/`en`/`ja` parity), System Doctor, and `scripts/Start-Amadeus.bat` portable launcher.
+   - Migrated desktop shell from Tauri v2 to **Electron** (`electron/` + `electron-builder.yml` NSIS installer) with managed Python sidecar (`uv.exe` bootstrap, `AMADEUS_PARENT_PID` watchdog + `taskkill /T /F`, guaranteed GPU VRAM unload on app quit), loopback static UI server, System Tray, dark-themed Always-on-Top Floating Mascot (`Ctrl+Shift+M` toggle + `40 ms` click-through watchdog), native `desktopCapturer`, and Global Push-to-Talk (`Ctrl+Shift+Space`).
 
 *Deferred to `v0.6.1`:* Tsundere Study/Focus Pomodoro Mode and automatic periodic idle VRAM unload timer.
 
 ---
 
-### 🏁 `v1.0.0`: Production Release & One-Click Model Hub
-*Focus: Out-of-the-box ease of use, standalone installers, and public API stability.*
+### 🏁 `v1.0.0`: Production Release & Ecosystem Polish
+*Focus: Out-of-the-box cross-platform polish, signed installers, and public API stability.*
 1. **Public API Contract Freeze**: Stable, versioned REST/SSE endpoints.
-2. **Lightweight Standalone Installer (`.msi` / `.exe`)**:
-   - Hardware-Aware 3-Tier Model Hub auto-detecting system VRAM to guide the user between:
-     - Remote Free Colab / Cloud APIs (0 GB VRAM required).
-     - Local Mainstream GPU Models (for RTX 3060 12GB / 4060 8GB / 5060 8GB).
-     - Local Ultra-Lightweight CPU Mode (Kokoro 82M).
+2. **Signed Standalone Installers & Cross-Platform Bundles**:
+   - Building on `v0.6.0`'s Windows Electron NSIS installer (`npm run electron:dist`) and Hardware-Aware 1-Click Voice/STT Model Hub with signed binaries and macOS/Linux desktop packaging.
 3. **Optional Docker Setup (CPU / Cloud Mode)**: Maintained as a secondary convenience option; native execution remains the primary recommended path for local GPU workloads.
