@@ -33,7 +33,7 @@ _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _SECRET_ENV_KEYS = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY")
 
 COLAB_NOTEBOOK_URL = (
-    "https://colab.research.google.com/github/Lucca3447/OpenAmadeus-Companion/blob/main/colab/Amadeus_Qwen3_TTS.ipynb"
+    "https://colab.research.google.com/github/lucca3447/OpenAmadeus/blob/main/notebooks/Amadeus_Qwen3_TTS_Colab.ipynb"
 )
 
 
@@ -122,7 +122,7 @@ VOICE_HUB_CATALOG: Dict[str, HubCatalogItem] = {
                 rel_dest="kurisu_rvc/KurisuRVCv147.pth",
             ),
             HubDownloadFile(
-                url="https://huggingface.co/FrancescoCaracciolo/Kurisu-RVC/resolve/main/added_IVF1254_Flat_nprobe_1_KurisuRVCv147_v2.index",
+                url="https://huggingface.co/FrancescoCaracciolo/Kurisu-RVC/resolve/main/KurisuRVCv147.index",
                 rel_dest="kurisu_rvc/KurisuRVCv147.index",
             ),
             HubDownloadFile(

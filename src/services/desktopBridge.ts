@@ -1,7 +1,7 @@
 /**
- * Transparent Tauri v2 desktop bridge with safe browser fallback.
+ * Transparent Electron desktop bridge with safe browser fallback.
  * Works identically in `npm run dev` / browser / Docker (no-op defaults)
- * and inside the native Windows Tauri v2 desktop shell.
+ * and inside the Electron desktop shell via `window.amadeusDesktop`.
  */
 
 export interface DesktopRect {
@@ -21,43 +21,49 @@ export interface DesktopRuntimeState {
   globalPttShortcut: string;
 }
 
-export type TauriInvokeFn = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-export type TauriListenFn = <T = unknown>(
-  event: string,
-  handler: (payload: { payload: T }) => void
-) => Promise<() => void>;
+export type DesktopInvokeFn = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+export type DesktopEventUnsubscribe = () => void;
 
-interface TauriGlobalInternals {
-  invoke?: TauriInvokeFn;
+interface ElectronDesktopBridge {
+  platform?: string;
+  invoke?: DesktopInvokeFn;
+  onEvent?: (eventName: string, handler: (payload: unknown) => void) => DesktopEventUnsubscribe;
 }
 
-function getTauriInternals(): TauriGlobalInternals | null {
+function getDesktopBridge(): ElectronDesktopBridge | null {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
-    __TAURI_INTERNALS__?: TauriGlobalInternals;
-    __TAURI__?: { core?: { invoke?: TauriInvokeFn } };
+    amadeusDesktop?: ElectronDesktopBridge;
   };
-  if (w.__TAURI_INTERNALS__?.invoke) return w.__TAURI_INTERNALS__;
-  if (w.__TAURI__?.core?.invoke) return { invoke: w.__TAURI__.core.invoke };
+  if (w.amadeusDesktop?.invoke) return w.amadeusDesktop;
   return null;
 }
 
-export function isTauriDesktop(): boolean {
-  return getTauriInternals() !== null;
+export function isDesktopApp(): boolean {
+  return getDesktopBridge() !== null;
 }
 
 export async function invokeDesktop<T = unknown>(
   cmd: string,
   args?: Record<string, unknown>
 ): Promise<T | null> {
-  const internals = getTauriInternals();
-  if (!internals?.invoke) return null;
+  const bridge = getDesktopBridge();
+  if (!bridge?.invoke) return null;
   try {
-    return await internals.invoke<T>(cmd, args);
+    return await bridge.invoke<T>(cmd, args);
   } catch (err) {
     console.warn(`[DesktopBridge] invoke('${cmd}') failed:`, err);
     return null;
   }
+}
+
+export function onDesktopEvent<T = unknown>(
+  eventName: string,
+  handler: (payload: T) => void
+): DesktopEventUnsubscribe {
+  const bridge = getDesktopBridge();
+  if (!bridge?.onEvent) return () => {};
+  return bridge.onEvent(eventName, (payload) => handler(payload as T));
 }
 
 export async function resolveDesktopBackendUrl(fallbackUrl: string): Promise<string> {
@@ -66,6 +72,11 @@ export async function resolveDesktopBackendUrl(fallbackUrl: string): Promise<str
     return `http://127.0.0.1:${port}`;
   }
   return fallbackUrl;
+}
+
+export async function getFloatingMascotMode(): Promise<boolean> {
+  const res = await invokeDesktop<boolean>('get_floating_mode');
+  return Boolean(res);
 }
 
 export async function setFloatingMascotMode(enabled: boolean): Promise<boolean> {
@@ -84,12 +95,12 @@ export async function setClickThrough(enabled: boolean): Promise<boolean> {
 }
 
 export async function updateInteractiveRects(rects: DesktopRect[]): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   await invokeDesktop('update_interactive_rects', { rects });
 }
 
 export async function setCloseToTrayPreference(enabled: boolean): Promise<void> {
-  if (!isTauriDesktop()) return;
+  if (!isDesktopApp()) return;
   await invokeDesktop('set_close_to_tray', { enabled });
 }
 
@@ -99,6 +110,6 @@ export async function setGlobalPttShortcut(shortcut: string): Promise<boolean> {
 }
 
 export async function pickFolderDialog(defaultPath?: string): Promise<string | null> {
-  if (!isTauriDesktop()) return null;
+  if (!isDesktopApp()) return null;
   return await invokeDesktop<string | null>('pick_folder_dialog', { defaultPath: defaultPath || null });
 }

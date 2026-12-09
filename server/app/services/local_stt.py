@@ -1,4 +1,4 @@
-"""Optional offline CPU Whisper STT via faster-whisper (for Tauri WebView2 & offline mode)."""
+"""Optional offline CPU Whisper STT via faster-whisper (for Electron desktop & offline mode)."""
 
 from __future__ import annotations
 

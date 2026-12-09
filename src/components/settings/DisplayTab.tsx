@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { getUiText } from '../../i18n';
 import type { SpritesStatusSnapshot } from '../../services/backendService';
-import { isTauriDesktop, setCloseToTrayPreference, setFloatingMascotMode } from '../../services/desktopBridge';
+import {
+  getFloatingMascotMode,
+  isDesktopApp,
+  onDesktopEvent,
+  setCloseToTrayPreference,
+  setFloatingMascotMode,
+} from '../../services/desktopBridge';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { SpritesSection } from './SpritesSection';
 
@@ -28,7 +34,7 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   onSaveDefaultCamera,
   onSpritesUpdated,
 }) => {
-  const isDesktop = isTauriDesktop();
+  const isDesktop = isDesktopApp();
   const [closeToTray, setCloseToTray] = useState<boolean>(() => {
     try {
       return localStorage.getItem('amadeus_close_to_tray') === 'true';
@@ -38,6 +44,21 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   });
   const [floatingMode, setFloatingMode] = useState(false);
 
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    void getFloatingMascotMode().then((val) => {
+      if (active) setFloatingMode(val);
+    });
+    const unsub = onDesktopEvent<boolean>('amadeus://floating-mode', (next) => {
+      if (active) setFloatingMode(Boolean(next));
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isDesktop]);
+
   return (
   <div className="space-y-6">
     {/* VN Sprite Studio & Custom Avatar Packs */}
@@ -46,7 +67,7 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
     {isDesktop && (
       <div className="p-4 border border-amber-900/50 bg-black/55 space-y-3">
         <span className="engraved-serif text-xs font-bold text-orange-400 tracking-wider block">
-          DESKTOP SHELL (TAURI V2)
+          DESKTOP SHELL (ELECTRON)
         </span>
         <EngravedToggleRow
           className="space-y-1"

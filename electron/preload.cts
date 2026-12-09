@@ -1,0 +1,41 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const ALLOWED_INVOKE_CHANNELS = new Set([
+  'get_backend_port',
+  'get_floating_mode',
+  'set_floating_mode',
+  'set_always_on_top',
+  'set_click_through',
+  'update_interactive_rects',
+  'set_close_to_tray',
+  'set_global_ptt_shortcut',
+  'pick_folder_dialog',
+]);
+
+const ALLOWED_EVENT_CHANNELS = new Set([
+  'amadeus://floating-mode',
+  'amadeus://boot-progress',
+  'amadeus://global-ptt',
+]);
+
+contextBridge.exposeInMainWorld('amadeusDesktop', {
+  platform: process.platform,
+  invoke: (cmd: string, args?: Record<string, unknown>) => {
+    if (!ALLOWED_INVOKE_CHANNELS.has(cmd)) {
+      return Promise.reject(new Error(`Blocked IPC command: ${cmd}`));
+    }
+    return ipcRenderer.invoke(cmd, args ?? {});
+  },
+  onEvent: (eventName: string, handler: (payload: unknown) => void) => {
+    if (!ALLOWED_EVENT_CHANNELS.has(eventName)) {
+      return () => {};
+    }
+    const listener = (_event: unknown, payload: unknown) => {
+      handler(payload);
+    };
+    ipcRenderer.on(eventName, listener);
+    return () => {
+      ipcRenderer.removeListener(eventName, listener);
+    };
+  },
+});

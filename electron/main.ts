@@ -1,0 +1,177 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { app, desktopCapturer, dialog, globalShortcut, ipcMain, session } from 'electron';
+import { DEFAULT_PTT_SHORTCUT, registerGlobalPtt } from './hotkeys.js';
+import { InteractiveRect, OverlayController } from './overlay.js';
+import { SidecarManager } from './sidecar.js';
+import { allocateBackendPort, loadDesktopConfig, resolveDataDir } from './sidecarHelpers.js';
+import { startStaticUiServer, StaticUiServer } from './staticServer.js';
+import { setupSystemTray, TrayController } from './tray.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(__dirname, '..');
+
+function resolveIconPath(): string {
+  const candidates = [
+    path.join(appRoot, 'build', 'icons', 'icon.ico'),
+    path.join(appRoot, 'build', 'icons', '32x32.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || candidates[0];
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  let overlay: OverlayController | null = null;
+  let sidecar: SidecarManager | null = null;
+  let trayCtrl: TrayController | null = null;
+  let staticServer: StaticUiServer | null = null;
+  let cleanupStarted = false;
+
+  const cleanupAndExit = async () => {
+    if (cleanupStarted) return;
+    cleanupStarted = true;
+    overlay?.markQuitting();
+    globalShortcut.unregisterAll();
+    trayCtrl?.destroy();
+    if (staticServer) {
+      await staticServer.close().catch(() => {});
+    }
+    if (sidecar) {
+      await sidecar.shutdown();
+    }
+  };
+
+  app.on('second-instance', () => {
+    overlay?.showAndFocus();
+  });
+
+  app.on('before-quit', () => {
+    void cleanupAndExit();
+  });
+
+  app.on('window-all-closed', () => {
+    if (!sidecar?.closeToTray) {
+      void cleanupAndExit().finally(() => app.quit());
+    }
+  });
+
+  process.on('SIGINT', () => {
+    void cleanupAndExit().finally(() => app.quit());
+  });
+  process.on('SIGTERM', () => {
+    void cleanupAndExit().finally(() => app.quit());
+  });
+
+  void app.whenReady().then(async () => {
+    const devUrl = (process.env.AMADEUS_ELECTRON_DEV_URL || '').trim().replace(/\/+$/, '');
+    let uiOrigin = devUrl;
+    if (!uiOrigin) {
+      const distDir = path.join(appRoot, 'dist');
+      staticServer = await startStaticUiServer(distDir);
+      uiOrigin = staticServer.origin;
+    }
+
+    const trustedOrigin = new URL(uiOrigin).origin;
+    const isAllowedPermission = (permission: string): boolean =>
+      permission === 'media' ||
+      permission === 'mediaKeySystem' ||
+      permission === 'clipboard-sanitized-write' ||
+      permission === 'clipboard-read';
+    session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+      if (requestingOrigin !== trustedOrigin) return false;
+      return isAllowedPermission(permission);
+    });
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+      const reqOrigin = details.requestingUrl ? new URL(details.requestingUrl).origin : '';
+      if (reqOrigin !== trustedOrigin) {
+        callback(false);
+        return;
+      }
+      callback(isAllowedPermission(permission));
+    });
+    session.defaultSession.setDisplayMediaRequestHandler(
+      async (_request, callback) => {
+        try {
+          const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+          if (sources.length > 0) {
+            callback({ video: sources[0] });
+            return;
+          }
+        } catch {
+          // fallback below
+        }
+        callback({});
+      },
+      { useSystemPicker: true }
+    );
+
+    const dataDir = resolveDataDir();
+    const cfg = loadDesktopConfig(dataDir);
+    const port = await allocateBackendPort(8000);
+    sidecar = new SidecarManager(port, dataDir, cfg);
+
+    const iconPath = resolveIconPath();
+    const preloadPath = path.join(__dirname, 'preload.cjs');
+
+    overlay = new OverlayController({
+      preloadPath,
+      iconPath,
+      uiOrigin,
+      shouldCloseToTray: () => Boolean(sidecar?.closeToTray),
+      onStateChanged: () => trayCtrl?.refreshMenu(),
+    });
+
+    ipcMain.handle('get_backend_port', () => sidecar?.port ?? 8000);
+    ipcMain.handle('get_floating_mode', () => overlay?.isFloatingMode() ?? false);
+    ipcMain.handle('set_floating_mode', (_e, args: { enabled?: boolean }) =>
+      overlay?.setFloatingMode(Boolean(args?.enabled)) ?? false
+    );
+    ipcMain.handle('set_always_on_top', (_e, args: { enabled?: boolean }) =>
+      overlay?.setAlwaysOnTop(Boolean(args?.enabled)) ?? false
+    );
+    ipcMain.handle('set_click_through', (_e, args: { enabled?: boolean }) =>
+      overlay?.setClickThrough(Boolean(args?.enabled)) ?? false
+    );
+    ipcMain.handle('update_interactive_rects', (_e, args: { rects?: InteractiveRect[] }) => {
+      overlay?.updateInteractiveRects(args?.rects ?? []);
+    });
+    ipcMain.handle('set_close_to_tray', (_e, args: { enabled?: boolean }) => {
+      sidecar?.updateConfig({ close_to_tray: Boolean(args?.enabled) });
+    });
+    ipcMain.handle('set_global_ptt_shortcut', (_e, args: { shortcut?: string }) => {
+      const next = String(args?.shortcut || '').trim();
+      const res = registerGlobalPtt(next, () => {
+        overlay?.emit('amadeus://global-ptt', { pressed: true, mode: 'toggle' });
+      });
+      if (!res.ok) return false;
+      sidecar?.updateConfig({ global_ptt_shortcut: next });
+      return true;
+    });
+    ipcMain.handle('pick_folder_dialog', async (_e, args: { defaultPath?: string | null }) => {
+      const win = overlay?.getWindow();
+      const opts: Electron.OpenDialogOptions = {
+        properties: ['openDirectory'],
+        ...(args?.defaultPath && args.defaultPath.trim() ? { defaultPath: args.defaultPath.trim() } : {}),
+      };
+      const result = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+      if (result.canceled || result.filePaths.length === 0) return null;
+      return result.filePaths[0];
+    });
+
+    trayCtrl = setupSystemTray(iconPath, overlay, sidecar, () => {
+      overlay?.markQuitting();
+      void cleanupAndExit();
+    });
+
+    const pttShortcut = cfg.global_ptt_shortcut || DEFAULT_PTT_SHORTCUT;
+    registerGlobalPtt(pttShortcut, () => {
+      overlay?.emit('amadeus://global-ptt', { pressed: true, mode: 'toggle' });
+    });
+
+    overlay.createWindow(false);
+    sidecar.spawn(uiOrigin, (msg) => overlay?.emit('amadeus://boot-progress', msg));
+  });
+}

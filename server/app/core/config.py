@@ -32,13 +32,17 @@ def _read_storage_config() -> dict:
 
 
 def get_weights_dir() -> Path:
-    """Resolves weights directory: AMADEUS_WEIGHTS_DIR env > storage_config.json > server/weights."""
+    """Resolves weights directory: AMADEUS_WEIGHTS_DIR env > storage_config.json > DATA_DIR/weights (desktop) > server/weights."""
     env_dir = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
     if env_dir:
         return Path(env_dir)
     cfg_dir = str(_read_storage_config().get("weights_dir") or "").strip()
     if cfg_dir:
         return Path(cfg_dir)
+    if os.environ.get("AMADEUS_DESKTOP", "0").strip().lower() in ("1", "true", "yes") and (
+        os.environ.get("AMADEUS_DATA_DIR") or ""
+    ).strip():
+        return DATA_DIR / "weights"
     return SERVER_DIR / "weights"
 
 
@@ -93,11 +97,10 @@ API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 MAX_HISTORY_MESSAGES = 20
 
 PREFERRED_GEMINI_MODELS: List[str] = [
-    "gemini-flash-lite-latest",
-    "gemini-flash-latest",
-    "gemini-3.5-flash",
-    "gemini-3.8-flash",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
 ]
 
 OPENROUTER_FREE_MODELS: List[str] = [

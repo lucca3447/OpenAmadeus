@@ -52,7 +52,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 
-// Bounded cold-start retries for local FastAPI/Tauri sidecar boot (non-blocking)
+// Bounded cold-start retries for local FastAPI/Electron sidecar boot (non-blocking)
 const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
 
 export const App: React.FC = () => {

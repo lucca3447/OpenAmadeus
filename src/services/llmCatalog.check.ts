@@ -5,6 +5,7 @@ import {
   getModelOptionsForProvider,
   getProviderFromKey,
   inferListeningReaction,
+  testApiKeyConnection,
 } from './llmCatalog.ts';
 
 // 1. Key provider classification
@@ -28,5 +29,37 @@ assert.equal(inferListeningReaction('Ei Christina!').emotion, 'annoyed');
 assert.equal(inferListeningReaction('você é muito linda').emotion, 'blushing');
 assert.equal(inferListeningReaction('Como funciona a física quântica?').pose, 'crossed_arms');
 assert.equal(inferListeningReaction('tudo bem por aí').emotion, 'thinking');
+
+// 4. testApiKeyConnection caps Gemini probes to at most 3 models on 429/404
+const origFetch = globalThis.fetch;
+let generateCalls = 0;
+globalThis.fetch = (async (input: RequestInfo | URL) => {
+  const url = String(input);
+  if (url.includes('/models?')) {
+    return new Response(
+      JSON.stringify({
+        models: Array.from({ length: 10 }, (_, i) => ({
+          name: `models/gemini-2.5-flash-test-${i}`,
+          supportedGenerationMethods: ['generateContent'],
+        })),
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+  generateCalls += 1;
+  return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), {
+    status: 429,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}) as typeof fetch;
+
+try {
+  const res = await testApiKeyConnection('AIzaSyFakeTestKey123');
+  assert.equal(res.ok, false);
+  assert.equal(generateCalls, 3);
+  assert.match(res.message, /429/);
+} finally {
+  globalThis.fetch = origFetch;
+}
 
 console.log('llmCatalog.check: all checks passed');

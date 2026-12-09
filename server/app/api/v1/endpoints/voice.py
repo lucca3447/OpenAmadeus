@@ -233,7 +233,7 @@ async def transcribe_local_audio(
     request: Request,
     lang: str = Query(default="pt"),
 ):
-    """Offline CPU speech-to-text via faster-whisper (unlocks mic in Tauri WebView2 without Groq)."""
+    """Offline CPU speech-to-text via faster-whisper (unlocks offline mic STT without Groq)."""
     if not LocalSTTService.is_available():
         raise HTTPException(
             status_code=503,

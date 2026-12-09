@@ -1,0 +1,39 @@
+appId: com.openamadeus.companion
+productName: OpenAmadeus Companion
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/icons/**/*
+  - package.json
+extraResources:
+  - from: server
+    to: server
+    filter:
+      - "**/*"
+      - "!.venv*/**"
+      - "!venv/**"
+      - "!rvc_env/**"
+      - "!qwen_env/**"
+      - "!weights/**"
+      - "!data/**"
+      - "!tests/**"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+      - "!**/*.db*"
+      - "!**/*.sqlite*"
+      - "!**/*.wav"
+      - "!.env"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icons/icon.ico
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true

@@ -12,6 +12,11 @@
     color: #f1f5f9;
     font-family: 'Inter', system-ui, sans-serif;
   }
+
+  html.amadeus-floating,
+  html.amadeus-floating body {
+    background-color: transparent !important;
+  }
 }
 
 /* OpenAmadeus Technical Chalkboard Grid */

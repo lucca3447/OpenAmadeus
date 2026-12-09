@@ -24,6 +24,20 @@ class TestVoiceHubAndSlice3(unittest.TestCase):
             for fspec in item.files:
                 self.assertTrue(fspec.url.startswith("https://"))
                 self.assertNotIn("..", fspec.rel_dest)
+        self.assertEqual(
+            voice_hub.COLAB_NOTEBOOK_URL,
+            "https://colab.research.google.com/github/lucca3447/OpenAmadeus/blob/main/notebooks/Amadeus_Qwen3_TTS_Colab.ipynb",
+        )
+        rvc_urls = [f.url for f in voice_hub.VOICE_HUB_CATALOG["kurisu_rvc"].files]
+        self.assertIn("https://huggingface.co/FrancescoCaracciolo/Kurisu-RVC/resolve/main/KurisuRVCv147.index", rvc_urls)
+
+    def test_desktop_weights_dir_defaults_to_data_dir_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with patch.object(config, "DATA_DIR", tmp_path), \
+                 patch.object(config, "STORAGE_CONFIG_PATH", tmp_path / "storage_config.json"), \
+                 patch.dict("os.environ", {"AMADEUS_DESKTOP": "1", "AMADEUS_DATA_DIR": str(tmp_path), "AMADEUS_WEIGHTS_DIR": ""}, clear=False):
+                self.assertEqual(config.get_weights_dir(), tmp_path / "weights")
 
     def test_kokoro_trilingual_voice_resolution(self):
         self.assertEqual(KokoroTTSManager.resolve_voice_and_lang("pt"), ("pf_dora", "pt-br"))
