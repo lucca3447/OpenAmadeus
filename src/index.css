@@ -16,7 +16,7 @@
   html.amadeus-floating,
   html.amadeus-floating body,
   html.amadeus-floating #root {
-    background-color: #09090b;
+    background-color: transparent !important;
   }
 
   .amadeus-drag-region {

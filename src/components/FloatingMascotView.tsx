@@ -229,7 +229,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
   const showBubble = subtitleVisible && Boolean(displayBubbleText);
 
   return (
-    <div className="group relative w-full h-screen bg-[#09090b] border border-orange-500/45 overflow-hidden select-none flex flex-col justify-end">
+    <div className="group relative w-full h-screen bg-transparent overflow-hidden select-none flex flex-col justify-end">
       {/* Transparent Cutout Kurisu Stage (draggable when click-through is OFF) */}
       <div className={`absolute inset-0 ${clickThrough ? 'pointer-events-none' : 'amadeus-drag-region'}`}>
         <AmadeusSpriteView
@@ -268,7 +268,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
 
         {showBubble && (
           <div
-            className={`w-full rounded-sm bg-[#0b0a0d]/96 backdrop-blur-md border border-orange-400/80 border-l-[3px] border-l-orange-400 ring-1 ring-black/90 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)] transition-opacity duration-200 ${
+            className={`w-full rounded-sm bg-[#0b0a0d]/95 backdrop-blur-md border border-orange-400/80 border-l-[3px] border-l-orange-400 ring-1 ring-black/90 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)] transition-opacity duration-200 ${
               clickThrough ? 'pointer-events-none' : 'pointer-events-auto amadeus-no-drag'
             }`}
           >
@@ -323,7 +323,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
         {chatOpen && !clickThrough && (
           <form
             onSubmit={handleSubmitDraft}
-            className="w-full flex items-center gap-1.5 rounded-sm bg-[#0b0a0d]/96 backdrop-blur-md border border-orange-400/85 ring-1 ring-black/90 px-2.5 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.85)] pointer-events-auto amadeus-no-drag"
+            className="w-full flex items-center gap-1.5 rounded-sm bg-[#0b0a0d]/95 backdrop-blur-md border border-orange-400/85 ring-1 ring-black/90 px-2.5 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.85)] pointer-events-auto amadeus-no-drag"
           >
             <input
               ref={inputRef}
@@ -355,7 +355,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               type="button"
               onClick={handleToggleClickThrough}
               title="Destravar Click-Through"
-              className="pointer-events-auto amadeus-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0b0a0d]/96 border border-orange-400 ring-1 ring-black/90 text-[11px] font-mono font-bold text-amber-100 hover:bg-orange-500 hover:text-black shadow-[0_6px_20px_rgba(0,0,0,0.85)] transition-colors"
+              className="pointer-events-auto amadeus-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0b0a0d]/95 border border-orange-400 ring-1 ring-black/90 text-[11px] font-mono font-bold text-amber-100 hover:bg-orange-500 hover:text-black shadow-[0_6px_20px_rgba(0,0,0,0.85)] transition-colors"
             >
               <LockOpen className="w-3.5 h-3.5 text-orange-400" />
               <span>Destravar</span>
@@ -363,7 +363,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
           </div>
         ) : (
           <div
-            className="pointer-events-auto amadeus-no-drag flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0b0a0d]/96 backdrop-blur-md border border-orange-400/80 ring-1 ring-black/90 shadow-[0_8px_24px_rgba(0,0,0,0.85)] opacity-90 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"
+            className="pointer-events-auto amadeus-no-drag flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0b0a0d]/95 backdrop-blur-md border border-orange-400/80 ring-1 ring-black/90 shadow-[0_8px_24px_rgba(0,0,0,0.85)] opacity-90 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"
           >
             <button
               type="button"
