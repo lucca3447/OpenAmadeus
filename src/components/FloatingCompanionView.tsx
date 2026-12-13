@@ -6,7 +6,6 @@ import {
   Maximize2,
   MessageSquare,
   Mic,
-  MicOff,
   Minus,
   Monitor,
   Pin,
@@ -23,28 +22,28 @@ import {
   PendingToolApproval,
 } from '../types/amadeus';
 import {
+  CompanionSize,
   DesktopRect,
-  FloatingMascotSize,
   getClickThroughState,
-  getFloatingMascotSize,
+  getCompanionSize,
   hideDesktopWindow,
   onDesktopEvent,
   setClickThrough,
-  setFloatingMascotMode,
-  setFloatingMascotSize,
+  setCompanionMode,
+  setCompanionSize,
   updateInteractiveRects,
 } from '../services/desktopBridge';
 import { AmadeusSpriteView } from './AmadeusSpriteView';
 import { ToolApprovalCard } from './ToolApprovalCard';
+import { getUiText } from '../i18n';
 
-const SIZE_CYCLE: FloatingMascotSize[] = ['sm', 'md', 'lg'];
-const SIZE_LABELS: Record<FloatingMascotSize, string> = {
-  sm: 'P',
-  md: 'M',
-  lg: 'G',
-};
+const SIZE_OPTIONS: { id: CompanionSize; label: string }[] = [
+  { id: 'sm', label: 'S' },
+  { id: 'md', label: 'M' },
+  { id: 'lg', label: 'L' },
+];
 
-interface FloatingMascotViewProps {
+interface FloatingCompanionViewProps {
   lang?: string;
   personaName: string;
   emotion: Emotion;
@@ -59,6 +58,8 @@ interface FloatingMascotViewProps {
   currentSubtitle: string;
   interimTranscript?: string;
   screenActive: boolean;
+  backendOnline: boolean;
+  errorNotice?: string | null;
   pendingApprovals: PendingToolApproval[];
   onToggleMic: () => void;
   onStopSpeaking: () => void;
@@ -67,9 +68,10 @@ interface FloatingMascotViewProps {
   onApproveTool: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onRejectTool: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onDismissApproval: (approvalId: string) => void;
+  onOpenWorkbench?: () => void;
 }
 
-export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
+export const FloatingCompanionView: React.FC<FloatingCompanionViewProps> = ({
   lang,
   personaName,
   emotion,
@@ -84,6 +86,8 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
   currentSubtitle,
   interimTranscript = '',
   screenActive,
+  backendOnline,
+  errorNotice = null,
   pendingApprovals,
   onToggleMic,
   onStopSpeaking,
@@ -92,11 +96,14 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
   onApproveTool,
   onRejectTool,
   onDismissApproval,
+  onOpenWorkbench,
 }) => {
-  const [size, setSize] = useState<FloatingMascotSize>('md');
+  const t = getUiText(lang).companionWindow;
+  const [size, setSize] = useState<CompanionSize>('md');
   const [clickThrough, setClickThroughState] = useState(false);
   const [pinSubtitle, setPinSubtitle] = useState(false);
   const [subtitleVisible, setSubtitleVisible] = useState(false);
+  const [bubbleHovered, setBubbleHovered] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [draft, setDraft] = useState('');
 
@@ -109,13 +116,13 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    void getFloatingMascotSize().then((s) => {
+    void getCompanionSize().then((s) => {
       if (active) setSize(s);
     });
     void getClickThroughState().then((ct) => {
       if (active) setClickThroughState(ct);
     });
-    const unsubSize = onDesktopEvent<FloatingMascotSize>('amadeus://floating-size', (next) => {
+    const unsubSize = onDesktopEvent<CompanionSize>('amadeus://floating-size', (next) => {
       if (active && (next === 'sm' || next === 'md' || next === 'lg')) setSize(next);
     });
     const unsubCt = onDesktopEvent<boolean>('amadeus://click-through', (next) => {
@@ -128,12 +135,16 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
     };
   }, []);
 
-  // Auto-show speech bubble when speaking/listening/processing, auto-hide after 8s of silence unless pinned
+  const hasError = !backendOnline || Boolean(errorNotice);
   const displayBubbleText = isListening
-    ? interimTranscript || 'Ouvindo...'
+    ? interimTranscript || t.listening
     : isProcessing
-      ? 'Processando...'
-      : currentSubtitle;
+      ? t.processing
+      : errorNotice
+        ? errorNotice
+        : !backendOnline
+          ? t.offline
+          : currentSubtitle;
 
   useEffect(() => {
     if (hideTimerRef.current !== null) {
@@ -141,21 +152,22 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
       hideTimerRef.current = null;
     }
 
-    if (isSpeaking || isListening || isProcessing) {
+    if (isSpeaking || isListening || isProcessing || hasError) {
       setSubtitleVisible(true);
       return;
     }
 
-    if (pinSubtitle && Boolean(displayBubbleText)) {
+    if ((pinSubtitle || bubbleHovered) && Boolean(displayBubbleText)) {
       setSubtitleVisible(true);
       return;
     }
 
     if (displayBubbleText) {
       setSubtitleVisible(true);
+      const durationMs = Math.max(6000, Math.min(30000, displayBubbleText.length * 70));
       hideTimerRef.current = window.setTimeout(() => {
         setSubtitleVisible(false);
-      }, 8000);
+      }, durationMs);
     } else {
       setSubtitleVisible(false);
     }
@@ -166,7 +178,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
         hideTimerRef.current = null;
       }
     };
-  }, [isSpeaking, isListening, isProcessing, displayBubbleText, pinSubtitle]);
+  }, [isSpeaking, isListening, isProcessing, hasError, displayBubbleText, pinSubtitle, bubbleHovered]);
 
   useEffect(() => {
     if (chatOpen) {
@@ -174,7 +186,6 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
     }
   }, [chatOpen]);
 
-  // Report interactive DOM rects to Electron's click-through watchdog so unlock pill & HITL cards stay clickable
   const syncInteractiveRects = useCallback(() => {
     if (!clickThrough) {
       void updateInteractiveRects([]);
@@ -204,10 +215,9 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
     };
   }, [clickThrough, activeApprovals.length, syncInteractiveRects]);
 
-  const handleCycleSize = () => {
-    const next = SIZE_CYCLE[(SIZE_CYCLE.indexOf(size) + 1) % SIZE_CYCLE.length];
+  const handleSelectSize = (next: CompanionSize) => {
     setSize(next);
-    void setFloatingMascotSize(next);
+    void setCompanionSize(next);
   };
 
   const handleToggleClickThrough = () => {
@@ -227,10 +237,21 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
   };
 
   const showBubble = subtitleVisible && Boolean(displayBubbleText);
+  const dockForcedVisible = chatOpen || isListening || hasError;
+
+  const statusDotClass = hasError
+    ? 'bg-rose-500 shadow-[0_0_6px_#f43f5e]'
+    : isListening
+      ? 'bg-sky-400 animate-pulse'
+      : isProcessing
+        ? 'bg-amber-300 animate-pulse'
+        : isSpeaking
+          ? 'bg-orange-400 shadow-[0_0_6px_#fb923c]'
+          : 'bg-zinc-500';
 
   return (
-    <div className="group relative w-full h-screen bg-transparent overflow-hidden select-none flex flex-col justify-end">
-      {/* Transparent Cutout Kurisu Stage (draggable when click-through is OFF) */}
+    <div className="group relative w-full h-dvh bg-transparent overflow-hidden select-none flex flex-col justify-end">
+      {/* Transparent Cutout Stage (draggable when click-through is OFF) */}
       <div className={`absolute inset-0 ${clickThrough ? 'pointer-events-none' : 'amadeus-drag-region'}`}>
         <AmadeusSpriteView
           lang={lang}
@@ -248,7 +269,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
         />
       </div>
 
-      {/* Foreground HUD Stack (HITL Approvals + Auto-Hiding Speech Bubble + Hover Mini-Dock) */}
+      {/* Foreground HUD Stack */}
       <div className="relative z-20 flex flex-col items-center gap-1.5 px-2.5 pb-2 pointer-events-none">
         {activeApprovals.length > 0 && (
           <div ref={approvalBoxRef} className="w-full space-y-1.5 pointer-events-auto amadeus-no-drag">
@@ -268,23 +289,17 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
 
         {showBubble && (
           <div
-            className={`w-full rounded-sm bg-[#0b0a0d]/95 backdrop-blur-md border border-orange-400/80 border-l-[3px] border-l-orange-400 ring-1 ring-black/90 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)] transition-opacity duration-200 ${
+            onMouseEnter={() => setBubbleHovered(true)}
+            onMouseLeave={() => setBubbleHovered(false)}
+            className={`w-full rounded-sm bg-[#0b0a0d]/95 backdrop-blur-md border ${
+              hasError ? 'border-rose-500/80 border-l-rose-500' : 'border-orange-400/80 border-l-orange-400'
+            } border-l-[3px] ring-1 ring-black/90 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)] transition-opacity duration-200 ${
               clickThrough ? 'pointer-events-none' : 'pointer-events-auto amadeus-no-drag'
             }`}
           >
             <div className="flex items-center justify-between gap-2 mb-0.5">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    isListening
-                      ? 'bg-rose-400 animate-pulse'
-                      : isProcessing
-                        ? 'bg-amber-300 animate-pulse'
-                        : isSpeaking
-                          ? 'bg-orange-400 shadow-[0_0_6px_#fb923c]'
-                          : 'bg-zinc-400'
-                  }`}
-                />
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
                 <span className="engraved-serif text-[10px] font-bold text-amber-100 tracking-wider truncate">
                   {personaName}
                 </span>
@@ -295,7 +310,8 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
                     <button
                       type="button"
                       onClick={onStopSpeaking}
-                      title="Parar fala"
+                      title={t.stopVoice}
+                      aria-label={t.stopVoice}
                       className="p-0.5 text-zinc-200 hover:text-rose-400 transition-colors"
                     >
                       <VolumeX className="w-3.5 h-3.5" />
@@ -304,7 +320,9 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setPinSubtitle((prev) => !prev)}
-                    title={pinSubtitle ? 'Desafixar legenda' : 'Fixar legenda'}
+                    title={pinSubtitle ? t.unpin : t.pin}
+                    aria-label={pinSubtitle ? t.unpin : t.pin}
+                    aria-pressed={pinSubtitle}
                     className={`p-0.5 transition-colors ${
                       pinSubtitle ? 'text-orange-400' : 'text-zinc-300 hover:text-white'
                     }`}
@@ -314,7 +332,7 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
                 </div>
               )}
             </div>
-            <p className="text-xs leading-snug text-white font-sans line-clamp-4 break-words">
+            <p className="text-xs leading-snug text-white font-sans max-h-36 overflow-y-auto break-words pr-1">
               {displayBubbleText}
             </p>
           </div>
@@ -333,14 +351,15 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setChatOpen(false);
               }}
-              placeholder="Falar com Amadeus..."
+              placeholder={t.placeholder.replace('{name}', personaName)}
               disabled={isProcessing}
               className="flex-1 bg-transparent text-xs text-white placeholder-zinc-400 focus:outline-none font-sans"
             />
             <button
               type="submit"
               disabled={!draft.trim() || isProcessing}
-              title="Enviar"
+              title={t.send}
+              aria-label={t.send}
               className="p-1 text-orange-400 hover:text-amber-200 disabled:opacity-40 transition-colors"
             >
               <Send className="w-3.5 h-3.5" />
@@ -354,34 +373,45 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               ref={unlockPillRef}
               type="button"
               onClick={handleToggleClickThrough}
-              title="Destravar Click-Through"
+              title={t.unlockTitle}
+              aria-label={t.unlockTitle}
               className="pointer-events-auto amadeus-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0b0a0d]/95 border border-orange-400 ring-1 ring-black/90 text-[11px] font-mono font-bold text-amber-100 hover:bg-orange-500 hover:text-black shadow-[0_6px_20px_rgba(0,0,0,0.85)] transition-colors"
             >
               <LockOpen className="w-3.5 h-3.5 text-orange-400" />
-              <span>Destravar</span>
+              <span>{t.unlock}</span>
             </button>
           </div>
         ) : (
           <div
-            className="pointer-events-auto amadeus-no-drag flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0b0a0d]/95 backdrop-blur-md border border-orange-400/80 ring-1 ring-black/90 shadow-[0_8px_24px_rgba(0,0,0,0.85)] opacity-90 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150"
+            className={`pointer-events-auto amadeus-no-drag flex items-center gap-1 px-2 py-1 rounded-full bg-[#0b0a0d]/95 backdrop-blur-md border border-orange-400/80 ring-1 ring-black/90 shadow-[0_8px_24px_rgba(0,0,0,0.85)] transition-opacity duration-150 ${
+              dockForcedVisible
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+            }`}
           >
+            <span className={`w-1.5 h-1.5 rounded-full ml-1 shrink-0 ${statusDotClass}`} aria-hidden="true" />
+
             <button
               type="button"
               onClick={onToggleMic}
-              title="Microfone / Push-to-Talk (Ctrl+Shift+Space)"
+              title={t.mic}
+              aria-label={t.mic}
+              aria-pressed={isListening}
               className={`p-1.5 rounded-full transition-colors ${
                 isListening
-                  ? 'bg-rose-500/30 text-rose-300 animate-pulse'
+                  ? 'bg-sky-500/30 text-sky-300 animate-pulse'
                   : 'text-zinc-100 hover:text-orange-300 hover:bg-white/10'
               }`}
             >
-              {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              <Mic className="w-3.5 h-3.5" />
             </button>
 
             <button
               type="button"
               onClick={() => setChatOpen((prev) => !prev)}
-              title="Mensagem rápida"
+              title={t.quickMessage}
+              aria-label={t.quickMessage}
+              aria-pressed={chatOpen}
               className={`p-1.5 rounded-full transition-colors ${
                 chatOpen
                   ? 'bg-orange-500/30 text-amber-200'
@@ -394,7 +424,9 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
             <button
               type="button"
               onClick={onToggleScreen}
-              title={screenActive ? 'Parar visão de tela' : 'Compartilhar tela'}
+              title={screenActive ? t.screenOff : t.screenOn}
+              aria-label={screenActive ? t.screenOff : t.screenOn}
+              aria-pressed={screenActive}
               className={`p-1.5 rounded-full transition-colors ${
                 screenActive
                   ? 'bg-emerald-500/25 text-emerald-300'
@@ -404,19 +436,29 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
               {screenActive ? <Eye className="w-3.5 h-3.5" /> : <Monitor className="w-3.5 h-3.5" />}
             </button>
 
-            <button
-              type="button"
-              onClick={handleCycleSize}
-              title="Alternar tamanho (P / M / G)"
-              className="px-2 py-0.5 rounded-full bg-orange-500/25 border border-orange-400/70 font-mono text-[10px] font-bold text-amber-100 hover:bg-orange-500 hover:text-black transition-colors"
-            >
-              {SIZE_LABELS[size]}
-            </button>
+            <div className="flex items-center rounded-full border border-orange-400/50 bg-black/60 p-0.5" role="group" aria-label={t.size}>
+              {SIZE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleSelectSize(opt.id)}
+                  aria-pressed={size === opt.id}
+                  className={`px-1.5 py-0.5 rounded-full font-mono text-[9px] font-bold transition-colors ${
+                    size === opt.id
+                      ? 'bg-orange-500 text-black'
+                      : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
             <button
               type="button"
               onClick={handleToggleClickThrough}
-              title="Ativar Click-Through (cliques atravessam a mascote)"
+              title={t.clickThrough}
+              aria-label={t.clickThrough}
               className="p-1.5 rounded-full text-zinc-100 hover:text-orange-300 hover:bg-white/10 transition-colors"
             >
               <Ghost className="w-3.5 h-3.5" />
@@ -426,8 +468,9 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
 
             <button
               type="button"
-              onClick={() => void setFloatingMascotMode(false)}
-              title="Voltar para o Workbench (Ctrl+Shift+M)"
+              onClick={() => (onOpenWorkbench ? onOpenWorkbench() : void setCompanionMode(false))}
+              title={t.workbench}
+              aria-label={t.workbench}
               className="p-1.5 rounded-full text-zinc-100 hover:text-amber-200 hover:bg-white/10 transition-colors"
             >
               <Maximize2 className="w-3.5 h-3.5" />
@@ -436,7 +479,8 @@ export const FloatingMascotView: React.FC<FloatingMascotViewProps> = ({
             <button
               type="button"
               onClick={() => void hideDesktopWindow()}
-              title="Ocultar para a bandeja"
+              title={t.hide}
+              aria-label={t.hide}
               className="p-1.5 rounded-full text-zinc-200 hover:text-white hover:bg-white/10 transition-colors"
             >
               <Minus className="w-3.5 h-3.5" />

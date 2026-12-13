@@ -26,6 +26,12 @@
   .amadeus-no-drag {
     -webkit-app-region: no-drag;
   }
+
+  /* keyboard-only copper focus ring */
+  :focus-visible {
+    outline: 2px solid #fb923c;
+    outline-offset: 2px;
+  }
 }
 
 /* OpenAmadeus Technical Chalkboard Grid */
@@ -249,7 +255,9 @@
 .gimbal-ring-3d { animation: gimbal-3d 6s linear infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .spin-cw-slow, .spin-ccw-med, .gimbal-ring-3d {
+  .spin-cw-slow, .spin-ccw-med, .gimbal-ring-3d,
+  .animate-pulse, .animate-ping, .animate-bounce, .animate-spin,
+  .animate-amadeus-breathe, .animate-amadeus-breathe-fast {
     animation: none !important;
   }
 }

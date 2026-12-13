@@ -52,23 +52,14 @@ import { MemoryInspectorModal } from './components/MemoryInspectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
-import { FloatingMascotView } from './components/FloatingMascotView';
+import { useCompanionBridge } from './hooks/useCompanionBridge';
 import { onDesktopEvent } from './services/desktopBridge';
 
 // Bounded cold-start retries for local FastAPI/Electron sidecar boot (non-blocking)
 const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
 
 export const App: React.FC = () => {
-  const [isFloatingMascot, setIsFloatingMascot] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('floating') === '1';
-  });
-  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
-      return 'connected';
-    }
-    return 'incoming';
-  });
+  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
   const activeTurnIdRef = useRef(0);
   const mountedRef = useRef(true);
   const lastUserSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
@@ -119,9 +110,6 @@ export const App: React.FC = () => {
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => {
     try {
-      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
-        return false;
-      }
       return localStorage.getItem('amadeus_onboarding_done') !== 'true';
     } catch {
       return false;
@@ -683,9 +671,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const unsubFloating = onDesktopEvent<boolean>('amadeus://floating-mode', (enabled) => {
-      const next = Boolean(enabled);
-      setIsFloatingMascot(next);
-      if (next) setCallState('connected');
+      if (enabled) setCallState('connected');
     });
     const unsubPtt = onDesktopEvent('amadeus://global-ptt', () => {
       toggleMicRef.current();
@@ -696,71 +682,55 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  if (isFloatingMascot) {
-    return (
-      <>
-        <FloatingMascotView
-          lang={uiLang}
-          personaName={persona.name}
-          emotion={currentEmotion}
-          pose={currentPose}
-          camera={currentCamera}
-          cameraMode={defaultCamera}
-          spriteRevision={spriteRevision}
-          isSpeaking={isSpeaking}
-          isListening={isListening}
-          isProcessing={isProcessing}
-          memoryPulse={memoryPulse}
-          currentSubtitle={currentSubtitle}
-          interimTranscript={interimTranscript}
-          screenActive={vision.screenActive}
-          pendingApprovals={sessionPendingApprovals}
-          onToggleMic={handleToggleMic}
-          onStopSpeaking={handleStopSpeaking}
-          onSendMessage={handleSendMessage}
-          onToggleScreen={() => void vision.toggleScreen()}
-          onApproveTool={handleApproveTool}
-          onRejectTool={handleRejectTool}
-          onDismissApproval={handleDismissApproval}
-        />
-        {vision.visionError && (
-          <div className="fixed top-2 left-2 right-2 z-50 pointer-events-auto">
-            <div className="flex items-start gap-2 p-2 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-[11px] font-sans shadow-lg">
-              <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-              <span className="flex-1">{vision.visionError}</span>
-              <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-        {vision.pendingConsent && (
-          <CloudVisionConsentModal
-            isOpen={Boolean(vision.pendingConsent)}
-            provider={vision.pendingConsent.provider}
-            onApprove={vision.approveCloudConsent}
-            onConfigureLocal={() => {
-              vision.dismissCloudConsent();
-              vision.updateVisionSettings({ engineMode: 'local' });
-            }}
-            onCancel={vision.dismissCloudConsent}
-            lang={uiLang}
-          />
-        )}
-        {vision.desktopSources && (
-          <DesktopSourcePickerModal
-            isOpen={Boolean(vision.desktopSources)}
-            sources={vision.desktopSources}
-            isLoading={vision.isLoadingDesktopSources}
-            onSelect={(id) => void vision.confirmDesktopSource(id)}
-            onRefresh={() => void vision.refreshDesktopSources()}
-            onCancel={vision.cancelDesktopSourcePicker}
-            lang={uiLang}
-          />
-        )}
-      </>
-    );
-  }
+  useCompanionBridge(
+    {
+      lang: uiLang,
+      personaName: persona.name,
+      emotion: currentEmotion,
+      pose: currentPose,
+      camera: currentCamera,
+      cameraMode: defaultCamera,
+      spriteRevision,
+      isSpeaking,
+      isListening,
+      isProcessing,
+      memoryPulse,
+      subtitle: currentSubtitle,
+      interimTranscript,
+      screenActive: vision.screenActive,
+      backendOnline: Boolean(backendHealth) || !backendChecked,
+      errorNotice,
+      pendingApprovals: sessionPendingApprovals,
+      visionError: vision.visionError,
+      pendingConsent: vision.pendingConsent,
+      desktopSources: vision.desktopSources,
+      isLoadingDesktopSources: vision.isLoadingDesktopSources,
+    },
+    {
+      onToggleMic: handleToggleMic,
+      onStopSpeaking: handleStopSpeaking,
+      onSendMessage: handleSendMessage,
+      onToggleScreen: () => void vision.toggleScreen(),
+      onApproveTool: handleApproveTool,
+      onRejectTool: handleRejectTool,
+      onDismissApproval: handleDismissApproval,
+      onVisionConsent: (action) => {
+        if (action === 'approve') vision.approveCloudConsent();
+        else if (action === 'local') {
+          vision.dismissCloudConsent();
+          vision.updateVisionSettings({ engineMode: 'local' });
+        } else {
+          vision.dismissCloudConsent();
+        }
+      },
+      onPickDesktopSource: (id) => {
+        if (id) void vision.confirmDesktopSource(id);
+        else vision.cancelDesktopSourcePicker();
+      },
+      onRefreshDesktopSources: () => void vision.refreshDesktopSources(),
+      onDismissVisionError: () => vision.setVisionError(null),
+    }
+  );
 
   if (callState === 'incoming') {
     return (
@@ -776,7 +746,7 @@ export const App: React.FC = () => {
 
   if (callState === 'disconnected') {
     return (
-      <div className="relative w-full h-screen flex flex-col items-center justify-center p-6 bg-[#09090b] font-mono text-center select-none">
+      <div className="relative w-full h-dvh flex flex-col items-center justify-center p-6 bg-[#09090b] font-mono text-center select-none">
         <LabBackground scanlines={scanlines} />
         <div className="p-8 border border-amber-900/60 bg-[#0d0c0e]/95 max-w-md w-full space-y-5 shadow-[0_0_35px_rgba(0,0,0,0.9)] z-10">
           <div className="w-12 h-12 rounded-full border border-rose-500/60 bg-rose-950/50 text-rose-400 mx-auto flex items-center justify-center">
@@ -800,7 +770,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="relative w-full h-screen flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
+      className="relative w-full h-dvh flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
@@ -872,7 +842,7 @@ export const App: React.FC = () => {
           <div className="flex items-start gap-2 p-2.5 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-xs font-sans shadow-lg">
             <Eye className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
             <span className="flex-1">{vision.visionError}</span>
-            <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
+            <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label={t.appNotices.dismissNotice}>
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -884,7 +854,7 @@ export const App: React.FC = () => {
           <div className="flex items-start gap-2 p-2.5 rounded border border-orange-500/50 bg-[#261505]/95 text-amber-200 text-xs font-sans shadow-lg">
             <MicOff className="w-4 h-4 shrink-0 mt-0.5 text-orange-400" />
             <span className="flex-1">{micError}</span>
-            <button onClick={() => setMicError(null)} className="shrink-0 hover:text-white" title="Fechar aviso">
+            <button onClick={() => setMicError(null)} className="shrink-0 hover:text-white" title={t.appNotices.dismissNotice} aria-label={t.appNotices.dismissNotice}>
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -892,14 +862,14 @@ export const App: React.FC = () => {
       )}
 
       {learnedNotification && (
-        <div className="absolute top-16 right-6 z-50 px-4 py-2 rounded bg-[#1b152b] border border-purple-500 text-purple-200 text-xs shadow-[0_0_20px_rgba(168,85,247,0.4)] flex items-center gap-2 animate-bounce font-mono">
-          <Sparkles className="w-4 h-4 text-purple-400" />
-          <span className="font-bold">{learnedNotification}</span>
+        <div className="absolute top-16 inset-x-3 sm:inset-x-auto sm:right-6 sm:max-w-md z-50 px-4 py-2 rounded bg-[#1b152b] border border-purple-500 text-purple-200 text-xs shadow-[0_0_20px_rgba(168,85,247,0.4)] flex items-center gap-2 font-mono">
+          <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
+          <span className="font-bold flex-1 min-w-0 break-words">{learnedNotification}</span>
           <button
             type="button"
             onClick={() => setLearnedNotification(null)}
             className="ml-1 text-purple-300 hover:text-white"
-            aria-label="Dismiss"
+            aria-label={t.appNotices.dismissNotice}
           >
             <X className="w-3.5 h-3.5" />
           </button>

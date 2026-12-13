@@ -108,7 +108,8 @@ export function usePersistedSettings({
 
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() => {
     const saved = safeGet('amadeus_sidebar_open');
-    return saved !== null ? saved === 'true' : true;
+    if (saved !== null) return saved === 'true';
+    return typeof window === 'undefined' || window.innerWidth >= 768;
   });
 
   const [apiKey, setApiKey] = useState<string>(() => safeGet('amadeus_gemini_key') || '');

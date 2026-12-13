@@ -17,6 +17,9 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'select_desktop_source',
   'hide_window',
   'open_logs_folder',
+  'companion_publish',
+  'companion_command',
+  'companion_reply',
 ]);
 
 const ALLOWED_EVENT_CHANNELS = new Set([
@@ -25,6 +28,8 @@ const ALLOWED_EVENT_CHANNELS = new Set([
   'amadeus://click-through',
   'amadeus://boot-progress',
   'amadeus://global-ptt',
+  'amadeus://companion-state',
+  'amadeus://companion-command',
 ]);
 
 contextBridge.exposeInMainWorld('amadeusDesktop', {

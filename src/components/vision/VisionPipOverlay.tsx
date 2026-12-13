@@ -81,7 +81,7 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
 
   return (
     <div
-      className={`fixed bottom-24 right-4 z-40 w-56 rounded-lg border bg-[#0d0c0e]/95 backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.85)] font-mono transition-all select-none ${
+      className={`fixed bottom-44 md:bottom-24 right-2 sm:right-4 z-40 w-40 sm:w-56 rounded-lg border bg-[#0d0c0e]/95 backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.85)] font-mono transition-all select-none ${
         flash ? 'border-orange-400 shadow-[0_0_18px_rgba(249,115,22,0.55)]' : 'border-amber-900/60'
       }`}
     >

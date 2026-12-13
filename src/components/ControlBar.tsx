@@ -271,7 +271,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
       </form>
 
       {/* Right Astrolabe Ring Actions + Metallic Red CANCEL Pill */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex flex-wrap justify-center items-center gap-2 shrink-0">
         {isQwen && onToggleStream && (
           <button
             type="button"
@@ -332,10 +332,11 @@ export const ControlBar: React.FC<ControlBarProps> = ({
           type="button"
           onClick={onEndCall}
           title={t.endCallTitle}
+          aria-label={t.endCallTitle}
           className="h-9 px-3.5 rounded-full bg-gradient-to-b from-rose-900/80 to-black border border-rose-500/60 text-rose-200 hover:text-white hover:border-rose-400 shadow-[0_0_14px_rgba(244,63,94,0.35)] transition-all flex items-center gap-1.5"
         >
           <PhoneOff className="w-3.5 h-3.5 text-rose-400" />
-          <span className="engraved-serif text-[11px] font-bold tracking-widest">CANCEL</span>
+          <span className="hidden sm:inline engraved-serif text-[11px] font-bold tracking-widest">{t.endCallBtn}</span>
         </button>
       </div>
       </div>

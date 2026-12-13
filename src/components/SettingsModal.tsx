@@ -423,12 +423,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       className="amadeus-modal-dialog animate-fadeIn select-none"
     >
       {/* Main Technical Workbench Frame */}
-      <div className="relative w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] max-w-5xl max-h-[90vh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
+      <div className="relative w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] max-w-5xl max-h-[90dvh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
         {/* Subtle Radial Amber Spotlight */}
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_60%_25%,rgba(234,88,12,0.09),transparent_65%)] pointer-events-none" />
 
         {/* ================= LEFT COLUMN: COPPER PCB CAPSULES + VERTICAL POWER BUS ================= */}
-        <aside className="relative md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-amber-900/40 bg-black/45 p-4 flex flex-col justify-between z-10">
+        <aside className="relative md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-amber-900/40 bg-black/45 p-3 md:p-4 flex flex-col justify-between z-10">
           {/* Vertical Glowing Conductor Line */}
           <div className="hidden md:block absolute left-9 top-6 bottom-16 bus-line-vertical z-0" />
 
@@ -495,7 +495,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* ================= RIGHT COLUMN: ENGRAVED TECHNICAL WORKSPACE ================= */}
         <div className="relative z-10 flex-1 flex flex-col min-h-0">
           {/* Top Section Header Bar */}
-          <div className="flex items-center justify-between px-6 py-4 border-b border-amber-900/40 bg-black/50">
+          <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-amber-900/40 bg-black/50">
             <div>
               <h2 id="amadeus-setup-title" className="engraved-heading text-lg md:text-xl font-bold uppercase">
                 {(t.sectionHeaders as Record<string, { title: string; sub: string }>)[activeSection]?.title}
@@ -522,7 +522,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             role="tabpanel"
             id={`setup-panel-${activeSection}`}
             aria-labelledby={`setup-tab-${activeSection}`}
-            className="flex-1 overflow-y-auto px-6 py-5 space-y-6 font-mono text-xs"
+            className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-6 font-mono text-xs"
           >
             {activeSection === 'cortex' && (
               <CortexTab

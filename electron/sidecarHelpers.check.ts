@@ -13,6 +13,7 @@ import {
   resolveSafeStaticPath,
   saveDesktopConfig,
   selectDesktopCaptureSource,
+  validateCompanionCommand,
 } from './sidecarHelpers.ts';
 
 // 1. resolveDataDir respects AMADEUS_DATA_DIR override
@@ -86,5 +87,21 @@ assert.equal(selectDesktopCaptureSource(mockSources, 'window:10:0')?.id, 'window
 assert.equal(selectDesktopCaptureSource(mockSources, 'missing:id')?.id, 'screen:1:0');
 assert.equal(selectDesktopCaptureSource(mockSources, null)?.id, 'screen:1:0');
 assert.equal(selectDesktopCaptureSource([], null), null);
+
+// 9. validateCompanionCommand enforces allowlist, text length and id types
+assert.deepEqual(validateCompanionCommand({ type: 'toggleMic' }), { type: 'toggleMic', args: {} });
+assert.deepEqual(validateCompanionCommand({ type: 'sendMessage', args: { text: '  hi  ' } }), {
+  type: 'sendMessage',
+  args: { text: 'hi' },
+});
+assert.equal(validateCompanionCommand({ type: 'sendMessage', args: { text: 'a'.repeat(4001) } }), null);
+assert.equal(validateCompanionCommand({ type: 'sendMessage', args: { text: '   ' } }), null);
+assert.equal(validateCompanionCommand({ type: 'evalCode', args: {} }), null);
+assert.equal(validateCompanionCommand({ type: 'approveTool', args: { id: 123 } }), null);
+assert.deepEqual(validateCompanionCommand({ type: 'approveTool', args: { id: 'appr-1' } }), {
+  type: 'approveTool',
+  args: { id: 'appr-1' },
+});
+assert.equal(validateCompanionCommand({ type: 'visionConsent', args: { action: 'invalid' } }), null);
 
 console.log('sidecarHelpers checks passed.');

@@ -24,7 +24,7 @@ export function setupSystemTray(
         click: () => overlay.showAndFocus(),
       },
       {
-        label: 'Modo Mascote Flutuante',
+        label: 'Modo Companion',
         type: 'checkbox',
         checked: overlay.isFloatingMode(),
         click: () => {

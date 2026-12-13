@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {
   getClickThroughState,
   getDesktopPlatform,
-  getFloatingMascotMode,
-  getFloatingMascotSize,
+  getCompanionMode,
+  getCompanionSize,
   hideDesktopWindow,
   isDesktopApp,
   listDesktopSources,
@@ -12,8 +12,8 @@ import {
   resolveDesktopBackendUrl,
   selectDesktopSource,
   setClickThrough,
-  setFloatingMascotMode,
-  setFloatingMascotSize,
+  setCompanionMode,
+  setCompanionSize,
 } from './desktopBridge.ts';
 
 // 1. In Node / plain browser (no amadeusDesktop), bridge must fall back cleanly
@@ -22,11 +22,11 @@ assert.equal(getDesktopPlatform(), null);
 assert.deepEqual(await listDesktopSources(), []);
 assert.equal(await selectDesktopSource('screen:0:0'), false);
 assert.equal(await resolveDesktopBackendUrl('http://localhost:8000'), 'http://localhost:8000');
-assert.equal(await getFloatingMascotMode(), false);
-assert.equal(await getFloatingMascotSize(), 'md');
+assert.equal(await getCompanionMode(), false);
+assert.equal(await getCompanionSize(), 'md');
 assert.equal(await getClickThroughState(), false);
 await hideDesktopWindow();
-assert.equal(await setFloatingMascotMode(true), false);
+assert.equal(await setCompanionMode(true), false);
 assert.equal(await setClickThrough(true), false);
 assert.equal(await pickFolderDialog(), null);
 const noopUnsub = onDesktopEvent('amadeus://floating-mode', () => {});
@@ -61,9 +61,9 @@ try {
   assert.equal(isDesktopApp(), true);
   assert.equal(getDesktopPlatform(), 'win32');
   assert.equal(await resolveDesktopBackendUrl('http://localhost:8000'), 'http://127.0.0.1:18432');
-  assert.equal(await getFloatingMascotMode(), true);
-  assert.equal(await setFloatingMascotMode(true), true);
-  assert.equal(await setFloatingMascotSize('lg'), 'lg');
+  assert.equal(await getCompanionMode(), true);
+  assert.equal(await setCompanionMode(true), true);
+  assert.equal(await setCompanionSize('lg'), 'lg');
   const sources = await listDesktopSources();
   assert.equal(sources.length, 1);
   assert.equal(sources[0].id, 'screen:0:0');

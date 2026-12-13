@@ -1,4 +1,4 @@
-﻿import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Mic,
   MicOff,
@@ -128,7 +128,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 pb-4 pt-2 z-20 font-mono select-none">
+    <div className="w-full max-w-4xl mx-auto px-2 sm:px-4 pb-2 sm:pb-4 pt-2 z-20 font-mono select-none">
       {/* Topics Carousel */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-2 text-[11px] scrollbar-none">
         <span className="text-zinc-400 font-bold flex items-center gap-1 mr-1 shrink-0">
@@ -186,15 +186,15 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           />
 
           {/* Bottom Tools Row */}
-          <div className="flex items-center justify-between pt-2 border-t border-amber-900/30">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-900/30">
             {/* Model Selector Pill Dropdown */}
-            <div className="flex items-center gap-2">
-              <div className="relative flex items-center">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="relative flex items-center min-w-0">
                 <select
                   value={currentModel}
                   onChange={(e) => onSelectModel(e.target.value)}
                   disabled={disabled}
-                  className="appearance-none bg-[#0a0807] border border-amber-900/60 text-amber-100 text-[11px] font-mono rounded pl-2.5 pr-6 py-1 focus:outline-none focus:border-orange-400 cursor-pointer disabled:opacity-50 transition-colors"
+                  className="appearance-none bg-[#0a0807] border border-amber-900/60 text-amber-100 text-[11px] font-mono rounded pl-2.5 pr-6 py-1 max-w-[45vw] sm:max-w-[16rem] truncate focus:outline-none focus:border-orange-400 cursor-pointer disabled:opacity-50 transition-colors"
                 >
                   {(modelOptions && modelOptions.length > 0 ? modelOptions : MODEL_OPTIONS).map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -212,7 +212,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             </div>
 
               {/* Action Buttons: Vision, Barge-In, Mic, VAD/PTT, Stream, Sound & Transmit */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto">
               {/* Screen Share Toggle */}
               {onToggleScreen && (
                 <button
@@ -220,7 +220,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   onClick={onToggleScreen}
                   aria-label={screenActive ? tv.stopScreenTitle : tv.startScreenTitle}
                   title={screenActive ? tv.stopScreenTitle : tv.startScreenTitle}
-                  className={`p-1.5 rounded-full border transition-all ${
+                  className={`p-2 sm:p-1.5 rounded-full border transition-all ${
                     screenActive
                       ? 'border-sky-400 bg-sky-500/20 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.4)]'
                       : 'border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-sky-300 hover:border-sky-500/50'
@@ -237,7 +237,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   onClick={onToggleCamera}
                   aria-label={cameraActive ? tv.stopCameraTitle : tv.startCameraTitle}
                   title={cameraActive ? tv.stopCameraTitle : tv.startCameraTitle}
-                  className={`p-1.5 rounded-full border transition-all ${
+                  className={`p-2 sm:p-1.5 rounded-full border transition-all ${
                     cameraActive
                       ? 'border-rose-400 bg-rose-500/20 text-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.4)]'
                       : 'border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-orange-400 hover:border-orange-500/50'
@@ -269,7 +269,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     disabled={disabled}
                     aria-label={tv.attachFileTitle}
                     title={tv.attachFileTitle}
-                    className="p-1.5 rounded-full border border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-amber-200 hover:border-orange-500/50 transition-all disabled:opacity-40"
+                    className="p-2 sm:p-1.5 rounded-full border border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-amber-200 hover:border-orange-500/50 transition-all disabled:opacity-40"
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
@@ -308,7 +308,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                       ? t.micVadTitle
                       : t.micPttTitle
                 }
-                className={`p-1.5 rounded-full border transition-all ${
+                className={`p-2 sm:p-1.5 rounded-full border transition-all ${
                   isListening
                     ? 'border-sky-400 bg-sky-500/20 text-sky-300 animate-pulse shadow-[0_0_10px_rgba(56,189,248,0.4)]'
                     : 'border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-orange-400 hover:border-orange-500/50'
@@ -345,7 +345,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   title={
                     t.streamTitle
                   }
-                  className={`p-1.5 rounded-full border transition-all ${
+                  className={`p-2 sm:p-1.5 rounded-full border transition-all ${
                     streamEnabled
                       ? 'border-sky-400/60 bg-[#0c202e] text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.4)]'
                       : 'border-amber-900/60 bg-[#120e0b] text-zinc-400 hover:text-amber-200'
@@ -361,7 +361,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 onClick={onToggleVoice}
                 aria-label={voiceEnabled ? t.voiceOnTitle : t.voiceOffTitle}
                 title={voiceEnabled ? t.voiceOnTitle : t.voiceOffTitle}
-                className={`p-1.5 rounded-full border transition-all ${
+                className={`p-2 sm:p-1.5 rounded-full border transition-all ${
                   voiceEnabled
                     ? 'border-orange-500/60 bg-[#201509] text-orange-400 shadow-[0_0_10px_rgba(249,115,22,0.3)]'
                     : 'border-amber-900/60 bg-[#120e0b] text-zinc-500 hover:text-zinc-300'
@@ -375,10 +375,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 type="submit"
                 disabled={disabled || (!input.trim() && !hasAttachments)}
                 title={t.sendTitle}
-                className="copper-capsule h-8 px-3.5 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40"
+                aria-label={t.sendTitle}
+                className="copper-capsule h-9 sm:h-8 px-3 sm:px-3.5 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40"
               >
                 <Send className="w-3.5 h-3.5 text-orange-400" />
-                <span className="engraved-serif text-[11px] font-bold tracking-widest">{t.sendBtn}</span>
+                <span className="hidden sm:inline engraved-serif text-[11px] font-bold tracking-widest">{t.sendBtn}</span>
               </button>
 
               {/* Metallic Red CANCEL Pill */}
@@ -387,10 +388,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   type="button"
                   onClick={onEndCall}
                   title={t.endCallTitle}
-                  className="h-8 px-3 rounded-full bg-gradient-to-b from-rose-900/80 to-black border border-rose-500/60 text-rose-200 hover:text-white hover:border-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.3)] transition-all flex items-center gap-1.5"
+                  aria-label={t.endCallTitle}
+                  className="h-9 sm:h-8 px-3 rounded-full bg-gradient-to-b from-rose-900/80 to-black border border-rose-500/60 text-rose-200 hover:text-white hover:border-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.3)] transition-all flex items-center gap-1.5"
                 >
                   <PhoneOff className="w-3.5 h-3.5 text-rose-400" />
-                  <span className="engraved-serif text-[11px] font-bold tracking-widest">CANCEL</span>
+                  <span className="hidden sm:inline engraved-serif text-[11px] font-bold tracking-widest">{t.endCallBtn}</span>
                 </button>
               )}
             </div>

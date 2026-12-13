@@ -489,12 +489,12 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       className="amadeus-modal-dialog select-none"
     >
-      <div className="relative w-[min(95vw,64rem)] max-h-[90vh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
+      <div className="relative w-[min(95vw,64rem)] max-h-[90dvh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
         {/* Subtle Radial Amber Spotlight */}
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_60%_25%,rgba(234,88,12,0.09),transparent_65%)] pointer-events-none" />
 
         {/* ================= LEFT COLUMN: COPPER PCB FILTER CAPSULES + POWER BUS ================= */}
-        <aside className="relative md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-amber-900/40 bg-black/45 p-4 flex flex-col justify-between z-10">
+        <aside className="relative md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-amber-900/40 bg-black/45 p-3 md:p-4 flex flex-col justify-between z-10">
           {/* Vertical Glowing Conductor Line */}
           <div className="hidden md:block absolute left-9 top-6 bottom-16 bus-line-vertical z-0" />
 
@@ -648,7 +648,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
         {/* ================= RIGHT COLUMN: SYNAPTIC MEMORY WORKSPACE ================= */}
         <div className="relative z-10 flex-1 flex flex-col min-h-0">
           {/* Header Bar */}
-          <div className="flex items-center justify-between px-6 py-4 border-b border-amber-900/40 bg-black/50">
+          <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-amber-900/40 bg-black/50">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-full border border-orange-500/50 bg-[#120e0b] flex items-center justify-center text-orange-400">
                 <Brain className="w-4 h-4" />
@@ -696,7 +696,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
             role="tabpanel"
             id={`memory-panel-${filterSource}`}
             aria-labelledby={`memory-tab-${filterSource}`}
-            className="flex-1 overflow-y-auto px-6 py-5 space-y-5 font-mono text-xs"
+            className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-5 font-mono text-xs"
           >
             {inspectorNotice && (
               <div

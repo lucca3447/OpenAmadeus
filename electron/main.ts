@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, desktopCapturer, dialog, globalShortcut, ipcMain, session, shell } from 'electron';
-import { DEFAULT_PTT_SHORTCUT, registerGlobalPtt, registerMascotToggleShortcut } from './hotkeys.js';
+import { DEFAULT_PTT_SHORTCUT, registerCompanionToggleShortcut, registerGlobalPtt } from './hotkeys.js';
 import { AppLogger } from './logger.js';
 import { InteractiveRect, OverlayController } from './overlay.js';
 import { SidecarManager } from './sidecar.js';
@@ -15,6 +15,7 @@ import {
   normalizeOrigin,
   resolveDataDir,
   selectDesktopCaptureSource,
+  validateCompanionCommand,
 } from './sidecarHelpers.js';
 import { startStaticUiServer, StaticUiServer } from './staticServer.js';
 import { setupSystemTray, TrayController } from './tray.js';
@@ -263,6 +264,63 @@ if (!gotSingleInstanceLock) {
       return Boolean(pendingDisplaySource);
     });
 
+    // Companion <-> Workbench validated IPC relay
+    let lastCompanionSnapshot: unknown = null;
+    let companionCmdSeq = 0;
+    const pendingCompanionReplies = new Map<string, { resolve: (val: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
+
+    ipcMain.handle('companion_publish', (event, args: { snapshot?: unknown }) => {
+      const wb = overlay?.getWindow();
+      if (!wb || event.sender !== wb.webContents) return false;
+      lastCompanionSnapshot = args?.snapshot ?? null;
+      overlay?.emitToCompanion('amadeus://companion-state', lastCompanionSnapshot);
+      return true;
+    });
+
+    ipcMain.handle('companion_command', (event, raw: unknown) => {
+      const comp = overlay?.getCompanionWindow();
+      const wb = overlay?.getWindow();
+      if (!comp || event.sender !== comp.webContents || !wb) return null;
+
+      // Companion requests initial snapshot when mounted
+      if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === '__sync__') {
+        if (lastCompanionSnapshot !== null) {
+          overlay?.emitToCompanion('amadeus://companion-state', lastCompanionSnapshot);
+        }
+        return true;
+      }
+
+      const cmd = validateCompanionCommand(raw);
+      if (!cmd) return null;
+
+      if (cmd.type === 'openWorkbench') {
+        overlay?.setFloatingMode(false);
+        return true;
+      }
+
+      const id = `cc-${++companionCmdSeq}`;
+      return new Promise<unknown>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingCompanionReplies.delete(id);
+          resolve(null);
+        }, 15_000);
+        pendingCompanionReplies.set(id, { resolve, timer });
+        overlay?.emit('amadeus://companion-command', { id, type: cmd.type, args: cmd.args });
+      });
+    });
+
+    ipcMain.handle('companion_reply', (event, args: { id?: unknown; result?: unknown }) => {
+      const wb = overlay?.getWindow();
+      if (!wb || event.sender !== wb.webContents) return false;
+      const id = typeof args?.id === 'string' ? args.id : '';
+      const entry = pendingCompanionReplies.get(id);
+      if (!entry) return false;
+      clearTimeout(entry.timer);
+      pendingCompanionReplies.delete(id);
+      entry.resolve(args?.result ?? null);
+      return true;
+    });
+
     trayCtrl = setupSystemTray(iconPath, overlay, sidecar, () => {
       overlay?.markQuitting();
       void cleanupAndExit();
@@ -272,7 +330,7 @@ if (!gotSingleInstanceLock) {
     registerGlobalPtt(pttShortcut, () => {
       overlay?.emit('amadeus://global-ptt', { pressed: true, mode: 'toggle' });
     });
-    registerMascotToggleShortcut(() => {
+    registerCompanionToggleShortcut(() => {
       if (!overlay) return;
       overlay.setFloatingMode(!overlay.isFloatingMode());
     });

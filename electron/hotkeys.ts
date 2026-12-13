@@ -2,10 +2,10 @@ import { globalShortcut } from 'electron';
 import { normalizeAccelerator } from './sidecarHelpers.js';
 
 export const DEFAULT_PTT_SHORTCUT = 'CommandOrControl+Shift+Space';
-export const TOGGLE_MASCOT_SHORTCUT = 'CommandOrControl+Shift+M';
+export const TOGGLE_COMPANION_SHORTCUT = 'CommandOrControl+Shift+M';
 
 let currentPttAccel: string | null = null;
-let currentMascotAccel: string | null = null;
+let currentCompanionAccel: string | null = null;
 
 export function registerGlobalPtt(
   shortcutStr: string,
@@ -30,14 +30,14 @@ export function registerGlobalPtt(
   return { ok: true };
 }
 
-export function registerMascotToggleShortcut(onToggle: () => void): boolean {
-  if (currentMascotAccel) {
-    globalShortcut.unregister(currentMascotAccel);
-    currentMascotAccel = null;
+export function registerCompanionToggleShortcut(onToggle: () => void): boolean {
+  if (currentCompanionAccel) {
+    globalShortcut.unregister(currentCompanionAccel);
+    currentCompanionAccel = null;
   }
-  const registered = globalShortcut.register(TOGGLE_MASCOT_SHORTCUT, onToggle);
+  const registered = globalShortcut.register(TOGGLE_COMPANION_SHORTCUT, onToggle);
   if (registered) {
-    currentMascotAccel = TOGGLE_MASCOT_SHORTCUT;
+    currentCompanionAccel = TOGGLE_COMPANION_SHORTCUT;
   }
   return registered;
 }

@@ -2,11 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { getUiText } from '../../i18n';
 import type { SpritesStatusSnapshot } from '../../services/backendService';
 import {
-  getFloatingMascotMode,
+  getCompanionMode,
   isDesktopApp,
   onDesktopEvent,
   setCloseToTrayPreference,
-  setFloatingMascotMode,
+  setCompanionMode,
 } from '../../services/desktopBridge';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { SpritesSection } from './SpritesSection';
@@ -47,7 +47,7 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   useEffect(() => {
     if (!isDesktop) return;
     let active = true;
-    void getFloatingMascotMode().then((val) => {
+    void getCompanionMode().then((val) => {
       if (active) setFloatingMode(val);
     });
     const unsub = onDesktopEvent<boolean>('amadeus://floating-mode', (next) => {
@@ -84,12 +84,12 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
         />
         <EngravedToggleRow
           className="space-y-1 pt-2 border-t border-amber-900/30"
-          label="Modo Mascote Flutuante (Always-on-Top)"
+          label="Modo Companion Flutuante (Always-on-Top)"
           description="Janela transparente sem bordas sobre jogos/IDEs (também acessível pela bandeja)."
           active={floatingMode}
           onChange={(next) => {
             setFloatingMode(next);
-            void setFloatingMascotMode(next);
+            void setCompanionMode(next);
           }}
         />
       </div>

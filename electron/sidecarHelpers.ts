@@ -218,3 +218,61 @@ export function selectDesktopCaptureSource<T extends { id: string }>(
   }
   return sources.find((s) => s.id.startsWith('screen:')) ?? sources[0];
 }
+
+export const COMPANION_COMMAND_TYPES = new Set([
+  'toggleMic',
+  'stopSpeaking',
+  'sendMessage',
+  'toggleScreen',
+  'approveTool',
+  'rejectTool',
+  'dismissApproval',
+  'visionConsent',
+  'pickDesktopSource',
+  'refreshDesktopSources',
+  'dismissVisionError',
+  'openWorkbench',
+]);
+
+export interface ValidatedCompanionCommand {
+  type: string;
+  args: Record<string, unknown>;
+}
+
+export function validateCompanionCommand(raw: unknown): ValidatedCompanionCommand | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const type = typeof obj.type === 'string' ? obj.type.trim() : '';
+  if (!COMPANION_COMMAND_TYPES.has(type)) return null;
+
+  const args = obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)
+    ? (obj.args as Record<string, unknown>)
+    : {};
+
+  if (type === 'sendMessage') {
+    if (typeof args.text !== 'string') return null;
+    const trimmed = args.text.trim();
+    if (!trimmed || trimmed.length > 4000) return null;
+    return { type, args: { text: trimmed } };
+  }
+
+  if (type === 'approveTool' || type === 'rejectTool' || type === 'dismissApproval') {
+    if (typeof args.id !== 'string' || !args.id.trim() || args.id.length > 200) return null;
+    return { type, args: { id: args.id.trim() } };
+  }
+
+  if (type === 'visionConsent') {
+    const action = args.action;
+    if (action !== 'approve' && action !== 'local' && action !== 'cancel') return null;
+    return { type, args: { action } };
+  }
+
+  if (type === 'pickDesktopSource') {
+    if (args.id !== null && args.id !== undefined && (typeof args.id !== 'string' || args.id.length > 300)) {
+      return null;
+    }
+    return { type, args: { id: typeof args.id === 'string' ? args.id : null } };
+  }
+
+  return { type, args: {} };
+}

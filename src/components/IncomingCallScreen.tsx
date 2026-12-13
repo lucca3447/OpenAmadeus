@@ -1,8 +1,8 @@
-﻿import React from 'react';
+import React from 'react';
 import { Phone, PhoneOff, PictureInPicture2 } from 'lucide-react';
 import { PersonaProfile } from '../types/amadeus';
 import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
-import { isDesktopApp, setFloatingMascotMode } from '../services/desktopBridge';
+import { isDesktopApp, setCompanionMode } from '../services/desktopBridge';
 import { LabBackground } from './LabBackground';
 import { getUiText } from '../i18n';
 
@@ -95,15 +95,15 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         {isDesktopApp() && (
           <button
             type="button"
-            onClick={() => void setFloatingMascotMode(true)}
-            title="Abrir direto no Modo Mascote Flutuante (Ctrl+Shift+M)"
+            onClick={() => void setCompanionMode(true)}
+            title="Abrir direto no Modo Companion Flutuante (Ctrl+Shift+M)"
             className="flex flex-col items-center gap-2 group transition-transform active:scale-95"
           >
             <div className="w-14 h-14 rounded-full bg-amber-950/60 border-2 border-amber-400/80 flex items-center justify-center text-amber-200 group-hover:bg-amber-400 group-hover:text-black transition-all shadow-[0_0_20px_rgba(251,191,36,0.3)]">
               <PictureInPicture2 className="w-6 h-6" />
             </div>
             <span className="engraved-serif text-[11px] text-amber-200 group-hover:text-white tracking-widest font-bold">
-              MASCOTE
+              COMPANION
             </span>
           </button>
         )}

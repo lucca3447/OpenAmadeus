@@ -4,7 +4,7 @@
  * and inside the Electron desktop shell via `window.amadeusDesktop`.
  */
 
-export type FloatingMascotSize = 'sm' | 'md' | 'lg';
+export type CompanionSize = 'sm' | 'md' | 'lg';
 
 export interface DesktopRect {
   x: number;
@@ -87,24 +87,40 @@ export async function resolveDesktopBackendUrl(fallbackUrl: string): Promise<str
   return fallbackUrl;
 }
 
-export async function getFloatingMascotMode(): Promise<boolean> {
+export async function getCompanionMode(): Promise<boolean> {
   const res = await invokeDesktop<boolean>('get_floating_mode');
   return Boolean(res);
 }
 
-export async function setFloatingMascotMode(enabled: boolean): Promise<boolean> {
+export async function setCompanionMode(enabled: boolean): Promise<boolean> {
   const res = await invokeDesktop<boolean>('set_floating_mode', { enabled });
   return Boolean(res);
 }
 
-export async function getFloatingMascotSize(): Promise<FloatingMascotSize> {
-  const res = await invokeDesktop<FloatingMascotSize>('get_floating_size');
+export async function getCompanionSize(): Promise<CompanionSize> {
+  const res = await invokeDesktop<CompanionSize>('get_floating_size');
   return res === 'sm' || res === 'lg' ? res : 'md';
 }
 
-export async function setFloatingMascotSize(size: FloatingMascotSize): Promise<FloatingMascotSize> {
-  const res = await invokeDesktop<FloatingMascotSize>('set_floating_size', { size });
+export async function setCompanionSize(size: CompanionSize): Promise<CompanionSize> {
+  const res = await invokeDesktop<CompanionSize>('set_floating_size', { size });
   return res === 'sm' || res === 'lg' ? res : 'md';
+}
+
+/** Workbench -> companion window state mirror (main validates the sender). */
+export async function publishCompanionState(snapshot: unknown): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop('companion_publish', { snapshot });
+}
+
+/** Companion window -> workbench command; resolves with the workbench reply. */
+export async function sendCompanionCommand<T = unknown>(type: string, args: Record<string, unknown> = {}): Promise<T | null> {
+  return await invokeDesktop<T>('companion_command', { type, args });
+}
+
+export async function replyCompanionCommand(id: string, result: unknown): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invokeDesktop('companion_reply', { id, result });
 }
 
 export async function getClickThroughState(): Promise<boolean> {
