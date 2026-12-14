@@ -315,6 +315,40 @@ class TestChatStream(unittest.TestCase):
         # Ensure Groq's model ID was never forwarded to Google's endpoint
         self.assertFalse(any("gpt-oss" in u for u in called_urls if "googleapis.com" in u))
 
+    def test_trailing_ja_tag_flushed_instead_of_dropped(self):
+        from app.services.llm.gemini import clear_gemini_model_cache
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={"models": [{"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]}]},
+                )
+            chunks = [
+                "<!--emotion:smile--> Primeira frase já completa aqui. ",
+                "<!--ja:最後の一言よ。-->",
+            ]
+            body = "".join(
+                "data: " + json.dumps({"candidates": [{"content": {"parts": [{"text": c}]}}]}) + "\n\n"
+                for c in chunks
+            ).encode("utf-8")
+            return httpx.Response(200, content=body)
+
+        def factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        with patch.object(orch_module.httpx, "AsyncClient", factory):
+            ev = read_events(self.client, self.payload(apiKey="AIza_test_trailing_ja_0003", canonicalVoice=True))
+
+        sent_events = [e for e in ev if e.get("event") == "sentence"]
+        self.assertEqual(len(sent_events), 2)
+        self.assertEqual(sent_events[0]["text"], "Primeira frase já completa aqui.")
+        self.assertEqual(sent_events[1]["text"], "")
+        self.assertEqual(sent_events[1]["ttsText"], "最後の一言よ。")
+
 
 if __name__ == "__main__":
     unittest.main()

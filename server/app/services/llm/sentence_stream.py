@@ -123,7 +123,11 @@ class SentenceStream:
                     and not any(cs <= b.start() < ce for cs, ce in comment_spans)
                 ]
                 bnd = bnds[self._ja_expected - 1] if len(bnds) >= self._ja_expected else None
-                if nxt_tag and (not bnd or nxt_tag.start() <= bnd.end()):
+                if nxt_tag and (
+                    not bnd
+                    or nxt_tag.start() <= bnd.end()
+                    or not self._pending[bnd.end() : nxt_tag.start()].strip()
+                ):
                     piece = self._pending[: nxt_tag.start()].strip()
                     self._pending = self._pending[nxt_tag.start() :]
                     self._ja_mode = False
@@ -133,15 +137,22 @@ class SentenceStream:
                     has_cjk = bool(_CJK_RE.search(cleaned_cand))
                     threshold = (6 if has_cjk else FIRST_MIN_CHARS) if self._emitted == 0 else (10 if has_cjk else NEXT_MIN_CHARS)
                     if len(cleaned_cand) < threshold:
-                        break
-                    piece = cand
-                    self._pending = self._pending[bnd.end() :]
-                    self._ja_mode = False
+                        if nxt_tag:
+                            piece = self._pending[: nxt_tag.start()].strip()
+                            self._pending = self._pending[nxt_tag.start() :]
+                            self._ja_mode = False
+                        else:
+                            break
+                    else:
+                        piece = cand
+                        self._pending = self._pending[bnd.end() :]
+                        self._ja_mode = False
                 else:
                     break
             else:
                 # Find next sentence boundary outside any inline <!-- ... --> comments
                 comment_spans = [cm.span() for cm in _COMMENT.finditer(self._pending)]
+                nxt_tag = _JA_OR_EMO_COMMENT.search(self._pending)
                 m = next(
                     (
                         b for b in _BOUNDARY.finditer(self._pending)
@@ -151,27 +162,44 @@ class SentenceStream:
                     None,
                 )
                 if not m:
-                    break
-                piece = self._pending[: m.end()].strip()
-                cleaned_piece = self._clean(piece)
-                has_cjk = bool(_CJK_RE.search(cleaned_piece))
-                threshold = (6 if has_cjk else FIRST_MIN_CHARS) if self._emitted == 0 else (10 if has_cjk else NEXT_MIN_CHARS)
-                if len(cleaned_piece) < threshold:
-                    nxt = next(
-                        (
-                            b for b in _BOUNDARY.finditer(self._pending, m.end())
-                            if not self._is_abbrev(self._pending, b.end())
-                            and not any(cs <= b.start() < ce for cs, ce in comment_spans)
-                        ),
-                        None,
-                    )
-                    if not nxt and not final:
+                    if nxt_tag and self._pending[: nxt_tag.start()].strip():
+                        piece = self._pending[: nxt_tag.start()].strip()
+                        self._pending = self._pending[nxt_tag.start() :]
+                    else:
                         break
-                    if not nxt:
-                        break  # remainder flushed below
-                    piece = self._pending[: nxt.end()].strip()
-                    m = nxt
-                self._pending = self._pending[m.end():]
+                elif nxt_tag and nxt_tag.start() < m.start():
+                    piece = self._pending[: nxt_tag.start()].strip()
+                    self._pending = self._pending[nxt_tag.start() :]
+                else:
+                    piece = self._pending[: m.end()].strip()
+                    cleaned_piece = self._clean(piece)
+                    has_cjk = bool(_CJK_RE.search(cleaned_piece))
+                    threshold = (6 if has_cjk else FIRST_MIN_CHARS) if self._emitted == 0 else (10 if has_cjk else NEXT_MIN_CHARS)
+                    if len(cleaned_piece) < threshold:
+                        if nxt_tag and not self._pending[m.end() : nxt_tag.start()].strip():
+                            piece = self._pending[: nxt_tag.start()].strip()
+                            self._pending = self._pending[nxt_tag.start() :]
+                        else:
+                            nxt = next(
+                                (
+                                    b for b in _BOUNDARY.finditer(self._pending, m.end())
+                                    if not self._is_abbrev(self._pending, b.end())
+                                    and not any(cs <= b.start() < ce for cs, ce in comment_spans)
+                                    and (not nxt_tag or b.end() <= nxt_tag.start())
+                                ),
+                                None,
+                            )
+                            if not nxt:
+                                if nxt_tag:
+                                    piece = self._pending[: nxt_tag.start()].strip()
+                                    self._pending = self._pending[nxt_tag.start() :]
+                                else:
+                                    break
+                            else:
+                                piece = self._pending[: nxt.end()].strip()
+                                self._pending = self._pending[nxt.end() :]
+                    else:
+                        self._pending = self._pending[m.end() :]
             for cm in _COMMENT.finditer(piece):
                 if re.search(r"emotion\s*:", cm.group(0), re.I):
                     self.directive = cm.group(0)

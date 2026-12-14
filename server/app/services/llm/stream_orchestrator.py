@@ -194,6 +194,16 @@ class StreamOrchestratorMixin:
                     out.append(sent_payload)
             return out
 
+        def _flush_pending_ja() -> List[Dict[str, Any]]:
+            nonlocal ja_tags_count
+            if not pending_ja_queue or not spoken:
+                pending_ja_queue.clear()
+                return []
+            tts_tail = " ".join(pending_ja_queue)
+            pending_ja_queue.clear()
+            ja_tags_count += 1
+            return [{"event": "sentence", "text": "", "ttsText": tts_tail, "index": len(spoken), **cur_meta}]
+
         def _record_stream(status: str) -> Dict[str, Any]:
             nonlocal recorded_metric
             recorded_metric = True
@@ -252,7 +262,8 @@ class StreamOrchestratorMixin:
                             yield out
                     for out in handle(splitter.flush()):
                         yield out
-                    pending_ja_queue.clear()
+                    for out in _flush_pending_ja():
+                        yield out
                     llm_total_ms = (time.perf_counter() - t_llm0) * 1000.0
                     if not spoken:
                         raise GeminiError(502, "[LOCAL VLM] Resposta vazia ou raciocínio interno sem diálogo.")
@@ -407,7 +418,8 @@ class StreamOrchestratorMixin:
 
                                 for out in handle(splitter.flush()):
                                     yield out
-                                pending_ja_queue.clear()
+                                for out in _flush_pending_ja():
+                                    yield out
 
                                 if include_tools and not step_tool_calls and step_raw:
                                     step_tool_calls = extract_leaked_text_tool_calls(step_raw, mcp_registry)

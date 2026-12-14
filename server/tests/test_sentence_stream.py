@@ -293,6 +293,31 @@ class TestSentenceStream(unittest.TestCase):
         )
         self.assertEqual(clean, "Vou abrir agora.")
 
+    def test_canonical_ja_short_sentence_no_deadlock_and_untagged_merge_guard(self):
+        # 1. Short translated sentence followed by space + next <!--ja:...--> must emit during feed(), not stall until flush()
+        s = SentenceStream()
+        ev = s.feed("<!--ja:えっ、本当？--> Sério? <!--ja:すごいじゃない！--> Que incrível, isso realmente funcionou! ")
+        self.assertEqual(
+            ev,
+            [
+                ("ja", "えっ、本当？"),
+                ("sentence", "Sério?"),
+                ("ja", "すごいじゃない！"),
+                ("sentence", "Que incrível, isso realmente funcionou!"),
+            ],
+        )
+
+        # 2. Short untagged opening sentence must not swallow the following <!--ja:...--> into the first sentence
+        ev2, _ = run(["Oi! <!--ja:調子はどう？--> Como você está indo hoje?"])
+        self.assertEqual(
+            ev2,
+            [
+                ("sentence", "Oi!"),
+                ("ja", "調子はどう？"),
+                ("sentence", "Como você está indo hoje?"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

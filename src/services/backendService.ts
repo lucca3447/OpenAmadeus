@@ -359,7 +359,7 @@ export class BackendService {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
         handlers.onMeta?.(lastMeta);
       } else if (ev.event === 'sentence') {
-        spoken.push(ev.text);
+        if (ev.text) spoken.push(ev.text);
         const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
           ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
           : lastMeta ?? undefined;
