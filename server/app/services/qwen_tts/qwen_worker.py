@@ -76,9 +76,9 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
     s = re.sub(r"\*[^*]+\*", "", s)
     s = re.sub(r'''[*_~`#"'«»]''', "", s)
     s = re.sub(r"[…‥]", "...", s)
-    s = re.sub(r"\?+!+[!?]*|!+\?+[!?]*", "?", s)
     is_pt = (language or "Portuguese").strip().lower().startswith("port") or (language or "").strip().lower().startswith("pt")
     is_ja = (language or "").strip().lower().startswith("jap") or (language or "").strip().lower().startswith("ja") or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", s))
+    s = re.sub(r"[？?]+[！!]+[？！?!]*|[！!]+[？?]+[？！?!]*", "？" if is_ja else "?", s)
     if is_pt and not is_ja:
         s = re.sub(r"!+", ".", s)
         s = re.sub(r"([.,])\s*\.", r"\1", s)
@@ -99,8 +99,11 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
     if is_ja:
         s = re.sub(r"\s*\.{2,}\s*$", "。", s)
         s = re.sub(r"\s*\.{2,}\s*", "、", s)
+        # Drop ASCII spaces inserted when multiple Japanese tags are joined
+        s = re.sub(r"(?<=[\u3000-\u30ff\u4e00-\u9faf\uff01-\uff60])\s+(?=[\u3000-\u30ff\u4e00-\u9faf\uff01-\uff60])", "", s)
         s = re.sub(r"\s+", " ", s).strip()
-        if s and s[-1] not in ".?!。？！":
+        tail_base = s.rstrip("」』）\"')］]")
+        if tail_base and tail_base[-1] not in ".?!。？！":
             s += "。"
         return s
 
@@ -120,26 +123,64 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
     return s
 
 
-def prepare_worker_segments(text: str, max_single_pass_chars: int = 175, language: str = "Portuguese") -> list[str]:
+def _split_ja_clauses(sentence: str, limit: int) -> list[str]:
+    if len(sentence) <= limit or "、" not in sentence:
+        return [sentence]
+    clauses = [c.strip() for c in re.findall(r"[^、]+(?:、|$)", sentence) if c.strip()]
+    packed: list[str] = []
+    for clause in clauses:
+        if packed and len(packed[-1]) + len(clause) <= limit:
+            packed[-1] += clause
+        else:
+            packed.append(clause)
+    return packed
+
+
+def prepare_worker_segments(
+    text: str,
+    max_single_pass_chars: Optional[int] = None,
+    language: str = "Portuguese",
+) -> list[str]:
     """
     Sanitizes text and splits long multi-sentence paragraphs into stable sentence segments
     to prevent attention drift, volume collapse, and premature codec EOS on long texts.
-    Short utterances (<= max_single_pass_chars) remain a single segment for fluid prosody.
+    Short utterances (<= limit) remain a single segment for fluid prosody.
     """
     cleaned = sanitize_for_qwen(text, language=language)
     if not cleaned:
         return []
-    if len(cleaned) <= max_single_pass_chars:
+    is_ja = (
+        (language or "").strip().lower().startswith("jap")
+        or (language or "").strip().lower().startswith("ja")
+        or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", cleaned))
+    )
+    # CJK carries ~2-3x more speech duration per character than PT/EN; cap JA passes at 70 chars
+    limit = max_single_pass_chars if max_single_pass_chars is not None else (70 if is_ja else 175)
+    if len(cleaned) <= limit:
         return [cleaned]
 
-    is_ja = (language or "").strip().lower().startswith("jap") or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", cleaned))
-    raw_parts = [p.strip() for p in re.split(r"(?<=[.?!])\s+|(?<=[。！？])\s*", cleaned) if p.strip()]
+    if is_ja:
+        sentence_parts = [p.strip() for p in re.findall(r"[^。！？.?!]+(?:[。！？.?!]+[」』）\"')\]]*|$)", cleaned) if p.strip()]
+        raw_parts: list[str] = []
+        for sp in sentence_parts:
+            raw_parts.extend(_split_ja_clauses(sp, limit))
+    else:
+        raw_parts = [p.strip() for p in re.split(r"(?<=[.?!])\s+|(?<=[。！？])\s*", cleaned) if p.strip()]
+
     segments: list[str] = []
-    min_fragment = min(12 if is_ja else 25, max(1, max_single_pass_chars // 2))
+    min_fragment = min(12 if is_ja else 25, max(1, limit // 2))
+    sep_len = 0 if is_ja else 1
     for part in raw_parts:
-        if part[-1] not in (".?!。？！" if is_ja else ".?!"):
-            part += "。" if is_ja else "."
-        if segments and (len(segments[-1]) + 1 + len(part) <= max_single_pass_chars or len(part) < min_fragment):
+        if is_ja:
+            if part.endswith("、"):
+                part = part[:-1] + "。"
+            else:
+                tail_base = part.rstrip("」』）\"')］]")
+                if tail_base and tail_base[-1] not in ".?!。？！":
+                    part += "。"
+        elif part[-1] not in ".?!":
+            part += "."
+        if segments and (len(segments[-1]) + sep_len + len(part) <= limit or len(part) < min_fragment):
             segments[-1] = f"{segments[-1]}{part}" if is_ja else f"{segments[-1]} {part}"
         else:
             segments.append(part)
