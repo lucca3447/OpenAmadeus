@@ -550,8 +550,9 @@ def build_system_prompt(
         else:
             static_blocks.append(
                 "[MODO VOZ EM JAPONÊS + LEGENDA TRADUZIDA]:\n"
-                "- Para CADA frase da sua resposta, inclua imediatamente antes do texto na língua do operador a tag <!--ja:セリフ--> contendo a fala equivalente em japonês natural.\n"
-                "- Exemplo: <!--emotion:wink,pose:default,camera:closeup--> <!--ja:冗談よ、そんなにムキにならないで。--> Brincadeira, não precisa levar tão a sério."
+                "- Para CADA frase da sua resposta, inclua imediatamente antes do texto na língua do operador a tag <!--ja:セリフ--> contendo a fala equivalente em japonês natural (1 tag por frase; nunca junte 2 frases numa tag nem omita tags nas frases seguintes).\n"
+                "- FIDELIDADE SEMÂNTICA: a legenda após cada tag deve traduzir exatamente o mesmo significado e informação da fala em japonês, sem inventar ou omitir ideias.\n"
+                "- Exemplo: <!--emotion:wink,pose:default,camera:closeup--> <!--ja:冗談よ、そんなにムキにならないで。--> Brincadeira, não precisa levar tão a sério. <!--ja:次はちゃんと聞くわよ。--> Da próxima vez eu presto atenção."
             )
 
     if core_memory_block:
