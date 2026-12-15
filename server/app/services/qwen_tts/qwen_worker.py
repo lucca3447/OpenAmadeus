@@ -209,10 +209,19 @@ def _resolve_model_source() -> str:
     current_file_dir = os.path.dirname(os.path.abspath(__file__))
     server_root = os.path.abspath(os.path.join(current_file_dir, "..", "..", ".."))
 
-    for local_dir in [
+    local_candidates = []
+    env_weights = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
+    if env_weights:
+        local_candidates.append(os.path.join(env_weights, "kurisu_qwen3"))
+    env_data = (os.environ.get("AMADEUS_DATA_DIR") or "").strip()
+    if env_data:
+        local_candidates.append(os.path.join(env_data, "weights", "kurisu_qwen3"))
+    local_candidates.extend([
         os.path.join(server_root, "weights", "kurisu_qwen3"),
         os.path.join(server_root, "Kurisu_Qwen3_TTS"),
-    ]:
+    ])
+
+    for local_dir in local_candidates:
         if os.path.isdir(local_dir) and any(fname.endswith(".safetensors") for fname in os.listdir(local_dir)):
             print(f"[Qwen3 Worker] Found local model override: {local_dir}")
             return local_dir
@@ -279,9 +288,12 @@ def _load_model_worker():
                 loaded_model.predictor_graph.top_p = 0.9
                 print("[Qwen3 Worker] Calibrated PredictorGraph (temperature=0.6, top_p=0.9) before warmup.")
 
-            lora_dir = os.environ.get("QWEN_LORA_PATH") or os.path.join(
+            weights_root = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip() or os.path.join(
                 os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")),
                 "weights",
+            )
+            lora_dir = os.environ.get("QWEN_LORA_PATH") or os.path.join(
+                weights_root,
                 "kurisu_qwen3_ptbr_lora",
             )
             if os.path.isdir(lora_dir) and hasattr(loaded_model, "talker"):

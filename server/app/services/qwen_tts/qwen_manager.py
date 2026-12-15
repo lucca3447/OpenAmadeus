@@ -257,7 +257,9 @@ class QwenTTSManager:
             if sys.platform == "win32":
                 creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
-            log_file = os.path.join(SERVER_DIR, "data", "qwen_worker.log")
+            from app.core import config as app_config
+
+            log_file = str(app_config.DATA_DIR / "qwen_worker.log")
             os.makedirs(os.path.dirname(log_file), exist_ok=True)
 
             env = os.environ.copy()
@@ -265,6 +267,8 @@ class QwenTTSManager:
                 env.pop(secret_key, None)
             env["PYTHONUNBUFFERED"] = "1"
             env["QWEN_WORKER_PORT"] = str(WORKER_PORT)
+            env["AMADEUS_DATA_DIR"] = str(app_config.DATA_DIR)
+            env["AMADEUS_WEIGHTS_DIR"] = str(app_config.get_weights_dir())
             env["HF_HUB_OFFLINE"] = "1"
             env["TRANSFORMERS_OFFLINE"] = "1"
 

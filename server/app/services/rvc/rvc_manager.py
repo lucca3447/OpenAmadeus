@@ -70,9 +70,13 @@ class RVCManager:
             if sys.platform == "win32":
                 creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
+            from app.core import config as app_config
+
             env = os.environ.copy()
             for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
                 env.pop(secret_key, None)
+            env["AMADEUS_DATA_DIR"] = str(app_config.DATA_DIR)
+            env["AMADEUS_WEIGHTS_DIR"] = str(app_config.get_weights_dir())
 
             _worker_process = subprocess.Popen(
                 [py_exe, WORKER_SCRIPT],
@@ -128,13 +132,16 @@ class RVCManager:
 
     @classmethod
     def list_available_models(cls) -> list[str]:
-        weights_dir = os.path.join(SERVER_DIR, "weights")
+        from app.core import config as app_config
+
         models = []
-        if os.path.isdir(weights_dir):
-            for root, _, files in os.walk(weights_dir):
-                for f in files:
-                    if f.endswith(".pth") and not f.startswith("hubert") and not f.startswith("rmvpe"):
-                        models.append(os.path.splitext(f)[0])
+        for weights_root in app_config.get_weights_search_roots():
+            weights_dir = str(weights_root)
+            if os.path.isdir(weights_dir):
+                for root, _, files in os.walk(weights_dir):
+                    for f in files:
+                        if f.endswith(".pth") and not f.startswith("hubert") and not f.startswith("rmvpe"):
+                            models.append(os.path.splitext(f)[0])
         res = sorted(list(set(models)))
         return res if res else ["KurisuRVCv147"]
 

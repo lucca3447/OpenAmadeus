@@ -5,6 +5,7 @@ import os
 import re
 import json
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -26,6 +27,7 @@ from app.core.config import (
     MEMORY_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE,
     UPSERT_MAX_DISTANCE,
+    apply_pending_chroma_restore,
 )
 from app.services.persona_service import resolve_persona_id
 from app.db.approval_store import ToolApprovalMixin
@@ -229,6 +231,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         rebuild_fts(conn)
 
     def _init_chroma(self):
+        apply_pending_chroma_restore(self.chroma_dir.parent, self.chroma_dir)
         # Persistent ChromaDB client saving to local directory
         self.chroma_client = chromadb.PersistentClient(path=str(self.chroma_dir))
         self.collection = self.chroma_client.get_or_create_collection(
@@ -241,6 +244,95 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             embedding_function=self.embedding_fn,
             metadata={"description": "Fine-tuning dialogue exemplars for Dynamic Few-Shot prompting"}
         )
+
+    def _release_chroma_client(self) -> None:
+        """Best-effort release of ChromaDB SQLite handles so Windows allows swapping memory_db."""
+        client = getattr(self, "chroma_client", None)
+        if client is None:
+            return
+        try:
+            system = getattr(client, "_system", None)
+            if system is not None and hasattr(system, "stop"):
+                system.stop()
+        except Exception as exc:
+            logger.debug("ChromaDB system.stop() note: %s", exc)
+        try:
+            from chromadb.api.shared_system_client import SharedSystemClient
+
+            ident = getattr(client, "_identifier", None)
+            if ident is not None and hasattr(SharedSystemClient, "_identifier_to_system"):
+                SharedSystemClient._identifier_to_system.pop(ident, None)
+        except Exception as exc:
+            logger.debug("ChromaDB SharedSystemClient cache eviction note: %s", exc)
+
+    def reload_after_restore(
+        self,
+        extracted_db: Path,
+        extracted_chroma: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Atomically swaps SQLite (cleaning WAL/SHM) and reloads ChromaDB/RAM caches."""
+        restored: List[str] = []
+        restart_required = False
+
+        with self._write_lock:
+            scoped = getattr(self._local, "conn", None)
+            if scoped is not None:
+                try:
+                    scoped.close()
+                except Exception:
+                    pass
+                self._local.conn = None
+
+            self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.sqlite_path.is_file():
+                try:
+                    conn = sqlite3.connect(str(self.sqlite_path))
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                    finally:
+                        conn.close()
+                except Exception as exc:
+                    logger.debug("WAL checkpoint before restore skipped: %s", exc)
+                shutil.copy2(self.sqlite_path, self.sqlite_path.parent / f"{self.sqlite_path.name}.bak")
+
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{self.sqlite_path}{suffix}")
+                if sidecar.exists():
+                    try:
+                        sidecar.unlink()
+                    except OSError:
+                        pass
+
+            shutil.copy2(extracted_db, self.sqlite_path)
+            restored.append("amadeus.db")
+
+            with self._embed_lock:
+                self._embed_cache.clear()
+            self._init_sqlite()
+
+            if extracted_chroma is not None and extracted_chroma.is_dir():
+                self._release_chroma_client()
+                try:
+                    if self.chroma_dir.is_dir():
+                        shutil.rmtree(self.chroma_dir)
+                    shutil.copytree(extracted_chroma, self.chroma_dir, dirs_exist_ok=True)
+                    self._init_chroma()
+                    restored.append("memory_db/")
+                except OSError as exc:
+                    # Windows can keep chroma.sqlite3 locked; stage for startup swap instead of failing restore.
+                    logger.warning("Live ChromaDB swap locked (%s); staging pending restore.", exc)
+                    pending = self.chroma_dir.parent / "memory_db.pending_restore"
+                    if pending.is_dir():
+                        shutil.rmtree(pending, ignore_errors=True)
+                    shutil.copytree(extracted_chroma, pending, dirs_exist_ok=True)
+                    restored.append("memory_db/ (pending restart)")
+                    restart_required = True
+                    try:
+                        self._init_chroma()
+                    except Exception:
+                        pass
+
+        return {"restored": restored, "restart_required": restart_required}
 
     def seed_exemplars(
         self,

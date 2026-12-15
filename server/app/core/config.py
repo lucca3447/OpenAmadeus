@@ -1,18 +1,97 @@
+import json
+import logging
 import os
+import shutil
 from pathlib import Path
 from typing import List, Tuple
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 # Base Directories
 CORE_DIR = Path(__file__).resolve().parent
 APP_DIR = CORE_DIR.parent
 SERVER_DIR = APP_DIR.parent
+REPO_ROOT = SERVER_DIR.parent
 load_dotenv(SERVER_DIR / ".env")
 
 DATA_DIR = Path((os.environ.get("AMADEUS_DATA_DIR") or "").strip() or str(SERVER_DIR / "data"))
 PERSONAS_DIR = SERVER_DIR / "personas"
-WEIGHTS_DIR = SERVER_DIR / "weights"
 TRAINING_DIR = SERVER_DIR / "training"
+RUNTIME_DIR = Path((os.environ.get("AMADEUS_RUNTIME_DIR") or "").strip() or str(SERVER_DIR))
+STORAGE_CONFIG_PATH = DATA_DIR / "storage_config.json"
+
+
+def _read_storage_config() -> dict:
+    try:
+        if STORAGE_CONFIG_PATH.is_file():
+            data = json.loads(STORAGE_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def get_weights_dir() -> Path:
+    """Resolves weights directory: AMADEUS_WEIGHTS_DIR > storage_config.json > DATA_DIR/weights (desktop) > server/weights."""
+    env_dir = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir)
+    cfg_dir = str(_read_storage_config().get("weights_dir") or "").strip()
+    if cfg_dir:
+        return Path(cfg_dir)
+    if os.environ.get("AMADEUS_DESKTOP", "0").strip().lower() in ("1", "true", "yes") and (
+        os.environ.get("AMADEUS_DATA_DIR") or ""
+    ).strip():
+        return DATA_DIR / "weights"
+    return SERVER_DIR / "weights"
+
+
+def get_weights_search_roots() -> List[Path]:
+    """Returns deduplicated roots to search for local model weights (active dir first, legacy fallback second)."""
+    active = get_weights_dir()
+    legacy = SERVER_DIR / "weights"
+    roots: List[Path] = [active]
+    try:
+        if active.resolve() != legacy.resolve():
+            roots.append(legacy)
+    except OSError:
+        if active != legacy:
+            roots.append(legacy)
+    return roots
+
+
+def set_weights_dir(new_dir: Path) -> Path:
+    """Persists a custom weights_dir into storage_config.json and updates runtime WEIGHTS_DIR."""
+    global WEIGHTS_DIR
+    resolved = new_dir.resolve()
+    resolved.mkdir(parents=True, exist_ok=True)
+    cfg = _read_storage_config()
+    cfg["weights_dir"] = str(resolved)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    STORAGE_CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    WEIGHTS_DIR = resolved
+    return resolved
+
+
+def apply_pending_chroma_restore(data_dir: Path, chroma_dir: Path) -> bool:
+    """Applies a staged ChromaDB restore directory before PersistentClient opens file handles."""
+    pending = data_dir / "memory_db.pending_restore"
+    if not pending.is_dir():
+        return False
+    try:
+        if chroma_dir.is_dir():
+            shutil.rmtree(chroma_dir)
+        shutil.move(str(pending), str(chroma_dir))
+        logger.info("Applied pending ChromaDB restore into %s", chroma_dir)
+        return True
+    except OSError as exc:
+        logger.warning("Could not apply pending ChromaDB restore (%s): %s", pending, exc)
+        return False
+
+
+WEIGHTS_DIR = get_weights_dir()
 
 # Runtime Database Paths
 SQLITE_PATH = DATA_DIR / "amadeus.db"
@@ -32,7 +111,11 @@ GRAPH_RECALL_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_GRAPH_TIMEOUT_SE
 # Ensure runtime directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
-WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    # Custom weights drive may be temporarily unmounted; created lazily when accessed.
+    pass
 TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
 # System Meta

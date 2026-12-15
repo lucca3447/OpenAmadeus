@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from app.db.memory_store import memory_store
 from app.services.voice_service import check_edge_tts_available
 from app.services.metrics import metrics_registry
-from app.core.config import APP_VERSION
+from app.core.config import APP_VERSION, CHROMA_DIR, DATA_DIR, get_weights_dir
 
 router = APIRouter()
 
@@ -24,7 +24,9 @@ def health():
         "status": "online",
         "system": f"AMADEUS OS v{APP_VERSION}",
         "database": "SQLite (amadeus.db)",
-        "vectorStore": "ChromaDB (./data/memory_db)",
+        "vectorStore": f"ChromaDB ({CHROMA_DIR})",
+        "dataDir": str(DATA_DIR),
+        "weightsDir": str(get_weights_dir()),
         "chromaCount": memory_store.collection.count(),
         "exemplarsCount": memory_store.exemplars_collection.count(),
         "totalMemories": total_memories,

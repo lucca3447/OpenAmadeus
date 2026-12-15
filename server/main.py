@@ -27,6 +27,8 @@ _CSRF_ACTION_PREFIXES = (
     "/metrics/reset",
     "/api/sessions/",
     "/sessions/",
+    "/api/setup/",
+    "/setup/",
 )
 
 
