@@ -1,5 +1,19 @@
-import React from 'react';
-import { Activity, ExternalLink, Layers, Loader2, Zap } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  HardDrive,
+  Layers,
+  Loader2,
+  ShieldCheck,
+  Upload,
+  Zap,
+} from 'lucide-react';
 import {
   AffectState,
   BackendMetricsSnapshot,
@@ -10,7 +24,18 @@ import {
   VoiceEngineStatus,
   VoiceSettings,
 } from '../../types/amadeus';
-import { BackendHealth } from '../../services/backendService';
+import {
+  BackendHealth,
+  BackendService,
+  type SetupStatusSnapshot,
+} from '../../services/backendService';
+import {
+  formatDoctorCheckDetail,
+  formatDoctorCheckLabel,
+  formatMb,
+  formatVoiceTierLabel,
+  type DoctorLocaleStrings,
+} from '../../services/systemDoctor';
 import { getUiText } from '../../i18n';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
@@ -26,6 +51,8 @@ interface SystemTabProps {
   diagHealth: BackendHealth | null;
   diagVoice: VoiceEngineStatus | null;
   diagTools: McpToolsSnapshot | null;
+  setupStatus: SetupStatusSnapshot | null;
+  onSetupStatusChange: (next: SetupStatusSnapshot) => void;
   localAffect: AffectState | null;
   isRunningDiag: boolean;
   handleRunDiagnostics: (force?: boolean) => void;
@@ -50,6 +77,8 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   diagHealth,
   diagVoice,
   diagTools,
+  setupStatus,
+  onSetupStatusChange,
   localAffect,
   isRunningDiag,
   handleRunDiagnostics,
@@ -62,6 +91,75 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   effectiveServerProvider,
   setActiveSection,
 }) => {
+  const [weightsDirDraft, setWeightsDirDraft] = useState<string>(
+    setupStatus?.storage.weights_dir.path ?? '',
+  );
+  const [savingStorage, setSavingStorage] = useState(false);
+  const [storageNotice, setStorageNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreNotice, setRestoreNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const serverPath = setupStatus?.storage.weights_dir.path;
+    if (serverPath) setWeightsDirDraft(serverPath);
+  }, [setupStatus?.storage.weights_dir.path]);
+
+  const doctorStrings: DoctorLocaleStrings = {
+    checkIds: t.systemSec.doctorCheckIds,
+    codes: t.systemSec.doctorCodes,
+    voiceTiers: t.systemSec.doctorVoiceTiers,
+  };
+
+  const handleSaveWeightsDir = async () => {
+    const trimmed = weightsDirDraft.trim();
+    if (!trimmed) return;
+    setSavingStorage(true);
+    setStorageNotice(null);
+    try {
+      const updated = await BackendService.updateWeightsDir(trimmed);
+      setStorageNotice({
+        ok: true,
+        text: t.systemSec.storageSavedMsg.replace('{free}', formatMb(updated.free_mb)),
+      });
+      const refreshed = await BackendService.getSetupStatus(true);
+      if (refreshed) onSetupStatusChange(refreshed);
+    } catch (err: any) {
+      setStorageNotice({
+        ok: false,
+        text: `${t.systemSec.storageErrorPrefix}: ${err?.message || 'HTTP error'}`,
+      });
+    } finally {
+      setSavingStorage(false);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestoreFile) return;
+    const file = pendingRestoreFile;
+    setRestoring(true);
+    setRestoreNotice(null);
+    try {
+      const res = await BackendService.restoreBackup(file);
+      const items = res.restored.join(', ');
+      const tpl = res.restart_required
+        ? t.systemSec.restoreSuccessRestart
+        : t.systemSec.restoreSuccessLive;
+      setRestoreNotice({ ok: true, text: tpl.replace('{items}', items) });
+      setPendingRestoreFile(null);
+      if (!res.restart_required) {
+        handleRunDiagnostics(true);
+      }
+    } catch (err: any) {
+      setRestoreNotice({
+        ok: false,
+        text: `${t.systemSec.restoreErrorPrefix}: ${err?.message || 'HTTP error'}`,
+      });
+    } finally {
+      setRestoring(false);
+    }
+  };
   const isOnlineBackend = diagHealth?.status === 'online';
   const qwenReady =
     diagVoice?.qwen_remote.status === 'ready' || diagVoice?.qwen_local.status === 'ready';
@@ -137,6 +235,235 @@ export const SystemTab: React.FC<SystemTabProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Hardware Probe, Portable Storage, System Doctor & Backup/Restore */}
+      <div className="p-4 border border-amber-900/60 bg-black/75 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-orange-400 shrink-0" />
+            <h3 className="engraved-serif text-xs font-bold text-amber-100">
+              {t.systemSec.doctorBackupTitle}
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={BackendService.getBackupDownloadUrl()}
+              download
+              className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3 text-orange-400" />
+              <span>{t.systemSec.exportBackupBtn}</span>
+            </a>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  setPendingRestoreFile(file);
+                  setRestoreNotice(null);
+                }
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => restoreInputRef.current?.click()}
+              className="px-2.5 py-1 border border-amber-900/60 bg-black/70 text-[10px] font-mono text-zinc-200 hover:text-white hover:border-orange-400 inline-flex items-center gap-1 disabled:opacity-40"
+            >
+              {restoring ? (
+                <Loader2 className="w-3 h-3 animate-spin text-orange-400" />
+              ) : (
+                <Upload className="w-3 h-3 text-orange-400" />
+              )}
+              <span>{restoring ? t.systemSec.restoringBackupBtn : t.systemSec.restoreBackupBtn}</span>
+            </button>
+          </div>
+        </div>
+
+        {pendingRestoreFile && (
+          <div
+            role="alertdialog"
+            aria-label={t.systemSec.restoreConfirmBtn}
+            className="p-2.5 border border-amber-500/60 bg-amber-950/30 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono"
+          >
+            <span className="text-amber-100">
+              {t.systemSec.restoreConfirmPrompt.replace('{name}', pendingRestoreFile.name)}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={() => void handleConfirmRestore()}
+                className="px-2.5 py-1 border border-orange-400 bg-orange-500/20 text-amber-100 hover:bg-orange-500/35 text-[10px] font-bold disabled:opacity-50"
+              >
+                {restoring ? t.systemSec.restoringBackupBtn : t.systemSec.restoreConfirmBtn}
+              </button>
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={() => setPendingRestoreFile(null)}
+                className="px-2 py-1 border border-zinc-700 bg-zinc-900 text-zinc-300 hover:text-white text-[10px]"
+              >
+                {t.systemSec.restoreCancelBtn}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {restoreNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`px-3 py-1.5 border text-[11px] font-mono ${
+              restoreNotice.ok
+                ? 'border-emerald-600/50 bg-emerald-950/30 text-emerald-200'
+                : 'border-rose-600/50 bg-rose-950/30 text-rose-200'
+            }`}
+          >
+            {restoreNotice.text}
+          </div>
+        )}
+
+        {setupStatus ? (
+          <>
+            {/* Hardware Probe Summary */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10px] font-mono">
+              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5">
+                <div className="text-zinc-500 flex items-center gap-1">
+                  <Cpu className="w-3 h-3 text-orange-400" />
+                  <span>{t.systemSec.hardwareOsCpuLabel}</span>
+                </div>
+                <div className="text-amber-100 font-bold truncate">
+                  {setupStatus.os} {setupStatus.arch} • {setupStatus.cpu_cores}C
+                </div>
+                <div className="text-zinc-400">
+                  RAM: {formatMb(setupStatus.ram.available_mb)} / {formatMb(setupStatus.ram.total_mb)} • Py {setupStatus.python_version}
+                </div>
+              </div>
+
+              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5">
+                <div className="text-zinc-500 flex items-center gap-1">
+                  <HardDrive className="w-3 h-3 text-orange-400" />
+                  <span>{t.systemSec.hardwareGpuLabel}</span>
+                </div>
+                {setupStatus.gpu.available ? (
+                  <>
+                    <div className="text-emerald-300 font-bold truncate" title={setupStatus.gpu.name || ''}>
+                      {setupStatus.gpu.name}
+                    </div>
+                    <div className="text-zinc-400">
+                      VRAM: {formatMb(setupStatus.gpu.vram_free_mb)} / {formatMb(setupStatus.gpu.vram_total_mb)}
+                      {setupStatus.gpu.driver_version ? ` • drv ${setupStatus.gpu.driver_version}` : ''}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-amber-300">{t.systemSec.hardwareGpuNone}</div>
+                )}
+              </div>
+
+              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5">
+                <div className="text-zinc-500">{t.systemSec.hardwareRecommendedTierLabel}</div>
+                <div className="text-orange-300 font-bold">
+                  {formatVoiceTierLabel(setupStatus.recommended_voice_tier, doctorStrings)}
+                </div>
+                <div className="text-zinc-400 truncate">
+                  LLM: {setupStatus.server_llm_provider} • uv: {setupStatus.uv_available ? 'OK' : '—'}
+                </div>
+              </div>
+            </div>
+
+            {/* System Doctor Checks */}
+            {setupStatus.doctor.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] font-mono">
+                {setupStatus.doctor.map((chk) => {
+                  const detail = formatDoctorCheckDetail(chk, doctorStrings);
+                  return (
+                    <div
+                      key={chk.id}
+                      className="px-2.5 py-1.5 border border-zinc-800 bg-zinc-950/80 flex items-center gap-2"
+                    >
+                      {chk.status === 'ok' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            chk.status === 'error' ? 'text-rose-400' : 'text-amber-400'
+                          }`}
+                        />
+                      )}
+                      <span className="text-zinc-300 truncate" title={detail}>
+                        <strong className="text-amber-200 uppercase mr-1">
+                          {formatDoctorCheckLabel(chk.id, doctorStrings)}:
+                        </strong>
+                        {detail}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Portable Storage Controls */}
+            <div className="pt-2 border-t border-amber-900/30 space-y-2 text-[10px] font-mono">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-zinc-400">
+                <span className="flex items-center gap-1 text-amber-200/90">
+                  <FolderOpen className="w-3 h-3 text-orange-400" />
+                  <span>{t.systemSec.storageDataDirLabel}</span>
+                </span>
+                <span>{formatMb(setupStatus.storage.data_dir.free_mb)} free</span>
+              </div>
+              <div
+                className="px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 text-zinc-300 truncate"
+                title={setupStatus.storage.data_dir.path}
+              >
+                {setupStatus.storage.data_dir.path}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-zinc-400 pt-1">
+                <label htmlFor="amadeus-weights-dir-input" className="text-amber-200/90">
+                  {t.systemSec.storageWeightsDirLabel}
+                </label>
+                <span>{formatMb(setupStatus.storage.weights_dir.free_mb)} free</span>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="amadeus-weights-dir-input"
+                  type="text"
+                  value={weightsDirDraft}
+                  onChange={(e) => setWeightsDirDraft(e.target.value)}
+                  placeholder={t.systemSec.storageWeightsPlaceholder}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 bg-black/90 border border-amber-900/50 text-amber-100 text-[11px] font-mono focus:outline-none focus:border-orange-400"
+                />
+                <button
+                  type="button"
+                  disabled={savingStorage || !weightsDirDraft.trim()}
+                  onClick={() => void handleSaveWeightsDir()}
+                  className="copper-capsule px-3 py-1.5 text-[10px] font-bold text-amber-200 hover:text-white disabled:opacity-40 shrink-0"
+                >
+                  {savingStorage ? t.systemSec.storageSavingBtn : t.systemSec.storageSaveBtn}
+                </button>
+              </div>
+              {storageNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`text-[10px] ${storageNotice.ok ? 'text-emerald-300' : 'text-rose-300'}`}
+                >
+                  {storageNotice.text}
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="text-[11px] font-mono text-zinc-400">
+            {isRunningDiag ? t.systemSec.doctorLoading : t.systemSec.doctorUnavailable}
+          </p>
+        )}
+      </div>
+
       {/* Live Latency Telemetry & Diagnostics */}
       <div className="p-4 border border-orange-500/40 bg-black/75 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

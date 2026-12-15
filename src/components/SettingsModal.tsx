@@ -27,7 +27,7 @@ import {
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
 import { testApiKeyConnection } from '../services/llmCatalog';
-import { BackendService, BackendHealth } from '../services/backendService';
+import { BackendService, BackendHealth, type SetupStatusSnapshot } from '../services/backendService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../hooks/usePersistedSettings';
 import { DEFAULT_VISION_SETTINGS, type VisionSettings } from '../services/vision/types';
@@ -133,6 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const effectiveServerProvider = diagHealth?.activeLlmProvider || serverLlmProvider;
   const [diagVoice, setDiagVoice] = useState<VoiceEngineStatus | null>(null);
   const [diagTools, setDiagTools] = useState<McpToolsSnapshot | null>(null);
+  const [setupStatus, setSetupStatus] = useState<SetupStatusSnapshot | null>(null);
   const [localAffect, setLocalAffect] = useState<AffectState | null>(affectState ?? null);
   const [isResettingAffect, setIsResettingAffect] = useState(false);
   const [affectResetNotice, setAffectResetNotice] = useState<string | null>(null);
@@ -161,18 +162,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setIsRunningDiag(true);
     const remoteUrl = voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl;
 
-    // 1. Fast local telemetry & MCP tools (<10ms) — never blocked by remote/local TTS worker pings
+    // 1. Fast local telemetry, MCP tools & system probe — never blocked by remote/local TTS worker pings
     const fastPromise = Promise.all([
       BackendService.getMetrics(),
       BackendService.checkHealth(force),
       BackendService.listTools(),
       BackendService.getAffectState(currentUiLang, activePersonaId),
-    ]).then(([m, h, tools, aff]) => {
+      BackendService.getSetupStatus(force),
+    ]).then(([m, h, tools, aff, setup]) => {
       if (!mountedRef.current) return;
       setBackendMetrics(m);
       setDiagHealth(h);
       setDiagTools(tools);
       if (aff) setLocalAffect(aff);
+      if (setup) setSetupStatus(setup);
     });
 
     // 2. Slower voice sub-engine ping runs independently without delaying MCP/Telemetry UI
@@ -605,6 +608,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 diagHealth={diagHealth}
                 diagVoice={diagVoice}
                 diagTools={diagTools}
+                setupStatus={setupStatus}
+                onSetupStatusChange={setSetupStatus}
                 localAffect={localAffect}
                 isRunningDiag={isRunningDiag}
                 handleRunDiagnostics={handleRunDiagnostics}

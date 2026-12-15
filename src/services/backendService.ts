@@ -127,6 +127,63 @@ export interface ActiveWindowSnapshot {
   matchedRule: string | null;
 }
 
+export interface SetupDoctorCheck {
+  id: string;
+  status: 'ok' | 'warn' | 'error';
+  code?: string;
+  params?: Record<string, string | number | boolean | null>;
+  detail: string;
+}
+
+export interface SetupDiskInfo {
+  path: string;
+  free_mb: number | null;
+  total_mb: number | null;
+  writable: boolean;
+}
+
+export interface SetupStatusSnapshot {
+  os: string;
+  os_release: string;
+  arch: string;
+  python_version: string;
+  cpu_cores: number;
+  ram: { total_mb: number | null; available_mb: number | null };
+  gpu: {
+    available: boolean;
+    name: string | null;
+    vram_total_mb: number;
+    vram_free_mb: number;
+    driver_version: string | null;
+  };
+  storage: {
+    data_dir: SetupDiskInfo;
+    weights_dir: SetupDiskInfo;
+    runtime_dir: string;
+  };
+  uv_available: boolean;
+  uv_path?: string | null;
+  runtimes: Record<string, string | null>;
+  weights: Record<string, boolean>;
+  recommended_voice_tier: 'qwen3_local' | 'rvc_local' | 'kokoro_onnx' | 'edge_cloud';
+  doctor: SetupDoctorCheck[];
+  desktop_mode: boolean;
+  server_llm_provider: string;
+}
+
+export interface StorageUpdateResult {
+  status: string;
+  weights_dir: string;
+  free_mb: number;
+  total_mb: number;
+}
+
+export interface BackupRestoreResult {
+  status: string;
+  restored: string[];
+  restart_required: boolean;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
   onSentence?: (
@@ -1197,5 +1254,45 @@ export class BackendService {
       throw new Error(data?.detail || `PDF extraction failed (HTTP ${res.status})`);
     }
     return (await res.json()) as PdfExtractionResult;
+  }
+
+  static async getSetupStatus(force = false): Promise<SetupStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/setup/status${force ? '?force=true' : ''}`);
+      if (res.ok) return (await res.json()) as SetupStatusSnapshot;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  static async updateWeightsDir(weightsDir: string): Promise<StorageUpdateResult> {
+    const res = await fetch(`${BACKEND_URL}/api/setup/storage`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ weights_dir: weightsDir }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Storage update failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as StorageUpdateResult;
+  }
+
+  static getBackupDownloadUrl(): string {
+    return `${BACKEND_URL}/api/setup/backup`;
+  }
+
+  static async restoreBackup(file: File): Promise<BackupRestoreResult> {
+    const res = await fetch(`${BACKEND_URL}/api/setup/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Backup restore failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as BackupRestoreResult;
   }
 }
