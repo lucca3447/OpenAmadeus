@@ -16,6 +16,8 @@ REPO_ROOT = SERVER_DIR.parent
 load_dotenv(SERVER_DIR / ".env")
 
 DATA_DIR = Path((os.environ.get("AMADEUS_DATA_DIR") or "").strip() or str(SERVER_DIR / "data"))
+SPRITES_DIR = DATA_DIR / "sprites"
+PUBLIC_SPRITES_DIR = REPO_ROOT / "public" / "assets" / "sprites"
 PERSONAS_DIR = SERVER_DIR / "personas"
 TRAINING_DIR = SERVER_DIR / "training"
 RUNTIME_DIR = Path((os.environ.get("AMADEUS_RUNTIME_DIR") or "").strip() or str(SERVER_DIR))
@@ -110,6 +112,7 @@ GRAPH_RECALL_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_GRAPH_TIMEOUT_SE
 
 # Ensure runtime directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+SPRITES_DIR.mkdir(parents=True, exist_ok=True)
 PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
 try:
     WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)

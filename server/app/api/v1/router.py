@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api.v1.endpoints import health, chat, memory, voice, persona, tools, vision, setup, model_hub
+from app.api.v1.endpoints import health, chat, memory, voice, persona, tools, vision, setup, model_hub, sprites
 
 api_router = APIRouter()
 
@@ -12,3 +12,4 @@ api_router.include_router(persona.router, tags=["Personas"])
 api_router.include_router(tools.router, tags=["MCP Tools & HITL"])
 api_router.include_router(vision.router, tags=["Multimodal Vision"])
 api_router.include_router(setup.router, tags=["Setup & Diagnostics"])
+api_router.include_router(sprites.router, tags=["Sprites"])
