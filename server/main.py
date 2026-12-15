@@ -15,7 +15,7 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://tauri.localhost,tauri://localhost"
+DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:5174"
 allowed_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",") if o.strip()]
 _SIMPLE_FORM_PREFIXES = ("application/x-www-form-urlencoded", "multipart/form-data", "text/plain")
 _CSRF_ACTION_PREFIXES = (
