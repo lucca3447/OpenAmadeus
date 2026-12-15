@@ -11,6 +11,8 @@ interface CompanionPanelProps {
   camera?: CameraFraming;
   cameraMode?: 'auto' | CameraFraming;
   onChangeCameraMode?: (mode: 'auto' | CameraFraming) => void;
+  onOpenSpritesSetup?: () => void;
+  spriteRevision?: number;
   isSpeaking: boolean;
   isListening: boolean;
   isProcessing?: boolean;
@@ -29,6 +31,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   camera,
   cameraMode,
   onChangeCameraMode,
+  onOpenSpritesSetup,
+  spriteRevision = 1,
   isSpeaking,
   isListening,
   isProcessing = false,
@@ -71,6 +75,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           camera={camera}
           cameraMode={cameraMode}
           onChangeCameraMode={onChangeCameraMode}
+          onOpenSpritesSetup={onOpenSpritesSetup}
+          spriteRevision={spriteRevision}
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}

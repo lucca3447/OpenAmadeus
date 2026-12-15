@@ -5,6 +5,7 @@ import type {
   VisionRequestConfigPayload,
   VisionTextAttachmentPayload,
 } from './vision/types';
+import type { CustomSpriteManifest } from './spriteCatalog';
 import type { PdfExtractionResult } from './vision/fileIntake';
 import {
   AffectState,
@@ -220,6 +221,42 @@ export interface LocalSttResult {
   language: string;
   latency_ms: number;
   backend: string;
+}
+
+export interface SpritePackInfo {
+  id: string;
+  name: string;
+  author?: string;
+  kind: 'canonical' | 'builtin' | 'custom';
+  count: number;
+  expected?: number;
+  ready?: boolean;
+  manifest?: CustomSpriteManifest;
+}
+
+export interface SpritesStatusSnapshot {
+  count: number;
+  expected: number;
+  ready: boolean;
+  active_pack_id: string;
+  active_manifest?: CustomSpriteManifest | null;
+  revision: number;
+  packs: SpritePackInfo[];
+  steam_detected_path?: string | null;
+  sprites_dir?: string;
+}
+
+export interface SpriteJobEvent {
+  job_id: string;
+  stage: string;
+  current: number;
+  total: number;
+  percent: number;
+  message: string;
+  done: boolean;
+  error?: string | null;
+  result?: Record<string, unknown> | null;
+  status?: SpritesStatusSnapshot;
 }
 
 export interface ChatStreamHandlers {
@@ -1446,5 +1483,120 @@ export class BackendService {
       throw new Error(data?.detail || `Local STT HTTP ${res.status}`);
     }
     return (await res.json()) as LocalSttResult;
+  }
+
+  static async getSpritesStatus(probeSteam = true): Promise<SpritesStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/sprites/status?probe_steam=${probeSteam ? 'true' : 'false'}`);
+      if (res.ok) return (await res.json()) as SpritesStatusSnapshot;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  static async importSpritesFromSteam(): Promise<{ job_id: string; source: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/sprites/import/steam`, {
+      method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Steam import failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { job_id: string; source: string };
+  }
+
+  static async importSpritesFromPath(path: string): Promise<{ job_id: string; source: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/sprites/import/path`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Amadeus-Request': '1',
+      },
+      body: JSON.stringify({ path }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Path import failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { job_id: string; source: string };
+  }
+
+  static async importSpritesFromUpload(file: File): Promise<{ job_id: string; bytes: number; filename: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/sprites/import/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': file.name || 'sprites.zip',
+        'X-Amadeus-Request': '1',
+      },
+      body: file,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Sprite upload failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { job_id: string; bytes: number; filename: string };
+  }
+
+  static subscribeSpriteJob(
+    jobId: string,
+    onEvent: (ev: SpriteJobEvent) => void,
+    onError?: (message: string) => void,
+  ): () => void {
+    const ctrl = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/sprites/jobs/${encodeURIComponent(jobId)}/events`, {
+          headers: { Accept: 'text/event-stream' },
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream failed (HTTP ${res.status})`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            for (const line of frame.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              const parsed = JSON.parse(line.slice(6)) as SpriteJobEvent;
+              onEvent(parsed);
+            }
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+        onError?.(err?.message || 'SSE connection lost');
+      }
+    })();
+    return () => ctrl.abort();
+  }
+
+  static async setActiveSpritePack(packId: string): Promise<SpritesStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/sprites/packs/active`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Amadeus-Request': '1',
+      },
+      body: JSON.stringify({ pack_id: packId }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Pack switch failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as SpritesStatusSnapshot;
+  }
+
+  static getSpriteTemplateUrl(): string {
+    return `${BACKEND_URL}/api/sprites/template`;
   }
 }

@@ -12,11 +12,17 @@ import {
   ClientTurnTelemetry,
 } from './types/amadeus';
 import { SessionCache } from './services/sessionCache';
-import { BackendService, BackendHealth, DEFAULT_PERSONA_STUB } from './services/backendService';
+import {
+  BACKEND_URL,
+  BackendService,
+  BackendHealth,
+  DEFAULT_PERSONA_STUB,
+  type SpritesStatusSnapshot,
+} from './services/backendService';
 import { SpeechService } from './services/speechService';
 import { CallHeader } from './components/CallHeader';
 import { AmadeusSpriteView } from './components/AmadeusSpriteView';
-import { preloadPrimarySprites } from './services/spriteCatalog';
+import { configureSpriteRuntime, preloadPrimarySprites } from './services/spriteCatalog';
 import { AudioOscilloscope } from './components/AudioOscilloscope';
 import { SubtitleBox } from './components/SubtitleBox';
 import { ControlBar } from './components/ControlBar';
@@ -44,6 +50,7 @@ import type { PreviewableAttachment } from './components/vision/AttachmentTray';
 import { MemoryInspectorModal } from './components/MemoryInspectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
+import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 
 // Bounded cold-start retries for local FastAPI/Tauri sidecar boot (non-blocking)
 const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
@@ -98,8 +105,26 @@ export const App: React.FC = () => {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('cortex');
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('amadeus_onboarding_done') !== 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [spriteRevision, setSpriteRevision] = useState<number>(1);
   const [previewAttachment, setPreviewAttachment] = useState<PreviewableAttachment | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  const handleSpritesUpdated = useCallback((status: SpritesStatusSnapshot) => {
+    configureSpriteRuntime({
+      backendBaseUrl: BACKEND_URL,
+      activePackId: status.active_pack_id,
+      revision: status.revision,
+      customManifest: status.active_manifest ?? null,
+    });
+    setSpriteRevision(status.revision);
+  }, []);
 
   const settings = usePersistedSettings({
     backendHealth,
@@ -401,11 +426,30 @@ export const App: React.FC = () => {
     };
   }, [refreshPersonaMemories, hydrateCognitiveState]);
 
+  // Hydrate Sprite Studio runtime & hot-reload state when backend comes online
+  useEffect(() => {
+    if (!backendHealth) return;
+    let active = true;
+    void BackendService.getSpritesStatus(false).then((st) => {
+      if (active && st && mountedRef.current) {
+        handleSpritesUpdated(st);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [backendHealth, handleSpritesUpdated]);
+
   const vision = useVision({
     callState,
     apiKey,
     serverLlmProvider,
-    anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen || Boolean(previewAttachment),
+    anyModalOpen:
+      isMemoryModalOpen ||
+      isSettingsModalOpen ||
+      isLegalModalOpen ||
+      isOnboardingOpen ||
+      Boolean(previewAttachment),
   });
 
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
@@ -475,7 +519,7 @@ export const App: React.FC = () => {
     convLang,
     apiKey,
     isProcessing,
-    anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen,
+    anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen || isOnboardingOpen,
     micUnsupportedMsg: t.appNotices.micUnsupported,
     onTranscript: handleSendMessage,
     setCurrentEmotion,
@@ -633,6 +677,7 @@ export const App: React.FC = () => {
         onAccept={handleAcceptCall}
         onDecline={() => setCallState('disconnected')}
         scanlines={scanlines}
+        spriteRevision={spriteRevision}
       />
     );
   }
@@ -854,6 +899,8 @@ export const App: React.FC = () => {
               camera={currentCamera}
               cameraMode={defaultCamera}
               onChangeCameraMode={handleSaveDefaultCamera}
+              onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
+              spriteRevision={spriteRevision}
               isProcessing={isProcessing}
               memoryPulse={memoryPulse}
               isSpeaking={isSpeaking}
@@ -875,6 +922,8 @@ export const App: React.FC = () => {
                 camera={currentCamera}
                 cameraMode={defaultCamera}
                 onChangeCameraMode={handleSaveDefaultCamera}
+                onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
+                spriteRevision={spriteRevision}
                 isListening={isListening}
                 isProcessing={isProcessing}
                 memoryPulse={memoryPulse}
@@ -1006,6 +1055,26 @@ export const App: React.FC = () => {
           activePersonaId={activePersonaId}
           personas={personas}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
+          onSpritesUpdated={handleSpritesUpdated}
+          onReopenOnboarding={() => setIsOnboardingOpen(true)}
+        />
+      )}
+
+      {isOnboardingOpen && (
+        <OnboardingWizard
+          isOpen={isOnboardingOpen}
+          onClose={() => setIsOnboardingOpen(false)}
+          uiLang={uiLang}
+          convLang={convLang}
+          onChangeUiLang={handleSelectUiLang}
+          voiceSettings={voiceSettings}
+          onSaveVoiceSettings={handleSaveVoiceSettings}
+          apiKey={apiKey}
+          onSaveApiKey={handleSaveApiKey}
+          personas={personas}
+          activePersonaId={activePersonaId}
+          onSelectPersona={(pid) => void handleSwitchPersona(pid)}
+          onSpritesUpdated={handleSpritesUpdated}
         />
       )}
 

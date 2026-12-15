@@ -11,6 +11,7 @@ import {
   Layers,
   Loader2,
   ShieldCheck,
+  Sparkles,
   Upload,
   Zap,
 } from 'lucide-react';
@@ -64,6 +65,7 @@ interface SystemTabProps {
   tempSttKey: string;
   effectiveServerProvider: 'offline' | 'groq' | 'openrouter' | 'gemini';
   setActiveSection: (sec: SettingsSectionId) => void;
+  onReopenOnboarding?: () => void;
 }
 
 export const SystemTab: React.FC<SystemTabProps> = ({
@@ -90,6 +92,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   tempSttKey,
   effectiveServerProvider,
   setActiveSection,
+  onReopenOnboarding,
 }) => {
   const [weightsDirDraft, setWeightsDirDraft] = useState<string>(
     setupStatus?.storage.weights_dir.path ?? '',
@@ -245,6 +248,16 @@ export const SystemTab: React.FC<SystemTabProps> = ({
             </h3>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onReopenOnboarding && (
+              <button
+                type="button"
+                onClick={onReopenOnboarding}
+                className="px-2.5 py-1 border border-orange-500/60 bg-orange-950/30 text-[10px] font-mono text-amber-200 hover:text-white hover:border-orange-400 inline-flex items-center gap-1"
+              >
+                <Sparkles className="w-3 h-3 text-orange-400" />
+                <span>{t.systemSec.reopenOnboardingBtn}</span>
+              </button>
+            )}
             <a
               href={BackendService.getBackupDownloadUrl()}
               download

@@ -1,7 +1,7 @@
-﻿import React from 'react';
+﻿import React, { useEffect, useState } from 'react';
 import { Phone, PhoneOff } from 'lucide-react';
 import { PersonaProfile } from '../types/amadeus';
-import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
+import { resolveKurisuSprite } from '../services/spriteCatalog';
 import { LabBackground } from './LabBackground';
 import { getUiText } from '../i18n';
 
@@ -10,6 +10,7 @@ interface IncomingCallScreenProps {
   onAccept: () => void;
   onDecline: () => void;
   scanlines?: boolean;
+  spriteRevision?: number;
   lang?: string;
 }
 
@@ -18,9 +19,16 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   onAccept,
   onDecline,
   scanlines = false,
+  spriteRevision = 1,
   lang,
 }) => {
   const t = getUiText(lang).incoming;
+  const avatarUrl = resolveKurisuSprite('neutral', 'closed', false, 'default', 'closeup');
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [avatarUrl, spriteRevision]);
   return (
     <div className="relative w-full h-screen flex flex-col items-center justify-between p-6 bg-[#09090b] overflow-hidden select-none font-mono">
       <LabBackground scanlines={scanlines} />
@@ -53,11 +61,21 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
 
           {/* Avatar Ring */}
           <div className="w-32 h-32 md:w-40 md:h-40 rounded-full border-2 border-orange-400 p-1 shadow-[0_0_35px_rgba(249,115,22,0.45)] bg-[#120e0b] flex items-center justify-center overflow-hidden">
-            <img
-              src={KURISU_AVATAR_DEFAULT}
-              alt={persona.name}
-              className="w-full h-full object-cover object-top scale-150 translate-y-3"
-            />
+            {avatarUrl && !avatarError ? (
+              <img
+                src={avatarUrl}
+                alt={persona.name}
+                onError={() => setAvatarError(true)}
+                className="w-full h-full object-cover object-top scale-150 translate-y-3"
+              />
+            ) : (
+              <svg viewBox="0 0 100 100" className="w-20 h-20 text-orange-400" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M50 18 A18 18 0 0 0 32 36 C32 44 36 49 40 52 C30 56 20 66 18 80 C28 83 40 84 50 84 C60 84 72 83 82 80 C80 66 70 56 60 52 C64 49 68 44 68 36 A18 18 0 0 0 50 18 Z"
+                  opacity="0.88"
+                />
+              </svg>
+            )}
           </div>
         </div>
 
