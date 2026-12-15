@@ -178,12 +178,21 @@ def probe_weights_inventory() -> Dict[str, bool]:
                 return True
         return False
 
+    def _has_whisper_model() -> bool:
+        for root in roots:
+            base = root / "faster_whisper"
+            if not base.is_dir():
+                continue
+            if (base / "model.bin").is_file():
+                return True
+            for sub in base.iterdir():
+                if sub.is_dir() and not sub.name.endswith(".part") and (sub / "model.bin").is_file():
+                    return True
+        return False
+
     return {
         "kokoro_onnx": _has_file("kokoro_onnx", "kokoro-v1.0.onnx") and _has_file("kokoro_onnx", "voices-v1.0.bin"),
-        "whisper_local": any(
-            (root / "faster_whisper").is_dir() and any((root / "faster_whisper").iterdir())
-            for root in roots
-        ),
+        "whisper_local": _has_whisper_model(),
         "smart_turn": _has_file("smart_turn", "smart-turn-v3.2-cpu.onnx") or _has_file("smart-turn-v3.2-cpu.onnx"),
         "kurisu_rvc": _has_rvc_pth(),
         "kurisu_qwen3": _has_qwen_safetensors(),

@@ -15,6 +15,7 @@ from app.services.filler_service import get_cached_filler, warm_filler_cache
 from app.services.voice_service import synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
+from app.services.local_stt import LocalSTTService, MAX_STT_AUDIO_BYTES
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.turn_detector import (
     MAX_PCM_BYTES,
@@ -225,12 +226,42 @@ async def warm_filler_endpoint(req: FillerWarmRequest):
         raise HTTPException(status_code=503, detail=f"Filler warm unavailable: {exc}")
 
 
+@router.post("/voice/transcribe")
+async def transcribe_local_audio(
+    request: Request,
+    lang: str = Query(default="pt"),
+):
+    """Offline CPU speech-to-text via local faster-whisper."""
+    if not LocalSTTService.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail="Whisper Local (faster-whisper) is not installed. Install it in Setup -> WHISPER.",
+        )
+    chunks = bytearray()
+    async for chunk in request.stream():
+        if len(chunks) + len(chunk) > MAX_STT_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="Audio exceeds 10 MB limit.")
+        chunks.extend(chunk)
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Empty audio payload for transcription.")
+
+    mime_type = request.headers.get("content-type", "audio/webm")
+    try:
+        return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
+
+
 @router.get("/voice/models")
 @router.get("/models")
 async def get_voice_models():
-    """Returns available RVC voice timbre models discovered in server/weights/"""
+    """Returns available local voice/STT capabilities discovered in weights directories."""
     return {
         "rvc_models": RVCManager.list_available_models(),
-        "kokoro_voices": ["pf_dora"],
-        "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "ja-JP-NanamiNeural"]
+        "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha"],
+        "kokoro_onnx_available": KokoroTTSManager.is_onnx_available(),
+        "local_stt_available": LocalSTTService.is_available(),
+        "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "en-US-JennyNeural", "ja-JP-NanamiNeural"],
     }

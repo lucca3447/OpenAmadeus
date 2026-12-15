@@ -158,6 +158,7 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
             yield b"ID3mockmp3"
 
         with patch("app.services.voice_service.QwenTTSManager.synthesize", new_callable=AsyncMock, return_value=None), \
+             patch("app.services.voice_service.KokoroTTSManager.is_onnx_available", return_value=False), \
              patch("app.services.voice_service.KokoroTTSManager.synthesize", new_callable=AsyncMock) as mock_kokoro, \
              patch("app.services.voice_service.generate_edge_tts_stream", side_effect=fake_edge_stream), \
              patch("app.services.voice_service.RVCManager.convert", new_callable=AsyncMock, return_value=b"RIFFrvcwav"):

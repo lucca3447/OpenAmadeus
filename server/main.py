@@ -29,6 +29,8 @@ _CSRF_ACTION_PREFIXES = (
     "/sessions/",
     "/api/setup/",
     "/setup/",
+    "/api/voice/hub/",
+    "/voice/hub/",
 )
 
 
