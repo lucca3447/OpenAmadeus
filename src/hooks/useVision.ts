@@ -277,7 +277,7 @@ export function useVision({
     [cameraActive, frameSource, onQuickSendSnapshot, screenActive, toggleCamera, toggleScreen]
   );
 
-  // In-app Alt+S shortcut for quick snapshot (OS-wide global hotkey lands in v0.6.0 Tauri)
+  // In-app Alt+S shortcut for quick snapshot (OS-wide global hotkey lands in Electron Phase 3)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (callState !== 'connected' || anyModalOpen) return;

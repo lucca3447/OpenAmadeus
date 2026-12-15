@@ -52,8 +52,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 
-// Bounded cold-start retries for local FastAPI/Tauri sidecar boot (non-blocking)
-const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
+// Bounded cold-start retries for local FastAPI/Electron sidecar boot (non-blocking)
+const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
 
 export const App: React.FC = () => {
   const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
@@ -439,6 +439,30 @@ export const App: React.FC = () => {
       active = false;
     };
   }, [backendHealth, handleSpritesUpdated]);
+
+  // Sync with Electron desktop sidecar lifecycle (instant hydration when sidecar becomes ready)
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+    if (!bridge) return;
+    let active = true;
+    const handleSidecarStatus = (status: { state: string; error?: string | null; logPath?: string }) => {
+      if (!active || !mountedRef.current) return;
+      if (status.state === 'ready') {
+        void handleRetryBackend();
+      } else if (status.state === 'error' && status.error) {
+        const logHint = status.logPath ? ` (${status.logPath})` : '';
+        setErrorNotice(`${status.error}${logHint}`);
+      }
+    };
+    const unsubscribe = bridge.onSidecarStatus(handleSidecarStatus);
+    void bridge.getSidecarStatus().then((st) => {
+      if (st) handleSidecarStatus(st);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [handleRetryBackend]);
 
   const vision = useVision({
     callState,
