@@ -125,10 +125,22 @@ class TestSentenceStream(unittest.TestCase):
         from app.services.llm.gemini import build_gemini_generation_config
         from app.services.llm.providers import apply_groq_latency_params
 
-        fast_gem = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=False)
-        deep_gem = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=True)
-        self.assertEqual(fast_gem.get("thinkingConfig"), {"thinkingBudget": 0})
-        self.assertNotIn("thinkingConfig", deep_gem)
+        latest_lite = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=False)
+        latest_flash = build_gemini_generation_config("gemini-flash-latest", enable_reasoning=False)
+        self.assertNotIn("thinkingConfig", latest_lite)
+        self.assertNotIn("thinkingConfig", latest_flash)
+
+        fast_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=False)
+        deep_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=True)
+        self.assertEqual(fast_25.get("thinkingConfig"), {"thinkingBudget": 0})
+        self.assertNotIn("thinkingConfig", deep_25)
+
+        fast_3 = build_gemini_generation_config("gemini-3.1-flash-lite", enable_reasoning=False)
+        deep_3 = build_gemini_generation_config("gemini-3.1-flash-lite", enable_reasoning=True)
+        self.assertEqual(fast_3.get("thinkingConfig"), {"thinkingLevel": "MINIMAL"})
+        self.assertNotIn("thinkingConfig", deep_3)
+
+        self.assertNotIn("thinkingConfig", build_gemini_generation_config("gemini-2.5-pro", enable_reasoning=False))
 
         qwen_fast = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=False)
         qwen_deep = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=True)

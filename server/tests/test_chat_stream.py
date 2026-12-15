@@ -349,6 +349,53 @@ class TestChatStream(unittest.TestCase):
         self.assertEqual(sent_events[1]["text"], "")
         self.assertEqual(sent_events[1]["ttsText"], "最後の一言よ。")
 
+    def test_gemini_flash_lite_latest_payload_omits_thinking_budget(self):
+        from app.services.llm.gemini import clear_gemini_model_cache
+
+        captured_bodies = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "models/gemini-flash-lite-latest", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    },
+                )
+            captured_bodies.append(json.loads(request.content.decode("utf-8")))
+            sse_ok = (
+                "data: "
+                + json.dumps({"candidates": [{"content": {"parts": [{"text": "<!--emotion:neutral--> Payload válido."}]}}]})
+                + "\n\n"
+            ).encode("utf-8")
+            return httpx.Response(200, content=sse_ok)
+
+        def factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        with patch.object(orch_module.httpx, "AsyncClient", factory):
+            ev = read_events(
+                self.client,
+                self.payload(apiKey="AIza_test_flash_lite_0004", selectedModel="gemini-flash-lite-latest"),
+            )
+
+        self.assertEqual(len(captured_bodies), 1)
+        body = captured_bodies[0]
+        gen_cfg = body["generationConfig"]
+        self.assertNotIn("thinkingConfig", gen_cfg)
+        self.assertIn("temperature", gen_cfg)
+        self.assertIn("maxOutputTokens", gen_cfg)
+        self.assertTrue(body["contents"][-1]["parts"][0]["text"])
+        self.assertTrue(body["systemInstruction"]["parts"][0]["text"])
+        done = next(e for e in ev if e.get("event") == "done")["response"]
+        self.assertFalse(done.get("error"))
+        self.assertIn("Payload válido.", done["response"])
+
 
 if __name__ == "__main__":
     unittest.main()
