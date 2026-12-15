@@ -72,6 +72,14 @@ export class SpeechService {
     return micCapture.getEffectiveGroqKey();
   }
 
+  static setLocalSttAvailable(available: boolean): void {
+    micCapture.setLocalSttAvailable(available);
+  }
+
+  static isLocalSttAvailable(): boolean {
+    return micCapture.isLocalSttAvailable();
+  }
+
   static getMicAnalyser(): AnalyserNode | null {
     return micCapture.getMicAnalyser();
   }

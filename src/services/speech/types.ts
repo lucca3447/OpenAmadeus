@@ -60,6 +60,7 @@ export interface MicConfig {
   apiKey?: string;
   sttKeyMode?: 'unified' | 'separate';
   separateGroqSttKey?: string;
+  preferLocalStt?: boolean;
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   smartTurnEnabled?: boolean;

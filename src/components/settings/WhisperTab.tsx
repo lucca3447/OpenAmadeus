@@ -4,6 +4,7 @@ import { VoiceSettings } from '../../types/amadeus';
 import { getUiText } from '../../i18n';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
+import { ModelHubPanel } from './ModelHubPanel';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -15,6 +16,7 @@ interface WhisperTabProps {
   isMainKeyGroq: boolean;
   tempSttKey: string;
   setTempSttKey: (val: string) => void;
+  onOpenStorage?: () => void;
 }
 
 export const WhisperTab: React.FC<WhisperTabProps> = ({
@@ -25,6 +27,7 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
   isMainKeyGroq,
   tempSttKey,
   setTempSttKey,
+  onOpenStorage,
 }) => (
   <div className="space-y-6">
     <div className="space-y-2">
@@ -96,6 +99,19 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       value={voiceSettings.vadSensitivity ?? 1.0}
       onChange={(val) =>
         onSaveVoiceSettings({ ...voiceSettings, vadSensitivity: val })
+      }
+    />
+
+    {/* 1-Click Local Model Hub (faster-whisper CPU) */}
+    <ModelHubPanel t={t} filter="stt" onOpenStorage={onOpenStorage} />
+
+    <EngravedToggleRow
+      className="space-y-1.5 pt-3 border-t border-amber-900/30"
+      label={t.whisperSec.preferLocalSttLabel}
+      description={t.whisperSec.preferLocalSttDesc}
+      active={Boolean(voiceSettings.preferLocalStt)}
+      onChange={(preferLocalStt) =>
+        onSaveVoiceSettings({ ...voiceSettings, preferLocalStt })
       }
     />
 

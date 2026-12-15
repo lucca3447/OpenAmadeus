@@ -21,6 +21,8 @@ export class MicCaptureController {
   private groqApiKey = '';
   private sttKeyMode: 'unified' | 'separate' = 'unified';
   private separateGroqSttKey = '';
+  private preferLocalStt = false;
+  private localSttAvailable = false;
   private allowSttWebSpeechFallback = true;
   private vadSensitivity = 1.0;
   private sttLang = 'pt-BR';
@@ -114,6 +116,9 @@ export class MicCaptureController {
     if (config.allowSttWebSpeechFallback !== undefined) {
       this.allowSttWebSpeechFallback = config.allowSttWebSpeechFallback;
     }
+    if (config.preferLocalStt !== undefined) {
+      this.preferLocalStt = Boolean(config.preferLocalStt);
+    }
     if (typeof config.vadSensitivity === 'number' && !Number.isNaN(config.vadSensitivity)) {
       this.vadSensitivity = Math.max(0.5, Math.min(2.0, config.vadSensitivity));
     }
@@ -151,6 +156,14 @@ export class MicCaptureController {
     } catch {
       return '';
     }
+  }
+
+  setLocalSttAvailable(available: boolean): void {
+    this.localSttAvailable = Boolean(available);
+  }
+
+  isLocalSttAvailable(): boolean {
+    return this.localSttAvailable;
   }
 
   getMicAnalyser(): AnalyserNode | null {
@@ -334,6 +347,45 @@ export class MicCaptureController {
 
   private async transcribeWithGroq(audioBlob: Blob): Promise<void> {
     const key = this.getEffectiveGroqKey();
+    const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+    const useLocal = this.localSttAvailable && (this.preferLocalStt || !key);
+
+    if (useLocal) {
+      this.groqAbortCtrl?.abort();
+      const ctrl = new AbortController();
+      this.groqAbortCtrl = ctrl;
+
+      this.onUtteranceEndCb?.();
+      const interimLabel =
+        whisperLang === 'ja'
+          ? '音声を文字起こし中 (Whisper Local CPU)...'
+          : whisperLang === 'en'
+            ? 'Transcribing speech (Local Whisper CPU)...'
+            : 'Transcrevendo fala (Whisper Local CPU)...';
+      this.onInterimCb?.(interimLabel);
+      try {
+        const tStt0 = performance.now();
+        const data = await BackendService.transcribeLocalAudio(audioBlob, whisperLang, ctrl.signal);
+        this.onInterimCb?.('');
+        if (ctrl.signal.aborted) return;
+        const cleaned = normalizeTranscriptLore(data?.text || '');
+        if (cleaned) {
+          this.lastSttMs = Math.round(performance.now() - tStt0);
+          this.onResultCb?.(cleaned);
+        }
+      } catch (err: any) {
+        this.onInterimCb?.('');
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+        console.warn('[SpeechService] Local Whisper STT failed:', err);
+        this.onErrorCb?.(`Local Whisper STT: ${err?.message || 'error'}`);
+      } finally {
+        if (this.groqAbortCtrl === ctrl) {
+          this.groqAbortCtrl = null;
+        }
+      }
+      return;
+    }
+
     if (!key) return;
 
     this.groqAbortCtrl?.abort();
@@ -348,7 +400,6 @@ export class MicCaptureController {
         : audioBlob.type.includes('mp4')
           ? 'm4a'
           : 'webm';
-      const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
       const domainPrompt =
         whisperLang === 'ja'
           ? 'Amadeus, 牧瀬紅莉栖, Steins;Gate, Silero VAD, ChromaDB, OBS, Discord, VS Code, Ollama.'
@@ -659,9 +710,10 @@ export class MicCaptureController {
     }
 
     const groqKey = this.getEffectiveGroqKey();
-    const canUseGroq = Boolean(
-      groqKey && typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function'
-    );
+    const hasRecorderApi =
+      typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function';
+    const canUseGroq = Boolean(groqKey && hasRecorderApi);
+    const canUseLocalStt = Boolean(this.localSttAvailable && hasRecorderApi);
 
     const stream = await this.setupMicAnalyser();
     if (epoch !== this.listenEpoch) {
@@ -686,7 +738,7 @@ export class MicCaptureController {
     this.isListening = true;
     this.onStateChangeCb?.(true);
 
-    if (canUseGroq && stream) {
+    if ((canUseGroq || canUseLocalStt) && stream) {
       this.usingGroqRecorder = true;
       this.startRecorderCycle(stream);
       this.startVadLoop();

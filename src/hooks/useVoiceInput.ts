@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, Dispatch, SetStateAction } from 'react';
 import { AppLanguage, Emotion, VoiceSettings } from '../types/amadeus';
+import { BackendService } from '../services/backendService';
 import { SpeechService } from '../services/speechService';
 import { getBcp47Lang } from '../i18n';
 
@@ -43,6 +44,7 @@ export function useVoiceInput({
       apiKey,
       sttKeyMode: voiceSettings.sttKeyMode || 'unified',
       separateGroqSttKey: voiceSettings.separateGroqSttKey || fallbackKey,
+      preferLocalStt: Boolean(voiceSettings.preferLocalStt),
       allowSttWebSpeechFallback: voiceSettings.allowSttWebSpeechFallback !== false,
       vadSensitivity: voiceSettings.vadSensitivity ?? 1.0,
       smartTurnEnabled: voiceSettings.smartTurnEnabled !== false,
@@ -53,11 +55,24 @@ export function useVoiceInput({
     voiceSettings.micMode,
     voiceSettings.sttKeyMode,
     voiceSettings.separateGroqSttKey,
+    voiceSettings.preferLocalStt,
     voiceSettings.allowSttWebSpeechFallback,
     voiceSettings.vadSensitivity,
     voiceSettings.smartTurnEnabled,
     apiKey,
   ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    BackendService.getVoiceModels().then((models) => {
+      if (!cancelled && models && typeof models.local_stt_available === 'boolean') {
+        SpeechService.setLocalSttAvailable(models.local_stt_available);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     SpeechService.initRecognition(

@@ -228,6 +228,7 @@ export interface VoiceSettings {
   micMode?: MicMode;
   sttKeyMode?: SttKeyMode;
   separateGroqSttKey?: string;
+  preferLocalStt?: boolean;
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   allowTtsFallback?: boolean;

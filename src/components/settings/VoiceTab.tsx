@@ -5,6 +5,7 @@ import { getBcp47Lang, getUiText } from '../../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../../hooks/usePersistedSettings';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
+import { ModelHubPanel } from './ModelHubPanel';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -31,6 +32,7 @@ interface VoiceTabProps {
   handleTestVoice: () => void;
   isTestingVoice: boolean;
   voiceTestError: string | null;
+  onOpenStorage?: () => void;
 }
 
 export const VoiceTab: React.FC<VoiceTabProps> = ({
@@ -49,6 +51,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   handleTestVoice,
   isTestingVoice,
   voiceTestError,
+  onOpenStorage,
 }) => (
   <div className="space-y-6">
     {/* Trilingual & Canonical Voice Settings */}
@@ -148,6 +151,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         />
       )}
     </div>
+
+    {/* 1-Click Local Model Hub (Kokoro ONNX Trilingual) */}
+    <ModelHubPanel t={t} filter="tts" onOpenStorage={onOpenStorage} />
 
     {/* Primary Engine Row */}
     <div className="space-y-2">
@@ -296,6 +302,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     {/* KOKORO-TTS SPECIFIC WORKBENCH */}
     {voiceSettings.engine === 'kokoro' && (
       <div className="p-4 border border-amber-900/50 bg-black/55 space-y-4">
+        <p className="text-[11px] font-sans text-zinc-400">{t.voiceSec.kokoroTrilingualNote}</p>
         <EngravedToggleRow
           className=""
           label={t.voiceSec.kokoroRvcLabel}

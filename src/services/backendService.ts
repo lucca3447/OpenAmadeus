@@ -184,6 +184,44 @@ export interface BackupRestoreResult {
   restart_required: boolean;
 }
 
+export interface ModelHubItem {
+  id: 'kokoro_onnx' | 'whisper_local' | string;
+  tier: 'tts' | 'stt' | string;
+  size_mb: number;
+  languages: string[];
+  installed: boolean;
+  recommended: boolean;
+}
+
+export interface ModelHubCatalogSnapshot {
+  items: ModelHubItem[];
+  recommended_voice_tier: string;
+  weights_dir: SetupDiskInfo;
+  uv_available: boolean;
+}
+
+export interface ModelHubJobEvent {
+  job_id: string;
+  item_id: string;
+  stage: 'queued' | 'installing_deps' | 'downloading' | 'done' | 'cancelled' | 'error' | string;
+  percent: number;
+  downloaded_mb: number;
+  total_mb: number;
+  eta_s: number | null;
+  message: string;
+  done: boolean;
+  cancelled: boolean;
+  error: string | null;
+  catalog?: ModelHubCatalogSnapshot;
+}
+
+export interface LocalSttResult {
+  text: string;
+  language: string;
+  latency_ms: number;
+  backend: string;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
   onSentence?: (
@@ -1141,9 +1179,15 @@ export class BackendService {
   }
 
   /**
-   * Discovers available RVC and engine voice models
+   * Discovers available RVC, Kokoro ONNX, and local STT capabilities
    */
-  static async getVoiceModels(): Promise<{ rvc_models: string[]; kokoro_voices: string[]; edge_voices: string[] } | null> {
+  static async getVoiceModels(): Promise<{
+    rvc_models: string[];
+    kokoro_voices: string[];
+    kokoro_onnx_available?: boolean;
+    local_stt_available?: boolean;
+    edge_voices: string[];
+  } | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/voice/models`);
       if (res.ok) {
@@ -1294,5 +1338,113 @@ export class BackendService {
       throw new Error(data?.detail || `Backup restore failed (HTTP ${res.status})`);
     }
     return (await res.json()) as BackupRestoreResult;
+  }
+
+  static async getModelHubCatalog(force = false): Promise<ModelHubCatalogSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/voice/hub/catalog${force ? '?force=true' : ''}`);
+      if (res.ok) return (await res.json()) as ModelHubCatalogSnapshot;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  static async installModelHubItem(itemId: string): Promise<{ job_id: string; item_id: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/voice/hub/install/${encodeURIComponent(itemId)}`, {
+      method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Install request failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { job_id: string; item_id: string };
+  }
+
+  static async cancelModelHubJob(jobId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/voice/hub/cancel/${encodeURIComponent(jobId)}`, {
+        method: 'POST',
+        headers: { 'X-Amadeus-Request': '1' },
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  static async deleteModelHubWeights(itemId: string): Promise<{ status: string; item_id: string; removed: boolean }> {
+    const res = await fetch(`${BACKEND_URL}/api/voice/hub/weights/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Delete weights failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { status: string; item_id: string; removed: boolean };
+  }
+
+  static subscribeModelHubJob(
+    jobId: string,
+    onEvent: (ev: ModelHubJobEvent) => void,
+    onError?: (message: string) => void,
+  ): () => void {
+    const ctrl = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/voice/hub/jobs/${encodeURIComponent(jobId)}/events`, {
+          headers: { Accept: 'text/event-stream' },
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream failed (HTTP ${res.status})`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            for (const line of frame.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              const parsed = JSON.parse(line.slice(6)) as ModelHubJobEvent;
+              onEvent(parsed);
+            }
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+        onError?.(err?.message || 'SSE connection lost');
+      }
+    })();
+    return () => ctrl.abort();
+  }
+
+  static async transcribeLocalAudio(
+    audioBlob: Blob,
+    lang: string = 'pt',
+    signal?: AbortSignal,
+  ): Promise<LocalSttResult> {
+    const params = new URLSearchParams({ lang });
+    const res = await fetch(`${BACKEND_URL}/api/voice/transcribe?${params.toString()}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': audioBlob.type || 'audio/webm',
+        'X-Amadeus-Request': '1',
+      },
+      body: audioBlob,
+      signal,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Local STT HTTP ${res.status}`);
+    }
+    return (await res.json()) as LocalSttResult;
   }
 }

@@ -560,6 +560,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 handleTestVoice={handleTestVoice}
                 isTestingVoice={isTestingVoice}
                 voiceTestError={voiceTestError}
+                onOpenStorage={() => setActiveSection('system')}
               />
             )}
 
@@ -572,6 +573,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 isMainKeyGroq={isMainKeyGroq}
                 tempSttKey={tempSttKey}
                 setTempSttKey={setTempSttKey}
+                onOpenStorage={() => setActiveSection('system')}
               />
             )}
 
