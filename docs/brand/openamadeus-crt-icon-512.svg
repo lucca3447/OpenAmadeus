@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+<defs>
+  <pattern id="crt_scanlines" width="4" height="3" patternUnits="userSpaceOnUse">
+    <rect width="4" height="1" fill="#000000" fill-opacity="0.24"/>
+  </pattern>
+  <pattern id="crt_grit" width="96" height="96" patternUnits="userSpaceOnUse">
+    <circle cx="13" cy="19" r="0.65" fill="#FFB000" opacity="0.06"/>
+    <circle cx="51" cy="11" r="0.55" fill="#F4F0E8" opacity="0.05"/>
+    <circle cx="79" cy="61" r="0.7" fill="#FFB000" opacity="0.06"/>
+    <circle cx="29" cy="73" r="0.55" fill="#F4F0E8" opacity="0.04"/>
+    <circle cx="67" cy="37" r="0.5" fill="#FFB000" opacity="0.05"/>
+    <circle cx="8" cy="88" r="0.5" fill="#F4F0E8" opacity="0.04"/>
+  </pattern>
+  <radialGradient id="crt_vignette" cx="50%" cy="50%" r="72%">
+    <stop offset="55%" stop-color="#090A0C" stop-opacity="0"/>
+    <stop offset="100%" stop-color="#030405" stop-opacity="0.62"/>
+  </radialGradient>
+  <filter id="phosphor_white" x="-15%" y="-15%" width="130%" height="130%">
+    <feGaussianBlur in="SourceGraphic" stdDeviation="1.1" result="b"/>
+    <feComponentTransfer in="b" result="b_dim">
+      <feFuncA type="linear" slope="0.28"/>
+    </feComponentTransfer>
+    <feMerge>
+      <feMergeNode in="b_dim"/>
+      <feMergeNode in="SourceGraphic"/>
+    </feMerge>
+  </filter>
+  <filter id="phosphor_amber" x="-25%" y="-25%" width="150%" height="150%">
+    <feGaussianBlur in="SourceGraphic" stdDeviation="1.8" result="b"/>
+    <feComponentTransfer in="b" result="b_dim">
+      <feFuncA type="linear" slope="0.42"/>
+    </feComponentTransfer>
+    <feMerge>
+      <feMergeNode in="b_dim"/>
+      <feMergeNode in="SourceGraphic"/>
+    </feMerge>
+  </filter>
+</defs>
+  <rect width="512" height="512" rx="48" fill="#090A0C"/>
+  <rect x="18" y="18" width="476" height="476" rx="34" fill="#0B0D10" stroke="#FFB000" stroke-opacity="0.24" stroke-width="1.5"/>
+  <path d="M56 34 H34 V56 M456 34 H478 V56 M56 478 H34 V456 M456 478 H478 V456" stroke="#FFB000" stroke-width="2.5" fill="none"/>
+  <g transform="translate(56, 56) scale(6.25)">
+    <path d="M4 56 L39 26 H47 V28.57 L15 56 H4 Z M52 14.86 L60 8 V56 H52 V46 H31.67 L38.67 40 H52 V14.86 Z" fill="#F4F0E8" filter="url(#phosphor_white)"/>
+    <rect x="39" y="21" width="11" height="4" fill="#FFB000" opacity="0.92" filter="url(#phosphor_amber)"/>
+  </g>
+  <rect width="512" height="512" rx="48" fill="url(#crt_scanlines)"/>
+  <rect width="512" height="512" rx="48" fill="url(#crt_grit)"/>
+  <rect width="512" height="512" rx="48" fill="url(#crt_vignette)"/>
+</svg>
