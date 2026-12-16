@@ -3,14 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { FileLogger } from './logger.ts';
+import { FileLogger, LogBatcher, type DesktopLogEntry } from './logger.ts';
 import {
   buildSidecarEnv,
   mergeCorsOrigins,
+  normalizeOrigin,
   resolveDataDir,
   resolveLogPath,
   resolveSidecarCommand,
 } from './sidecarConfig.ts';
+import { createTrayIconPngBuffer } from './trayIcon.ts';
 
 // 1. resolveDataDir priority: AMADEUS_DATA_DIR env > packaged userData > dev server/data
 assert.equal(
@@ -162,8 +164,64 @@ try {
   logger2.info('electron', 'after rotation');
   await logger2.close();
   assert.ok(fs.existsSync(`${logFile}.1`), 'Expected rotated backup app.log.1');
+
+  // 6. FileLogger bounded ring buffer (maxEntries) + subscriber
+  const ringLog = path.join(tmpDir, 'logs', 'ring.log');
+  const ringLogger = new FileLogger({ logPath: ringLog, maxEntries: 50, mirrorToConsole: false });
+  const received: DesktopLogEntry[] = [];
+  const unsub = ringLogger.subscribe((e) => received.push(e));
+  for (let i = 1; i <= 75; i++) {
+    ringLogger.info('test', `entry-${i}`);
+  }
+  unsub();
+  ringLogger.info('test', 'entry-76');
+  const entries = ringLogger.getEntries();
+  assert.equal(entries.length, 50);
+  assert.equal(entries[0].message, 'entry-27');
+  assert.equal(entries[entries.length - 1].message, 'entry-76');
+  assert.equal(received.length, 75);
+  await ringLogger.close();
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
+
+// 7. LogBatcher throttling, maxBatchSize immediate flush, and queue cap
+const batches: DesktopLogEntry[][] = [];
+const batcher = new LogBatcher({
+  flushMs: 30,
+  maxBatchSize: 3,
+  maxQueueSize: 5,
+  onFlush: (b) => batches.push(b),
+});
+const mkEntry = (id: number): DesktopLogEntry => ({
+  id,
+  ts: '2026-01-01T00:00:00.000Z',
+  source: 'test',
+  level: 'INFO',
+  message: `m${id}`,
+  line: `m${id}`,
+});
+batcher.push(mkEntry(1));
+batcher.push(mkEntry(2));
+assert.equal(batches.length, 0);
+batcher.push(mkEntry(3));
+assert.equal(batches.length, 1);
+assert.equal(batches[0].length, 3);
+batcher.push(mkEntry(4));
+await new Promise((r) => setTimeout(r, 60));
+assert.equal(batches.length, 2);
+assert.deepEqual(batches[1].map((e) => e.id), [4]);
+batcher.dispose();
+
+// 8. normalizeOrigin handles trailing slashes & rejects malformed origins
+assert.equal(normalizeOrigin('http://127.0.0.1:5173/'), 'http://127.0.0.1:5173');
+assert.equal(normalizeOrigin('http://127.0.0.1:5173/some/path?mode=companion'), 'http://127.0.0.1:5173');
+assert.equal(normalizeOrigin('not-a-url'), null);
+assert.equal(normalizeOrigin(undefined), null);
+
+// 9. Tray icon PNG buffer has valid PNG signature
+const pngBuf = createTrayIconPngBuffer(32);
+assert.ok(pngBuf.length > 100);
+assert.deepEqual([...pngBuf.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
 
 console.log('sidecarConfig.check.ts: OK');

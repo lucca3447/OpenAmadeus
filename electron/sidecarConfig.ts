@@ -130,6 +130,15 @@ export function resolveSidecarCommand(input: SidecarCommandInput): ResolvedSidec
   };
 }
 
+export function normalizeOrigin(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function mergeCorsOrigins(existing: string | undefined, extras: string[]): string {
   const seen = new Set<string>();
   const ordered: string[] = [];
