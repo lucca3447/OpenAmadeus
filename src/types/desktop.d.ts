@@ -54,9 +54,11 @@ export interface DesktopCompanionState {
   mouthState: 'closed' | 'half' | 'open';
   isSpeaking: boolean;
   isListening: boolean;
+  isTranscribing?: boolean;
   isProcessing: boolean;
   subtitle: string;
   interimTranscript: string;
+  micError?: string | null;
   uiLang: 'pt' | 'en' | 'ja';
   showEmotionHud: boolean;
   spriteConfig?: {

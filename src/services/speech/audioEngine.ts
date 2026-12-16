@@ -74,6 +74,23 @@ export class SpeechAudioEngine {
     };
   }
 
+  /**
+   * Ensures the AudioContext is created and awaits resume() with a short timeout so
+   * background/Companion/Global PTT capture does not stay stuck in a suspended state.
+   */
+  async ensureAudioContextResumed(timeoutMs = 600): Promise<AudioGraphNodes> {
+    const nodes = this.ensureAudioContext();
+    if (nodes.ctx.state === 'suspended') {
+      await Promise.race([
+        nodes.ctx.resume().catch(() => {}),
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    }
+    return nodes;
+  }
+
   getAnalyser(): AnalyserNode | null {
     return this.analyser;
   }

@@ -57,6 +57,7 @@ export interface SpeakOptions {
 
 export interface MicConfig {
   mode?: 'ptt' | 'hands_free';
+  micDeviceId?: string;
   apiKey?: string;
   sttKeyMode?: 'unified' | 'separate';
   separateGroqSttKey?: string;

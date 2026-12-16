@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   GripHorizontal,
+  Loader2,
   Maximize2,
   MessageSquare,
   Mic,
@@ -33,9 +35,11 @@ const INITIAL_STATE: DesktopCompanionState = {
   mouthState: 'closed',
   isSpeaking: false,
   isListening: false,
+  isTranscribing: false,
   isProcessing: false,
   subtitle: '',
   interimTranscript: '',
+  micError: null,
   uiLang: 'pt',
   showEmotionHud: true,
 };
@@ -157,11 +161,15 @@ export const FloatingCompanionApp: React.FC = () => {
           <GripHorizontal className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
-              state.isListening
-                ? 'bg-sky-400 shadow-[0_0_8px_#38bdf8] animate-pulse'
-                : state.isSpeaking
-                  ? 'bg-orange-400 shadow-[0_0_8px_#fb923c] animate-pulse'
-                  : 'bg-emerald-400'
+              state.micError
+                ? 'bg-rose-400 shadow-[0_0_8px_#fb7185]'
+                : state.isListening
+                  ? 'bg-sky-400 shadow-[0_0_8px_#38bdf8] animate-pulse'
+                  : state.isTranscribing
+                    ? 'bg-amber-400 shadow-[0_0_8px_#fbbf24] animate-pulse'
+                    : state.isSpeaking
+                      ? 'bg-orange-400 shadow-[0_0_8px_#fb923c] animate-pulse'
+                      : 'bg-emerald-400'
             }`}
           />
           <span className="engraved-serif text-[11px] font-bold text-amber-100 tracking-wider truncate">
@@ -173,15 +181,25 @@ export const FloatingCompanionApp: React.FC = () => {
           <button
             type="button"
             onClick={() => sendAction({ type: 'toggle-mic' })}
-            title={tc.micBtnTitle}
+            title={state.micError || tc.micBtnTitle}
             aria-label={tc.micBtnTitle}
             className={`w-7 h-7 rounded-full flex items-center justify-center border transition-colors ${
-              state.isListening
-                ? 'bg-sky-500/25 border-sky-400 text-sky-200 animate-pulse'
-                : 'bg-zinc-900/90 border-amber-700/60 text-amber-200 hover:border-orange-400 hover:text-white'
+              state.micError
+                ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                : state.isListening
+                  ? 'bg-sky-500/25 border-sky-400 text-sky-200 animate-pulse'
+                  : state.isTranscribing
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-zinc-900/90 border-amber-700/60 text-amber-200 hover:border-orange-400 hover:text-white'
             }`}
           >
-            {state.isListening ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            {state.isTranscribing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : state.isListening ? (
+              <Mic className="w-3.5 h-3.5" />
+            ) : (
+              <MicOff className="w-3.5 h-3.5" />
+            )}
           </button>
 
           {state.isSpeaking && (
@@ -260,17 +278,48 @@ export const FloatingCompanionApp: React.FC = () => {
         ) : (
           <>
             <div className="flex items-center justify-between gap-2 text-[10px]">
-              <span className="text-orange-400 font-bold tracking-wider uppercase truncate">
-                {state.isListening
-                  ? tc.listeningBadge
-                  : state.isProcessing
-                    ? tc.processingBadge
-                    : state.showEmotionHud
-                      ? emotionLabel
-                      : state.personaName}
+              <span
+                className={`font-bold tracking-wider uppercase truncate inline-flex items-center gap-1 ${
+                  state.micError
+                    ? 'text-rose-400'
+                    : state.isListening
+                      ? 'text-sky-300'
+                      : state.isTranscribing
+                        ? 'text-amber-300'
+                        : 'text-orange-400'
+                }`}
+              >
+                {state.micError ? (
+                  <>
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                    <span>{tc.micErrorBadge}</span>
+                  </>
+                ) : state.isListening ? (
+                  <>
+                    <Mic className="w-3 h-3 shrink-0 animate-pulse" />
+                    <span>{tc.listeningBadge}</span>
+                  </>
+                ) : state.isTranscribing ? (
+                  <>
+                    <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
+                    <span>{tc.transcribingBadge}</span>
+                  </>
+                ) : state.isProcessing ? (
+                  tc.processingBadge
+                ) : state.showEmotionHud ? (
+                  emotionLabel
+                ) : (
+                  state.personaName
+                )}
               </span>
               <span className="text-zinc-400 shrink-0">Ctrl+Shift+M</span>
             </div>
+
+            {state.micError && (
+              <div className="text-[11px] leading-snug text-rose-200 bg-rose-950/50 border border-rose-500/40 rounded px-2 py-1 font-sans break-words">
+                {state.micError}
+              </div>
+            )}
 
             <div className="text-xs leading-snug text-zinc-100 font-sans max-h-20 overflow-y-auto break-words">
               {state.interimTranscript

@@ -54,6 +54,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   useRvc: true,
   rvcModel: 'KurisuRVCv147',
   micMode: 'ptt',
+  micDeviceId: '',
   sttKeyMode: 'unified',
   separateGroqSttKey: '',
   allowSttWebSpeechFallback: true,

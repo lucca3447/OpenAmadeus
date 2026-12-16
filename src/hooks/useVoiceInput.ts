@@ -13,9 +13,11 @@ interface UseVoiceInputParams {
   voiceSettings: VoiceSettings;
   convLang: AppLanguage;
   apiKey: string;
+  isBackendOnline?: boolean;
   isProcessing: boolean;
   anyModalOpen: boolean;
   micUnsupportedMsg: string;
+  onAcceptCall?: () => void;
   onTranscript: (text: string) => void;
   setCurrentEmotion: Dispatch<SetStateAction<Emotion>>;
 }
@@ -25,18 +27,23 @@ export function useVoiceInput({
   voiceSettings,
   convLang,
   apiKey,
+  isBackendOnline = false,
   isProcessing,
   anyModalOpen,
   micUnsupportedMsg,
+  onAcceptCall,
   onTranscript,
   setCurrentEmotion,
 }: UseVoiceInputParams) {
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [micError, setMicError] = useState<string | null>(null);
 
   const sendRef = useRef(onTranscript);
   sendRef.current = onTranscript;
+  const acceptCallRef = useRef(onAcceptCall);
+  acceptCallRef.current = onAcceptCall;
 
   useEffect(() => {
     let fallbackKey = '';
@@ -45,6 +52,7 @@ export function useVoiceInput({
     } catch {}
     SpeechService.setMicConfig({
       mode: voiceSettings.micMode || 'ptt',
+      micDeviceId: voiceSettings.micDeviceId || '',
       apiKey,
       sttKeyMode: voiceSettings.sttKeyMode || 'unified',
       separateGroqSttKey: voiceSettings.separateGroqSttKey || fallbackKey,
@@ -57,6 +65,7 @@ export function useVoiceInput({
   }, [
     convLang,
     voiceSettings.micMode,
+    voiceSettings.micDeviceId,
     voiceSettings.sttKeyMode,
     voiceSettings.separateGroqSttKey,
     voiceSettings.preferLocalStt,
@@ -76,7 +85,7 @@ export function useVoiceInput({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isBackendOnline]);
 
   useEffect(() => {
     SpeechService.initRecognition(
@@ -91,7 +100,8 @@ export function useVoiceInput({
       },
       (message) => setMicError(message),
       (interim) => setInterimTranscript(interim),
-      () => setCurrentEmotion('thinking')
+      () => setCurrentEmotion('thinking'),
+      (transcribing) => setIsTranscribing(transcribing)
     );
   }, [setCurrentEmotion]);
 
@@ -158,7 +168,13 @@ export function useVoiceInput({
     const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
     if (!bridge) return;
     return bridge.onGlobalPtt(() => {
-      if (callState !== 'connected') return;
+      if (callState !== 'connected') {
+        if (acceptCallRef.current) {
+          acceptCallRef.current();
+        } else {
+          return;
+        }
+      }
       if (!SpeechService.isRecognitionSupported()) {
         setMicError(micUnsupportedMsg);
         return;
@@ -178,6 +194,7 @@ export function useVoiceInput({
   return {
     isListening,
     setIsListening,
+    isTranscribing,
     interimTranscript,
     setInterimTranscript,
     micError,

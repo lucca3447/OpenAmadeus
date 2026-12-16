@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { AlertTriangle, Keyboard } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Keyboard, Mic, RefreshCw } from 'lucide-react';
 import { VoiceSettings } from '../../types/amadeus';
 import { getUiText } from '../../i18n';
 import {
@@ -58,6 +58,45 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
     }
   });
   const [globalPttError, setGlobalPttError] = useState<string | null>(null);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const [loadingMics, setLoadingMics] = useState(false);
+
+  const loadMicDevices = useCallback(async (requestPermission = false) => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    setLoadingMics(true);
+    try {
+      if (requestPermission && navigator.mediaDevices.getUserMedia) {
+        const tmpStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        tmpStream.getTracks().forEach((tr) => tr.stop());
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter(
+        (d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications'
+      );
+      setMicDevices(inputs);
+    } catch {
+      // Ignore permission denial here; user can still use system default
+    } finally {
+      setLoadingMics(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMicDevices(false);
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md?.addEventListener) return;
+    const onDeviceChange = () => {
+      void loadMicDevices(false);
+    };
+    md.addEventListener('devicechange', onDeviceChange);
+    return () => {
+      md.removeEventListener('devicechange', onDeviceChange);
+    };
+  }, [loadMicDevices]);
+
+  const savedMicId = voiceSettings.micDeviceId || '';
+  const hasUnlabeledMics = micDevices.some((d) => !d.label);
+  const savedMicMissing = Boolean(savedMicId && !micDevices.some((d) => d.deviceId === savedMicId));
 
   const applyGlobalPtt = async (nextEnabled: boolean, nextAccel: string) => {
     setGlobalPttEnabled(nextEnabled);
@@ -139,6 +178,48 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
         onSaveVoiceSettings({ ...voiceSettings, micMode: isPtt ? 'ptt' : 'hands_free' })
       }
     />
+
+    {/* Input Microphone Device Selector */}
+    <div className="space-y-2 pt-3 border-t border-amber-900/30">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor="setup-mic-device" className="engraved-label inline-flex items-center gap-1.5">
+          <Mic className="w-3.5 h-3.5 text-orange-400" />
+          <span>{t.whisperSec.micDeviceLabel}</span>
+        </label>
+        <button
+          type="button"
+          onClick={() => void loadMicDevices(hasUnlabeledMics || micDevices.length === 0)}
+          disabled={loadingMics}
+          className="px-2 py-1 border border-amber-900/60 bg-black/70 text-[10px] font-mono text-zinc-300 hover:text-amber-100 hover:border-orange-400 inline-flex items-center gap-1 disabled:opacity-40"
+        >
+          <RefreshCw className={`w-3 h-3 text-orange-400 ${loadingMics ? 'animate-spin' : ''}`} />
+          <span>{t.whisperSec.micDeviceRefreshBtn}</span>
+        </button>
+      </div>
+      <select
+        id="setup-mic-device"
+        value={savedMicId}
+        onChange={(e) =>
+          onSaveVoiceSettings({ ...voiceSettings, micDeviceId: e.target.value })
+        }
+        className="w-full h-9 bg-black/85 border border-amber-900/60 focus:border-orange-400 px-3 text-amber-100 font-mono text-xs outline-none shadow-inner"
+      >
+        <option value="">{t.whisperSec.micDeviceDefaultOption}</option>
+        {savedMicMissing && (
+          <option value={savedMicId}>
+            {t.whisperSec.micDeviceSavedUnavailable}
+          </option>
+        )}
+        {micDevices.map((dev, idx) => (
+          <option key={dev.deviceId} value={dev.deviceId}>
+            {dev.label || `${t.whisperSec.micDeviceFallbackName} #${idx + 1}`}
+          </option>
+        ))}
+      </select>
+      <p className="text-[11px] font-sans text-zinc-400 leading-snug">
+        {t.whisperSec.micDeviceDesc}
+      </p>
+    </div>
 
     {desktopBridge && (
       <div className="pt-3 border-t border-amber-900/30 space-y-2.5">

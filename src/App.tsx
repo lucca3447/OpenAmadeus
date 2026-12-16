@@ -531,9 +531,27 @@ export const App: React.FC = () => {
     prepareTurnVisionPayload: vision.prepareTurnVisionPayload,
   });
 
+  const handleAcceptCall = useCallback(() => {
+    idleStageRef.current = 0;
+    setCallState('connected');
+    if (history.length === 0) {
+      void triggerCallGreeting(sessionId, true);
+    } else {
+      const lastMsg = [...history].reverse().find((m) => m.sender === 'amadeus');
+      if (lastMsg) {
+        setCurrentSubtitle(lastMsg.content);
+        setCurrentEmotion(lastMsg.emotion || 'neutral');
+        setCurrentPose(
+          lastMsg.pose || (lastMsg.emotion === 'thinking' ? 'crossed_arms' : 'default')
+        );
+      }
+    }
+  }, [history, sessionId, triggerCallGreeting]);
+
   const {
     isListening,
     setIsListening,
+    isTranscribing,
     interimTranscript,
     setInterimTranscript,
     micError,
@@ -544,9 +562,11 @@ export const App: React.FC = () => {
     voiceSettings,
     convLang,
     apiKey,
+    isBackendOnline: Boolean(backendHealth),
     isProcessing,
     anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen || isOnboardingOpen,
     micUnsupportedMsg: t.appNotices.micUnsupported,
+    onAcceptCall: handleAcceptCall,
     onTranscript: handleSendMessage,
     setCurrentEmotion,
   });
@@ -668,23 +688,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAcceptCall = useCallback(() => {
-    idleStageRef.current = 0;
-    setCallState('connected');
-    if (history.length === 0) {
-      void triggerCallGreeting(sessionId, true);
-    } else {
-      const lastMsg = [...history].reverse().find((m) => m.sender === 'amadeus');
-      if (lastMsg) {
-        setCurrentSubtitle(lastMsg.content);
-        setCurrentEmotion(lastMsg.emotion || 'neutral');
-        setCurrentPose(
-          lastMsg.pose || (lastMsg.emotion === 'thinking' ? 'crossed_arms' : 'default')
-        );
-      }
-    }
-  }, [history, sessionId, triggerCallGreeting]);
-
   const { isDesktop, handleToggleCompanionMode } = useDesktopCompanion({
     callState,
     personaName: persona.name,
@@ -695,9 +698,11 @@ export const App: React.FC = () => {
     spriteRevision,
     isSpeaking,
     isListening,
+    isTranscribing,
     isProcessing,
     subtitle: currentSubtitle,
     interimTranscript,
+    micError,
     uiLang,
     showEmotionHud,
     onAcceptCall: handleAcceptCall,

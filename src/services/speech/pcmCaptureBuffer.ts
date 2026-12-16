@@ -2,7 +2,7 @@
  * Pure PCM16 (16 kHz) pre-roll and active utterance ring buffer for Silero VAD + Smart Turn.
  * Zero DOM or Web Audio dependencies so it can be verified directly under Node.
  */
-export const PRE_ROLL_MAX_SAMPLES = 7200; // 450ms @ 16 kHz
+export const PRE_ROLL_MAX_SAMPLES = 9600; // 600ms @ 16 kHz
 export const SPEECH_MAX_SAMPLES = 480000; // 30s safety cap @ 16 kHz
 export const SMART_TURN_MIN_SAMPLES = 4800; // 300ms @ 16 kHz
 export const SMART_TURN_MAX_SAMPLES = 128000; // 8s @ 16 kHz

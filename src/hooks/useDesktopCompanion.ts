@@ -21,9 +21,11 @@ interface UseDesktopCompanionParams {
   spriteRevision: number;
   isSpeaking: boolean;
   isListening: boolean;
+  isTranscribing?: boolean;
   isProcessing: boolean;
   subtitle: string;
   interimTranscript: string;
+  micError?: string | null;
   uiLang: AppLanguage;
   showEmotionHud: boolean;
   onAcceptCall: () => void;
@@ -42,9 +44,11 @@ export function useDesktopCompanion({
   spriteRevision,
   isSpeaking,
   isListening,
+  isTranscribing = false,
   isProcessing,
   subtitle,
   interimTranscript,
+  micError = null,
   uiLang,
   showEmotionHud,
   onAcceptCall,
@@ -155,9 +159,11 @@ export function useDesktopCompanion({
       mouthState,
       isSpeaking,
       isListening,
+      isTranscribing,
       isProcessing,
       subtitle,
       interimTranscript,
+      micError,
       uiLang,
       showEmotionHud,
       spriteConfig,
@@ -175,9 +181,11 @@ export function useDesktopCompanion({
     mouthState,
     isSpeaking,
     isListening,
+    isTranscribing,
     isProcessing,
     subtitle,
     interimTranscript,
+    micError,
     uiLang,
     showEmotionHud,
   ]);
