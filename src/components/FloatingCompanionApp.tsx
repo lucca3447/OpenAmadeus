@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Eye,
+  EyeOff,
   GripHorizontal,
   Loader2,
   Maximize2,
@@ -9,6 +11,7 @@ import {
   MicOff,
   Phone,
   Send,
+  Sparkles,
   Square,
 } from 'lucide-react';
 import { EMOTION_LABELS, getUiText } from '../i18n';
@@ -213,6 +216,42 @@ export const FloatingCompanionApp: React.FC = () => {
             >
               <Square className="w-3 h-3 fill-amber-300" />
             </button>
+          )}
+
+          {state.screenActive && (
+            <>
+              <button
+                type="button"
+                onClick={() => sendAction({ type: 'cycle-proactive' })}
+                title={tc.cycleCoPilotTitle}
+                aria-label={tc.cycleCoPilotTitle}
+                className={`w-7 h-7 rounded-full flex items-center justify-center border transition-colors ${
+                  state.proactiveMode && state.proactiveMode !== 'off'
+                    ? state.proactiveChecking
+                      ? 'bg-orange-500/25 border-orange-400 text-orange-200 animate-pulse'
+                      : 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-zinc-900/90 border-zinc-700 text-zinc-400 hover:border-amber-500 hover:text-amber-200'
+                }`}
+              >
+                {state.proactiveMode && state.proactiveMode !== 'off' ? (
+                  <Eye className="w-3.5 h-3.5" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+              </button>
+              {!state.visionPaused && (
+                <button
+                  type="button"
+                  onClick={() => sendAction({ type: 'react-screen' })}
+                  disabled={state.proactiveChecking || state.isProcessing}
+                  title={tc.reactScreenTitle}
+                  aria-label={tc.reactScreenTitle}
+                  className="w-7 h-7 rounded-full flex items-center justify-center border border-orange-500/60 bg-orange-950/60 text-amber-200 hover:border-orange-400 hover:text-white disabled:opacity-40"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </>
           )}
 
           <button

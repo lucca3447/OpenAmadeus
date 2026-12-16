@@ -61,6 +61,10 @@ export interface DesktopCompanionState {
   micError?: string | null;
   uiLang: 'pt' | 'en' | 'ja';
   showEmotionHud: boolean;
+  screenActive?: boolean;
+  visionPaused?: boolean;
+  proactiveMode?: 'off' | 'silent' | 'voice';
+  proactiveChecking?: boolean;
   spriteConfig?: {
     backendBaseUrl: string;
     activePackId: string;
@@ -74,6 +78,8 @@ export type DesktopCompanionAction =
   | { type: 'stop-speaking' }
   | { type: 'accept-call' }
   | { type: 'send-message'; text: string }
+  | { type: 'react-screen' }
+  | { type: 'cycle-proactive' }
   | { type: 'exit' };
 
 export interface DesktopUpdateInfo {

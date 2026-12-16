@@ -377,6 +377,10 @@ export function useVision({
     setPendingTextFiles([]);
   }, []);
 
+  const markFrameSent = useCallback(() => {
+    setLastFrameSentAt(Date.now());
+  }, []);
+
   const buildVisionRequestConfig = useCallback((): VisionRequestConfigPayload => {
     const s = settingsRef.current;
     return {
@@ -517,6 +521,7 @@ export function useVision({
     pendingTextFiles,
     hasPendingAttachments,
     lastFrameSentAt,
+    markFrameSent,
     visionError,
     setVisionError,
     isExtractingFile,

@@ -12,6 +12,7 @@ import {
 } from '../types/amadeus';
 import { BackendHealth, BackendService } from '../services/backendService';
 import { SessionCache } from '../services/sessionCache';
+import { SpeechService } from '../services/speechService';
 import { preloadEmotionSprites } from '../services/spriteCatalog';
 
 const newIdleMsgId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -34,6 +35,9 @@ interface UseIdleInitiativeParams {
   isProcessing: boolean;
   isSpeaking: boolean;
   isListening: boolean;
+  isTranscribing?: boolean;
+  interimTranscript?: string;
+  suppressForCoPilot?: boolean;
   setCurrentSubtitle: Dispatch<SetStateAction<string>>;
   setCurrentEmotion: Dispatch<SetStateAction<Emotion>>;
   setCurrentPose: Dispatch<SetStateAction<CharacterPose>>;
@@ -62,6 +66,9 @@ export function useIdleInitiative({
   isProcessing,
   isSpeaking,
   isListening,
+  isTranscribing = false,
+  interimTranscript = '',
+  suppressForCoPilot = false,
   setCurrentSubtitle,
   setCurrentEmotion,
   setCurrentPose,
@@ -107,14 +114,18 @@ export function useIdleInitiative({
       idleTimerRef.current = null;
     }
 
+    const userActivelyTalking =
+      SpeechService.isUserSpeaking() || isTranscribing || Boolean(interimTranscript.trim());
+
     if (
       callState !== 'connected' ||
       !backendHealth ||
       initiativeMode === 'off' ||
+      suppressForCoPilot ||
       !hasUserSpoken ||
       isProcessing ||
       isSpeaking ||
-      isListening ||
+      userActivelyTalking ||
       idleStageRef.current >= 2
     ) {
       return;
@@ -223,5 +234,8 @@ export function useIdleInitiative({
     isProcessing,
     isSpeaking,
     isListening,
+    isTranscribing,
+    interimTranscript,
+    suppressForCoPilot,
   ]);
 }

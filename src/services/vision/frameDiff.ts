@@ -4,6 +4,15 @@ export const DIFF_GRID_WIDTH = 32;
 export const DIFF_GRID_HEIGHT = 18;
 export const SCREEN_DIFF_THRESHOLD = 0.035;
 export const CAMERA_DIFF_THRESHOLD = 0.10;
+export const COMPANION_SCREEN_MEAN_THRESHOLD = 0.025;
+export const COMPANION_CELL_DELTA_THRESHOLD = 0.06;
+export const COMPANION_CHANGED_RATIO_THRESHOLD = 0.14;
+export const SCROLL_MOTION_RATIO_THRESHOLD = 0.22;
+
+export interface FrameChangeMetrics {
+  meanDelta: number;
+  changedRatio: number;
+}
 
 /**
  * Computes a normalized [0..1] 32x18 luma grid from an RGBA pixel buffer.
@@ -52,10 +61,54 @@ export function computeFrameDelta(
   return sum / next.length;
 }
 
+export function computeFrameChange(
+  prev: Float32Array | null | undefined,
+  next: Float32Array | null | undefined,
+  cellThreshold: number = COMPANION_CELL_DELTA_THRESHOLD
+): FrameChangeMetrics {
+  if (!next || next.length === 0) return { meanDelta: 0, changedRatio: 0 };
+  if (!prev || prev.length !== next.length) return { meanDelta: 1, changedRatio: 1 };
+
+  let sum = 0;
+  let changed = 0;
+  for (let i = 0; i < next.length; i++) {
+    const diff = Math.abs(next[i] - prev[i]);
+    sum += diff;
+    if (diff >= cellThreshold) changed += 1;
+  }
+  return {
+    meanDelta: sum / next.length,
+    changedRatio: changed / next.length,
+  };
+}
+
 export function hasSignificantChange(
   delta: number,
   source: 'screen' | 'camera'
 ): boolean {
   const threshold = source === 'camera' ? CAMERA_DIFF_THRESHOLD : SCREEN_DIFF_THRESHOLD;
   return delta >= threshold;
+}
+
+export function hasProactiveScreenChange(
+  prev: Float32Array | null | undefined,
+  next: Float32Array | null | undefined,
+  style: 'companion' | 'focus',
+  sameWindowAsLastComment: boolean
+): boolean {
+  const { meanDelta, changedRatio } = computeFrameChange(prev, next);
+  if (style === 'companion') {
+    // Dark-mode feeds (Reddit/X/Discord) often change only the center column when scrolling to a new post.
+    return meanDelta >= COMPANION_SCREEN_MEAN_THRESHOLD || changedRatio >= COMPANION_CHANGED_RATIO_THRESHOLD;
+  }
+  return sameWindowAsLastComment ? meanDelta >= 0.085 : hasSignificantChange(meanDelta, 'screen');
+}
+
+export function isScreenActivelyScrolling(
+  prevSample: Float32Array | null | undefined,
+  nextSample: Float32Array | null | undefined
+): boolean {
+  if (!prevSample || !nextSample || prevSample.length !== nextSample.length) return false;
+  const { changedRatio } = computeFrameChange(prevSample, nextSample);
+  return changedRatio >= SCROLL_MOTION_RATIO_THRESHOLD;
 }

@@ -84,6 +84,10 @@ export class SpeechService {
     return micCapture.getMicAnalyser();
   }
 
+  static isUserSpeaking(): boolean {
+    return micCapture.isUserSpeaking();
+  }
+
   static initRecognition(
     onResult: SpeechCallback,
     onStateChange: SpeechStateCallback,

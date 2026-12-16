@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import {
   AffectState,
   AppLanguage,
@@ -11,8 +11,14 @@ import {
 } from '../types/amadeus';
 import { BackendHealth, BackendService } from '../services/backendService';
 import { SessionCache } from '../services/sessionCache';
+import { SpeechService } from '../services/speechService';
 import { preloadEmotionSprites } from '../services/spriteCatalog';
-import { computeFrameDelta, hasSignificantChange } from '../services/vision/frameDiff';
+import {
+  computeFrameDelta,
+  hasProactiveScreenChange,
+  hasSignificantChange,
+  isScreenActivelyScrolling,
+} from '../services/vision/frameDiff';
 import type {
   FrameSource,
   VisionCloudProvider,
@@ -23,7 +29,13 @@ import type {
 
 const newCoPilotMsgId = () => `vp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 const ONE_HOUR_MS = 60 * 60 * 1000;
-const TYPING_QUIET_MS = 12_000;
+const TYPING_QUIET_MS = 10_000;
+const INITIAL_CHECK_DELAY_MS = 3_000;
+
+export interface ProactiveCoPilotStatus {
+  state: 'off' | 'watching' | 'checking' | 'paused' | 'error';
+  detail: string | null;
+}
 
 interface UseVisionCoPilotParams {
   callState: 'incoming' | 'connected' | 'disconnected';
@@ -41,6 +53,8 @@ interface UseVisionCoPilotParams {
   isProcessing: boolean;
   isSpeaking: boolean;
   isListening: boolean;
+  isTranscribing: boolean;
+  interimTranscript: string;
   visionSettings: VisionSettings;
   effectiveCloudProvider: VisionCloudProvider | null;
   screenActive: boolean;
@@ -48,6 +62,7 @@ interface UseVisionCoPilotParams {
   isPaused: boolean;
   frameSource: FrameSource;
   buildVisionRequestConfig: () => VisionRequestConfigPayload;
+  onFrameSent?: () => void;
   setCurrentSubtitle: Dispatch<SetStateAction<string>>;
   setCurrentEmotion: Dispatch<SetStateAction<Emotion>>;
   setCurrentPose: Dispatch<SetStateAction<CharacterPose>>;
@@ -74,6 +89,8 @@ export function useVisionCoPilot({
   isProcessing,
   isSpeaking,
   isListening,
+  isTranscribing,
+  interimTranscript,
   visionSettings,
   effectiveCloudProvider,
   screenActive,
@@ -81,6 +98,7 @@ export function useVisionCoPilot({
   isPaused,
   frameSource,
   buildVisionRequestConfig,
+  onFrameSent,
   setCurrentSubtitle,
   setCurrentEmotion,
   setCurrentPose,
@@ -89,16 +107,27 @@ export function useVisionCoPilot({
   setHistory,
   setSessions,
   speak,
-}: UseVisionCoPilotParams): { proactivePausedReason: string | null } {
-  const [proactivePausedReason, setProactivePausedReason] = useState<string | null>(null);
+}: UseVisionCoPilotParams): {
+  proactivePausedReason: string | null;
+  proactiveStatus: ProactiveCoPilotStatus;
+  triggerManualProactiveCheck: () => void;
+} {
+  const [proactiveStatus, setProactiveStatus] = useState<ProactiveCoPilotStatus>({
+    state: 'off',
+    detail: null,
+  });
   const lastTypingAtRef = useRef<number>(0);
   const lastSpokeAtRef = useRef<number>(0);
   const lastCommentedWindowRef = useRef<string | null>(null);
   const checkTimestampsRef = useRef<number[]>([]);
-  const prevLumaRef = useRef<{ screen: Float32Array | null; camera: Float32Array | null }>({
+  // Baseline of the last frame actually evaluated by the LLM (static screen = 0 API calls)
+  const lastEvaluatedLumaRef = useRef<{ screen: Float32Array | null; camera: Float32Array | null }>({
     screen: null,
     camera: null,
   });
+  // Previous local sample used to detect active fast scrolling and wait 1 tick until the user stops on a post
+  const lastSampleLumaRef = useRef<Float32Array | null>(null);
+  const scrollDeferredOnceRef = useRef<boolean>(false);
   const inFlightRef = useRef<boolean>(false);
 
   const latestRef = useRef({
@@ -113,11 +142,14 @@ export function useVisionCoPilot({
     isProcessing,
     isSpeaking,
     isListening,
+    isTranscribing,
+    interimTranscript,
     screenActive,
     cameraActive,
     isPaused,
     effectiveCloudProvider,
     buildVisionRequestConfig,
+    onFrameSent,
     speak,
   });
   latestRef.current = {
@@ -132,11 +164,14 @@ export function useVisionCoPilot({
     isProcessing,
     isSpeaking,
     isListening,
+    isTranscribing,
+    interimTranscript,
     screenActive,
     cameraActive,
     isPaused,
     effectiveCloudProvider,
     buildVisionRequestConfig,
+    onFrameSent,
     speak,
   };
 
@@ -151,6 +186,20 @@ export function useVisionCoPilot({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Sync cooldown & screen baseline after normal user turns so Co-Pilot won't double-comment on the same post right away.
+  const lastMsg = history.length > 0 ? history[history.length - 1] : null;
+  useEffect(() => {
+    if (!lastMsg || lastMsg.sender !== 'amadeus' || lastMsg.id.startsWith('vp_')) return;
+    lastSpokeAtRef.current = Date.now();
+    if (latestRef.current.screenActive) {
+      const cur = frameSource.captureLumaGrid('screen');
+      if (cur) {
+        lastEvaluatedLumaRef.current.screen = cur;
+        lastSampleLumaRef.current = cur;
+      }
+    }
+  }, [lastMsg?.id, frameSource]);
+
   const hasWatchableFeed = screenActive || (visionSettings.proactiveIncludeCamera && cameraActive);
   const hasConsent =
     !effectiveCloudProvider || Boolean(visionSettings.cloudConsentProviders?.[effectiveCloudProvider]);
@@ -162,92 +211,123 @@ export function useVisionCoPilot({
     hasWatchableFeed &&
     hasConsent;
 
-  useEffect(() => {
-    if (!isEnabled) {
-      setProactivePausedReason(null);
-      if (!screenActive) prevLumaRef.current.screen = null;
-      if (!cameraActive) prevLumaRef.current.camera = null;
-      return;
-    }
-
-    const intervalMs = Math.max(15, visionSettings.proactiveIntervalSec) * 1000;
-    const effectSessionId = sessionId;
-
-    const timerId = window.setInterval(async () => {
+  const runCheck = useCallback(
+    async (effectSessionId: string, forceManual = false) => {
       if (inFlightRef.current || !mountedRef.current || sessionIdRef.current !== effectSessionId) {
         return;
       }
       const snap = latestRef.current;
+      const userActivelyTalking =
+        SpeechService.isUserSpeaking() || snap.isTranscribing || Boolean(snap.interimTranscript.trim());
+
       if (
         snap.isProcessing ||
         snap.isSpeaking ||
-        snap.isListening ||
+        (!forceManual && userActivelyTalking) ||
         snap.isPaused ||
         !snap.backendHealth ||
-        snap.visionSettings.proactiveMode === 'off'
+        (!forceManual && snap.visionSettings.proactiveMode === 'off')
       ) {
         return;
       }
 
       const now = Date.now();
-      if (now - lastTypingAtRef.current < TYPING_QUIET_MS) return;
-      if (now - lastSpokeAtRef.current < snap.visionSettings.proactiveCooldownSec * 1000) return;
+      if (!forceManual) {
+        if (now - lastTypingAtRef.current < TYPING_QUIET_MS) return;
+        if (now - lastSpokeAtRef.current < snap.visionSettings.proactiveCooldownSec * 1000) return;
 
-      // Rolling 1-hour quota guardrail
-      checkTimestampsRef.current = checkTimestampsRef.current.filter((ts) => now - ts < ONE_HOUR_MS);
-      if (checkTimestampsRef.current.length >= snap.visionSettings.proactiveMaxPerHour) {
-        setProactivePausedReason(
-          snap.langOpts.lang === 'en'
-            ? 'Hourly Co-Pilot limit reached'
-            : snap.langOpts.lang === 'ja'
-              ? '1時間の上限に到達しました'
-              : 'Limite horário do Co-Pilot atingido'
-        );
-        return;
+        // Rolling 1-hour quota guardrail
+        checkTimestampsRef.current = checkTimestampsRef.current.filter((ts) => now - ts < ONE_HOUR_MS);
+        if (checkTimestampsRef.current.length >= snap.visionSettings.proactiveMaxPerHour) {
+          setProactiveStatus({
+            state: 'paused',
+            detail:
+              snap.langOpts.lang === 'en'
+                ? 'Hourly Co-Pilot limit reached'
+                : snap.langOpts.lang === 'ja'
+                  ? '1時間の上限に到達しました'
+                  : 'Limite horário do Co-Pilot atingido',
+          });
+          return;
+        }
       }
 
       const turnSnap = activeTurnIdRef.current;
       inFlightRef.current = true;
       try {
-        // Privacy check: auto-pause if active OS window matches sensitive denylist
+        // Privacy check: always auto-pause if active OS window matches sensitive denylist
         const win = await BackendService.getActiveWindow();
         if (win?.isSensitive) {
-          setProactivePausedReason(
-            snap.langOpts.lang === 'en'
-              ? 'Privacy pause (sensitive window)'
-              : snap.langOpts.lang === 'ja'
-                ? 'プライバシー保護で一時停止中'
-                : 'Pausa de privacidade (janela sensível)'
-          );
+          setProactiveStatus({
+            state: 'paused',
+            detail:
+              snap.langOpts.lang === 'en'
+                ? 'Privacy pause (sensitive window)'
+                : snap.langOpts.lang === 'ja'
+                  ? 'プライバシー保護で一時停止中'
+                  : 'Pausa de privacidade (janela sensível)',
+          });
           return;
         }
-        setProactivePausedReason(null);
 
+        const style = snap.visionSettings.proactiveStyle || 'companion';
         const nextScreenLuma = snap.screenActive ? frameSource.captureLumaGrid('screen') : null;
         const nextCamLuma =
           snap.visionSettings.proactiveIncludeCamera && snap.cameraActive
             ? frameSource.captureLumaGrid('camera')
             : null;
 
-        const sameWindowAsLastComment = Boolean(
-          win?.title && lastCommentedWindowRef.current && win.title === lastCommentedWindowRef.current
-        );
-        const screenDelta = nextScreenLuma !== null ? computeFrameDelta(prevLumaRef.current.screen, nextScreenLuma) : 0;
-        const screenChanged =
-          nextScreenLuma !== null &&
-          (sameWindowAsLastComment ? screenDelta >= 0.085 : hasSignificantChange(screenDelta, 'screen'));
-        const camChanged =
-          nextCamLuma !== null &&
-          hasSignificantChange(computeFrameDelta(prevLumaRef.current.camera, nextCamLuma), 'camera');
+        let screenChanged = forceManual && snap.screenActive;
+        let camChanged = forceManual && snap.cameraActive && !snap.screenActive;
 
-        if (!screenChanged && !camChanged) {
-          return;
+        if (!forceManual) {
+          const sameWindowAsLastComment = Boolean(
+            win?.title && lastCommentedWindowRef.current && win.title === lastCommentedWindowRef.current
+          );
+          screenChanged =
+            nextScreenLuma !== null &&
+            hasProactiveScreenChange(
+              lastEvaluatedLumaRef.current.screen,
+              nextScreenLuma,
+              style,
+              sameWindowAsLastComment
+            );
+          camChanged =
+            nextCamLuma !== null &&
+            hasSignificantChange(computeFrameDelta(lastEvaluatedLumaRef.current.camera, nextCamLuma), 'camera');
+
+          if (!screenChanged && !camChanged) {
+            if (nextScreenLuma) lastSampleLumaRef.current = nextScreenLuma;
+            scrollDeferredOnceRef.current = false;
+            setProactiveStatus({ state: 'watching', detail: null });
+            return;
+          }
+
+          // In companion mode, wait 1 short tick if the user is mid-scroll so we capture the settled post instead of motion blur.
+          if (
+            style === 'companion' &&
+            screenChanged &&
+            nextScreenLuma &&
+            lastEvaluatedLumaRef.current.screen !== null &&
+            !scrollDeferredOnceRef.current &&
+            isScreenActivelyScrolling(lastSampleLumaRef.current, nextScreenLuma)
+          ) {
+            lastSampleLumaRef.current = nextScreenLuma;
+            scrollDeferredOnceRef.current = true;
+            setProactiveStatus({ state: 'watching', detail: null });
+            return;
+          }
         }
+
+        scrollDeferredOnceRef.current = false;
+        if (nextScreenLuma) lastSampleLumaRef.current = nextScreenLuma;
 
         const images: VisionImagePayload[] = [];
         if (screenChanged) {
-          // Always use eco 768px (1 tile) for background co-pilot checks to protect free-tier tokens
-          const frame = await frameSource.captureFrame('screen', 'eco', 768);
+          // Companion mode respects qualityPreset (balanced 1024px) so Reddit posts/comments stay readable; focus stays eco 768px.
+          const screenPreset = style === 'companion' ? snap.visionSettings.qualityPreset : 'eco';
+          const overrideW = style === 'companion' ? undefined : 768;
+          const frame = await frameSource.captureFrame('screen', screenPreset, overrideW);
           if (frame) {
             images.push({ data: frame.dataUrl, mimeType: frame.mimeType, source: 'screen' });
           }
@@ -260,9 +340,13 @@ export function useVisionCoPilot({
         }
         if (images.length === 0) return;
 
-        checkTimestampsRef.current.push(Date.now());
-        if (nextScreenLuma) prevLumaRef.current.screen = nextScreenLuma;
-        if (nextCamLuma) prevLumaRef.current.camera = nextCamLuma;
+        setProactiveStatus({ state: 'checking', detail: null });
+        snap.onFrameSent?.();
+        if (!forceManual) {
+          checkTimestampsRef.current.push(Date.now());
+        }
+        if (nextScreenLuma) lastEvaluatedLumaRef.current.screen = nextScreenLuma;
+        if (nextCamLuma) lastEvaluatedLumaRef.current.camera = nextCamLuma;
 
         const result = await BackendService.queryTurn({
           message: '[PROACTIVE_VISION]',
@@ -277,7 +361,8 @@ export function useVisionCoPilot({
           vision: {
             images,
             visionConfig: snap.buildVisionRequestConfig(),
-            silentNoComment: true,
+            silentNoComment: !forceManual,
+            proactiveStyle: style,
             activeWindowTitle: win?.title || undefined,
           },
         });
@@ -290,12 +375,22 @@ export function useVisionCoPilot({
           return;
         }
 
-        if (result.noComment || result.isError || !result.response || result.response === '[NO_COMMENT]') {
+        if (result.isError) {
+          const shortErr = (result.response || 'Vision error').slice(0, 72);
+          console.warn('[OpenAmadeus] Proactive vision error:', result.response);
+          setProactiveStatus({ state: 'error', detail: shortErr });
+          return;
+        }
+
+        if (result.noComment || !result.response || result.response === '[NO_COMMENT]') {
+          setProactiveStatus({ state: 'watching', detail: null });
           return;
         }
 
         lastSpokeAtRef.current = Date.now();
         lastCommentedWindowRef.current = win?.title || null;
+        setProactiveStatus({ state: 'watching', detail: null });
+
         const finalPose = result.pose || 'default';
         preloadEmotionSprites(result.emotion, finalPose, result.camera);
         setCurrentSubtitle(result.response);
@@ -322,37 +417,78 @@ export function useVisionCoPilot({
         });
         setSessions(SessionCache.getSessionLogs());
 
-        if (latestRef.current.visionSettings.proactiveMode === 'voice') {
+        const shouldSpeak =
+          latestRef.current.visionSettings.proactiveMode === 'voice' ||
+          (forceManual && latestRef.current.visionSettings.proactiveMode !== 'silent');
+        if (shouldSpeak) {
           latestRef.current.speak(result.response, result.emotion, result.ttsResponse);
         }
       } catch (err) {
         console.warn('[OpenAmadeus] Proactive vision tick skipped:', err);
+        setProactiveStatus({
+          state: 'error',
+          detail: err instanceof Error ? err.message.slice(0, 72) : 'Co-Pilot check failed',
+        });
       } finally {
         inFlightRef.current = false;
       }
+    },
+    [
+      activeTurnIdRef,
+      frameSource,
+      mountedRef,
+      sessionIdRef,
+      setAffectState,
+      setCurrentCamera,
+      setCurrentEmotion,
+      setCurrentPose,
+      setCurrentSubtitle,
+      setHistory,
+      setSessions,
+    ]
+  );
+
+  useEffect(() => {
+    if (!isEnabled) {
+      setProactiveStatus({ state: 'off', detail: null });
+      if (!screenActive) {
+        lastEvaluatedLumaRef.current.screen = null;
+        lastSampleLumaRef.current = null;
+        scrollDeferredOnceRef.current = false;
+      }
+      if (!cameraActive) lastEvaluatedLumaRef.current.camera = null;
+      return;
+    }
+
+    setProactiveStatus({ state: 'watching', detail: null });
+    const intervalMs = Math.max(3, visionSettings.proactiveIntervalSec) * 1000;
+    const effectSessionId = sessionId;
+
+    // Quick initial check so the user gets immediate feedback after enabling screen share + Co-Pilot.
+    const initialTimerId = window.setTimeout(() => {
+      void runCheck(effectSessionId, false);
+    }, Math.min(INITIAL_CHECK_DELAY_MS, intervalMs));
+
+    const timerId = window.setInterval(() => {
+      void runCheck(effectSessionId, false);
     }, intervalMs);
 
     return () => {
+      window.clearTimeout(initialTimerId);
       window.clearInterval(timerId);
     };
-  }, [
-    isEnabled,
-    sessionId,
-    screenActive,
-    cameraActive,
-    visionSettings.proactiveIntervalSec,
-    activeTurnIdRef,
-    frameSource,
-    mountedRef,
-    sessionIdRef,
-    setAffectState,
-    setCurrentCamera,
-    setCurrentEmotion,
-    setCurrentPose,
-    setCurrentSubtitle,
-    setHistory,
-    setSessions,
-  ]);
+  }, [isEnabled, sessionId, screenActive, cameraActive, visionSettings.proactiveIntervalSec, runCheck]);
 
-  return { proactivePausedReason };
+  const triggerManualProactiveCheck = useCallback(() => {
+    if (callState !== 'connected' || !latestRef.current.backendHealth || latestRef.current.isPaused) return;
+    if (!latestRef.current.screenActive && !latestRef.current.cameraActive) return;
+    void runCheck(sessionIdRef.current, true);
+  }, [callState, runCheck, sessionIdRef]);
+
+  const proactivePausedReason =
+    proactiveStatus.state === 'paused' || proactiveStatus.state === 'error'
+      ? proactiveStatus.detail
+      : null;
+
+  return { proactivePausedReason, proactiveStatus, triggerManualProactiveCheck };
 }

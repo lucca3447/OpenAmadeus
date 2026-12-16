@@ -12,12 +12,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BackendService, type LocalVisionModelEntry } from '../../services/backendService';
-import type {
-  VisionCaptureMode,
-  VisionEngineMode,
-  VisionProactiveMode,
-  VisionQualityPreset,
-  VisionSettings,
+import {
+  VISION_PROACTIVE_STYLE_PRESETS,
+  type VisionCaptureMode,
+  type VisionEngineMode,
+  type VisionProactiveMode,
+  type VisionProactiveStyle,
+  type VisionQualityPreset,
+  type VisionSettings,
 } from '../../services/vision/types';
 import { getUiText } from '../../i18n';
 import { EngravedToggleRow } from './EngravedToggleRow';
@@ -95,6 +97,11 @@ export const VisionTab: React.FC<VisionTabProps> = ({
     { id: 'off', label: t.proactiveOff },
     { id: 'silent', label: t.proactiveSilent },
     { id: 'voice', label: t.proactiveVoice },
+  ];
+
+  const proactiveStyles: { id: VisionProactiveStyle; title: string; desc: string }[] = [
+    { id: 'companion', title: t.proactiveStyleCompanionTitle, desc: t.proactiveStyleCompanionDesc },
+    { id: 'focus', title: t.proactiveStyleFocusTitle, desc: t.proactiveStyleFocusDesc },
   ];
 
   return (
@@ -347,30 +354,58 @@ export const VisionTab: React.FC<VisionTabProps> = ({
 
         {visionSettings.proactiveMode !== 'off' && (
           <div className="space-y-3 pl-3 border-l-2 border-orange-500/40">
+            <div className="space-y-1.5">
+              <div className="engraved-label">{t.proactiveStyleLabel}</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {proactiveStyles.map((st) => {
+                  const active = (visionSettings.proactiveStyle || 'companion') === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() =>
+                        onSaveVisionSettings({
+                          proactiveStyle: st.id,
+                          ...VISION_PROACTIVE_STYLE_PRESETS[st.id],
+                        })
+                      }
+                      className={`p-2.5 text-left border transition-all space-y-1 ${
+                        active
+                          ? 'border-orange-400 bg-orange-950/30 text-amber-100'
+                          : 'border-amber-900/50 bg-black/50 text-zinc-400 hover:border-amber-700/70 hover:text-amber-200'
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold font-sans">{st.title}</div>
+                      <div className="text-[10px] text-zinc-400 font-sans leading-snug">{st.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <PlasmaMeter
               label={t.proactiveIntervalLabel}
               displayValue={`${visionSettings.proactiveIntervalSec}s`}
-              min={30}
-              max={90}
-              step={5}
+              min={3}
+              max={60}
+              step={1}
               value={visionSettings.proactiveIntervalSec}
               onChange={(val) => onSaveVisionSettings({ proactiveIntervalSec: val })}
             />
             <PlasmaMeter
               label={t.proactiveCooldownLabel}
               displayValue={`${visionSettings.proactiveCooldownSec}s`}
-              min={60}
+              min={8}
               max={180}
-              step={15}
+              step={2}
               value={visionSettings.proactiveCooldownSec}
               onChange={(val) => onSaveVisionSettings({ proactiveCooldownSec: val })}
             />
             <PlasmaMeter
               label={t.proactiveMaxHourLabel}
               displayValue={`${visionSettings.proactiveMaxPerHour}/h`}
-              min={5}
-              max={60}
-              step={5}
+              min={10}
+              max={180}
+              step={10}
               value={visionSettings.proactiveMaxPerHour}
               onChange={(val) => onSaveVisionSettings({ proactiveMaxPerHour: val })}
             />

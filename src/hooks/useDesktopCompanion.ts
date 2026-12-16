@@ -28,10 +28,16 @@ interface UseDesktopCompanionParams {
   micError?: string | null;
   uiLang: AppLanguage;
   showEmotionHud: boolean;
+  screenActive?: boolean;
+  visionPaused?: boolean;
+  proactiveMode?: 'off' | 'silent' | 'voice';
+  proactiveChecking?: boolean;
   onAcceptCall: () => void;
   onToggleMic: () => void;
   onStopSpeaking: () => void;
   onSendMessage: (text: string) => void;
+  onReactScreen?: () => void;
+  onCycleProactive?: () => void;
 }
 
 export function useDesktopCompanion({
@@ -51,10 +57,16 @@ export function useDesktopCompanion({
   micError = null,
   uiLang,
   showEmotionHud,
+  screenActive = false,
+  visionPaused = false,
+  proactiveMode = 'off',
+  proactiveChecking = false,
   onAcceptCall,
   onToggleMic,
   onStopSpeaking,
   onSendMessage,
+  onReactScreen,
+  onCycleProactive,
 }: UseDesktopCompanionParams) {
   const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
   const [isCompanionMode, setIsCompanionMode] = useState(false);
@@ -66,6 +78,8 @@ export function useDesktopCompanion({
     onToggleMic,
     onStopSpeaking,
     onSendMessage,
+    onReactScreen,
+    onCycleProactive,
   });
   actionsRef.current = {
     callState,
@@ -73,6 +87,8 @@ export function useDesktopCompanion({
     onToggleMic,
     onStopSpeaking,
     onSendMessage,
+    onReactScreen,
+    onCycleProactive,
   };
 
   useEffect(() => {
@@ -110,6 +126,12 @@ export function useDesktopCompanion({
             if (current.callState !== 'connected') current.onAcceptCall();
             current.onSendMessage(action.text.trim());
           }
+          break;
+        case 'react-screen':
+          current.onReactScreen?.();
+          break;
+        case 'cycle-proactive':
+          current.onCycleProactive?.();
           break;
         default:
           break;
@@ -166,6 +188,10 @@ export function useDesktopCompanion({
       micError,
       uiLang,
       showEmotionHud,
+      screenActive,
+      visionPaused,
+      proactiveMode,
+      proactiveChecking,
       spriteConfig,
     });
   }, [
@@ -188,6 +214,10 @@ export function useDesktopCompanion({
     micError,
     uiLang,
     showEmotionHud,
+    screenActive,
+    visionPaused,
+    proactiveMode,
+    proactiveChecking,
   ]);
 
   const handleToggleCompanionMode = useCallback(() => {

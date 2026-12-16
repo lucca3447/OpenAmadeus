@@ -1,9 +1,12 @@
 // Self-check: node --experimental-strip-types src/services/vision/frameDiff.check.ts
 import assert from 'node:assert/strict';
 import {
+  computeFrameChange,
   computeFrameDelta,
   computeLumaGrid,
+  hasProactiveScreenChange,
   hasSignificantChange,
+  isScreenActivelyScrolling,
 } from './frameDiff.ts';
 
 function solidRgba(w: number, h: number, v: number): Uint8ClampedArray {
@@ -31,5 +34,19 @@ assert.equal(hasSignificantChange(smallDelta, 'screen'), true, 'screen detects s
 assert.equal(hasSignificantChange(smallDelta, 'camera'), false, 'camera ignores subtle lighting noise');
 assert.equal(hasSignificantChange(0.01, 'screen'), false, 'static screen stays silent');
 assert.equal(hasSignificantChange(0.15, 'camera'), true, 'large camera movement triggers');
+
+// Simulate dark-mode Reddit feed scroll: only center 18% of cells change modestly (~0.10 luma)
+const darkFeedA = new Float32Array(32 * 18).fill(0.06);
+const darkFeedB = new Float32Array(darkFeedA);
+for (let i = 0; i < Math.floor(darkFeedB.length * 0.18); i++) {
+  darkFeedB[i] = 0.18;
+}
+const feedChange = computeFrameChange(darkFeedA, darkFeedB);
+assert.ok(feedChange.meanDelta < 0.03, 'dark-mode center scroll has low global mean delta');
+assert.ok(feedChange.changedRatio >= 0.14, 'dark-mode center scroll changes >14% of cells');
+assert.equal(hasProactiveScreenChange(darkFeedA, darkFeedB, 'companion', true), true, 'companion detects same-window Reddit scroll');
+assert.equal(hasProactiveScreenChange(darkFeedA, darkFeedB, 'focus', true), false, 'focus stays quiet on same-window subtle scroll');
+assert.equal(isScreenActivelyScrolling(darkFeedA, darkFeedB), false, 'moderate scroll below active-scroll threshold');
+assert.equal(isScreenActivelyScrolling(black, white), true, 'full-frame jump counts as active scroll');
 
 console.log('frameDiff: all checks passed');

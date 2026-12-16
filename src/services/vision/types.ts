@@ -3,6 +3,7 @@ export type VisionEngineMode = 'auto' | 'local' | 'dedicated_cloud';
 export type VisionCaptureMode = 'live' | 'on_demand';
 export type VisionQualityPreset = 'eco' | 'balanced' | 'hd';
 export type VisionProactiveMode = 'off' | 'silent' | 'voice';
+export type VisionProactiveStyle = 'companion' | 'focus';
 export type VisionCloudProvider = 'gemini' | 'groq' | 'openrouter';
 
 export interface VisionSettings {
@@ -16,12 +17,29 @@ export interface VisionSettings {
   redactSecrets: boolean;
   activeWindowContextEnabled: boolean;
   proactiveMode: VisionProactiveMode;
+  proactiveStyle: VisionProactiveStyle;
   proactiveIntervalSec: number;
   proactiveCooldownSec: number;
   proactiveMaxPerHour: number;
   proactiveIncludeCamera: boolean;
   cloudConsentProviders: Partial<Record<VisionCloudProvider, boolean>>;
 }
+
+export const VISION_PROACTIVE_STYLE_PRESETS: Record<
+  VisionProactiveStyle,
+  { proactiveIntervalSec: number; proactiveCooldownSec: number; proactiveMaxPerHour: number }
+> = {
+  companion: {
+    proactiveIntervalSec: 4,
+    proactiveCooldownSec: 15,
+    proactiveMaxPerHour: 80,
+  },
+  focus: {
+    proactiveIntervalSec: 30,
+    proactiveCooldownSec: 90,
+    proactiveMaxPerHour: 20,
+  },
+};
 
 export const DEFAULT_VISION_SETTINGS: VisionSettings = {
   engineMode: 'auto',
@@ -34,9 +52,8 @@ export const DEFAULT_VISION_SETTINGS: VisionSettings = {
   redactSecrets: true,
   activeWindowContextEnabled: false,
   proactiveMode: 'off',
-  proactiveIntervalSec: 45,
-  proactiveCooldownSec: 120,
-  proactiveMaxPerHour: 20,
+  proactiveStyle: 'companion',
+  ...VISION_PROACTIVE_STYLE_PRESETS.companion,
   proactiveIncludeCamera: false,
   cloudConsentProviders: {},
 };

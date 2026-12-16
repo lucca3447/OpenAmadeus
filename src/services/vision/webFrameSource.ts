@@ -163,6 +163,9 @@ export class WebFrameSource implements FrameSource {
   ): Promise<CapturedFrame | null> {
     const video = this.videos[kind];
     if (!video || !this.streams[kind]) return null;
+    if (video.paused) {
+      void video.play().catch(() => {});
+    }
     if (video.videoWidth === 0 || video.videoHeight === 0) {
       await waitForVideoReady(video);
     }
@@ -206,6 +209,9 @@ export class WebFrameSource implements FrameSource {
     const video = this.videos[kind];
     if (!video || !this.streams[kind] || video.videoWidth === 0 || video.videoHeight === 0) {
       return null;
+    }
+    if (video.paused) {
+      void video.play().catch(() => {});
     }
     if (!this.diffCanvas) {
       this.diffCanvas = document.createElement('canvas');

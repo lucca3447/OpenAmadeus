@@ -1,6 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Monitor, Camera, Pause, Play, X, ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
-import type { VisionEngineMode, VisionCloudProvider } from '../../services/vision/types';
+import {
+  Monitor,
+  Camera,
+  Pause,
+  Play,
+  X,
+  ChevronDown,
+  ChevronUp,
+  ShieldCheck,
+  Sparkles,
+  Eye,
+  EyeOff,
+  AlertTriangle,
+} from 'lucide-react';
+import type { VisionEngineMode, VisionCloudProvider, VisionProactiveMode } from '../../services/vision/types';
+import type { ProactiveCoPilotStatus } from '../../hooks/useVisionCoPilot';
 import { getUiText } from '../../i18n';
 
 interface VisionPipOverlayProps {
@@ -13,7 +27,11 @@ interface VisionPipOverlayProps {
   engineMode: VisionEngineMode;
   effectiveCloudProvider: VisionCloudProvider | null;
   lastFrameSentAt: number | null;
+  proactiveMode?: VisionProactiveMode;
+  proactiveStatus?: ProactiveCoPilotStatus;
   proactivePausedReason?: string | null;
+  onCycleProactiveMode?: () => void;
+  onReactNow?: () => void;
   lang?: string;
 }
 
@@ -56,7 +74,11 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
   engineMode,
   effectiveCloudProvider,
   lastFrameSentAt,
+  proactiveMode = 'off',
+  proactiveStatus,
   proactivePausedReason,
+  onCycleProactiveMode,
+  onReactNow,
   lang,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -159,11 +181,64 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
             </div>
           )}
           {proactivePausedReason && (
-            <div className="flex items-center gap-1 px-1.5 py-1 rounded bg-emerald-950/60 border border-emerald-500/40 text-[9px] text-emerald-300 font-sans">
-              <ShieldCheck className="w-3 h-3 shrink-0" />
-              <span className="truncate">{proactivePausedReason}</span>
+            <div
+              className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[9px] font-sans ${
+                proactiveStatus?.state === 'error'
+                  ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                  : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+              }`}
+            >
+              {proactiveStatus?.state === 'error' ? (
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+              )}
+              <span className="truncate" title={proactivePausedReason}>
+                {proactivePausedReason}
+              </span>
             </div>
           )}
+          <div className="flex items-center justify-between gap-1 pt-0.5">
+            {onCycleProactiveMode && (
+              <button
+                type="button"
+                onClick={onCycleProactiveMode}
+                title={t.coPilotToggleTitle}
+                className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[9px] font-mono transition-colors min-w-0 ${
+                  proactiveMode === 'off'
+                    ? 'border-zinc-700 bg-black/50 text-zinc-400 hover:border-amber-600/70 hover:text-amber-200'
+                    : proactiveStatus?.state === 'checking'
+                      ? 'border-orange-400 bg-orange-950/50 text-orange-200 animate-pulse'
+                      : 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200 hover:border-emerald-400'
+                }`}
+              >
+                {proactiveMode === 'off' ? (
+                  <EyeOff className="w-2.5 h-2.5 shrink-0" />
+                ) : (
+                  <Eye className="w-2.5 h-2.5 shrink-0" />
+                )}
+                <span className="truncate">
+                  {proactiveMode === 'off'
+                    ? t.coPilotOffBadge
+                    : proactiveStatus?.state === 'checking'
+                      ? t.coPilotCheckingBadge
+                      : `${t.coPilotWatchingBadge} (${proactiveMode === 'voice' ? 'VOZ' : 'TXT'})`}
+                </span>
+              </button>
+            )}
+            {onReactNow && !isPaused && (
+              <button
+                type="button"
+                onClick={onReactNow}
+                disabled={proactiveStatus?.state === 'checking'}
+                title={t.coPilotReactNowTitle}
+                className="flex items-center gap-1 px-1.5 py-1 rounded border border-orange-500/50 bg-orange-950/35 hover:bg-orange-900/50 text-amber-200 text-[9px] font-mono shrink-0 disabled:opacity-50"
+              >
+                <Sparkles className="w-2.5 h-2.5 text-orange-400" />
+                <span>{t.coPilotReactNowBtn}</span>
+              </button>
+            )}
+          </div>
           <div className="flex items-center justify-between text-[9px] text-zinc-400 pt-0.5">
             <span className="flex items-center gap-1">
               {screenStream && <Monitor className="w-2.5 h-2.5 text-sky-400" />}

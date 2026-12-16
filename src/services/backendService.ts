@@ -2,6 +2,7 @@ import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import { OFFLINE_MODEL_ID, type AIResult } from './llmCatalog';
 import type {
   VisionImagePayload,
+  VisionProactiveStyle,
   VisionRequestConfigPayload,
   VisionTextAttachmentPayload,
 } from './vision/types';
@@ -104,6 +105,7 @@ export interface VisionChatOptions {
   textAttachments?: VisionTextAttachmentPayload[];
   visionConfig?: VisionRequestConfigPayload;
   silentNoComment?: boolean;
+  proactiveStyle?: VisionProactiveStyle;
   activeWindowTitle?: string;
 }
 
@@ -419,6 +421,7 @@ export class BackendService {
         : {}),
       ...(visionOpts?.visionConfig ? { visionConfig: visionOpts.visionConfig } : {}),
       ...(visionOpts?.silentNoComment ? { silentNoComment: true } : {}),
+      ...(visionOpts?.proactiveStyle ? { proactiveStyle: visionOpts.proactiveStyle } : {}),
       ...(visionOpts?.activeWindowTitle ? { activeWindowTitle: visionOpts.activeWindowTitle } : {}),
     });
   }

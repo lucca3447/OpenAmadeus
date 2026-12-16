@@ -34,5 +34,17 @@ assert.deepEqual(detectVisualVoiceTrigger('Me explica a teoria dos buracos negro
   wantScreen: false,
   wantCamera: false,
 });
+assert.deepEqual(detectVisualVoiceTrigger('Olha esse post no Reddit, o que achou disso?'), {
+  wantScreen: true,
+  wantCamera: false,
+});
+assert.deepEqual(detectVisualVoiceTrigger('Check these comments on this meme'), {
+  wantScreen: true,
+  wantCamera: false,
+});
+assert.deepEqual(detectVisualVoiceTrigger('この投稿見て、どう思う？'), {
+  wantScreen: true,
+  wantCamera: false,
+});
 
 console.log('voiceTrigger: all checks passed');

@@ -181,6 +181,11 @@ export class MicCaptureController {
     return this.micAnalyser;
   }
 
+  /** True only when the operator is actively speaking (or holding/toggling PTT), not when hands-free VAD is silently armed. */
+  isUserSpeaking(): boolean {
+    return this.hasVocalActivity || (this.micMode === 'ptt' && this.isListening);
+  }
+
   /**
    * Initializes Speech Recognition (STT - Microphone).
    */

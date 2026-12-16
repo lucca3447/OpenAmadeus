@@ -620,6 +620,12 @@ export const App: React.FC = () => {
     setCurrentEmotion,
   });
 
+  const isCoPilotActive =
+    callState === 'connected' &&
+    !vision.isPaused &&
+    vision.visionSettings.proactiveMode !== 'off' &&
+    (vision.screenActive || (vision.visionSettings.proactiveIncludeCamera && vision.cameraActive));
+
   useIdleInitiative({
     callState,
     sessionId,
@@ -638,6 +644,9 @@ export const App: React.FC = () => {
     isProcessing,
     isSpeaking,
     isListening,
+    isTranscribing,
+    interimTranscript,
+    suppressForCoPilot: isCoPilotActive,
     setCurrentSubtitle,
     setCurrentEmotion,
     setCurrentPose,
@@ -648,7 +657,7 @@ export const App: React.FC = () => {
     speak,
   });
 
-  const { proactivePausedReason } = useVisionCoPilot({
+  const { proactivePausedReason, proactiveStatus, triggerManualProactiveCheck } = useVisionCoPilot({
     callState,
     sessionId,
     personaId: activePersonaId,
@@ -664,6 +673,8 @@ export const App: React.FC = () => {
     isProcessing,
     isSpeaking,
     isListening,
+    isTranscribing,
+    interimTranscript,
     visionSettings: vision.visionSettings,
     effectiveCloudProvider: vision.effectiveCloudProvider,
     screenActive: vision.screenActive,
@@ -671,6 +682,7 @@ export const App: React.FC = () => {
     isPaused: vision.isPaused,
     frameSource: vision.frameSource,
     buildVisionRequestConfig: vision.buildVisionRequestConfig,
+    onFrameSent: vision.markFrameSent,
     setCurrentSubtitle,
     setCurrentEmotion,
     setCurrentPose,
@@ -680,6 +692,12 @@ export const App: React.FC = () => {
     setSessions,
     speak,
   });
+
+  const handleCycleProactiveMode = useCallback(() => {
+    const cur = vision.visionSettings.proactiveMode;
+    const next = cur === 'off' ? 'voice' : cur === 'voice' ? 'silent' : 'off';
+    vision.updateVisionSettings({ proactiveMode: next });
+  }, [vision]);
 
   const handleNewSession = (skipArchive: boolean = false) => {
     resetActiveTurn(false);
@@ -754,10 +772,16 @@ export const App: React.FC = () => {
     micError,
     uiLang,
     showEmotionHud,
+    screenActive: vision.screenActive,
+    visionPaused: vision.isPaused,
+    proactiveMode: vision.visionSettings.proactiveMode,
+    proactiveChecking: proactiveStatus.state === 'checking',
     onAcceptCall: handleAcceptCall,
     onToggleMic: handleToggleMic,
     onStopSpeaking: handleStopSpeaking,
     onSendMessage: handleSendMessage,
+    onReactScreen: triggerManualProactiveCheck,
+    onCycleProactive: handleCycleProactiveMode,
   });
 
   const handleEndCall = () => {
@@ -1193,7 +1217,11 @@ export const App: React.FC = () => {
         engineMode={vision.visionSettings.engineMode}
         effectiveCloudProvider={vision.effectiveCloudProvider}
         lastFrameSentAt={vision.lastFrameSentAt}
+        proactiveMode={vision.visionSettings.proactiveMode}
+        proactiveStatus={proactiveStatus}
         proactivePausedReason={proactivePausedReason}
+        onCycleProactiveMode={handleCycleProactiveMode}
+        onReactNow={triggerManualProactiveCheck}
         lang={uiLang}
       />
 
