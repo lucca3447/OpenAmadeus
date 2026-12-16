@@ -31,37 +31,37 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     setAvatarError(false);
   }, [avatarUrl, spriteRevision]);
   return (
-    <div className="relative w-full h-screen flex flex-col items-center justify-between p-6 bg-[#09090b] overflow-hidden select-none font-mono">
+    <div className="relative w-full min-h-[100dvh] flex flex-col items-center justify-between gap-4 p-4 sm:p-6 bg-[#09090b] overflow-y-auto select-none font-mono">
       <LabBackground scanlines={scanlines} />
 
       {/* Top Banner */}
-      <div className="z-10 text-center space-y-1.5 pt-6">
-        <div className="inline-flex items-center gap-2 copper-capsule px-4 py-1 text-amber-200 text-xs">
+      <div className="z-10 text-center space-y-1.5 pt-2 sm:pt-6 max-w-full">
+        <div className="inline-flex items-center gap-2 copper-capsule px-3 sm:px-4 py-1 text-amber-200 text-[11px] sm:text-xs max-w-full">
           <OpenAmadeusMark showDockAccent className="w-3.5 h-3.5 shrink-0" />
-          <span className="engraved-serif font-bold tracking-widest">{t.incomingCallBadge} // OPENAMADEUS</span>
+          <span className="engraved-serif font-bold tracking-widest truncate">{t.incomingCallBadge} // OPENAMADEUS</span>
         </div>
-        <h1 className="pt-2 flex justify-center">
-          <OpenAmadeusLockup tight className="h-12 md:h-14 w-auto" title="OpenAmadeus Workbench" />
+        <h1 className="pt-1 sm:pt-2 flex justify-center">
+          <OpenAmadeusLockup tight className="h-9 sm:h-12 md:h-14 w-auto max-w-full" title="OpenAmadeus Workbench" />
         </h1>
-        <p className="text-xs text-zinc-400 tracking-wider uppercase">
+        <p className="text-[11px] sm:text-xs text-zinc-400 tracking-wider uppercase px-2">
           {t.systemHeader}
         </p>
       </div>
 
       {/* Center Clockwork Astrolabe / Caller Profile */}
-      <div className="z-10 flex flex-col items-center justify-center space-y-6">
+      <div className="z-10 flex flex-col items-center justify-center space-y-4 sm:space-y-6 my-auto">
         <div className="relative flex items-center justify-center">
           {/* Concentric Clockwork SVG Rings */}
-          <svg className="absolute w-56 h-56 md:w-64 md:h-64 spin-cw-slow pointer-events-none" viewBox="0 0 200 200">
+          <svg className="absolute w-44 h-44 sm:w-56 sm:h-56 md:w-64 md:h-64 spin-cw-slow pointer-events-none" viewBox="0 0 200 200">
             <circle cx="100" cy="100" r="92" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="6 4" opacity="0.45" />
             <circle cx="100" cy="100" r="82" fill="none" stroke="#fbbf24" strokeWidth="0.75" opacity="0.3" />
           </svg>
-          <svg className="absolute w-48 h-48 md:w-56 md:h-56 spin-ccw-med pointer-events-none" viewBox="0 0 200 200">
+          <svg className="absolute w-36 h-36 sm:w-48 sm:h-48 md:w-56 md:h-56 spin-ccw-med pointer-events-none" viewBox="0 0 200 200">
             <circle cx="100" cy="100" r="88" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="16 8" opacity="0.4" />
           </svg>
 
           {/* Avatar Ring */}
-          <div className="w-32 h-32 md:w-40 md:h-40 rounded-full border-2 border-orange-400 p-1 shadow-[0_0_35px_rgba(249,115,22,0.45)] bg-[#120e0b] flex items-center justify-center overflow-hidden">
+          <div className="w-28 h-28 sm:w-32 sm:h-32 md:w-40 md:h-40 rounded-full border-2 border-orange-400 p-1 shadow-[0_0_35px_rgba(249,115,22,0.45)] bg-[#120e0b] flex items-center justify-center overflow-hidden">
             {avatarUrl && !avatarError ? (
               <img
                 src={avatarUrl}
@@ -95,7 +95,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       </div>
 
       {/* Bottom Call Action Buttons */}
-      <div className="z-10 w-full max-w-sm flex items-center justify-around pb-10">
+      <div className="z-10 w-full max-w-sm flex items-center justify-around gap-4 pb-4 sm:pb-10">
         {/* Decline Button */}
         <button
           onClick={onDecline}

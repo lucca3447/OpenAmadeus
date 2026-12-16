@@ -108,6 +108,7 @@ export function usePersistedSettings({
   );
 
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) return false;
     const saved = safeGet('amadeus_sidebar_open');
     return saved !== null ? saved === 'true' : true;
   });

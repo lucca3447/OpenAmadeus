@@ -66,8 +66,20 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
   if (!isOpen) return null;
 
+  const closeIfMobile = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      onClose();
+    }
+  };
+
   return (
-    <aside className="w-72 border-r border-orange-500/30 chalkboard-grid bg-[#0a090b]/95 backdrop-blur-md flex flex-col justify-between shrink-0 font-mono text-xs select-none z-20 transition-all duration-300 relative">
+    <>
+      <div
+        className="absolute inset-0 bg-black/65 backdrop-blur-[2px] z-30 md:hidden"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside className="absolute inset-y-0 left-0 z-40 md:relative md:inset-auto md:z-20 w-[min(18rem,85vw)] md:w-72 max-w-full border-r border-orange-500/30 chalkboard-grid bg-[#0a090b]/95 backdrop-blur-md flex flex-col justify-between shrink-0 font-mono text-xs select-none transition-all duration-300 shadow-2xl md:shadow-none">
       {/* Subtle Top Radial Copper Glow */}
       <div className="absolute inset-x-0 top-0 h-32 bg-[radial-gradient(ellipse_at_50%_0%,rgba(249,115,22,0.12),transparent_70%)] pointer-events-none" />
 
@@ -97,7 +109,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         {/* New Session Copper PCB Capsule */}
         <button
           type="button"
-          onClick={onNewSession}
+          onClick={() => {
+            onNewSession();
+            closeIfMobile();
+          }}
           className="copper-capsule w-full py-2 px-3.5 text-amber-100 hover:text-white font-bold text-xs flex items-center justify-center gap-2"
         >
           <Plus className="w-4 h-4 text-orange-400" />
@@ -154,7 +169,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => onSelectSession(session.id)}
+                  onClick={() => {
+                    onSelectSession(session.id);
+                    closeIfMobile();
+                  }}
                   aria-current={isActive ? 'true' : undefined}
                   className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden pr-1 py-0.5 text-left focus:outline-none"
                 >
@@ -186,7 +204,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   }}
                   title={t.deleteSessionTitle}
                   aria-label={`${t.deleteSessionTitle}: ${session.summary || t.defaultTitle}`}
-                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-rose-950/60 hover:text-rose-400 transition-all text-zinc-500 shrink-0"
+                  className="opacity-75 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-rose-950/60 hover:text-rose-400 transition-all text-zinc-500 shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -199,7 +217,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       {/* Bottom Workbench Shortcuts & Telemetry Plate */}
       <div className="relative z-10 p-3.5 border-t border-amber-900/40 space-y-2 bg-black/80">
         <button
-          onClick={onOpenMemory}
+          onClick={() => {
+            onOpenMemory();
+            closeIfMobile();
+          }}
           className="copper-capsule w-full flex items-center gap-2.5 px-3.5 py-2 text-amber-200 hover:text-white"
         >
           <Brain className="w-4 h-4 text-sky-400 shrink-0" />
@@ -209,7 +230,10 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         </button>
 
         <button
-          onClick={onOpenSettings}
+          onClick={() => {
+            onOpenSettings();
+            closeIfMobile();
+          }}
           className="copper-capsule w-full flex items-center gap-2.5 px-3.5 py-2 text-amber-200 hover:text-white"
         >
           <Sliders className="w-4 h-4 text-orange-400 shrink-0" />
@@ -246,5 +270,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         </div>
       </div>
     </aside>
+    </>
   );
 };

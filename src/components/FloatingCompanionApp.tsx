@@ -155,9 +155,9 @@ export const FloatingCompanionApp: React.FC = () => {
   };
 
   return (
-    <div className="w-screen h-screen flex flex-col justify-between p-2.5 overflow-hidden select-none font-mono bg-transparent">
+    <div className="w-screen h-[100dvh] flex flex-col justify-between p-2 sm:p-2.5 overflow-hidden select-none font-mono bg-transparent">
       {/* Top Floating Control Pill (Draggable handle + High-Contrast Actions) */}
-      <div className="companion-drag flex items-center justify-between gap-2 px-3 py-1.5 rounded-full bg-[#09090b]/92 backdrop-blur-md border border-amber-500/50 shadow-[0_6px_22px_rgba(0,0,0,0.9)]">
+      <div className="companion-drag flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full bg-[#09090b]/92 backdrop-blur-md border border-amber-500/50 shadow-[0_6px_22px_rgba(0,0,0,0.9)] min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <GripHorizontal className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
           <span
@@ -256,8 +256,8 @@ export const FloatingCompanionApp: React.FC = () => {
             }}
           />
         ) : (
-          <div className="w-32 h-32 rounded-full bg-[#09090b]/92 border-2 border-orange-400/90 shadow-[0_8px_28px_rgba(0,0,0,0.92)] flex flex-col items-center justify-center gap-1 text-center">
-            <OpenAmadeusMark showDockAccent className="w-16 h-16" title="OpenAmadeus" />
+          <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-full bg-[#09090b]/92 border-2 border-orange-400/90 shadow-[0_8px_28px_rgba(0,0,0,0.92)] flex flex-col items-center justify-center gap-1 text-center">
+            <OpenAmadeusMark showDockAccent className="w-12 h-12 sm:w-16 sm:h-16" title="OpenAmadeus" />
             <span className="text-[9px] text-amber-200 uppercase tracking-widest">
               {canonicalEmotion}
             </span>

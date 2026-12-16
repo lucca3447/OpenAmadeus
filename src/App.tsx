@@ -785,9 +785,9 @@ export const App: React.FC = () => {
 
   if (callState === 'disconnected') {
     return (
-      <div className="relative w-full h-screen flex flex-col items-center justify-center p-6 bg-[#09090b] font-mono text-center select-none">
+      <div className="relative w-full min-h-[100dvh] flex flex-col items-center justify-center p-4 sm:p-6 bg-[#09090b] font-mono text-center select-none overflow-y-auto">
         <LabBackground scanlines={scanlines} />
-        <div className="p-8 border border-amber-900/60 bg-[#0d0c0e]/95 max-w-md w-full space-y-5 shadow-[0_0_35px_rgba(0,0,0,0.9)] z-10">
+        <div className="p-6 sm:p-8 border border-amber-900/60 bg-[#0d0c0e]/95 max-w-md w-full space-y-5 shadow-[0_0_35px_rgba(0,0,0,0.9)] z-10">
           <div className="w-12 h-12 rounded-full border border-rose-500/60 bg-rose-950/50 text-rose-400 mx-auto flex items-center justify-center">
             <Phone className="w-6 h-6 rotate-[135deg]" />
           </div>
@@ -809,7 +809,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="relative w-full h-screen flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
+      className="relative w-full h-[100dvh] min-h-0 flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
@@ -881,10 +881,10 @@ export const App: React.FC = () => {
       />
 
       {vision.visionError && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-4">
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-3 sm:px-4">
           <div className="flex items-start gap-2 p-2.5 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-xs font-sans shadow-lg">
             <Eye className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-            <span className="flex-1">{vision.visionError}</span>
+            <span className="flex-1 min-w-0 break-words">{vision.visionError}</span>
             <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
               <X className="w-4 h-4" />
             </button>
@@ -893,10 +893,10 @@ export const App: React.FC = () => {
       )}
 
       {micError && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-4">
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-3 sm:px-4">
           <div className="flex items-start gap-2 p-2.5 rounded border border-orange-500/50 bg-[#261505]/95 text-amber-200 text-xs font-sans shadow-lg">
             <MicOff className="w-4 h-4 shrink-0 mt-0.5 text-orange-400" />
-            <span className="flex-1">{micError}</span>
+            <span className="flex-1 min-w-0 break-words">{micError}</span>
             <button onClick={() => setMicError(null)} className="shrink-0 hover:text-white" title="Fechar aviso">
               <X className="w-4 h-4" />
             </button>
@@ -905,13 +905,13 @@ export const App: React.FC = () => {
       )}
 
       {learnedNotification && (
-        <div className="absolute top-16 right-6 z-50 px-4 py-2 rounded bg-[#1b152b] border border-purple-500 text-purple-200 text-xs shadow-[0_0_20px_rgba(168,85,247,0.4)] flex items-center gap-2 animate-bounce font-mono">
-          <Sparkles className="w-4 h-4 text-purple-400" />
-          <span className="font-bold">{learnedNotification}</span>
+        <div className="absolute top-16 left-4 right-4 sm:left-auto sm:right-6 max-w-md z-50 px-3.5 py-2 rounded bg-[#1b152b] border border-purple-500 text-purple-200 text-xs shadow-[0_0_20px_rgba(168,85,247,0.4)] flex items-center gap-2 animate-bounce font-mono">
+          <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
+          <span className="font-bold flex-1 min-w-0 break-words">{learnedNotification}</span>
           <button
             type="button"
             onClick={() => setLearnedNotification(null)}
-            className="ml-1 text-purple-300 hover:text-white"
+            className="ml-1 text-purple-300 hover:text-white shrink-0"
             aria-label="Dismiss"
           >
             <X className="w-3.5 h-3.5" />
@@ -919,7 +919,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <div className="flex-1 flex overflow-hidden relative z-10">
+      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative z-10">
         {viewMode === 'terminal' ? (
           <>
             <AppSidebar
@@ -938,7 +938,7 @@ export const App: React.FC = () => {
         onRetryBackend={() => void handleRetryBackend()}
             />
 
-            <main className="flex-1 flex flex-col justify-between overflow-hidden relative">
+            <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between overflow-hidden relative">
               <ChatFeedStream
                 lang={uiLang}
                 messages={history}
@@ -1018,7 +1018,7 @@ export const App: React.FC = () => {
             />
           </>
         ) : (
-          <main className="flex-1 flex flex-col justify-between items-center relative overflow-hidden">
+          <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between items-center relative overflow-hidden">
             <div className="relative flex-1 w-full min-h-0 overflow-hidden flex items-center justify-center">
               <AmadeusSpriteView
                 lang={uiLang}
@@ -1038,13 +1038,13 @@ export const App: React.FC = () => {
               />
             </div>
 
-            <div className="w-full bg-gradient-to-t from-[#08090d] via-[#0c0e12]/95 to-transparent px-4 pb-2 z-20 space-y-2">
+            <div className="w-full shrink-0 bg-gradient-to-t from-[#08090d] via-[#0c0e12]/95 to-transparent px-2.5 sm:px-4 pb-2 z-20 space-y-1.5 sm:space-y-2 max-h-[58dvh] overflow-y-auto">
               <div className="w-full max-w-5xl mx-auto">
                 <AudioOscilloscope
                   lang={uiLang}
                   isActive={isSpeaking}
                   isListening={isListening}
-                  className="h-12 w-full"
+                  className="h-9 sm:h-12 w-full"
                 />
               </div>
 

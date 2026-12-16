@@ -48,6 +48,7 @@ export const JA_UI_TEXT = {
     updateAvailableBadge: '更新あり',
     updateAvailableTitle: '新しいバージョン v{version} がGitHubで公開されています — クリックしてダウンロード',
     updateDismissTitle: '更新通知を閉じる',
+    moreControlsTitle: 'その他の設定（言語・CRT・法的通知）',
   },
   sidebar: {
     headerTitle: 'セッション履歴',

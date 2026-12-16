@@ -48,6 +48,7 @@ export const EN_UI_TEXT = {
     updateAvailableBadge: 'UPDATE',
     updateAvailableTitle: 'New version v{version} available on GitHub — click to download',
     updateDismissTitle: 'Dismiss update notice',
+    moreControlsTitle: 'More controls (Languages, CRT, Legal)',
   },
   sidebar: {
     headerTitle: 'SESSION LOGS',
