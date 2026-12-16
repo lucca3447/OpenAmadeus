@@ -13,6 +13,7 @@ import {
   Sliders,
   Activity,
   Eye,
+  PictureInPicture2,
 } from 'lucide-react';
 import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
@@ -46,6 +47,7 @@ interface CallHeaderProps {
   onToggleCanonicalJp?: () => void;
   visionLive?: boolean;
   visionModeLabel?: string;
+  onToggleCompanionMode?: () => void;
 }
 
 export const CallHeader: React.FC<CallHeaderProps> = ({
@@ -75,6 +77,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   onToggleCanonicalJp,
   visionLive = false,
   visionModeLabel,
+  onToggleCompanionMode,
 }) => {
   const effectiveUiLang = uiLang ? normalizeAppLang(uiLang) : normalizeAppLang(lang);
   const effectiveConvLang = convLang ? normalizeAppLang(convLang) : normalizeAppLang(voiceSettings?.lang || lang);
@@ -395,6 +398,20 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           >
             <Tv className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">CRT</span>
+          </button>
+        )}
+
+        {/* Floating Companion Mode (Electron Desktop only) */}
+        {onToggleCompanionMode && (
+          <button
+            type="button"
+            onClick={onToggleCompanionMode}
+            title={t.companionToggleTitle}
+            aria-label={t.companionToggleTitle}
+            className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 text-zinc-300 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[11px] font-bold"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5 text-orange-400" />
+            <span className="hidden xl:inline">{t.companionToggleBadge}</span>
           </button>
         )}
 

@@ -42,7 +42,9 @@ import { useVoiceInput } from './hooks/useVoiceInput';
 import { useChatTurn } from './hooks/useChatTurn';
 import { useVision } from './hooks/useVision';
 import { useVisionCoPilot } from './hooks/useVisionCoPilot';
+import { useDesktopCompanion } from './hooks/useDesktopCompanion';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
+import { DesktopCapturePickerModal } from './components/vision/DesktopCapturePickerModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
 import { AttachmentPreviewModal } from './components/vision/AttachmentPreviewModal';
 import type { PreviewableAttachment } from './components/vision/AttachmentTray';
@@ -666,7 +668,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAcceptCall = () => {
+  const handleAcceptCall = useCallback(() => {
     idleStageRef.current = 0;
     setCallState('connected');
     if (history.length === 0) {
@@ -681,7 +683,28 @@ export const App: React.FC = () => {
         );
       }
     }
-  };
+  }, [history, sessionId, triggerCallGreeting]);
+
+  const { isDesktop, handleToggleCompanionMode } = useDesktopCompanion({
+    callState,
+    personaName: persona.name,
+    emotion: currentEmotion,
+    pose: currentPose,
+    camera: currentCamera,
+    cameraMode: defaultCamera,
+    spriteRevision,
+    isSpeaking,
+    isListening,
+    isProcessing,
+    subtitle: currentSubtitle,
+    interimTranscript,
+    uiLang,
+    showEmotionHud,
+    onAcceptCall: handleAcceptCall,
+    onToggleMic: handleToggleMic,
+    onStopSpeaking: handleStopSpeaking,
+    onSendMessage: handleSendMessage,
+  });
 
   const handleEndCall = () => {
     resetActiveTurn(true);
@@ -797,6 +820,7 @@ export const App: React.FC = () => {
               ? 'DEDIC.'
               : 'AUTO'
         }
+        onToggleCompanionMode={isDesktop ? handleToggleCompanionMode : undefined}
       />
 
       {vision.visionError && (
@@ -1140,6 +1164,8 @@ export const App: React.FC = () => {
         }}
         lang={uiLang}
       />
+
+      {isDesktop && <DesktopCapturePickerModal lang={uiLang} />}
 
       {isLegalModalOpen && (
         <LegalNoticeModal

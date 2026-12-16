@@ -4,6 +4,10 @@ import { BackendService } from '../services/backendService';
 import { SpeechService } from '../services/speechService';
 import { getBcp47Lang } from '../i18n';
 
+export const GLOBAL_PTT_ENABLED_KEY = 'amadeus_global_ptt_enabled';
+export const GLOBAL_PTT_ACCELERATOR_KEY = 'amadeus_global_ptt_accelerator';
+export const DEFAULT_GLOBAL_PTT_ACCELERATOR = 'CommandOrControl+Shift+Space';
+
 interface UseVoiceInputParams {
   callState: 'incoming' | 'connected' | 'disconnected';
   voiceSettings: VoiceSettings;
@@ -130,6 +134,38 @@ export function useVoiceInput({
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [callState, voiceSettings.micMode, isProcessing, anyModalOpen]);
+
+  // Electron OS-wide Global Push-to-Talk shortcut sync + trigger
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+    if (!bridge) return;
+
+    let enabled = true;
+    let accelerator = DEFAULT_GLOBAL_PTT_ACCELERATOR;
+    try {
+      const savedEnabled = localStorage.getItem(GLOBAL_PTT_ENABLED_KEY);
+      if (savedEnabled !== null) enabled = savedEnabled !== 'false';
+      const savedAccel = (localStorage.getItem(GLOBAL_PTT_ACCELERATOR_KEY) || '').trim();
+      if (savedAccel) accelerator = savedAccel;
+    } catch {
+      // Ignore storage errors
+    }
+
+    void bridge.configureGlobalPtt({ enabled, accelerator });
+  }, []);
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+    if (!bridge) return;
+    return bridge.onGlobalPtt(() => {
+      if (callState !== 'connected') return;
+      if (!SpeechService.isRecognitionSupported()) {
+        setMicError(micUnsupportedMsg);
+        return;
+      }
+      SpeechService.toggleListening();
+    });
+  }, [callState, micUnsupportedMsg]);
 
   const handleToggleMic = useCallback(() => {
     if (!SpeechService.isRecognitionSupported()) {

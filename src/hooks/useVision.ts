@@ -245,7 +245,7 @@ export function useVision({
         setCameraActive(true);
         setIsPaused(false);
       } catch (err: any) {
-        if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
+        if (err?.name !== 'AbortError') {
           setVisionError(err?.message || 'Failed to start camera.');
         }
       }

@@ -459,3 +459,19 @@ details.amadeus-details[open] > summary::before {
     block-size: auto;
   }
 }
+
+/* Electron Floating Companion Transparent Window Mode */
+html.companion-transparent,
+html.companion-transparent body,
+html.companion-transparent #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+.companion-drag {
+  -webkit-app-region: drag;
+}
+
+.companion-no-drag {
+  -webkit-app-region: no-drag;
+}

@@ -38,6 +38,7 @@ import {
   type DoctorLocaleStrings,
 } from '../../services/systemDoctor';
 import { getUiText } from '../../i18n';
+import { DesktopLogViewer } from './DesktopLogViewer';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -809,6 +810,9 @@ export const SystemTab: React.FC<SystemTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Live Desktop Logs Stream (visible only inside Electron shell) */}
+      <DesktopLogViewer t={t} />
 
       {/* Active Runtime Architecture Spec Ledger */}
       <div className="border border-amber-900/45 bg-black/65 divide-y divide-amber-900/30">

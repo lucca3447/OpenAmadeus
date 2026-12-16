@@ -1,10 +1,22 @@
-import React from 'react';
-import { AlertTriangle } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertTriangle, Keyboard } from 'lucide-react';
 import { VoiceSettings } from '../../types/amadeus';
 import { getUiText } from '../../i18n';
+import {
+  DEFAULT_GLOBAL_PTT_ACCELERATOR,
+  GLOBAL_PTT_ACCELERATOR_KEY,
+  GLOBAL_PTT_ENABLED_KEY,
+} from '../../hooks/useVoiceInput';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
 import { ModelHubPanel } from './ModelHubPanel';
+
+const GLOBAL_PTT_PRESETS: { value: string; label: string }[] = [
+  { value: 'CommandOrControl+Shift+Space', label: 'Ctrl+Shift+Space' },
+  { value: 'Alt+Shift+Space', label: 'Alt+Shift+Space' },
+  { value: 'CommandOrControl+Alt+Space', label: 'Ctrl+Alt+Space' },
+  { value: 'F9', label: 'F9' },
+];
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -28,7 +40,46 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
   tempSttKey,
   setTempSttKey,
   onOpenStorage,
-}) => (
+}) => {
+  const desktopBridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+  const [globalPttEnabled, setGlobalPttEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(GLOBAL_PTT_ENABLED_KEY);
+      return saved === null ? true : saved !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [globalPttAccel, setGlobalPttAccel] = useState<string>(() => {
+    try {
+      return (localStorage.getItem(GLOBAL_PTT_ACCELERATOR_KEY) || '').trim() || DEFAULT_GLOBAL_PTT_ACCELERATOR;
+    } catch {
+      return DEFAULT_GLOBAL_PTT_ACCELERATOR;
+    }
+  });
+  const [globalPttError, setGlobalPttError] = useState<string | null>(null);
+
+  const applyGlobalPtt = async (nextEnabled: boolean, nextAccel: string) => {
+    setGlobalPttEnabled(nextEnabled);
+    setGlobalPttAccel(nextAccel);
+    setGlobalPttError(null);
+    try {
+      localStorage.setItem(GLOBAL_PTT_ENABLED_KEY, String(nextEnabled));
+      localStorage.setItem(GLOBAL_PTT_ACCELERATOR_KEY, nextAccel);
+    } catch {
+      // Ignore storage errors
+    }
+    if (!desktopBridge) return;
+    const res = await desktopBridge.configureGlobalPtt({
+      enabled: nextEnabled,
+      accelerator: nextAccel,
+    });
+    if (!res.ok) {
+      setGlobalPttError(res.error || t.whisperSec.globalPttConflictError);
+    }
+  };
+
+  return (
   <div className="space-y-6">
     <div className="space-y-2">
       <EngravedToggleRow
@@ -89,6 +140,50 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
 
+    {desktopBridge && (
+      <div className="pt-3 border-t border-amber-900/30 space-y-2.5">
+        <EngravedToggleRow
+          label={t.whisperSec.globalPttLabel}
+          description={t.whisperSec.globalPttDesc}
+          active={globalPttEnabled}
+          onChange={(enabled) => void applyGlobalPtt(enabled, globalPttAccel)}
+        />
+        {globalPttEnabled && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <span className="text-zinc-400 inline-flex items-center gap-1">
+              <Keyboard className="w-3.5 h-3.5 text-orange-400" />
+              <span>{t.whisperSec.globalPttShortcutLabel}:</span>
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {GLOBAL_PTT_PRESETS.map((preset) => {
+                const selected = globalPttAccel === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => void applyGlobalPtt(true, preset.value)}
+                    className={`px-2.5 py-1 border text-[10px] font-bold transition-colors ${
+                      selected
+                        ? 'border-orange-400 bg-orange-950/40 text-amber-100'
+                        : 'border-zinc-800 bg-black/70 text-zinc-400 hover:text-amber-200 hover:border-amber-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {globalPttError && (
+          <div className="flex items-start gap-2 p-2 border border-rose-500/50 bg-rose-950/30 text-rose-200 text-[11px] font-sans">
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+            <span>{globalPttError}</span>
+          </div>
+        )}
+      </div>
+    )}
+
     {/* VAD Gate Sensitivity Plasma Meter */}
     <PlasmaMeter
       label={t.whisperSec.vadSensitivityLabel}
@@ -135,4 +230,5 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
   </div>
-);
+  );
+};
