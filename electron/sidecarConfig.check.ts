@@ -84,6 +84,18 @@ assert.equal(explicit.command, 'C:\\custom\\python.exe');
 assert.equal(explicit.kind, 'python');
 assert.equal(explicit.args[0], path.join(repoRoot, 'server', 'run_sidecar.py'));
 
+const bundledPy = resolveSidecarCommand({
+  isPackaged: true,
+  resourcesPath,
+  repoRoot,
+  platform: 'win32',
+  env: {},
+  existsSync: (p) => p.endsWith(path.join('sidecar', 'python', 'python.exe')),
+});
+assert.equal(bundledPy.kind, 'python');
+assert.equal(bundledPy.command, path.join(resourcesPath, 'sidecar', 'python', 'python.exe'));
+assert.deepEqual(bundledPy.args, [path.join(resourcesPath, 'server', 'run_sidecar.py')]);
+
 const frozen = resolveSidecarCommand({
   isPackaged: true,
   resourcesPath,
@@ -125,7 +137,7 @@ const merged = mergeCorsOrigins('http://localhost:5173/, http://127.0.0.1:5173',
 assert.equal(merged, 'http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:5174');
 
 const sidecarEnv = buildSidecarEnv({
-  baseEnv: { PATH: 'test' },
+  baseEnv: { PATH: 'test', PYTHONPATH: 'C:\\bad', PYTHONHOME: 'C:\\badhome' },
   dataDir: 'D:\\AmadeusData',
   serverDir: 'C:\\repo\\server',
   backendPort: 8000,
@@ -135,6 +147,11 @@ assert.equal(sidecarEnv.AMADEUS_DESKTOP, '1');
 assert.equal(sidecarEnv.AMADEUS_DATA_DIR, 'D:\\AmadeusData');
 assert.equal(sidecarEnv.AMADEUS_PORT, '8000');
 assert.equal(sidecarEnv.PYTHONUNBUFFERED, '1');
+assert.equal(sidecarEnv.PYTHONNOUSERSITE, '1');
+assert.equal(sidecarEnv.PYTHONDONTWRITEBYTECODE, '1');
+assert.equal(sidecarEnv.PYTHONUTF8, '1');
+assert.equal(sidecarEnv.PYTHONPATH, undefined);
+assert.equal(sidecarEnv.PYTHONHOME, undefined);
 assert.ok(sidecarEnv.CORS_ORIGINS?.includes('http://127.0.0.1:5174'));
 assert.ok(!sidecarEnv.CORS_ORIGINS?.includes('tauri'));
 

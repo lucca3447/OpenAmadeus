@@ -1,0 +1,231 @@
+/**
+ * Stages a clean, relocatable CPython 3.10 standalone runtime + desktop dependencies
+ * into build/sidecar-runtime/python for electron-builder extraResources.
+ *
+ * Strategy:
+ * - Uses Astral python-build-standalone (via `uv python find --managed-python 3.10`) so
+ *   there are zero hardcoded machine venv paths, SQLite FTS5 is enabled, MCP stdio
+ *   subprocesses run natively, and Windows Defender false positives stay minimal.
+ * - Installs only `server/requirements-desktop.txt` (no PyTorch/CUDA/Gradio bloat).
+ * - Runs an isolated import self-check (`python.exe -I`) before succeeding.
+ */
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const REQUIREMENTS_FILE = path.join(REPO_ROOT, 'server', 'requirements-desktop.txt');
+const STAGE_ROOT = path.join(REPO_ROOT, 'build', 'sidecar-runtime');
+const STAGE_PYTHON_DIR = path.join(STAGE_ROOT, 'python');
+const STAMP_FILE = path.join(STAGE_ROOT, '.build-stamp.json');
+
+const PYTHON_VERSION = process.env.AMADEUS_SIDECAR_PYTHON_VERSION || '3.10';
+const FORCE_REBUILD = process.argv.includes('--force') || process.env.AMADEUS_REBUILD_SIDECAR === '1';
+
+function runOrThrow(cmd, args, opts = {}) {
+  const res = spawnSync(cmd, args, {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    stdio: opts.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    env: opts.env ?? process.env,
+  });
+  if (res.error) {
+    throw new Error(`Failed to execute ${cmd}: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    const detail = opts.capture ? `\n${(res.stderr || res.stdout || '').trim()}` : '';
+    throw new Error(`Command failed (${res.status}): ${cmd} ${args.join(' ')}${detail}`);
+  }
+  return res;
+}
+
+function findOrInstallStandalonePython() {
+  const override = (process.env.AMADEUS_STANDALONE_PYTHON_DIR || '').trim();
+  if (override && fs.existsSync(path.join(override, 'python.exe'))) {
+    return override;
+  }
+
+  let res = spawnSync('uv', ['python', 'find', '--managed-python', PYTHON_VERSION], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+
+  if (res.status !== 0 || !res.stdout?.trim()) {
+    console.log(`[build-sidecar] Installing managed standalone CPython ${PYTHON_VERSION} via uv...`);
+    runOrThrow('uv', ['python', 'install', PYTHON_VERSION]);
+    res = runOrThrow('uv', ['python', 'find', '--managed-python', PYTHON_VERSION], { capture: true });
+  }
+
+  const pyExe = res.stdout.trim().split(/\r?\n/)[0].trim();
+  const pyDir = path.dirname(pyExe);
+  if (!fs.existsSync(path.join(pyDir, 'python.exe'))) {
+    throw new Error(`Standalone Python directory invalid: ${pyDir}`);
+  }
+  return pyDir;
+}
+
+function rmIfExists(target) {
+  if (fs.existsSync(target)) {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+}
+
+function pruneTree(rootDir) {
+  // Prune unneeded stdlib/build-only folders
+  const topPrune = [
+    'tcl',
+    'tk',
+    'include',
+    'libs',
+    'Doc',
+    'Tools',
+    path.join('Lib', 'test'),
+    path.join('Lib', 'tkinter'),
+    path.join('Lib', 'idlelib'),
+    path.join('Lib', 'turtledemo'),
+    path.join('Lib', 'ensurepip'),
+    path.join('Lib', 'lib2to3'),
+  ];
+  for (const rel of topPrune) {
+    rmIfExists(path.join(rootDir, rel));
+  }
+
+  // Strip __pycache__ and .pyc/.pyo recursively; strip test dirs inside site-packages only
+  const sitePackages = path.join(rootDir, 'Lib', 'site-packages');
+  const walk = (dir, insideSitePackages) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === '__pycache__') {
+          fs.rmSync(full, { recursive: true, force: true });
+          continue;
+        }
+        if (insideSitePackages && (entry.name === 'tests' || entry.name === 'test') && path.dirname(full) !== sitePackages) {
+          // Keep top-level packages; only prune nested test suites inside installed packages
+          fs.rmSync(full, { recursive: true, force: true });
+          continue;
+        }
+        walk(full, insideSitePackages || full === sitePackages);
+      } else if (entry.name.endsWith('.pyc') || entry.name.endsWith('.pyo')) {
+        fs.rmSync(full, { force: true });
+      }
+    }
+  };
+  walk(rootDir, false);
+}
+
+function verifyStagedRuntime(pythonExe) {
+  const checkCode = [
+    'import sqlite3, sys',
+    "c = sqlite3.connect(':memory:')",
+    "c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')",
+    'import fastapi, uvicorn, pydantic, edge_tts, httpx, dotenv',
+    'import chromadb, onnxruntime, jsonschema, numpy, pypdf, PIL.Image',
+    'import kokoro_onnx, espeakng_loader, faster_whisper, ctranslate2, av, soundfile',
+    "print('SIDECAR_SELF_CHECK_OK', sys.version.split()[0], 'sqlite', sqlite3.sqlite_version)",
+  ].join('; ');
+
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.PYTHONPATH;
+  delete cleanEnv.PYTHONHOME;
+  cleanEnv.PYTHONNOUSERSITE = '1';
+  cleanEnv.PYTHONDONTWRITEBYTECODE = '1';
+  cleanEnv.PYTHONUTF8 = '1';
+
+  const res = runOrThrow(pythonExe, ['-I', '-c', checkCode], { capture: true, env: cleanEnv });
+  console.log(`[build-sidecar] ${res.stdout.trim()}`);
+}
+
+function measureDirMb(dir) {
+  let bytes = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else bytes += fs.statSync(full).size;
+    }
+  }
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function main() {
+  if (!fs.existsSync(REQUIREMENTS_FILE)) {
+    throw new Error(`Missing ${REQUIREMENTS_FILE}`);
+  }
+
+  const reqHash = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(REQUIREMENTS_FILE))
+    .digest('hex')
+    .slice(0, 16);
+
+  const stagedPyExe = path.join(STAGE_PYTHON_DIR, 'python.exe');
+  if (!FORCE_REBUILD && fs.existsSync(STAMP_FILE) && fs.existsSync(stagedPyExe)) {
+    try {
+      const stamp = JSON.parse(fs.readFileSync(STAMP_FILE, 'utf8'));
+      if (stamp.reqHash === reqHash && stamp.pythonVersion === PYTHON_VERSION) {
+        console.log(`[build-sidecar] Reusing cached sidecar runtime (hash=${reqHash}). Running self-check...`);
+        verifyStagedRuntime(stagedPyExe);
+        return;
+      }
+    } catch {
+      // Rebuild on invalid stamp
+    }
+  }
+
+  const srcPyDir = findOrInstallStandalonePython();
+  console.log(`[build-sidecar] Copying standalone CPython from ${srcPyDir} -> ${STAGE_PYTHON_DIR}`);
+  rmIfExists(STAGE_PYTHON_DIR);
+  fs.mkdirSync(STAGE_ROOT, { recursive: true });
+  fs.cpSync(srcPyDir, STAGE_PYTHON_DIR, { recursive: true, dereference: true });
+  rmIfExists(path.join(STAGE_PYTHON_DIR, 'EXTERNALLY-MANAGED'));
+  rmIfExists(path.join(STAGE_PYTHON_DIR, 'Lib', 'EXTERNALLY-MANAGED'));
+
+  console.log(`[build-sidecar] Installing desktop requirements via uv...`);
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.PYTHONPATH;
+  delete cleanEnv.PYTHONHOME;
+  cleanEnv.PYTHONDONTWRITEBYTECODE = '1';
+
+  runOrThrow(
+    'uv',
+    [
+      'pip',
+      'install',
+      '--python',
+      stagedPyExe,
+      '--break-system-packages',
+      '--no-compile',
+      '-r',
+      REQUIREMENTS_FILE,
+    ],
+    { env: cleanEnv },
+  );
+
+  console.log('[build-sidecar] Pruning test suites and caches...');
+  pruneTree(STAGE_PYTHON_DIR);
+
+  console.log('[build-sidecar] Running isolated native import self-check...');
+  verifyStagedRuntime(stagedPyExe);
+
+  const totalMb = measureDirMb(STAGE_PYTHON_DIR);
+  fs.writeFileSync(
+    STAMP_FILE,
+    JSON.stringify({ reqHash, pythonVersion: PYTHON_VERSION, sizeMb: Number(totalMb), builtAt: new Date().toISOString() }, null, 2) + '\n',
+    'utf8',
+  );
+  console.log(`[build-sidecar] Staged sidecar runtime ready (${totalMb} MB unpacked).`);
+}
+
+main();

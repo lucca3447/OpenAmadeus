@@ -85,8 +85,21 @@ export function resolveSidecarCommand(input: SidecarCommandInput): ResolvedSidec
     };
   }
 
-  // 2. Packaged frozen sidecar executable (PyInstaller / Nuitka ready for Phase 4)
+  // 2. Packaged standalone relocatable Python runtime (Phase 4 primary) or frozen executable
   if (input.isPackaged) {
+    const bundledPy = isWin
+      ? path.join(input.resourcesPath, 'sidecar', 'python', 'python.exe')
+      : path.join(input.resourcesPath, 'sidecar', 'python', 'bin', 'python3');
+    if (exists(bundledPy)) {
+      return {
+        command: bundledPy,
+        args: [runnerScript],
+        cwd: serverDir,
+        serverDir,
+        kind: 'python',
+      };
+    }
+
     const frozenName = isWin ? 'amadeus-server.exe' : 'amadeus-server';
     const frozenPath = path.join(input.resourcesPath, 'sidecar', frozenName);
     if (exists(frozenPath)) {
@@ -162,6 +175,10 @@ export function mergeCorsOrigins(existing: string | undefined, extras: string[])
 
 export function buildSidecarEnv(input: SidecarEnvInput): NodeJS.ProcessEnv {
   const base = { ...(input.baseEnv ?? process.env) };
+  // Prevent host Python env vars from polluting the bundled relocatable runtime
+  delete base.PYTHONPATH;
+  delete base.PYTHONHOME;
+
   const corsOrigins = mergeCorsOrigins(base.CORS_ORIGINS, [
     input.uiOrigin,
     'http://localhost:5173',
@@ -179,6 +196,9 @@ export function buildSidecarEnv(input: SidecarEnvInput): NodeJS.ProcessEnv {
     AMADEUS_WATCH_STDIN: '1',
     PYTHONUNBUFFERED: '1',
     PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1',
+    PYTHONNOUSERSITE: '1',
+    PYTHONDONTWRITEBYTECODE: '1',
     CORS_ORIGINS: corsOrigins,
   };
 }

@@ -312,6 +312,15 @@ class TestModelHubAndEngines(unittest.TestCase):
                         self.assertEqual(ok.status_code, 200)
                         self.assertEqual(ok.json()["text"], "teste local")
 
+    def test_missing_pip_packages_skips_prebundled_modules(self):
+        with patch.object(
+            model_hub.importlib.util,
+            "find_spec",
+            side_effect=lambda name: object() if name == "kokoro_onnx" else None,
+        ):
+            missing = model_hub._missing_pip_packages(("kokoro-onnx", "espeakng-loader"))
+        self.assertEqual(missing, ("espeakng-loader",))
+
 
 if __name__ == "__main__":
     unittest.main()

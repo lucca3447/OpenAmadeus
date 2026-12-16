@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import importlib.util
 import logging
 import os
 from pathlib import Path
@@ -243,6 +244,23 @@ def download_file_atomic(
     return dest_path
 
 
+_PKG_IMPORT_MAP: Dict[str, str] = {
+    "kokoro-onnx": "kokoro_onnx",
+    "espeakng-loader": "espeakng_loader",
+    "faster-whisper": "faster_whisper",
+}
+
+
+def _missing_pip_packages(packages: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Returns only packages not yet importable in the active runtime (avoids pip writes when pre-bundled)."""
+    missing: List[str] = []
+    for pkg in packages:
+        mod_name = _PKG_IMPORT_MAP.get(pkg, pkg.replace("-", "_"))
+        if importlib.util.find_spec(mod_name) is None:
+            missing.append(pkg)
+    return tuple(missing)
+
+
 def _install_packages(python_exe: str, packages: Tuple[str, ...]) -> None:
     if not packages:
         return
@@ -302,14 +320,15 @@ def _run_install_job(job: HubJob, item: HubCatalogItem) -> None:
     job.total_mb = float(item.size_mb)
     t_start = time.monotonic()
 
-    if item.core_pip_packages:
+    missing_pkgs = _missing_pip_packages(item.core_pip_packages) if item.core_pip_packages else ()
+    if missing_pkgs:
         if job.cancel_event.is_set():
             raise InterruptedError("Download cancelled.")
         job.stage = "installing_deps"
         job.percent = 10
-        job.message = ", ".join(item.core_pip_packages)
+        job.message = ", ".join(missing_pkgs)
         job.updated_at = time.monotonic()
-        _install_packages(sys.executable, item.core_pip_packages)
+        _install_packages(sys.executable, missing_pkgs)
 
     if item.whisper_model_size:
         job.stage = "downloading"

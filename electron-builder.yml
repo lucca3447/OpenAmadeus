@@ -1,0 +1,87 @@
+appId: com.openamadeus.desktop
+productName: OpenAmadeus
+copyright: Copyright © 2026 OpenAmadeus Contributors
+
+directories:
+  buildResources: build-resources
+  output: release
+
+asar: true
+
+files:
+  - dist-electron/**/*
+  - "!dist-electron/**/*.check.*"
+  - dist/**/*
+  - "!dist/assets/sprites/**"
+  - package.json
+  - "!**/*.map"
+  - "!**/*.ts"
+  - "!server/**"
+  - "!src/**"
+  - "!electron/**"
+  - "!scripts/**"
+  - "!docs/**"
+
+extraResources:
+  - from: build/sidecar-runtime/python
+    to: sidecar/python
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+      - "!**/*.pyo"
+  - from: server
+    to: server
+    filter:
+      - run_sidecar.py
+      - main.py
+      - mcp_servers.example.json
+      - app/**/*.py
+      - personas/*.json
+      - training/exemplars_amadeus_kurisu.jsonl
+      - training/exemplars_makise_kurisu.jsonl
+      - training/exemplars_amadeus_real.jsonl
+      - scripts/mcp_lab_notes_server.py
+      - scripts/mcp_web_media_server.py
+      - "!**/.venv*/**"
+      - "!**/venv/**"
+      - "!**/rvc_env/**"
+      - "!**/qwen_env/**"
+      - "!**/weights/**"
+      - "!**/data/**"
+      - "!**/tests/**"
+      - "!**/evals/**"
+      - "!**/logs/**"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+      - "!**/*.pyo"
+      - "!**/*.db*"
+      - "!**/*.sqlite*"
+      - "!**/*.wav"
+      - "!**/*.pth"
+      - "!**/*.safetensors"
+      - "!**/*.onnx"
+      - "!.env"
+      - "!.env.*"
+      - "!mcp_servers.json"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build-resources/icon.ico
+  artifactName: OpenAmadeus-Setup-${version}-win-${arch}.${ext}
+  requestedExecutionLevel: asInvoker
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OpenAmadeus
+  deleteAppDataOnUninstall: false
+  installerIcon: build-resources/icon.ico
+  uninstallerIcon: build-resources/icon.ico
+  installerHeaderIcon: build-resources/icon.ico

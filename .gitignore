@@ -12,6 +12,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+build/
 dist-ssr/
 *.local
 

@@ -113,17 +113,21 @@ GRAPH_RECALL_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_GRAPH_TIMEOUT_SE
 # Ensure runtime directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SPRITES_DIR.mkdir(parents=True, exist_ok=True)
-PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
+for _readonly_dir in (PERSONAS_DIR, TRAINING_DIR):
+    try:
+        _readonly_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Install directory may be read-only (e.g. Program Files) when packaged
+        pass
 try:
     WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
 except OSError:
     # Custom weights drive may be temporarily unmounted; created lazily when accessed.
     pass
-TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
 # System Meta
 APP_TITLE = "Amadeus System Core API"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, and neural speech synthesis for Amadeus."
 
 # LLM Config
@@ -222,7 +226,12 @@ MCP_APPROVAL_TTL_SEC: float = 300.0
 
 def get_mcp_config_path() -> Path:
     raw = (os.environ.get("AMADEUS_MCP_CONFIG") or "").strip()
-    return Path(raw) if raw else (SERVER_DIR / "mcp_servers.json")
+    if raw:
+        return Path(raw)
+    data_cfg = DATA_DIR / "mcp_servers.json"
+    if data_cfg.is_file():
+        return data_cfg
+    return SERVER_DIR / "mcp_servers.json"
 
 
 def is_mcp_enabled() -> bool:
