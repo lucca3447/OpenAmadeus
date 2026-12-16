@@ -79,12 +79,12 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 ---
 
 ### 🟢 `v0.3.1`: Streaming Sync, Local Hardening, Docker/Env Readiness & CI (Completed)
-*Focus: End-to-end streaming polish, local security hardening, Docker/environment reliability, and clean structural foundations for `v0.4.0` multimodal vision and `v0.5.0` Tauri v2 desktop.*
+*Focus: End-to-end streaming polish, local security hardening, Docker/environment reliability, and clean structural foundations for `v0.4.0` multimodal vision and `v0.6.0` native desktop packaging.*
 1. ✅ **Streaming Subtitle, Lip-Sync & Canonical JP Alignment**:
    - Preserved progressive typing across multi-sentence responses (`SubtitleBox.tsx`), cleared `isProcessing` on first audible sentence, guarded full history persistence on mid-speech cancel, and silenced synthetic mouth flap during inter-sentence pauses (`AmadeusSpriteView.tsx`).
    - Grouped multi-sentence translations under each `<!--ja:...-->` delimiter (`sentence_stream.py`), blocked mid-turn PT audio fallback after JA speech begins, and added `[HH:MM:SS.mmm]` stream/TTS telemetry logs.
 2. ✅ **Local Hardening, 3-Tier Stability & Worker Lifecycle**:
-   - Locked default CORS/bind to local origins (`localhost:5173`, `127.0.0.1:5173`, and Tauri v2 `tauri.localhost`), added SSRF worker URL guards (`qwen_manager.py`), and added path traversal validation on persona and RVC checkpoint loaders.
+   - Locked default CORS/bind to local origins (`localhost:5173`, `127.0.0.1:5173`), added SSRF worker URL guards (`qwen_manager.py`), and added path traversal validation on persona and RVC checkpoint loaders.
    - Offloaded blocking Kokoro and RVC inference off the asyncio event loop, added cross-platform RVC Python discovery, skipped PT-only Kokoro on EN/JA fallback, implemented clean worker shutdown in `lifespan.py`, and replaced full-table `/api/health` scans with `SELECT COUNT(*)`.
 3. ✅ **Docker, `.env` Wiring & Automated CI**:
    - Fixed frontend `Dockerfile` `postinstall` build (`COPY scripts ./scripts`), enabled `server/.env` loading (`load_dotenv`) with env API key fallback and unified LLM message builders (`orchestrator.py`), removed expiring hardcoded Colab URLs, isolated GPU manual scripts into `server/scripts/`, and added GitHub Actions CI (`.github/workflows/ci.yml`).
@@ -93,7 +93,7 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 
 ### 🟢 `v0.3.2`: Runtime Latency Telemetry, E2E Benchmarks & Cold-Start Optimization (Completed)
 *Focus: Full per-stage latency observability, automated offline/live benchmarking, and empirical elimination of first-turn cold-start bottlenecks.*
-1. ✅ **Backend & Frontend Runtime Telemetry (`GET /api/metrics`, `X-TTS-*`, Setup → `SYSTEM`)**:
+1. ✅ **Backend & Frontend Runtime Telemetry (`GET /api/metrics`, `X-TTS-*`, Setup &rarr; `SYSTEM`)**:
    - Added zero-dependency rolling metrics collector (`server/app/services/metrics.py`, `deque(maxlen=50)`) exposing `p50`/`p95`, cold vs. warm averages, and error/fallback/abort counters via `GET /api/metrics` and `POST /api/metrics/reset`.
    - Instrumented `/api/chat`, `/api/chat/stream`, and `/api/tts` with per-stage breakdowns (`rag_ms`, `model_discovery_ms`, `llm_fallback_attempts`, `llm_ttft_ms`, `llm_first_sentence_ms`, `handshake_ms`, `ttfb_ms`, `realtime_speed_x`), exposed via `ChatResponse.metrics` and CORS-exposed `X-TTS-*` headers.
    - Upgraded `CallHeader.tsx` TTFA badge (color-coded + clickable) and added a localized PT/EN/JA **Live Latency Telemetry & Diagnostics** panel in `SettingsModal.tsx` (`SYSTEM` tab) displaying per-turn waterfalls, STT Whisper latency, PCM audio underrun counts, and 1-click subsystem probes.
@@ -152,8 +152,8 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
    - **Tier 2 (Local GPU — 100% Private):** SSRF-guarded OpenAI-compatible client (`local_vlm.py`) connecting directly to **Ollama (`http://127.0.0.1:11434/v1`) / LM Studio** (`qwen2.5vl:7b`, `gemma3:4b`) with 1-click model discovery (`/api/vision/local/models`) and 1×1 PNG live probe (`/api/vision/local/test`) — zero extra CUDA/PyTorch bloat in `requirements.txt`.
    - **Tier 3 (Ultra-Light CPU):** Pure-Python `pypdf` extraction (`/api/vision/extract-pdf`) with graceful fallback + opt-in Windows `ctypes` foreground window title sensor (`/api/vision/active-window`).
    - Strict token & privacy guardrails: max 4 images (2 MB each), total 12k-char attachment budget (24k on Gemini/Local), automatic secret redaction (`privacy.py`), zero base64/file persistence in SQLite/ChromaDB, and 0 extra prompt tokens on text-only turns.
-2. ✅ **Tauri-Ready `FrameSource`, Capture Pipeline & Pure Checks (Slice 2 — Completed)**:
-   - Portable `FrameSource` interface (`src/services/vision/types.ts` + `webFrameSource.ts`) isolating `getDisplayMedia`/`getUserMedia` so `v0.6.0` Tauri v2 swaps in native desktop capture without rewriting backend/UI.
+2. ✅ **Desktop-Ready `FrameSource`, Capture Pipeline & Pure Checks (Slice 2 — Completed)**:
+   - Portable `FrameSource` interface (`src/services/vision/types.ts` + `webFrameSource.ts`) isolating `getDisplayMedia`/`getUserMedia` so native desktop packaging (`v0.6.0` Electron) integrates window/screen capture cleanly without rewriting backend/UI.
    - Quality/token presets (`Eco` ~260 tok / `Balanced` ~520 tok / `HD Code`), `32×18` luma `frameDiff.ts`, trilingual `voiceTrigger.ts`, client `secretRedactor.ts`, `fileIntake.ts`, and `useVision.ts` (guaranteeing webcam LED shutdown on call end/unmount).
 3. ✅ **Privacy-First Cloud Consent, HUD Controls, PiP & Lightbox (Slice 3 — Completed)**:
    - First-time per-provider `CloudVisionConsentModal` (`<dialog>`) with 1-click switch to Local Ollama, collapsible `VisionPipOverlay` (with 1-click 0-token Pause), Screen/Camera/Attach controls in both Workbench & Call Mode, `Alt+S` snapshot, `Ctrl+V` paste, Drag & Drop, and `AttachmentTray` + `AttachmentPreviewModal`.
@@ -164,27 +164,75 @@ No feature in OpenAmadeus may force the user into expensive enterprise APIs or r
 
 ---
 
-### 🪟 `v0.6.0`: Native Tauri v2 Desktop Companion & Always-on-Top Widget (Realigned)
-*Focus: Transforming OpenAmadeus into a native desktop companion running seamlessly alongside any workflow.*
-1. **Tauri v2 Desktop Shell (~15 MB RAM)**:
-   - Native Rust/WebView2 wrapper over the existing React 19/Vite frontend with Python FastAPI sidecar managed via Windows Job Objects (guaranteeing zero orphaned GPU processes on exit).
-2. **Hybrid Display Mode & Alpha Click-Through**:
-   - 1-click toggle between full Lab 304 interface and a compact, *Always-on-Top* floating "Amadeus Phone" or transparent mascot sprite.
-   - Per-pixel alpha click-through (inspired by `Open-LLM-VTuber`) allowing clicks on transparent canvas areas to pass directly to underlying IDEs or games.
-3. **System Tray & Global Hotkeys**:
-   - Background presence in the Windows taskbar tray.
-   - Global Push-to-Talk hotkey enabling voice conversation from inside fullscreen games or external apps.
-4. **Tsundere Study/Focus Pomodoro Mode**:
-   - Integrated study timer with characteristic tsundere encouragement and scolding when procrastination is detected.
+### 🟢 `v0.6.0`: Native Electron Desktop App, Relocatable Sidecar, Floating Companion & GPU Model Hub (Completed — `feat/v060-electron-clean`)
+*Focus: Delivering a zero-friction, standalone Windows desktop installer with clean sidecar lifecycle management, legal 1-click VN sprite extraction, 3 canon-scoped personas, hardened local voice recognition, and on-demand GPU voice installation.*
+1. ✅ **Electron Desktop Shell, Portable Python Sidecar & NSIS Installer**:
+   - Standalone Windows installer (`OpenAmadeus-Setup-0.6.0-win-x64.exe`) via `electron-builder` (`perMachine: false`, `deleteAppDataOnUninstall: false`) bundling a relocatable, strictly CPU-only Python 3.10 runtime provisioned via `uv` (`resources/sidecar/python/`, zero PyInstaller fragility and zero PyTorch/CUDA/weight leaks).
+   - Isolated sidecar execution (`PYTHONNOUSERSITE=1`, `AMADEUS_DATA_DIR` in `%APPDATA%\OpenAmadeus\data`) with `stdin` EOF watcher, `taskkill /F /T` fallback, and Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) teardown guaranteeing zero orphaned descendant processes on exit.
+2. ✅ **System Tray, Live Desktop Logs, Native Capture, Floating Companion & CRT Brand**:
+   - Native Windows System Tray (`node:zlib` 05 Wide Counter CRT PNG icon) minimizing on close and shutting down cleanly on **Quit**, plus on-demand live `DesktopLogViewer` in `SystemTab` backed by an 800-entry circular buffer and `120 ms` `LogBatcher`.
+   - Electron `desktopCapturer` fail-closed window/screen picker modal (`DesktopCapturePickerModal`) + webcam `OverconstrainedError`/`NotAllowedError` handling.
+   - Draggable, transparent, frameless, always-on-top **Floating Companion** window (`Ctrl+Shift+M`) synchronized via lightweight IPC (including live lip-sync) with high-contrast caption legibility over light or dark windows, paired with `OpenAmadeusBrand` CRT components.
+3. ✅ **Global Push-to-Talk, Microphone Selection & Local STT Overhaul**:
+   - Configurable Global PTT toggle (`Ctrl+Shift+Space`, 250 ms debounce, `backgroundThrottling: false`) working even while minimized to the tray or in Floating Companion mode.
+   - End-to-end voice input hardening: explicit microphone device selector (`enumerateDevices` + `deviceId: { ideal }`), improved `faster-whisper` local pipeline (explicit language propagation, VAD/silence/hallucination filtering, Companion mic status indicators), and automatic VRAM/RAM release (`POST /api/voice/unload`) on TTS engine switches.
+4. ✅ **Hardware-Aware Model Hub, Setup/Backup, 3 Personas & VN Sprite Studio**:
+   - 1-click **Model Hub** (`model_hub.py`) supporting trilingual CPU **Kokoro ONNX** (`kokoro_onnx`), offline CPU **faster-whisper** (`whisper_local`), and on-demand CUDA **Qwen3-TTS GPU** (`qwen3-tts-gpu`: `uv.exe` + `requirements-qwen-gpu.txt` installing `torch cu124`, `faster-qwen3-tts`, and `peft` into `<AMADEUS_DATA_DIR>/venvs/qwen3` with `>= 10 GB` free disk preflight, `.ready.json` manifest, and clean rollback).
+   - Portable `AMADEUS_WEIGHTS_DIR` relocation, 4-step Onboarding Wizard, System Doctor, atomic SQLite/ChromaDB `.zip` Backup/Restore (`/api/setup/backup`, `/api/setup/restore`), pure-Python **VN Sprite Studio** (Steam `chara.mpk` + `.lay` compositor + Custom Packs + Amadeus Hologram v2), and 3 isolated personas (`amadeus_kurisu`, `makise_kurisu`, `amadeus_real`).
+5. ✅ **Lightweight GitHub Releases Update Notifier**:
+   - Non-blocking startup check against GitHub Releases API (`api.github.com/repos/lucca3447/OpenAmadeus/releases/latest`) with strict SemVer comparison, URL allowlist, silent offline fallback, and a dismissible amber header notification pill (`pt`/`en`/`ja`).
 
 ---
 
-### 🏁 `v1.0.0`: Production Release & One-Click Model Hub
-*Focus: Out-of-the-box ease of use, standalone installers, and public API stability.*
-1. **Public API Contract Freeze**: Stable, versioned REST/SSE endpoints.
-2. **Lightweight Standalone Installer (`.msi` / `.exe`)**:
-   - Hardware-Aware 3-Tier Model Hub auto-detecting system VRAM to guide the user between:
-     - Remote Free Colab / Cloud APIs (0 GB VRAM required).
-     - Local Mainstream GPU Models (for RTX 3060 12GB / 4060 8GB / 5060 8GB).
-     - Local Ultra-Lightweight CPU Mode (Kokoro 82M).
-3. **Optional Docker Setup (CPU / Cloud Mode)**: Maintained as a secondary convenience option; native execution remains the primary recommended path for local GPU workloads.
+> **Roadmap Note:** The order and scope of planned milestones (`v0.6.1`–`v1.0.0`) are flexible and may change as priorities are reviewed. Suggestions, feature ideas, and community contributions are always welcome via GitHub Issues and Pull Requests.
+
+### 🟡 `v0.6.1`: Hands-Free Wake Word, Companion Polish & Distribution (Planned)
+*Focus: Always-on voice ergonomics, desktop overlay polish, focus/study workflows, and frictionless updates.*
+1. **Local Wake Word Detection**:
+   - Optional local wake-word trigger (e.g., `openWakeWord` or lightweight keyword gating for *"Amadeus"* / *"Kurisu"*) so continuous hands-free listening ignores background voice calls and ambient conversations until addressed.
+2. **Floating Companion Visual Polish & Per-Pixel Alpha Click-Through**:
+   - Per-pixel alpha click-through allowing clicks on transparent regions of the Floating Companion window to pass through to underlying IDEs or games.
+   - Dedicated visual polish pass for the Floating Companion HUD, transitions, and compact call controls.
+3. **Study/Focus Pomodoro Mode**:
+   - Integrated Pomodoro focus timer with characteristic encouragement, break reminders, and scolding on procrastination.
+4. **Distribution & Update Hardening**:
+   - Automated runtime/dependency drift detection for installed optional venvs across app updates.
+   - Windows package manager (`winget`) manifest publication and evaluation of `electron-updater` once code-signing is feasible.
+
+---
+
+### 🔵 `v0.7.0`: Pluggable 3D VRM Avatar Stage, Unified Providers & Cross-Platform GPU Acceleration (Planned)
+*Focus: Optional high-expressiveness 3D avatar rendering without sacrificing the lightweight 2D default, plus cleaner provider internals.*
+1. **Pluggable 3D VRM Stage (`@pixiv/three-vrm`)**:
+   - Optional 3D VRM avatar renderer with smooth eye-tracking, lip-sync, and emotion blendshapes targeting mainstream machines (`8–12 GB+` RAM), while preserving the lightweight 174-slot **2D VN Sprites** as the default low-overhead stage.
+2. **Expanded Local TTS Acceleration**:
+   - Extend local Qwen3-TTS GPU support beyond Windows CUDA to Apple Silicon (`MPS`/`MLX`) and Linux AMD (`ROCm`), plus simplified remote worker pairing for integrated-GPU laptops.
+
+---
+
+### 🟣 `v0.8.0`: Unified Provider Layer & Remote Worker Pairing (Planned)
+*Focus: Simplifying backend provider internals and making remote GPU pairing effortless for integrated-GPU laptops.*
+1. **Unified LLM & Multimodal Adapter (xsAI-Inspired Refactor)**:
+   - Consolidate chat streaming, vision payloads, structured background calls, tool calling, and failover across Gemini, Groq, OpenRouter, Ollama, and LM Studio behind a single strongly typed interface.
+2. **Streamlined Remote TTS Worker Pairing**:
+   - Guided setup and health checks for pairing the lightweight desktop app with remote GPU workers (Google Colab or LAN/self-hosted servers) for zero-VRAM Kurisu Qwen3-TTS.
+
+---
+
+### 🟠 `v0.9.0`: Cross-Platform Desktop & Local GPU Parity (Planned)
+*Focus: Expanding native packaging and local TTS acceleration beyond Windows + NVIDIA ahead of `v1.0.0`.*
+1. **Linux & macOS Desktop Builds**:
+   - Relocatable `uv` sidecar builds, tray/hotkey parity, and native packaging (`.AppImage`/`.deb` and `.dmg`).
+2. **Non-CUDA Local Qwen3-TTS Acceleration**:
+   - Hardware-aware Model Hub packages for Apple Silicon (`MPS` / `MLX`) and Linux AMD (`ROCm`) with the same isolated venv and rollback guarantees established in `v0.6.0`.
+
+---
+
+### 🏁 `v1.0.0`: Production Release, API Freeze & Signed Installers (Planned)
+*Focus: Long-term public API stability, code-signed multi-platform installers, and polished 3-Tier onboarding.*
+1. **Public API & Extension Contract Freeze**:
+   - Stable, versioned REST/SSE/IPC contracts and documented first-party guidelines for custom personas, sprite/VRM packs, and MCP servers.
+2. **Signed Cross-Platform Installers (Windows, Linux, macOS)**:
+   - Code-signed native installers eliminating SmartScreen/Gatekeeper warnings, seamless in-app upgrades, and mature 3-Tier hardware presets in the Model Hub.
+3. **Optional Docker Setup (CPU / Cloud / Self-Hosted Mode)**:
+   - Maintained as a secondary convenience option for headless or containerized deployments; native desktop execution remains the primary recommended path for local GPU and voice workloads.
