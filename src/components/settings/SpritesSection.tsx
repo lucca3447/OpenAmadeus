@@ -370,19 +370,19 @@ export const SpritesSection: React.FC<SpritesSectionProps> = ({
       </div>
 
       {!compact && (
-        <div className="flex gap-2">
+        <div className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             placeholder={s.localPathPlaceholder}
             value={localPath}
             onChange={(e) => setLocalPath(e.target.value)}
-            className="flex-1 h-8 px-2.5 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none"
+            className="flex-1 min-w-0 h-8 px-2.5 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none"
           />
           <button
             type="button"
             disabled={busy || !localPath.trim()}
             onClick={() => void handlePathImport()}
-            className="copper-capsule px-3 h-8 text-[11px] font-mono text-amber-100 disabled:opacity-40 inline-flex items-center gap-1 shrink-0"
+            className="copper-capsule px-3 h-8 text-[11px] font-mono text-amber-100 disabled:opacity-40 inline-flex items-center justify-center gap-1 shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5 text-orange-400" />
             <span>{s.importBtn}</span>

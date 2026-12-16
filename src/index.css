@@ -104,6 +104,16 @@
   color: #a1a1aa;
 }
 
+@media (max-width: 639px) {
+  .engraved-label {
+    font-size: 0.95rem;
+  }
+
+  .engraved-toggle {
+    font-size: 0.85rem;
+  }
+}
+
 /* Smoked Glass & Copper PCB Capsule */
 .copper-capsule {
   position: relative;

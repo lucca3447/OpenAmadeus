@@ -181,7 +181,7 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
 
     {/* Input Microphone Device Selector */}
     <div className="space-y-2 pt-3 border-t border-amber-900/30">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <label htmlFor="setup-mic-device" className="engraved-label inline-flex items-center gap-1.5">
           <Mic className="w-3.5 h-3.5 text-orange-400" />
           <span>{t.whisperSec.micDeviceLabel}</span>

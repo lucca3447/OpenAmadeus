@@ -63,7 +63,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   <div className="space-y-6">
     {/* Trilingual & Canonical Voice Settings */}
     <div className="p-4 border border-amber-900/60 bg-black/60 space-y-4">
-      <div className="flex items-center justify-between border-b border-amber-900/40 pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-900/40 pb-2">
         <span className="engraved-serif text-xs font-bold text-orange-400 tracking-wider">
           {t.langSectionTitle}
         </span>
@@ -274,7 +274,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           </div>
         ) : (
           <div className="space-y-2 pt-2 border-t border-amber-900/30 text-[11px]">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-zinc-400">{t.voiceSec.loopbackLabel} <code className="text-amber-300">http://127.0.0.1:8005</code></span>
               <button
                 type="button"
@@ -300,7 +300,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         )}
 
         {/* Live Worker Telemetry Bar */}
-        <div className="flex items-center justify-between px-3 py-1.5 bg-black/80 border border-zinc-800 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-black/80 border border-zinc-800 text-[11px]">
           <span className="text-zinc-400">{t.voiceSec.telemetryLabel}</span>
           {qwenPingStatus ? (
             qwenPingStatus.status === 'ready' ? (
@@ -337,14 +337,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         />
 
         {voiceSettings.useRvc && (
-          <div className="flex items-center justify-between gap-4 pt-2 border-t border-amber-900/30">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 pt-2 border-t border-amber-900/30">
             <span className="text-zinc-300">{t.voiceSec.rvcModelLabel}</span>
             <select
               value={voiceSettings.rvcModel || 'KurisuRVCv147'}
               onChange={(e) =>
                 onSaveVoiceSettings({ ...voiceSettings, rvcModel: e.target.value })
               }
-              className="h-8 px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
+              className="h-8 w-full sm:w-auto max-w-full px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
             >
               {availableRvcModels.map((m) => (
                 <option key={m} value={m}>
@@ -377,7 +377,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               onChange={(e) =>
                 onSaveVoiceSettings({ ...voiceSettings, neuralVoice: e.target.value })
               }
-              className="h-8 px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
+              className="h-8 w-full sm:w-auto sm:max-w-[260px] max-w-full px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
             >
               <option value="pt-BR-FranciscaNeural">Francisca Neural (pt-BR)</option>
               <option value="pt-BR-ThalitaNeural">Thalita Neural (pt-BR)</option>
@@ -395,7 +395,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               onChange={(e) =>
                 onSaveVoiceSettings({ ...voiceSettings, voiceURI: e.target.value })
               }
-              className="h-8 px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
+              className="h-8 w-full sm:w-auto sm:max-w-[260px] max-w-full px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
             >
               <option value="">{t.voiceSec.osVoiceDefault}</option>
               {availableVoices.map((v) => (
@@ -420,14 +420,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
         {voiceSettings.useRvc && (
           <div className="space-y-4 pt-2">
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
               <span className="text-zinc-300">{t.voiceSec.rvcModelLabel}</span>
               <select
                 value={voiceSettings.rvcModel || 'KurisuRVCv147'}
                 onChange={(e) =>
                   onSaveVoiceSettings({ ...voiceSettings, rvcModel: e.target.value })
                 }
-                className="h-8 px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
+                className="h-8 w-full sm:w-auto max-w-full px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
               >
                 {availableRvcModels.map((m) => (
                   <option key={m} value={m}>

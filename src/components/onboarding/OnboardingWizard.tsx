@@ -127,19 +127,19 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       className="amadeus-modal-dialog animate-fadeIn select-none"
     >
-      <div className="w-[calc(100vw-1.5rem)] max-w-2xl max-h-[90vh] flex flex-col chalkboard-grid bg-[#0d0a08] border border-orange-500/70 text-amber-100 shadow-[0_0_50px_rgba(249,115,22,0.25)] overflow-hidden">
+      <div className="w-[calc(100vw-1rem)] sm:w-[calc(100vw-1.5rem)] max-w-2xl max-h-[90dvh] flex flex-col chalkboard-grid bg-[#0d0a08] border border-orange-500/70 text-amber-100 shadow-[0_0_50px_rgba(249,115,22,0.25)] overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-amber-900/60 bg-black/80 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-orange-400" />
-            <h2 id="onboarding-wizard-title" className="engraved-serif text-sm font-bold text-amber-100 tracking-wider">
+        <div className="px-4 sm:px-5 py-3 sm:py-3.5 border-b border-amber-900/60 bg-black/80 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="w-4 h-4 text-orange-400 shrink-0" />
+            <h2 id="onboarding-wizard-title" className="engraved-serif text-xs sm:text-sm font-bold text-amber-100 tracking-wider truncate">
               {t.title}
             </h2>
           </div>
           <button
             type="button"
             onClick={handleFinish}
-            className="text-xs font-mono text-zinc-400 hover:text-white inline-flex items-center gap-1"
+            className="text-xs font-mono text-zinc-400 hover:text-white inline-flex items-center gap-1 shrink-0"
           >
             <span>{t.skipBtn}</span>
             <X className="w-4 h-4" />
@@ -147,7 +147,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         </div>
 
         {/* Stepper */}
-        <div className="px-5 py-2.5 border-b border-amber-900/40 bg-black/50 grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="px-4 sm:px-5 py-2 sm:py-2.5 border-b border-amber-900/40 bg-black/50 grid grid-cols-2 sm:grid-cols-4 gap-2">
           {stepsMeta.map((s, idx) => {
             const Icon = s.icon;
             const active = idx === step;
@@ -173,11 +173,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 p-5 overflow-y-auto space-y-4">
+        <div className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-4">
           {step === 0 && (
             <div className="space-y-4">
               <p className="text-xs text-zinc-300 font-sans leading-relaxed">{t.step1Desc}</p>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {(['pt', 'en', 'ja'] as AppLanguage[]).map((code) => (
                   <button
                     key={code}
@@ -238,19 +238,19 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 </a>
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="password"
                   value={tempKey}
                   onChange={(e) => setTempKey(e.target.value)}
                   placeholder="gsk_... / AIza... / sk-or-..."
-                  className="flex-1 h-9 px-3 bg-black border border-amber-900/60 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none"
+                  className="flex-1 min-w-0 h-9 px-3 bg-black border border-amber-900/60 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none"
                 />
                 <button
                   type="button"
                   disabled={testingKey || !tempKey.trim()}
                   onClick={() => void handleTestKey()}
-                  className="copper-capsule px-3.5 h-9 text-xs font-mono text-amber-100 disabled:opacity-40 inline-flex items-center gap-1.5"
+                  className="copper-capsule px-3.5 h-9 text-xs font-mono text-amber-100 disabled:opacity-40 inline-flex items-center justify-center gap-1.5 shrink-0"
                 >
                   {testingKey ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
@@ -295,7 +295,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-amber-900/60 bg-black/80 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3 border-t border-amber-900/60 bg-black/80 flex items-center justify-between gap-2">
           <button
             type="button"
             disabled={step === 0}

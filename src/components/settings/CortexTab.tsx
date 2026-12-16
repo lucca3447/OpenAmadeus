@@ -81,7 +81,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
     <div className="space-y-6">
       {/* Persona Identity Selector */}
       <div className="space-y-2.5 pb-4 border-b border-amber-900/35">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="engraved-label flex items-center gap-2">
             <UserCircle2 className="w-4 h-4 text-orange-400" />
             <span>{t.cortexSec.personaSectionLabel}</span>
@@ -138,7 +138,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
 
       {/* Main API Key Input */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor="setup-cortex-api-key" className="engraved-label flex items-center gap-2">
             <Key className="w-4 h-4 text-orange-400" />
             <span>{t.cortexSec.primaryKeyLabel}</span>

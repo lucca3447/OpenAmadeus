@@ -242,7 +242,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
       {/* Hardware Probe, Portable Storage, System Doctor & Backup/Restore */}
       <div className="p-4 border border-amber-900/60 bg-black/75 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-orange-400 shrink-0" />
             <h3 className="engraved-serif text-xs font-bold text-amber-100">
               {t.systemSec.doctorBackupTitle}
@@ -481,13 +481,13 @@ export const SystemTab: React.FC<SystemTabProps> = ({
       {/* Live Latency Telemetry & Diagnostics */}
       <div className="p-4 border border-orange-500/40 bg-black/75 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Activity className="w-4 h-4 text-orange-400 shrink-0" />
             <h3 className="engraved-serif text-xs font-bold text-amber-100">
               {t.systemSec.telemetryTitle}
             </h3>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => handleRunDiagnostics(true)}
@@ -817,7 +817,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
       {/* Active Runtime Architecture Spec Ledger */}
       <div className="border border-amber-900/45 bg-black/65 divide-y divide-amber-900/30">
         <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-black/45">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Layers className="w-3.5 h-3.5 text-orange-400 shrink-0" />
             <h3 className="engraved-serif text-xs font-bold text-amber-100">
               {t.systemSec.stackHeading}

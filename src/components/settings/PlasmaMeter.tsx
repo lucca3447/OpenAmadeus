@@ -24,7 +24,7 @@ export const PlasmaMeter: React.FC<PlasmaMeterProps> = ({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between">
+      <div className="flex flex-wrap items-baseline justify-between gap-1.5">
         <span className="engraved-label">{label}</span>
         <span className="font-mono text-xs text-amber-300">{displayValue}</span>
       </div>
