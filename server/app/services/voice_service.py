@@ -281,12 +281,24 @@ async def synthesize_speech(
 
     requested_engine = (engine or "qwen3").lower()
     active_engine = requested_engine
+    eff_requested_qwen_mode = (qwen_mode or "remote").lower()
+
+    # Release inactive engine memory/VRAM when explicitly switching TTS engines
+    if requested_engine == "qwen3":
+        KokoroTTSManager.unload()
+        if eff_requested_qwen_mode == "remote" and QwenTTSManager.is_running_local():
+            await QwenTTSManager.shutdown()
+    else:
+        if QwenTTSManager.is_running_local():
+            await QwenTTSManager.shutdown()
+        if requested_engine != "kokoro":
+            KokoroTTSManager.unload()
+
     permitted = set(allowed_fallbacks if allowed_fallbacks is not None else ["qwen_local", "kokoro", "edge_rvc"])
     fallback_chain: List[str] = []
 
     qwen_lang = resolve_qwen_language(lang, clean_text)
     eff_lang_code = "ja" if qwen_lang == "Japanese" else ("en" if qwen_lang == "English" else "pt")
-    remote_stale = False
 
     def _finish(
         content_type: str,
@@ -307,7 +319,6 @@ async def synthesize_speech(
             "handshake_ms": handshake_ms,
             "chars": len(clean_text),
             "lang": eff_lang_code,
-            "remote_stale": remote_stale,
         }
         if metrics_out is not None:
             metrics_out.update(meta)
@@ -342,145 +353,108 @@ async def synthesize_speech(
             _fail(400, "Texto não pode ser vazio para síntese de voz.", "qwen3", qwen_mode or "remote")
         primary_err = None
         eff_qwen_mode = qwen_mode or "remote"
-        target_url = await QwenTTSManager.resolve_target_url_async(
-            qwen_mode=eff_qwen_mode,
-            custom_url=qwen_remote_url,
-        )
-        is_remote_target = QwenTTSManager.is_remote_url(target_url)
-        skip_primary_qwen = False
+        print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 Synthesis (lang: {qwen_lang}, mode: {qwen_mode}, stream: {stream}, strict: {not allow_fallback}) | Emotion: '{emotion or 'neutral'}'")
 
-        if is_remote_target and QwenTTSManager.is_remote_stale(target_url):
-            remote_stale = True
-            skip_primary_qwen = True
-            primary_err = RuntimeError("Túnel remoto Qwen3/Colab desconectado (circuit-breaker ativo).")
-        elif not is_remote_target and not QwenTTSManager.has_local_runtime():
-            skip_primary_qwen = True
-            primary_err = RuntimeError("Runtime local Qwen3 GPU não instalado.")
+        # 1.1 Complete WAV delivery
+        if not stream:
+            try:
+                wav_bytes = await QwenTTSManager.synthesize(
+                    text=qwen_text,
+                    emotion=emotion,
+                    custom_instruct=instruct,
+                    language=qwen_lang,
+                    qwen_mode=eff_qwen_mode,
+                    qwen_remote_url=qwen_remote_url,
+                )
+                if wav_bytes:
+                    async def _wav_generator():
+                        yield wav_bytes
+                    return _finish("audio/wav", _wav_generator(), "qwen3", eff_qwen_mode, False)
+            except Exception as e:
+                primary_err = e
+                print(f"[{_ts()}] [OpenAmadeus Voice] Primary Qwen3 ({qwen_mode}) WAV error: {e}")
 
-        if not skip_primary_qwen:
-            # Mutual VRAM exclusion: free RVC before invoking local Qwen3 GPU worker
-            if not is_remote_target and RVCManager.is_running():
-                RVCManager.unload()
-            print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 Synthesis (lang: {qwen_lang}, mode: {qwen_mode}, stream: {stream}, strict: {not allow_fallback}) | Emotion: '{emotion or 'neutral'}'")
+            if not allow_fallback:
+                _fail(
+                    503,
+                    f"[MODO ESTRITO DE VOZ] Falha no motor Qwen3-TTS ({qwen_mode}): {primary_err or 'Worker inacessível'}. Cascata de fallback desativada.",
+                    "qwen3",
+                    eff_qwen_mode,
+                )
 
-            # 1.1 Complete WAV delivery
-            if not stream:
-                try:
-                    wav_bytes = await QwenTTSManager.synthesize(
-                        text=qwen_text,
-                        emotion=emotion,
-                        custom_instruct=instruct,
-                        language=qwen_lang,
-                        qwen_mode=eff_qwen_mode,
-                        qwen_remote_url=qwen_remote_url,
-                    )
-                    if wav_bytes:
-                        async def _wav_generator():
-                            yield wav_bytes
-                        return _finish("audio/wav", _wav_generator(), "qwen3", eff_qwen_mode, False)
-                except Exception as e:
-                    primary_err = e
-                    print(f"[{_ts()}] [OpenAmadeus Voice] Primary Qwen3 ({qwen_mode}) WAV error: {e}")
+            # Local fallback for complete WAV (only if permitted)
+            if qwen_mode == "remote" and "qwen_local" in permitted:
+                local_url = "http://127.0.0.1:8005"
+                if await QwenTTSManager.is_worker_healthy(local_url):
+                    fallback_chain.append("qwen_local")
+                    print(f"[{_ts()}] [OpenAmadeus Voice] Remote Qwen offline, attempting Local Qwen WAV...")
+                    try:
+                        local_wav = await QwenTTSManager.synthesize(
+                            text=qwen_text,
+                            emotion=emotion,
+                            custom_instruct=instruct,
+                            language=qwen_lang,
+                            qwen_mode="local",
+                        )
+                        if local_wav:
+                            async def _local_wav_gen():
+                                yield local_wav
+                            return _finish("audio/wav", _local_wav_gen(), "qwen_local", "local", False)
+                    except Exception as local_err:
+                        print(f"[{_ts()}] [OpenAmadeus Voice] Local Qwen WAV fallback error: {local_err}")
 
-                if is_remote_target and QwenTTSManager.is_remote_stale(target_url):
-                    remote_stale = True
+        # 1.2 Streaming mode
+        else:
+            try:
+                content_type, stream_gen = await QwenTTSManager.synthesize_stream(
+                    text=qwen_text,
+                    emotion=emotion,
+                    custom_instruct=instruct,
+                    language=qwen_lang,
+                    qwen_mode=eff_qwen_mode,
+                    qwen_remote_url=qwen_remote_url,
+                )
+                return _finish(content_type, stream_gen, "qwen3", eff_qwen_mode, True)
+            except Exception as e:
+                primary_err = e
+                print(f"[{_ts()}] [OpenAmadeus Voice] Primary Qwen3 ({qwen_mode}) streaming error: {e}")
 
-                if not allow_fallback:
-                    _fail(
-                        503,
-                        f"[MODO ESTRITO DE VOZ] Falha no motor Qwen3-TTS ({qwen_mode}): {primary_err or 'Worker inacessível'}. Cascata de fallback desativada.",
-                        "qwen3",
-                        eff_qwen_mode,
-                    )
+            if not allow_fallback:
+                _fail(
+                    503,
+                    f"[MODO ESTRITO DE VOZ] Falha no streaming Qwen3-TTS ({qwen_mode}): {primary_err or 'Worker inacessível'}. Cascata de fallback desativada.",
+                    "qwen3",
+                    eff_qwen_mode,
+                )
 
-                # Local fallback for complete WAV (only if permitted and runtime exists)
-                if qwen_mode == "remote" and "qwen_local" in permitted and QwenTTSManager.has_local_runtime():
-                    local_url = "http://127.0.0.1:8005"
-                    if await QwenTTSManager.is_worker_healthy(local_url):
-                        if RVCManager.is_running():
-                            RVCManager.unload()
-                        fallback_chain.append("qwen_local")
-                        print(f"[{_ts()}] [OpenAmadeus Voice] Remote Qwen offline, attempting Local Qwen WAV...")
-                        try:
-                            local_wav = await QwenTTSManager.synthesize(
-                                text=qwen_text,
-                                emotion=emotion,
-                                custom_instruct=instruct,
-                                language=qwen_lang,
-                                qwen_mode="local",
-                            )
-                            if local_wav:
-                                async def _local_wav_gen():
-                                    yield local_wav
-                                return _finish("audio/wav", _local_wav_gen(), "qwen_local", "local", False)
-                        except Exception as local_err:
-                            print(f"[{_ts()}] [OpenAmadeus Voice] Local Qwen WAV fallback error: {local_err}")
+            if qwen_mode == "remote" and "qwen_local" in permitted:
+                local_url = "http://127.0.0.1:8005"
+                if await QwenTTSManager.is_worker_healthy(local_url):
+                    fallback_chain.append("qwen_local")
+                    print(f"[{_ts()}] [OpenAmadeus Voice] Remote Qwen offline, attempting Local Qwen stream...")
+                    try:
+                        content_type, local_stream_gen = await QwenTTSManager.synthesize_stream(
+                            text=qwen_text,
+                            emotion=emotion,
+                            custom_instruct=instruct,
+                            language=qwen_lang,
+                            qwen_mode="local",
+                        )
+                        return _finish(content_type, local_stream_gen, "qwen_local", "local", True)
+                    except Exception as local_err:
+                        print(f"[{_ts()}] [OpenAmadeus Voice] Local Qwen fallback error: {local_err}")
 
-            # 1.2 Streaming mode
-            else:
-                try:
-                    content_type, stream_gen = await QwenTTSManager.synthesize_stream(
-                        text=qwen_text,
-                        emotion=emotion,
-                        custom_instruct=instruct,
-                        language=qwen_lang,
-                        qwen_mode=eff_qwen_mode,
-                        qwen_remote_url=qwen_remote_url,
-                    )
-                    return _finish(content_type, stream_gen, "qwen3", eff_qwen_mode, True)
-                except Exception as e:
-                    primary_err = e
-                    print(f"[{_ts()}] [OpenAmadeus Voice] Primary Qwen3 ({qwen_mode}) streaming error: {e}")
-
-                if is_remote_target and QwenTTSManager.is_remote_stale(target_url):
-                    remote_stale = True
-
-                if not allow_fallback:
-                    _fail(
-                        503,
-                        f"[MODO ESTRITO DE VOZ] Falha no streaming Qwen3-TTS ({qwen_mode}): {primary_err or 'Worker inacessível'}. Cascata de fallback desativada.",
-                        "qwen3",
-                        eff_qwen_mode,
-                    )
-
-                if qwen_mode == "remote" and "qwen_local" in permitted and QwenTTSManager.has_local_runtime():
-                    local_url = "http://127.0.0.1:8005"
-                    if await QwenTTSManager.is_worker_healthy(local_url):
-                        if RVCManager.is_running():
-                            RVCManager.unload()
-                        fallback_chain.append("qwen_local")
-                        print(f"[{_ts()}] [OpenAmadeus Voice] Remote Qwen offline, attempting Local Qwen stream...")
-                        try:
-                            content_type, local_stream_gen = await QwenTTSManager.synthesize_stream(
-                                text=qwen_text,
-                                emotion=emotion,
-                                custom_instruct=instruct,
-                                language=qwen_lang,
-                                qwen_mode="local",
-                            )
-                            return _finish(content_type, local_stream_gen, "qwen_local", "local", True)
-                        except Exception as local_err:
-                            print(f"[{_ts()}] [OpenAmadeus Voice] Local Qwen fallback error: {local_err}")
-        elif not allow_fallback:
-            _fail(
-                503,
-                f"[MODO ESTRITO DE VOZ] Falha no motor Qwen3-TTS ({qwen_mode}): {primary_err}. Cascata de fallback desativada.",
-                "qwen3",
-                eff_qwen_mode,
-            )
-
-        # Next cascade step from Qwen3 (fast capability check avoids 10s stalls on unconfigured engines)
-        rvc_ready = RVCManager.is_ready_to_spawn()
-        if "kokoro" in permitted and KokoroTTSManager.supports_language(eff_lang_code):
+        # Next cascade step from Qwen3
+        if "kokoro" in permitted and (eff_lang_code == "pt" or KokoroTTSManager.supports_language(eff_lang_code)):
             fallback_chain.append("kokoro")
-            print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 offline; cascading to Kokoro-TTS.")
+            print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 offline; cascading to Kokoro-TTS + RVC.")
             active_engine = "kokoro"
-            use_rvc = rvc_ready
+            use_rvc = True
         elif "edge_rvc" in permitted:
             fallback_chain.append("edge_rvc")
-            print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 offline; cascading to Edge-TTS (RVC ready: {rvc_ready}).")
+            print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 offline; cascading to Edge-TTS + RVC.")
             active_engine = "edge_rvc"
-            use_rvc = rvc_ready
+            use_rvc = True
         else:
             _fail(
                 503,
@@ -492,7 +466,7 @@ async def synthesize_speech(
     # =========================================================================
     # STEP 2: Kokoro-TTS (Lightweight local 82M — Trilingual ONNX or legacy PT-BR)
     # =========================================================================
-    if active_engine == "kokoro" and not KokoroTTSManager.supports_language(eff_lang_code) and eff_lang_code != "pt":
+    if active_engine == "kokoro" and eff_lang_code != "pt" and not KokoroTTSManager.supports_language(eff_lang_code):
         if allow_fallback and "edge_rvc" in permitted:
             fallback_chain.append("edge_rvc")
             print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS does not support '{eff_lang_code}' in current backend; skipping to Edge-TTS.")
@@ -500,61 +474,54 @@ async def synthesize_speech(
         else:
             _fail(
                 503,
-                "Kokoro-TTS local suporta apenas Português (pf_dora) nesta configuração. Instale Kokoro ONNX no Voice Hub para PT/EN/JA.",
+                "Kokoro-TTS local suporta apenas Português (pf_dora) nesta configuração. Instale Kokoro ONNX no Model Hub para PT/EN/JA.",
                 "kokoro",
                 "local",
             )
 
     if active_engine == "kokoro":
         kokoro_err = None
-        if KokoroTTSManager.is_available():
-            kokoro_voice, _ = KokoroTTSManager.resolve_voice_and_lang(eff_lang_code)
-            print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS Synthesis ({eff_lang_code}/{kokoro_voice}) | Text: \"{clean_text}\"")
-            try:
-                kokoro_wav = await KokoroTTSManager.synthesize(
-                    text=clean_text,
-                    voice=kokoro_voice,
-                    speed=_rate_to_kokoro_speed(rate),
-                    lang=eff_lang_code,
-                )
-                if kokoro_wav:
-                    if use_rvc:
-                        converted_wav = None
-                        if RVCManager.is_ready_to_spawn():
-                            if QwenTTSManager.is_running():
-                                await QwenTTSManager.unload()
-                            print(f"[{_ts()}] [OpenAmadeus Voice] Applying RVC model '{rvc_model}' on Kokoro audio...")
-                            converted_wav = await RVCManager.convert(
-                                audio_bytes=kokoro_wav,
-                                pitch_shift=rvc_pitch,
-                                index_rate=rvc_index_rate,
-                                protect=rvc_protect,
-                                model_name=rvc_model or "KurisuRVCv147",
-                            )
-                        if converted_wav:
-                            async def _kokoro_rvc_gen():
-                                yield converted_wav
-                            return _finish("audio/wav", _kokoro_rvc_gen(), "kokoro_rvc", "local", False)
-                        if not allow_fallback:
-                            _fail(
-                                503,
-                                f"[MODO ESTRITO DE VOZ] Conversão de timbre RVC ({rvc_model}) falhou sobre o áudio Kokoro.",
-                                "kokoro_rvc",
-                                "local",
-                            )
-                        fallback_chain.append("kokoro_base")
-                        print(f"[{_ts()}] [OpenAmadeus Voice] RVC unavailable/failed; serving base Kokoro-TTS audio.")
+        kokoro_voice, _ = KokoroTTSManager.resolve_voice_and_lang(eff_lang_code)
+        print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS Synthesis ({eff_lang_code}/{kokoro_voice}) | Text: \"{clean_text}\"")
+        try:
+            kokoro_wav = await KokoroTTSManager.synthesize(
+                text=clean_text,
+                voice=kokoro_voice,
+                speed=_rate_to_kokoro_speed(rate),
+                lang=eff_lang_code,
+            )
+            if kokoro_wav:
+                if use_rvc:
+                    print(f"[{_ts()}] [OpenAmadeus Voice] Applying RVC model '{rvc_model}' on Kokoro audio...")
+                    converted_wav = await RVCManager.convert(
+                        audio_bytes=kokoro_wav,
+                        pitch_shift=rvc_pitch,
+                        index_rate=rvc_index_rate,
+                        protect=rvc_protect,
+                        model_name=rvc_model or "KurisuRVCv147",
+                    )
+                    if converted_wav:
+                        async def _kokoro_rvc_gen():
+                            yield converted_wav
+                        return _finish("audio/wav", _kokoro_rvc_gen(), "kokoro_rvc", "local", False)
+                    if not allow_fallback:
+                        _fail(
+                            503,
+                            f"[MODO ESTRITO DE VOZ] Conversão de timbre RVC ({rvc_model}) falhou sobre o áudio Kokoro.",
+                            "kokoro_rvc",
+                            "local",
+                        )
+                    fallback_chain.append("kokoro_base")
+                    print(f"[{_ts()}] [OpenAmadeus Voice] RVC conversion failed; serving base Kokoro-TTS audio.")
 
-                    async def _kokoro_gen():
-                        yield kokoro_wav
-                    return _finish("audio/wav", _kokoro_gen(), "kokoro", "local", False)
-            except HTTPException:
-                raise
-            except Exception as e:
-                kokoro_err = e
-                print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS failed ({e}).")
-        else:
-            kokoro_err = RuntimeError("Kokoro-TTS não instalado.")
+                async def _kokoro_gen():
+                    yield kokoro_wav
+                return _finish("audio/wav", _kokoro_gen(), "kokoro", "local", False)
+        except HTTPException:
+            raise
+        except Exception as e:
+            kokoro_err = e
+            print(f"[{_ts()}] [OpenAmadeus Voice] Kokoro-TTS failed ({e}).")
 
         if not allow_fallback or "edge_rvc" not in permitted:
             _fail(
@@ -581,22 +548,8 @@ async def synthesize_speech(
         voice = "ja-JP-NanamiNeural" if eff_lang_code == "ja" else "en-US-JennyNeural"
     print(f"[{_ts()}] [OpenAmadeus Voice] Edge-TTS Synthesis (RVC: {use_rvc}, voice: {voice}) | Text: \"{clean_text}\"")
     try:
-        if use_rvc and not RVCManager.is_ready_to_spawn():
-            if not allow_fallback:
-                _fail(
-                    503,
-                    f"[MODO ESTRITO DE VOZ] O worker RVC ({rvc_model}) não está instalado e o fallback para voz sem timbre está bloqueado.",
-                    "edge_rvc",
-                    "hybrid",
-                )
-            fallback_chain.append("edge_base")
-            use_rvc = False
-
         if not use_rvc:
             return _finish("audio/mpeg", generate_edge_tts_stream(clean_text, voice=voice, rate=rate, pitch=pitch), "edge", "cloud", True)
-
-        if QwenTTSManager.is_running():
-            await QwenTTSManager.unload()
 
         edge_chunks = []
         async for chunk in generate_edge_tts_stream(clean_text, voice=voice, rate=rate, pitch=pitch):

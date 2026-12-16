@@ -11,6 +11,7 @@ import {
   SettingsSectionId,
   ClientTurnTelemetry,
 } from './types/amadeus';
+import type { DesktopUpdateInfo } from './types/desktop';
 import { SessionCache } from './services/sessionCache';
 import {
   BACKEND_URL,
@@ -42,8 +43,9 @@ import { useVoiceInput } from './hooks/useVoiceInput';
 import { useChatTurn } from './hooks/useChatTurn';
 import { useVision } from './hooks/useVision';
 import { useVisionCoPilot } from './hooks/useVisionCoPilot';
+import { useDesktopCompanion } from './hooks/useDesktopCompanion';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
-import { DesktopSourcePickerModal } from './components/vision/DesktopSourcePickerModal';
+import { DesktopCapturePickerModal } from './components/vision/DesktopCapturePickerModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
 import { AttachmentPreviewModal } from './components/vision/AttachmentPreviewModal';
 import type { PreviewableAttachment } from './components/vision/AttachmentTray';
@@ -52,23 +54,12 @@ import { MemoryInspectorModal } from './components/MemoryInspectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
-import { FloatingMascotView } from './components/FloatingMascotView';
-import { onDesktopEvent } from './services/desktopBridge';
 
 // Bounded cold-start retries for local FastAPI/Electron sidecar boot (non-blocking)
-const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000];
+const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
 
 export const App: React.FC = () => {
-  const [isFloatingMascot, setIsFloatingMascot] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('floating') === '1';
-  });
-  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
-      return 'connected';
-    }
-    return 'incoming';
-  });
+  const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
   const activeTurnIdRef = useRef(0);
   const mountedRef = useRef(true);
   const lastUserSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
@@ -119,9 +110,6 @@ export const App: React.FC = () => {
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => {
     try {
-      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('floating') === '1') {
-        return false;
-      }
       return localStorage.getItem('amadeus_onboarding_done') !== 'true';
     } catch {
       return false;
@@ -130,6 +118,54 @@ export const App: React.FC = () => {
   const [spriteRevision, setSpriteRevision] = useState<number>(1);
   const [previewAttachment, setPreviewAttachment] = useState<PreviewableAttachment | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateInfo | null>(null);
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string>(() => {
+    try {
+      return localStorage.getItem('amadeus_dismissed_update_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+    if (!bridge?.getUpdateInfo || !bridge?.onUpdateAvailable) return;
+    let active = true;
+    const unsub = bridge.onUpdateAvailable((info) => {
+      if (active && info?.available) setDesktopUpdate(info);
+    });
+    void bridge.getUpdateInfo().then((initial) => {
+      if (active && initial?.available) setDesktopUpdate(initial);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const visibleDesktopUpdate =
+    desktopUpdate?.available &&
+    desktopUpdate.latestVersion &&
+    desktopUpdate.latestVersion !== dismissedUpdateVer
+      ? desktopUpdate
+      : null;
+
+  const handleOpenUpdateRelease = useCallback(() => {
+    const url = visibleDesktopUpdate?.releaseUrl;
+    if (!url) return;
+    void window.amadeusDesktop?.openReleaseUrl?.(url);
+  }, [visibleDesktopUpdate]);
+
+  const handleDismissUpdate = useCallback(() => {
+    const ver = visibleDesktopUpdate?.latestVersion;
+    if (!ver) return;
+    setDismissedUpdateVer(ver);
+    try {
+      localStorage.setItem('amadeus_dismissed_update_v1', ver);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [visibleDesktopUpdate]);
 
   const handleSpritesUpdated = useCallback((status: SpritesStatusSnapshot) => {
     configureSpriteRuntime({
@@ -140,19 +176,6 @@ export const App: React.FC = () => {
     });
     setSpriteRevision(status.revision);
   }, []);
-
-  // Hydrate Sprite Studio runtime & Local Offline STT availability when backend is online
-  useEffect(() => {
-    if (!backendHealth) return;
-    void BackendService.getSpritesStatus(false).then((st) => {
-      if (st && mountedRef.current) handleSpritesUpdated(st);
-    });
-    void BackendService.getVoiceHubCatalog(false).then((cat) => {
-      if (!cat || !mountedRef.current) return;
-      const localStt = cat.items.find((i) => i.id === 'whisper_local')?.installed ?? false;
-      SpeechService.setLocalSttAvailable(localStt);
-    });
-  }, [backendHealth, handleSpritesUpdated]);
 
   const settings = usePersistedSettings({
     backendHealth,
@@ -454,11 +477,54 @@ export const App: React.FC = () => {
     };
   }, [refreshPersonaMemories, hydrateCognitiveState]);
 
+  // Hydrate Sprite Studio runtime & hot-reload state when backend comes online
+  useEffect(() => {
+    if (!backendHealth) return;
+    let active = true;
+    void BackendService.getSpritesStatus(false).then((st) => {
+      if (active && st && mountedRef.current) {
+        handleSpritesUpdated(st);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [backendHealth, handleSpritesUpdated]);
+
+  // Sync with Electron desktop sidecar lifecycle (instant hydration when sidecar becomes ready)
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+    if (!bridge) return;
+    let active = true;
+    const handleSidecarStatus = (status: { state: string; error?: string | null; logPath?: string }) => {
+      if (!active || !mountedRef.current) return;
+      if (status.state === 'ready') {
+        void handleRetryBackend();
+      } else if (status.state === 'error' && status.error) {
+        const logHint = status.logPath ? ` (${status.logPath})` : '';
+        setErrorNotice(`${status.error}${logHint}`);
+      }
+    };
+    const unsubscribe = bridge.onSidecarStatus(handleSidecarStatus);
+    void bridge.getSidecarStatus().then((st) => {
+      if (st) handleSidecarStatus(st);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [handleRetryBackend]);
+
   const vision = useVision({
     callState,
     apiKey,
     serverLlmProvider,
-    anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen || Boolean(previewAttachment),
+    anyModalOpen:
+      isMemoryModalOpen ||
+      isSettingsModalOpen ||
+      isLegalModalOpen ||
+      isOnboardingOpen ||
+      Boolean(previewAttachment),
   });
 
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
@@ -514,9 +580,27 @@ export const App: React.FC = () => {
     prepareTurnVisionPayload: vision.prepareTurnVisionPayload,
   });
 
+  const handleAcceptCall = useCallback(() => {
+    idleStageRef.current = 0;
+    setCallState('connected');
+    if (history.length === 0) {
+      void triggerCallGreeting(sessionId, true);
+    } else {
+      const lastMsg = [...history].reverse().find((m) => m.sender === 'amadeus');
+      if (lastMsg) {
+        setCurrentSubtitle(lastMsg.content);
+        setCurrentEmotion(lastMsg.emotion || 'neutral');
+        setCurrentPose(
+          lastMsg.pose || (lastMsg.emotion === 'thinking' ? 'crossed_arms' : 'default')
+        );
+      }
+    }
+  }, [history, sessionId, triggerCallGreeting]);
+
   const {
     isListening,
     setIsListening,
+    isTranscribing,
     interimTranscript,
     setInterimTranscript,
     micError,
@@ -527,9 +611,11 @@ export const App: React.FC = () => {
     voiceSettings,
     convLang,
     apiKey,
+    isBackendOnline: Boolean(backendHealth),
     isProcessing,
-    anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen,
+    anyModalOpen: isMemoryModalOpen || isSettingsModalOpen || isLegalModalOpen || isOnboardingOpen,
     micUnsupportedMsg: t.appNotices.micUnsupported,
+    onAcceptCall: handleAcceptCall,
     onTranscript: handleSendMessage,
     setCurrentEmotion,
   });
@@ -651,22 +737,28 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAcceptCall = () => {
-    idleStageRef.current = 0;
-    setCallState('connected');
-    if (history.length === 0) {
-      void triggerCallGreeting(sessionId, true);
-    } else {
-      const lastMsg = [...history].reverse().find((m) => m.sender === 'amadeus');
-      if (lastMsg) {
-        setCurrentSubtitle(lastMsg.content);
-        setCurrentEmotion(lastMsg.emotion || 'neutral');
-        setCurrentPose(
-          lastMsg.pose || (lastMsg.emotion === 'thinking' ? 'crossed_arms' : 'default')
-        );
-      }
-    }
-  };
+  const { isDesktop, handleToggleCompanionMode } = useDesktopCompanion({
+    callState,
+    personaName: persona.name,
+    emotion: currentEmotion,
+    pose: currentPose,
+    camera: currentCamera,
+    cameraMode: defaultCamera,
+    spriteRevision,
+    isSpeaking,
+    isListening,
+    isTranscribing,
+    isProcessing,
+    subtitle: currentSubtitle,
+    interimTranscript,
+    micError,
+    uiLang,
+    showEmotionHud,
+    onAcceptCall: handleAcceptCall,
+    onToggleMic: handleToggleMic,
+    onStopSpeaking: handleStopSpeaking,
+    onSendMessage: handleSendMessage,
+  });
 
   const handleEndCall = () => {
     resetActiveTurn(true);
@@ -678,90 +770,6 @@ export const App: React.FC = () => {
     setCallState('disconnected');
   };
 
-  const toggleMicRef = useRef(handleToggleMic);
-  toggleMicRef.current = handleToggleMic;
-
-  useEffect(() => {
-    const unsubFloating = onDesktopEvent<boolean>('amadeus://floating-mode', (enabled) => {
-      const next = Boolean(enabled);
-      setIsFloatingMascot(next);
-      if (next) setCallState('connected');
-    });
-    const unsubPtt = onDesktopEvent('amadeus://global-ptt', () => {
-      toggleMicRef.current();
-    });
-    return () => {
-      unsubFloating();
-      unsubPtt();
-    };
-  }, []);
-
-  if (isFloatingMascot) {
-    return (
-      <>
-        <FloatingMascotView
-          lang={uiLang}
-          personaName={persona.name}
-          emotion={currentEmotion}
-          pose={currentPose}
-          camera={currentCamera}
-          cameraMode={defaultCamera}
-          spriteRevision={spriteRevision}
-          isSpeaking={isSpeaking}
-          isListening={isListening}
-          isProcessing={isProcessing}
-          memoryPulse={memoryPulse}
-          currentSubtitle={currentSubtitle}
-          interimTranscript={interimTranscript}
-          screenActive={vision.screenActive}
-          pendingApprovals={sessionPendingApprovals}
-          onToggleMic={handleToggleMic}
-          onStopSpeaking={handleStopSpeaking}
-          onSendMessage={handleSendMessage}
-          onToggleScreen={() => void vision.toggleScreen()}
-          onApproveTool={handleApproveTool}
-          onRejectTool={handleRejectTool}
-          onDismissApproval={handleDismissApproval}
-        />
-        {vision.visionError && (
-          <div className="fixed top-2 left-2 right-2 z-50 pointer-events-auto">
-            <div className="flex items-start gap-2 p-2 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-[11px] font-sans shadow-lg">
-              <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-              <span className="flex-1">{vision.visionError}</span>
-              <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-        {vision.pendingConsent && (
-          <CloudVisionConsentModal
-            isOpen={Boolean(vision.pendingConsent)}
-            provider={vision.pendingConsent.provider}
-            onApprove={vision.approveCloudConsent}
-            onConfigureLocal={() => {
-              vision.dismissCloudConsent();
-              vision.updateVisionSettings({ engineMode: 'local' });
-            }}
-            onCancel={vision.dismissCloudConsent}
-            lang={uiLang}
-          />
-        )}
-        {vision.desktopSources && (
-          <DesktopSourcePickerModal
-            isOpen={Boolean(vision.desktopSources)}
-            sources={vision.desktopSources}
-            isLoading={vision.isLoadingDesktopSources}
-            onSelect={(id) => void vision.confirmDesktopSource(id)}
-            onRefresh={() => void vision.refreshDesktopSources()}
-            onCancel={vision.cancelDesktopSourcePicker}
-            lang={uiLang}
-          />
-        )}
-      </>
-    );
-  }
-
   if (callState === 'incoming') {
     return (
       <IncomingCallScreen
@@ -770,15 +778,16 @@ export const App: React.FC = () => {
         onAccept={handleAcceptCall}
         onDecline={() => setCallState('disconnected')}
         scanlines={scanlines}
+        spriteRevision={spriteRevision}
       />
     );
   }
 
   if (callState === 'disconnected') {
     return (
-      <div className="relative w-full h-screen flex flex-col items-center justify-center p-6 bg-[#09090b] font-mono text-center select-none">
+      <div className="relative w-full min-h-[100dvh] flex flex-col items-center justify-center p-4 sm:p-6 bg-[#09090b] font-mono text-center select-none overflow-y-auto">
         <LabBackground scanlines={scanlines} />
-        <div className="p-8 border border-amber-900/60 bg-[#0d0c0e]/95 max-w-md w-full space-y-5 shadow-[0_0_35px_rgba(0,0,0,0.9)] z-10">
+        <div className="p-6 sm:p-8 border border-amber-900/60 bg-[#0d0c0e]/95 max-w-md w-full space-y-5 shadow-[0_0_35px_rgba(0,0,0,0.9)] z-10">
           <div className="w-12 h-12 rounded-full border border-rose-500/60 bg-rose-950/50 text-rose-400 mx-auto flex items-center justify-center">
             <Phone className="w-6 h-6 rotate-[135deg]" />
           </div>
@@ -800,7 +809,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="relative w-full h-screen flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
+      className="relative w-full h-[100dvh] min-h-0 flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
@@ -865,13 +874,17 @@ export const App: React.FC = () => {
               ? 'DEDIC.'
               : 'AUTO'
         }
+        onToggleCompanionMode={isDesktop ? handleToggleCompanionMode : undefined}
+        updateInfo={visibleDesktopUpdate}
+        onOpenUpdateRelease={handleOpenUpdateRelease}
+        onDismissUpdate={handleDismissUpdate}
       />
 
       {vision.visionError && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-4">
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-3 sm:px-4">
           <div className="flex items-start gap-2 p-2.5 rounded border border-amber-500/50 bg-[#261505]/95 text-amber-200 text-xs font-sans shadow-lg">
             <Eye className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-            <span className="flex-1">{vision.visionError}</span>
+            <span className="flex-1 min-w-0 break-words">{vision.visionError}</span>
             <button onClick={() => vision.setVisionError(null)} className="shrink-0 hover:text-white" aria-label="Dismiss">
               <X className="w-4 h-4" />
             </button>
@@ -880,10 +893,10 @@ export const App: React.FC = () => {
       )}
 
       {micError && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-4">
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl px-3 sm:px-4">
           <div className="flex items-start gap-2 p-2.5 rounded border border-orange-500/50 bg-[#261505]/95 text-amber-200 text-xs font-sans shadow-lg">
             <MicOff className="w-4 h-4 shrink-0 mt-0.5 text-orange-400" />
-            <span className="flex-1">{micError}</span>
+            <span className="flex-1 min-w-0 break-words">{micError}</span>
             <button onClick={() => setMicError(null)} className="shrink-0 hover:text-white" title="Fechar aviso">
               <X className="w-4 h-4" />
             </button>
@@ -892,13 +905,13 @@ export const App: React.FC = () => {
       )}
 
       {learnedNotification && (
-        <div className="absolute top-16 right-6 z-50 px-4 py-2 rounded bg-[#1b152b] border border-purple-500 text-purple-200 text-xs shadow-[0_0_20px_rgba(168,85,247,0.4)] flex items-center gap-2 animate-bounce font-mono">
-          <Sparkles className="w-4 h-4 text-purple-400" />
-          <span className="font-bold">{learnedNotification}</span>
+        <div className="absolute top-16 left-4 right-4 sm:left-auto sm:right-6 max-w-md z-50 px-3.5 py-2 rounded bg-[#1b152b] border border-purple-500 text-purple-200 text-xs shadow-[0_0_20px_rgba(168,85,247,0.4)] flex items-center gap-2 animate-bounce font-mono">
+          <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
+          <span className="font-bold flex-1 min-w-0 break-words">{learnedNotification}</span>
           <button
             type="button"
             onClick={() => setLearnedNotification(null)}
-            className="ml-1 text-purple-300 hover:text-white"
+            className="ml-1 text-purple-300 hover:text-white shrink-0"
             aria-label="Dismiss"
           >
             <X className="w-3.5 h-3.5" />
@@ -906,7 +919,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <div className="flex-1 flex overflow-hidden relative z-10">
+      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative z-10">
         {viewMode === 'terminal' ? (
           <>
             <AppSidebar
@@ -925,7 +938,7 @@ export const App: React.FC = () => {
         onRetryBackend={() => void handleRetryBackend()}
             />
 
-            <main className="flex-1 flex flex-col justify-between overflow-hidden relative">
+            <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between overflow-hidden relative">
               <ChatFeedStream
                 lang={uiLang}
                 messages={history}
@@ -991,6 +1004,8 @@ export const App: React.FC = () => {
               camera={currentCamera}
               cameraMode={defaultCamera}
               onChangeCameraMode={handleSaveDefaultCamera}
+              onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
+              spriteRevision={spriteRevision}
               isProcessing={isProcessing}
               memoryPulse={memoryPulse}
               isSpeaking={isSpeaking}
@@ -1000,12 +1015,10 @@ export const App: React.FC = () => {
               affectState={affectState}
               showEmotionHud={showEmotionHud}
               onToggleEmotionHud={() => handleToggleEmotionHud()}
-              onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
-              spriteRevision={spriteRevision}
             />
           </>
         ) : (
-          <main className="flex-1 flex flex-col justify-between items-center relative overflow-hidden">
+          <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between items-center relative overflow-hidden">
             <div className="relative flex-1 w-full min-h-0 overflow-hidden flex items-center justify-center">
               <AmadeusSpriteView
                 lang={uiLang}
@@ -1025,13 +1038,13 @@ export const App: React.FC = () => {
               />
             </div>
 
-            <div className="w-full bg-gradient-to-t from-[#08090d] via-[#0c0e12]/95 to-transparent px-4 pb-2 z-20 space-y-2">
+            <div className="w-full shrink-0 bg-gradient-to-t from-[#08090d] via-[#0c0e12]/95 to-transparent px-2.5 sm:px-4 pb-2 z-20 space-y-1.5 sm:space-y-2 max-h-[58dvh] overflow-y-auto">
               <div className="w-full max-w-5xl mx-auto">
                 <AudioOscilloscope
                   lang={uiLang}
                   isActive={isSpeaking}
                   isListening={isListening}
-                  className="h-12 w-full"
+                  className="h-9 sm:h-12 w-full"
                 />
               </div>
 
@@ -1199,18 +1212,6 @@ export const App: React.FC = () => {
         />
       )}
 
-      {vision.desktopSources && (
-        <DesktopSourcePickerModal
-          isOpen={Boolean(vision.desktopSources)}
-          sources={vision.desktopSources}
-          isLoading={vision.isLoadingDesktopSources}
-          onSelect={(id) => void vision.confirmDesktopSource(id)}
-          onRefresh={() => void vision.refreshDesktopSources()}
-          onCancel={vision.cancelDesktopSourcePicker}
-          lang={uiLang}
-        />
-      )}
-
       <AttachmentPreviewModal
         target={previewAttachment}
         onClose={() => setPreviewAttachment(null)}
@@ -1220,6 +1221,8 @@ export const App: React.FC = () => {
         }}
         lang={uiLang}
       />
+
+      {isDesktop && <DesktopCapturePickerModal lang={uiLang} />}
 
       {isLegalModalOpen && (
         <LegalNoticeModal

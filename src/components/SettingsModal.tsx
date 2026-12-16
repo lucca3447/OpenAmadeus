@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
+import { OpenAmadeusMark } from './OpenAmadeusBrand';
 import {
   Volume2,
   X,
@@ -27,7 +28,12 @@ import {
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
 import { testApiKeyConnection } from '../services/llmCatalog';
-import { BackendService, BackendHealth, type SpritesStatusSnapshot } from '../services/backendService';
+import {
+  BackendService,
+  BackendHealth,
+  type SetupStatusSnapshot,
+  type SpritesStatusSnapshot,
+} from '../services/backendService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../hooks/usePersistedSettings';
 import { DEFAULT_VISION_SETTINGS, type VisionSettings } from '../services/vision/types';
@@ -137,6 +143,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const effectiveServerProvider = diagHealth?.activeLlmProvider || serverLlmProvider;
   const [diagVoice, setDiagVoice] = useState<VoiceEngineStatus | null>(null);
   const [diagTools, setDiagTools] = useState<McpToolsSnapshot | null>(null);
+  const [setupStatus, setSetupStatus] = useState<SetupStatusSnapshot | null>(null);
   const [localAffect, setLocalAffect] = useState<AffectState | null>(affectState ?? null);
   const [isResettingAffect, setIsResettingAffect] = useState(false);
   const [affectResetNotice, setAffectResetNotice] = useState<string | null>(null);
@@ -165,18 +172,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setIsRunningDiag(true);
     const remoteUrl = voiceSettings.qwenMode === 'local' ? undefined : voiceSettings.qwenRemoteUrl;
 
-    // 1. Fast local telemetry & MCP tools (<10ms) — never blocked by remote/local TTS worker pings
+    // 1. Fast local telemetry, MCP tools & system probe — never blocked by remote/local TTS worker pings
     const fastPromise = Promise.all([
       BackendService.getMetrics(),
       BackendService.checkHealth(force),
       BackendService.listTools(),
       BackendService.getAffectState(currentUiLang, activePersonaId),
-    ]).then(([m, h, tools, aff]) => {
+      BackendService.getSetupStatus(force),
+    ]).then(([m, h, tools, aff, setup]) => {
       if (!mountedRef.current) return;
       setBackendMetrics(m);
       setDiagHealth(h);
       setDiagTools(tools);
       if (aff) setLocalAffect(aff);
+      if (setup) setSetupStatus(setup);
     });
 
     // 2. Slower voice sub-engine ping runs independently without delaying MCP/Telemetry UI
@@ -423,12 +432,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       className="amadeus-modal-dialog animate-fadeIn select-none"
     >
       {/* Main Technical Workbench Frame */}
-      <div className="relative w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] max-w-5xl max-h-[90vh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
+      <div className="relative w-[calc(100vw-1rem)] sm:w-[calc(100vw-3rem)] max-w-5xl max-h-[90dvh] flex flex-col md:flex-row chalkboard-grid border border-orange-500/40 shadow-[0_0_50px_rgba(0,0,0,0.95)] overflow-hidden">
         {/* Subtle Radial Amber Spotlight */}
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_60%_25%,rgba(234,88,12,0.09),transparent_65%)] pointer-events-none" />
 
         {/* ================= LEFT COLUMN: COPPER PCB CAPSULES + VERTICAL POWER BUS ================= */}
-        <aside className="relative md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-amber-900/40 bg-black/45 p-4 flex flex-col justify-between z-10">
+        <aside className="relative md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-amber-900/40 bg-black/45 p-3 sm:p-4 flex flex-col justify-between z-10">
           {/* Vertical Glowing Conductor Line */}
           <div className="hidden md:block absolute left-9 top-6 bottom-16 bus-line-vertical z-0" />
 
@@ -456,7 +465,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   data-selected={selected}
                   onClick={() => setActiveSection(sec.id)}
                   onKeyDown={(e) => handleCapsuleKeyDown(e, idx)}
-                  className="copper-capsule px-4 py-2.5 flex items-center gap-3 text-left shrink-0 md:w-full"
+                  className="copper-capsule px-3 py-2 sm:px-4 sm:py-2.5 flex items-center gap-2.5 sm:gap-3 text-left shrink-0 md:w-full"
                 >
                   <span
                     className={`w-2.5 h-2.5 rounded-full shrink-0 transition-all ${
@@ -480,12 +489,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Bottom SETUP MENU Rectangular Plate + Horizontal Bus Line */}
           <div className="hidden md:block relative z-10 pt-6">
-            <div className="bg-black/95 border border-orange-500/60 px-3 py-2 shadow-[0_0_20px_rgba(249,115,22,0.2)]">
-              <div className="engraved-serif text-sm font-bold tracking-widest text-amber-100">
-                SETUP MENU
-              </div>
-              <div className="text-[9px] font-mono text-orange-400/80 tracking-widest uppercase">
-                OPENAMADEUS WORKBENCH
+            <div className="bg-black/95 border border-orange-500/60 px-3 py-2 shadow-[0_0_20px_rgba(249,115,22,0.2)] flex items-center gap-2.5">
+              <OpenAmadeusMark showDockAccent className="w-6 h-6 shrink-0" />
+              <div>
+                <div className="engraved-serif text-sm font-bold tracking-widest text-amber-100">
+                  SETUP MENU
+                </div>
+                <div className="text-[9px] font-mono text-orange-400/80 tracking-widest uppercase">
+                  OPENAMADEUS WORKBENCH
+                </div>
               </div>
             </div>
             <div className="bus-line-horizontal w-full mt-1" />
@@ -493,14 +505,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </aside>
 
         {/* ================= RIGHT COLUMN: ENGRAVED TECHNICAL WORKSPACE ================= */}
-        <div className="relative z-10 flex-1 flex flex-col min-h-0">
+        <div className="relative z-10 flex-1 flex flex-col min-h-0 min-w-0">
           {/* Top Section Header Bar */}
-          <div className="flex items-center justify-between px-6 py-4 border-b border-amber-900/40 bg-black/50">
-            <div>
-              <h2 id="amadeus-setup-title" className="engraved-heading text-lg md:text-xl font-bold uppercase">
+          <div className="flex items-center justify-between gap-2 px-4 py-3 sm:px-6 sm:py-4 border-b border-amber-900/40 bg-black/50">
+            <div className="min-w-0">
+              <h2 id="amadeus-setup-title" className="engraved-heading text-base sm:text-lg md:text-xl font-bold uppercase truncate">
                 {(t.sectionHeaders as Record<string, { title: string; sub: string }>)[activeSection]?.title}
               </h2>
-              <p className="text-[11px] font-mono text-orange-400/80 tracking-wider uppercase mt-0.5">
+              <p className="text-[10px] sm:text-[11px] font-mono text-orange-400/80 tracking-wider uppercase mt-0.5 truncate">
                 {(t.sectionHeaders as Record<string, { title: string; sub: string }>)[activeSection]?.sub}
               </p>
             </div>
@@ -510,7 +522,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={handleApplyAndClose}
               title={t.footer.applyCloseTitle}
               aria-label={t.footer.applyCloseTitle}
-              className="w-8 h-8 rounded-full border border-amber-900/60 bg-black/60 flex items-center justify-center text-zinc-400 hover:text-amber-200 hover:border-orange-400 transition-colors"
+              className="w-8 h-8 rounded-full border border-amber-900/60 bg-black/60 flex items-center justify-center text-zinc-400 hover:text-amber-200 hover:border-orange-400 transition-colors shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -522,7 +534,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             role="tabpanel"
             id={`setup-panel-${activeSection}`}
             aria-labelledby={`setup-tab-${activeSection}`}
-            className="flex-1 overflow-y-auto px-6 py-5 space-y-6 font-mono text-xs"
+            className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 space-y-6 font-mono text-xs"
           >
             {activeSection === 'cortex' && (
               <CortexTab
@@ -561,6 +573,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 handleTestVoice={handleTestVoice}
                 isTestingVoice={isTestingVoice}
                 voiceTestError={voiceTestError}
+                onOpenStorage={() => setActiveSection('system')}
               />
             )}
 
@@ -573,6 +586,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 isMainKeyGroq={isMainKeyGroq}
                 tempSttKey={tempSttKey}
                 setTempSttKey={setTempSttKey}
+                onOpenStorage={() => setActiveSection('system')}
               />
             )}
 
@@ -610,6 +624,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 diagHealth={diagHealth}
                 diagVoice={diagVoice}
                 diagTools={diagTools}
+                setupStatus={setupStatus}
+                onSetupStatusChange={setSetupStatus}
                 localAffect={localAffect}
                 isRunningDiag={isRunningDiag}
                 handleRunDiagnostics={handleRunDiagnostics}
@@ -624,7 +640,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onReopenOnboarding={
                   onReopenOnboarding
                     ? () => {
-                        onClose();
+                        handleDialogClose();
                         onReopenOnboarding();
                       }
                     : undefined
@@ -634,15 +650,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Bottom Action Bar */}
-          <div className="px-6 py-3.5 border-t border-amber-900/40 bg-black/75 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-400">
-              <Layers className="w-3.5 h-3.5 text-orange-400" />
-              <span>{t.footer.busPersistence}</span>
+          <div className="px-4 py-3 sm:px-6 sm:py-3.5 border-t border-amber-900/40 bg-black/75 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[10px] sm:text-[11px] font-mono text-zinc-400 min-w-0">
+              <Layers className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <span className="truncate">{t.footer.busPersistence}</span>
             </div>
             <button
               type="button"
               onClick={handleApplyAndClose}
-              className="copper-capsule px-5 py-2 flex items-center gap-2 text-amber-100 hover:text-white"
+              className="copper-capsule px-4 sm:px-5 py-2 flex items-center gap-2 text-amber-100 hover:text-white shrink-0 ml-auto"
             >
               {savedSuccess ? (
                 <Check className="w-4 h-4 text-emerald-400" />

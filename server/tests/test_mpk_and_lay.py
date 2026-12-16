@@ -76,7 +76,7 @@ class TestMpkAndLay(unittest.TestCase):
                 mpk_file,
                 [
                     ("OKR_JLD.lay", b"ignore-okabe", False),
-                    ("CRS_JLD.lay", b"LAYDATA1234", True),
+                    ("CRS_JLD_.lay", b"LAYDATA1234", True),
                     ("CRS_JLD.png", b"\x89PNG\r\n\x1a\nMOCK", False),
                 ],
             )
@@ -101,16 +101,14 @@ class TestMpkAndLay(unittest.TestCase):
     def test_lay_compositor_30x30_shared_canvas_and_alpha_quantization(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            # 64x64 RGBA atlas with two 32x32 cells containing distinct colors inside 1px border
             atlas = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
             for y in range(1, 31):
                 for x in range(1, 31):
-                    atlas.putpixel((x, y), (220, 40, 40, 255))       # cell (0,0) = red
-                    atlas.putpixel((x + 32, y), (40, 200, 80, 255))  # cell (32,0) = green
+                    atlas.putpixel((x, y), (220, 40, 40, 255))
+                    atlas.putpixel((x + 32, y), (40, 200, 80, 255))
             tex_path = tmp_path / "CRS_JLD.png"
             atlas.save(tex_path, format="PNG")
 
-            # Two states: 0x40000100 (left tile only) and 0x40000101 (left + right tile)
             lay_bytes = _build_synthetic_lay_float16([
                 (0x40000100, [(0.0, 0.0, 1.0, 1.0)]),
                 (0x40000101, [(0.0, 0.0, 1.0, 1.0), (30.0, 0.0, 33.0, 1.0)]),
@@ -135,15 +133,12 @@ class TestMpkAndLay(unittest.TestCase):
 
             with Image.open(out_dir / "CRS_JLD_40000100.png") as im0, \
                  Image.open(out_dir / "CRS_JLD_40000101.png") as im1:
-                # Shared canvas guarantees zero lip-sync jitter
                 self.assertEqual(im0.size, (60, 30))
                 self.assertEqual(im1.size, (60, 30))
                 rgba0 = im0.convert("RGBA")
                 rgba1 = im1.convert("RGBA")
-                # Left tile is opaque red in both
                 self.assertGreater(rgba0.getpixel((10, 10))[0], 180)
                 self.assertEqual(rgba0.getpixel((10, 10))[3], 255)
-                # Right half is transparent in state 0, opaque green in state 1
                 self.assertEqual(rgba0.getpixel((45, 10))[3], 0)
                 self.assertGreater(rgba1.getpixel((45, 10))[1], 160)
                 self.assertEqual(rgba1.getpixel((45, 10))[3], 255)
@@ -155,9 +150,9 @@ class TestMpkAndLay(unittest.TestCase):
             atlas = Image.new("RGBA", (96, 32), (0, 0, 0, 0))
             for y in range(1, 31):
                 for x in range(1, 31):
-                    atlas.putpixel((x, y), (30, 80, 200, 255))       # base body (blue)
-                    atlas.putpixel((x + 32, y), (220, 180, 40, 255)) # face (gold)
-                    atlas.putpixel((x + 64, y), (200, 40, 120, 255)) # mouth (pink)
+                    atlas.putpixel((x, y), (30, 80, 200, 255))
+                    atlas.putpixel((x + 32, y), (220, 180, 40, 255))
+                    atlas.putpixel((x + 64, y), (200, 40, 120, 255))
             tex_path = tmp_path / "CRS_JLE.png"
             atlas.save(tex_path, format="PNG")
 
@@ -166,7 +161,6 @@ class TestMpkAndLay(unittest.TestCase):
                 (0x20000001, [(30.0, 0.0, 33.0, 1.0)]),
                 (0x40000100, [(60.0, 0.0, 65.0, 1.0)]),
             ])
-            # Append 3 trailing 1-byte mask flags (real CRS_JLE_.lay / CRS_JLF_.lay layout)
             lay_path = tmp_path / "CRS_JLE_.lay"
             lay_path.write_bytes(raw_lay + bytes([0, 1, 0]))
 
@@ -183,9 +177,9 @@ class TestMpkAndLay(unittest.TestCase):
             with Image.open(written[0]) as im:
                 self.assertEqual(im.size, (90, 30))
                 rgba = im.convert("RGBA")
-                self.assertGreater(rgba.getpixel((15, 15))[2], 160)  # base blue
-                self.assertGreater(rgba.getpixel((45, 15))[0], 180)  # face gold
-                self.assertGreater(rgba.getpixel((75, 15))[0], 160)  # mouth pink
+                self.assertGreater(rgba.getpixel((15, 15))[2], 160)
+                self.assertGreater(rgba.getpixel((45, 15))[0], 180)
+                self.assertGreater(rgba.getpixel((75, 15))[0], 160)
 
 
 if __name__ == "__main__":

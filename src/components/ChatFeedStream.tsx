@@ -19,6 +19,7 @@ import {
 import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
 import { ToolApprovalCard } from './ToolApprovalCard';
+import { OpenAmadeusLockup } from './OpenAmadeusBrand';
 
 interface ChatFeedStreamProps {
   messages: ChatMessage[];
@@ -303,17 +304,17 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 
   return (
     <div
-      className={`flex gap-3.5 max-w-4xl ${
+      className={`flex gap-2 sm:gap-3.5 w-full max-w-4xl min-w-0 ${
         isUser ? 'ml-auto justify-end' : 'mr-auto justify-start'
       }`}
     >
       {/* Kurisu Astrolabe Avatar */}
       {!isUser && (
-        <div className="relative w-10 h-10 shrink-0 flex items-center justify-center select-none mt-1">
-          <svg className="absolute inset-0 w-10 h-10 spin-cw-slow pointer-events-none" viewBox="0 0 48 48">
+        <div className="relative w-8 h-8 sm:w-10 sm:h-10 shrink-0 flex items-center justify-center select-none mt-1">
+          <svg className="absolute inset-0 w-8 h-8 sm:w-10 sm:h-10 spin-cw-slow pointer-events-none" viewBox="0 0 48 48">
             <circle cx="24" cy="24" r="22" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.75" />
           </svg>
-          <div className="w-8 h-8 rounded-full border border-orange-400 overflow-hidden bg-[#120e0b] p-0.5 shadow-[0_0_12px_rgba(249,115,22,0.35)]">
+          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-orange-400 overflow-hidden bg-[#120e0b] p-0.5 shadow-[0_0_12px_rgba(249,115,22,0.35)]">
             <img
               src={personaAvatarUrl}
               alt={personaName}
@@ -324,7 +325,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
       )}
 
       {/* Message Content Container */}
-      <div className={`space-y-1.5 ${isUser ? 'text-right max-w-2xl' : 'text-left max-w-3xl flex-1'}`}>
+      <div className={`space-y-1.5 min-w-0 ${isUser ? 'text-right max-w-[85%] sm:max-w-2xl' : 'text-left max-w-3xl flex-1'}`}>
         {/* Message Header Tag */}
         <div
           className={`flex items-center gap-2 font-mono text-[11px] select-none ${
@@ -350,7 +351,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 
         {/* Message Deck Plate */}
         <div
-          className={`p-4 text-sm leading-relaxed relative ${
+          className={`p-3 sm:p-4 text-sm leading-relaxed relative break-words min-w-0 ${
             isUser
               ? 'bg-gradient-to-b from-[#1c140e] to-[#0e0a08] border border-amber-700/60 text-amber-50 shadow-[0_6px_20px_rgba(0,0,0,0.8)]'
               : 'widescreen-steel-deck text-zinc-100'
@@ -465,7 +466,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 
       {/* Operator Badge */}
       {isUser && (
-        <div className="w-9 h-9 rounded-full border border-amber-700/70 bg-[#18110c] text-amber-300 flex items-center justify-center engraved-serif font-bold text-xs shrink-0 select-none mt-1 shadow-[0_0_10px_rgba(249,115,22,0.2)]">
+        <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-amber-700/70 bg-[#18110c] text-amber-300 flex items-center justify-center engraved-serif font-bold text-[11px] sm:text-xs shrink-0 select-none mt-1 shadow-[0_0_10px_rgba(249,115,22,0.2)]">
           OP
         </div>
       )}
@@ -531,33 +532,30 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   }, []);
 
   const handleCopy = useCallback((id: string, text: string) => {
-    void navigator.clipboard?.writeText(text).catch(() => {});
+    navigator.clipboard?.writeText(text);
     setCopiedId(id);
     if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => setCopiedId(null), 2000);
   }, []);
 
   const handleCopyCode = useCallback((codeKey: string, codeText: string) => {
-    void navigator.clipboard?.writeText(codeText).catch(() => {});
+    navigator.clipboard?.writeText(codeText);
     setCopiedCodeId(codeKey);
     if (copyCodeTimerRef.current !== null) clearTimeout(copyCodeTimerRef.current);
     copyCodeTimerRef.current = setTimeout(() => setCopiedCodeId(null), 2000);
   }, []);
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 chalkboard-grid">
+    <div className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 space-y-4 sm:space-y-6 chalkboard-grid min-w-0">
       {messages.length === 0 ? (
-        <div className="h-full flex flex-col items-center justify-center text-center p-8 text-zinc-400 space-y-4 select-none">
-          {/* Clockwork Orbital Gear Emblem */}
-          <div className="relative w-20 h-20 flex items-center justify-center">
-            <svg className="w-20 h-20 spin-cw-slow" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" r="44" fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="6 4" opacity="0.7" />
-              <circle cx="50" cy="50" r="34" fill="none" stroke="#fbbf24" strokeWidth="1" opacity="0.4" />
-              <path d="M50 2 L50 12 M50 88 L50 98 M2 50 L12 50 M88 50 L98 50" stroke="#f97316" strokeWidth="2" />
-            </svg>
-            <span className="absolute engraved-serif font-bold text-orange-400 text-lg tracking-widest">
-              OA
-            </span>
+        <div className="min-h-full flex flex-col items-center justify-center text-center p-4 sm:p-8 text-zinc-400 space-y-4 select-none">
+          {/* Analog CRT Brand Lockup */}
+          <div className="relative px-5 py-4 sm:px-7 sm:py-5 bg-[#090A0C] border border-amber-500/30 shadow-[0_0_28px_rgba(255,176,0,0.08)] max-w-full">
+            <span className="absolute top-0 left-0 w-2.5 h-2.5 border-t-2 border-l-2 border-amber-400" />
+            <span className="absolute top-0 right-0 w-2.5 h-2.5 border-t-2 border-r-2 border-amber-400" />
+            <span className="absolute bottom-0 left-0 w-2.5 h-2.5 border-b-2 border-l-2 border-amber-400" />
+            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 border-b-2 border-r-2 border-amber-400" />
+            <OpenAmadeusLockup tight className="h-10 sm:h-14 w-auto max-w-full" title="OpenAmadeus" />
           </div>
 
           <div className="space-y-1.5 max-w-md">

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
 import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -39,7 +40,7 @@ class _SpriteJob:
     stage: str = "queued"
     current: int = 0
     total: int = 0
-    message: str = "Iniciando..."
+    message: str = ""
     done: bool = False
     error: Optional[str] = None
     result: Optional[Dict[str, Any]] = None
@@ -74,7 +75,7 @@ def _spawn_import_job(source_path: Path, cleanup_dir: Optional[Path] = None) -> 
             res = await asyncio.to_thread(sprite_manager.import_from_path, source_path, _progress)
             job.stage = "done"
             job.result = res
-            job.message = f"{res.get('imported', 0)} sprites importados com sucesso."
+            job.message = str(res.get("imported", 0))
             job.done = True
             job.updated_at = time.monotonic()
         except Exception as exc:
@@ -86,11 +87,7 @@ def _spawn_import_job(source_path: Path, cleanup_dir: Optional[Path] = None) -> 
             job.updated_at = time.monotonic()
         finally:
             if cleanup_dir is not None:
-                try:
-                    import shutil
-                    shutil.rmtree(cleanup_dir, ignore_errors=True)
-                except Exception:
-                    pass
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
 
     asyncio.create_task(_runner())
     return job_id
@@ -107,7 +104,7 @@ async def import_from_steam() -> Dict[str, Any]:
     if not mpk_path:
         raise HTTPException(
             status_code=404,
-            detail="STEINS;GATE 0 (USRDIR/chara.mpk) nao foi detectado automaticamente na Steam.",
+            detail="STEINS;GATE 0 (USRDIR/chara.mpk) was not auto-detected in Steam/GOG libraries.",
         )
     job_id = _spawn_import_job(mpk_path)
     return {"job_id": job_id, "source": str(mpk_path)}
@@ -117,10 +114,10 @@ async def import_from_steam() -> Dict[str, Any]:
 async def import_from_local_path(req: ImportPathRequest) -> Dict[str, Any]:
     cleaned = (req.path or "").strip().strip('"').strip("'")
     if not cleaned:
-        raise HTTPException(status_code=400, detail="Informe o caminho do arquivo .mpk, .zip ou pasta.")
+        raise HTTPException(status_code=400, detail="Provide a path to a .mpk, .zip, or sprite folder.")
     p = Path(cleaned).expanduser()
     if not p.exists():
-        raise HTTPException(status_code=404, detail=f"Caminho nao encontrado: {cleaned}")
+        raise HTTPException(status_code=404, detail=f"Path not found: {cleaned}")
     job_id = _spawn_import_job(p)
     return {"job_id": job_id, "source": str(p)}
 
@@ -132,7 +129,7 @@ async def import_from_upload(request: Request) -> Dict[str, Any]:
     leaf = Path(raw_name).name
     suffix = Path(leaf).suffix.lower()
     if suffix not in (".zip", ".mpk"):
-        raise HTTPException(status_code=400, detail="Envie um arquivo .zip ou chara.mpk.")
+        raise HTTPException(status_code=400, detail="Upload must be a .zip archive or chara.mpk.")
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="amadeus_upload_"))
     dest_file = tmp_dir / f"upload{suffix}"
@@ -142,21 +139,18 @@ async def import_from_upload(request: Request) -> Dict[str, Any]:
             async for chunk in request.stream():
                 written += len(chunk)
                 if written > MAX_SPRITE_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Upload excede o limite de 2.5 GB.")
+                    raise HTTPException(status_code=413, detail="Upload exceeds the 2.5 GB safety limit.")
                 f.write(chunk)
     except HTTPException:
-        import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
     except Exception as exc:
-        import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise HTTPException(status_code=500, detail=f"Falha ao receber arquivo: {exc}")
+        raise HTTPException(status_code=500, detail=f"Failed receiving upload: {exc}")
 
     if written == 0:
-        import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise HTTPException(status_code=400, detail="Arquivo enviado esta vazio.")
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
     job_id = _spawn_import_job(dest_file, cleanup_dir=tmp_dir)
     return {"job_id": job_id, "bytes": written, "filename": leaf}
@@ -166,12 +160,16 @@ async def import_from_upload(request: Request) -> Dict[str, Any]:
 async def stream_sprite_job_events(job_id: str) -> StreamingResponse:
     job = _jobs.get(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job de importacao nao encontrado.")
+        raise HTTPException(status_code=404, detail="Sprite import job not found.")
 
     async def _event_gen() -> AsyncGenerator[str, None]:
         last_sig: Optional[tuple] = None
         while True:
-            pct = int(round((job.current / job.total) * 100)) if job.total > 0 else (100 if job.done and not job.error else 0)
+            pct = (
+                int(round((job.current / job.total) * 100))
+                if job.total > 0
+                else (100 if job.done and not job.error else 0)
+            )
             sig = (job.stage, job.current, job.total, job.message, job.done, job.error)
             if sig != last_sig:
                 last_sig = sig
@@ -225,7 +223,7 @@ async def download_custom_pack_template() -> Response:
 async def serve_sprite_asset(pack_id: str, filename: str, v: Optional[str] = Query(default=None)):
     file_path = await asyncio.to_thread(sprite_manager.resolve_sprite_file, pack_id, filename)
     if not file_path:
-        raise HTTPException(status_code=404, detail="Sprite nao encontrado.")
+        raise HTTPException(status_code=404, detail="Sprite not found.")
     headers = (
         {"Cache-Control": "public, max-age=31536000, immutable"}
         if v

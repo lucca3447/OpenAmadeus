@@ -92,7 +92,7 @@ export const SubtitleBox: React.FC<SubtitleBoxProps> = ({
   const emotionDisplay = EMOTION_I18N[appLang]?.[emotion] || emotion.toUpperCase();
 
   return (
-    <div className="w-full max-w-5xl mx-auto flex flex-col gap-3 font-mono">
+    <div className="w-full max-w-5xl mx-auto flex flex-col gap-2 sm:gap-3 font-mono">
       {/* Quick Suggestions Chips */}
       {onTopicClick && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs font-mono scrollbar-none">
@@ -113,15 +113,15 @@ export const SubtitleBox: React.FC<SubtitleBoxProps> = ({
       )}
 
       {/* Widescreen Brushed Steel Deck */}
-      <div className="widescreen-steel-deck px-6 py-4 rounded-sm relative mt-2">
+      <div className="widescreen-steel-deck px-3.5 py-3 sm:px-6 sm:py-4 rounded-sm relative mt-2">
         {/* Top-Left Floating Copper PCB Speaker Pill */}
-        <div className="absolute -top-3.5 left-5 copper-capsule px-4 py-0.5 flex items-center gap-2">
-          <span className="w-1.5 h-1.5 rounded-full bg-orange-400 shadow-[0_0_6px_#fb923c]" />
-          <span className="engraved-serif text-xs font-bold text-amber-200 tracking-widest">
+        <div className="absolute -top-3.5 left-3 sm:left-5 copper-capsule px-2.5 sm:px-4 py-0.5 flex items-center gap-1.5 sm:gap-2 max-w-[calc(100%-8.5rem)] sm:max-w-[65%]">
+          <span className="w-1.5 h-1.5 rounded-full bg-orange-400 shadow-[0_0_6px_#fb923c] shrink-0" />
+          <span className="engraved-serif text-[11px] sm:text-xs font-bold text-amber-200 tracking-widest truncate">
             {speakerName.toUpperCase()}
           </span>
           {showEmotionHud && (
-            <span className="text-[10px] font-mono text-orange-400/80 border-l border-orange-500/30 pl-2">
+            <span className="hidden sm:inline shrink-0 text-[10px] font-mono text-orange-400/80 border-l border-orange-500/30 pl-2">
               {emotion.toUpperCase()}
             </span>
           )}
@@ -129,17 +129,17 @@ export const SubtitleBox: React.FC<SubtitleBoxProps> = ({
 
         {/* Top-Right Mood Status Tag */}
         {showEmotionHud && (
-          <div className={`absolute -top-3 right-5 text-[10px] font-mono px-2.5 py-0.5 rounded-sm border bg-[#0e0c0a] ${emotionColor}`}>
+          <div className={`absolute -top-3 right-3 sm:right-5 text-[10px] font-mono px-2 sm:px-2.5 py-0.5 rounded-sm border bg-[#0e0c0a] max-w-[42%] truncate ${emotionColor}`}>
             {emotionDisplay}
           </div>
         )}
 
         {/* Main Dialogue Area + 3D Spinning Gold Gimbal Ring */}
-        <div className="flex items-center justify-between gap-4 pt-1">
-          <div className="min-h-[48px] flex-1 text-sm md:text-[15px] leading-relaxed text-zinc-100 font-sans drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)]">
+        <div className="flex items-center justify-between gap-2.5 sm:gap-4 pt-1.5 sm:pt-1">
+          <div className="min-h-[40px] sm:min-h-[48px] max-h-24 sm:max-h-36 overflow-y-auto pr-1 flex-1 min-w-0 text-[13px] sm:text-sm md:text-[15px] leading-relaxed text-zinc-100 font-sans drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)] break-words">
             {isProcessing ? (
-              <div className="flex items-center gap-2 text-orange-400 font-mono text-xs pt-2">
-                <span className="w-2 h-2 rounded-full bg-orange-400 animate-ping" />
+              <div className="flex items-center gap-2 text-orange-400 font-mono text-xs pt-1 sm:pt-2">
+                <span className="w-2 h-2 rounded-full bg-orange-400 animate-ping shrink-0" />
                 <span>{t.processingText}</span>
               </div>
             ) : (
@@ -154,12 +154,12 @@ export const SubtitleBox: React.FC<SubtitleBoxProps> = ({
 
           {/* 3D Spinning Gold Gimbal Ring Indicator */}
           <div
-            className="relative w-10 h-10 shrink-0 flex items-center justify-center"
+            className="relative w-8 h-8 sm:w-10 sm:h-10 shrink-0 flex items-center justify-center"
             style={{ perspective: '200px' }}
             title={t.dialogueSyncTitle}
           >
-            <div className="w-8 h-8 rounded-full border-2 border-amber-400 shadow-[0_0_12px_#f59e0b] gimbal-ring-3d" />
-            <div className="absolute w-2 h-2 rounded-full bg-orange-400 shadow-[0_0_8px_#f97316]" />
+            <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-full border-2 border-amber-400 shadow-[0_0_12px_#f59e0b] gimbal-ring-3d" />
+            <div className="absolute w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-orange-400 shadow-[0_0_8px_#f97316]" />
           </div>
         </div>
       </div>

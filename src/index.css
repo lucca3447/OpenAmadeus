@@ -12,20 +12,6 @@
     color: #f1f5f9;
     font-family: 'Inter', system-ui, sans-serif;
   }
-
-  html.amadeus-floating,
-  html.amadeus-floating body,
-  html.amadeus-floating #root {
-    background-color: transparent !important;
-  }
-
-  .amadeus-drag-region {
-    -webkit-app-region: drag;
-  }
-
-  .amadeus-no-drag {
-    -webkit-app-region: no-drag;
-  }
 }
 
 /* OpenAmadeus Technical Chalkboard Grid */
@@ -116,6 +102,16 @@
 
 .engraved-toggle[data-active="false"]:hover {
   color: #a1a1aa;
+}
+
+@media (max-width: 639px) {
+  .engraved-label {
+    font-size: 0.95rem;
+  }
+
+  .engraved-toggle {
+    font-size: 0.85rem;
+  }
 }
 
 /* Smoked Glass & Copper PCB Capsule */
@@ -472,4 +468,20 @@ details.amadeus-details[open] > summary::before {
   details.amadeus-details[open]::details-content {
     block-size: auto;
   }
+}
+
+/* Electron Floating Companion Transparent Window Mode */
+html.companion-transparent,
+html.companion-transparent body,
+html.companion-transparent #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+.companion-drag {
+  -webkit-app-region: drag;
+}
+
+.companion-no-drag {
+  -webkit-app-region: no-drag;
 }

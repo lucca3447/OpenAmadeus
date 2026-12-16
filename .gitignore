@@ -10,9 +10,10 @@ lerna-debug.log*
 # Dependencies
 node_modules/
 dist/
-dist-ssr/
 dist-electron/
 release/
+build/
+dist-ssr/
 *.local
 
 # Editor directories and files
@@ -68,9 +69,6 @@ CONTEXT.md
 
 # Silero VAD + onnxruntime assets (copied by scripts/copy-vad-assets.mjs on npm install)
 public/vad/
-
-# Bundled desktop tools fetched during electron:pack / electron:dist (uv.exe)
-build/bin/
 
 # Local test videos and scratch audio artifacts
 videosteste/

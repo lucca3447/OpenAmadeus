@@ -68,12 +68,16 @@ export class SpeechService {
     micCapture.setMicConfig(config);
   }
 
+  static getEffectiveGroqKey(): string {
+    return micCapture.getEffectiveGroqKey();
+  }
+
   static setLocalSttAvailable(available: boolean): void {
     micCapture.setLocalSttAvailable(available);
   }
 
-  static getEffectiveGroqKey(): string {
-    return micCapture.getEffectiveGroqKey();
+  static isLocalSttAvailable(): boolean {
+    return micCapture.isLocalSttAvailable();
   }
 
   static getMicAnalyser(): AnalyserNode | null {
@@ -85,9 +89,10 @@ export class SpeechService {
     onStateChange: SpeechStateCallback,
     onError?: (message: string) => void,
     onInterim?: (text: string) => void,
-    onUtteranceEnd?: () => void
+    onUtteranceEnd?: () => void,
+    onTranscribing?: (transcribing: boolean) => void
   ): boolean {
-    return micCapture.initRecognition(onResult, onStateChange, onError, onInterim, onUtteranceEnd);
+    return micCapture.initRecognition(onResult, onStateChange, onError, onInterim, onUtteranceEnd, onTranscribing);
   }
 
   static startListening(): Promise<boolean> {

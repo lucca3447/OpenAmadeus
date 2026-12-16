@@ -125,12 +125,22 @@ class TestSentenceStream(unittest.TestCase):
         from app.services.llm.gemini import build_gemini_generation_config
         from app.services.llm.providers import apply_groq_latency_params
 
-        fast_gem_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=False)
-        deep_gem_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=True)
         latest_lite = build_gemini_generation_config("gemini-flash-lite-latest", enable_reasoning=False)
-        self.assertEqual(fast_gem_25.get("thinkingConfig"), {"thinkingBudget": 0})
-        self.assertNotIn("thinkingConfig", deep_gem_25)
+        latest_flash = build_gemini_generation_config("gemini-flash-latest", enable_reasoning=False)
         self.assertNotIn("thinkingConfig", latest_lite)
+        self.assertNotIn("thinkingConfig", latest_flash)
+
+        fast_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=False)
+        deep_25 = build_gemini_generation_config("gemini-2.5-flash", enable_reasoning=True)
+        self.assertEqual(fast_25.get("thinkingConfig"), {"thinkingBudget": 0})
+        self.assertNotIn("thinkingConfig", deep_25)
+
+        fast_3 = build_gemini_generation_config("gemini-3.1-flash-lite", enable_reasoning=False)
+        deep_3 = build_gemini_generation_config("gemini-3.1-flash-lite", enable_reasoning=True)
+        self.assertEqual(fast_3.get("thinkingConfig"), {"thinkingLevel": "MINIMAL"})
+        self.assertNotIn("thinkingConfig", deep_3)
+
+        self.assertNotIn("thinkingConfig", build_gemini_generation_config("gemini-2.5-pro", enable_reasoning=False))
 
         qwen_fast = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=False)
         qwen_deep = apply_groq_latency_params({}, "qwen/qwen3.8-27b", enable_reasoning=True)
@@ -294,6 +304,31 @@ class TestSentenceStream(unittest.TestCase):
             "<call:default_api:web_media__open_media_url{source:youtube,url:https://www.youtube.com/watch?v=2oPA23bknVE}"
         )
         self.assertEqual(clean, "Vou abrir agora.")
+
+    def test_canonical_ja_short_sentence_no_deadlock_and_untagged_merge_guard(self):
+        # 1. Short translated sentence followed by space + next <!--ja:...--> must emit during feed(), not stall until flush()
+        s = SentenceStream()
+        ev = s.feed("<!--ja:えっ、本当？--> Sério? <!--ja:すごいじゃない！--> Que incrível, isso realmente funcionou! ")
+        self.assertEqual(
+            ev,
+            [
+                ("ja", "えっ、本当？"),
+                ("sentence", "Sério?"),
+                ("ja", "すごいじゃない！"),
+                ("sentence", "Que incrível, isso realmente funcionou!"),
+            ],
+        )
+
+        # 2. Short untagged opening sentence must not swallow the following <!--ja:...--> into the first sentence
+        ev2, _ = run(["Oi! <!--ja:調子はどう？--> Como você está indo hoje?"])
+        self.assertEqual(
+            ev2,
+            [
+                ("sentence", "Oi!"),
+                ("ja", "調子はどう？"),
+                ("sentence", "Como você está indo hoje?"),
+            ],
+        )
 
 
 if __name__ == "__main__":

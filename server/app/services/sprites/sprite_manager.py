@@ -32,6 +32,7 @@ _SAFE_PNG_RE = re.compile(r"^[a-zA-Z0-9_.-]+\.png$")
 
 MAX_ZIP_FILES = 1000
 MAX_ZIP_UNCOMPRESSED_BYTES = 500 * 1024 * 1024  # 500 MB
+_ZIP_COPY_CHUNK = 64 * 1024
 
 ProgressCallback = Callable[[str, int, int, str], None]
 
@@ -167,7 +168,7 @@ def set_active_pack(pack_id: str) -> Dict[str, Any]:
     status = get_sprites_status(include_steam_probe=False)
     valid = {p["id"] for p in status["packs"]}
     if cleaned not in valid:
-        raise ValueError(f"Pack de sprites desconhecido: {pack_id}")
+        raise ValueError(f"Unknown sprite pack: {pack_id}")
     bump_revision(active_pack_id=cleaned)
     return get_sprites_status(include_steam_probe=False)
 
@@ -203,20 +204,38 @@ def _sanitize_pack_id(raw_id: str) -> str:
 
 def _validate_custom_manifest(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
-        raise ValueError("manifest.json deve ser um objeto JSON.")
-    emotions = raw.get("emotions")
-    if not isinstance(emotions, dict) or not emotions:
-        raise ValueError("manifest.json deve conter o mapa 'emotions' com ao menos uma emocao.")
+        raise ValueError("manifest.json must be a JSON object.")
+    emotions_raw = raw.get("emotions")
+    if not isinstance(emotions_raw, dict) or not emotions_raw:
+        raise ValueError("manifest.json must define a non-empty 'emotions' map.")
     default_sprite = str(raw.get("default_sprite") or "").strip()
-    if not default_sprite or not _SAFE_PNG_RE.fullmatch(default_sprite):
-        raise ValueError("manifest.json deve definir 'default_sprite' apontando para um .png valido.")
+    if not default_sprite or not _SAFE_PNG_RE.fullmatch(default_sprite) or ".." in default_sprite:
+        raise ValueError("manifest.json must define 'default_sprite' pointing to a valid .png filename.")
+
+    clean_emotions: Dict[str, Dict[str, str]] = {}
+    for emo, mapping in emotions_raw.items():
+        if not isinstance(emo, str) or not isinstance(mapping, dict):
+            continue
+        clean_map: Dict[str, str] = {}
+        for slot in ("closed", "half", "open", "blink"):
+            val = mapping.get(slot)
+            if isinstance(val, str):
+                fname = val.strip()
+                if fname and _SAFE_PNG_RE.fullmatch(fname) and ".." not in fname:
+                    clean_map[slot] = fname
+        if clean_map:
+            clean_emotions[emo.strip().lower()] = clean_map
+
+    if not clean_emotions:
+        raise ValueError("manifest.json 'emotions' map contains no valid .png references.")
+
     return {
         "schema_version": int(raw.get("schema_version") or 1),
         "id": _sanitize_pack_id(str(raw.get("id") or raw.get("name") or "custom-pack")),
         "name": str(raw.get("name") or "Custom Avatar Pack")[:80],
         "author": str(raw.get("author") or "")[:80],
         "default_sprite": default_sprite,
-        "emotions": emotions,
+        "emotions": clean_emotions,
     }
 
 
@@ -229,7 +248,7 @@ def _import_custom_pack_dir(src_dir: Path, progress_cb: Optional[ProgressCallbac
 
     pngs = sorted(p for p in src_dir.rglob("*.png") if p.is_file() and _SAFE_PNG_RE.fullmatch(p.name))
     if not pngs:
-        raise ValueError("Nenhum arquivo .png encontrado junto ao manifest.json.")
+        raise ValueError("No .png files found alongside manifest.json.")
 
     total = len(pngs)
     for idx, png in enumerate(pngs, 1):
@@ -238,7 +257,7 @@ def _import_custom_pack_dir(src_dir: Path, progress_cb: Optional[ProgressCallbac
             progress_cb("copying", idx, total, png.name)
 
     if not (dest_dir / manifest["default_sprite"]).is_file():
-        raise ValueError(f"default_sprite '{manifest['default_sprite']}' nao encontrado no pacote.")
+        raise ValueError(f"default_sprite '{manifest['default_sprite']}' not found in package.")
 
     (dest_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     rev = bump_revision(active_pack_id=pack_id)
@@ -259,7 +278,7 @@ def import_from_mpk(
     with tempfile.TemporaryDirectory(prefix="amadeus_mpk_") as tmp_dir:
         tmp_path = Path(tmp_dir)
         if progress_cb:
-            progress_cb("extracting_mpk", 0, 18, f"Lendo {mpk_path.name}...")
+            progress_cb("extracting_mpk", 0, 18, mpk_path.name)
 
         pairs = extract_kurisu_assets(
             mpk_path,
@@ -297,7 +316,7 @@ def import_from_mpk(
             )
 
     if composed == 0:
-        raise ValueError("Nenhum sprite da Kurisu pode ser composto a partir deste arquivo .mpk.")
+        raise ValueError("No Kurisu sprites could be composed from this .mpk archive.")
 
     rev = bump_revision(active_pack_id="kurisu")
     return {"pack_id": "kurisu", "imported": composed, "revision": rev, "kind": "canonical"}
@@ -325,7 +344,7 @@ def _import_canonical_pngs(png_files: List[Path], progress_cb: Optional[Progress
             progress_cb("importing", idx, total, src.name)
 
     if imported == 0:
-        raise ValueError("Nenhum arquivo .png valido foi importado.")
+        raise ValueError("No valid .png files were imported.")
     rev = bump_revision(active_pack_id="kurisu")
     return {"pack_id": "kurisu", "imported": imported, "revision": rev, "kind": "canonical"}
 
@@ -333,25 +352,33 @@ def _import_canonical_pngs(png_files: List[Path], progress_cb: Optional[Progress
 def import_from_zip(zip_path: Path, progress_cb: Optional[ProgressCallback] = None) -> Dict[str, Any]:
     """Safely imports sprites from a .zip (Custom Avatar Pack, Kurisu PNG pack, or zipped chara.mpk)."""
     if not zipfile.is_zipfile(zip_path):
-        raise ValueError(f"Arquivo nao e um .zip valido: {zip_path.name}")
+        raise ValueError(f"Not a valid .zip archive: {zip_path.name}")
 
     with tempfile.TemporaryDirectory(prefix="amadeus_zip_") as tmp_dir:
         tmp_root = Path(tmp_dir).resolve()
         with zipfile.ZipFile(zip_path, "r") as zf:
             infos = [i for i in zf.infolist() if not i.is_dir()]
             if len(infos) > MAX_ZIP_FILES:
-                raise ValueError(f"Arquivo .zip excede o limite de {MAX_ZIP_FILES} arquivos.")
-            total_uncomp = sum(i.file_size for i in infos)
-            if total_uncomp > MAX_ZIP_UNCOMPRESSED_BYTES:
-                raise ValueError("Arquivo .zip descompactado excede o limite de seguranca (500 MB).")
+                raise ValueError(f"Archive exceeds {MAX_ZIP_FILES} files safety limit.")
+            declared_total = sum(i.file_size for i in infos)
+            if declared_total > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise ValueError("Uncompressed archive exceeds 500 MB safety limit.")
 
+            extracted_bytes = 0
             for idx, info in enumerate(infos, 1):
                 dest = (tmp_root / info.filename).resolve()
                 if not dest.is_relative_to(tmp_root):
-                    raise ValueError(f"Arquivo .zip contem caminho inseguro (zip-slip): {info.filename}")
+                    raise ValueError(f"Unsafe zip entry blocked (zip-slip): {info.filename}")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, "r") as src_f, open(dest, "wb") as dst_f:
-                    shutil.copyfileobj(src_f, dst_f)
+                    while True:
+                        chunk = src_f.read(_ZIP_COPY_CHUNK)
+                        if not chunk:
+                            break
+                        extracted_bytes += len(chunk)
+                        if extracted_bytes > MAX_ZIP_UNCOMPRESSED_BYTES:
+                            raise ValueError("Uncompressed archive exceeds 500 MB safety limit.")
+                        dst_f.write(chunk)
                 if progress_cb:
                     progress_cb("extracting_zip", idx, len(infos), Path(info.filename).name)
 
@@ -361,29 +388,26 @@ def import_from_zip(zip_path: Path, progress_cb: Optional[ProgressCallback] = No
 def import_from_directory(dir_path: Path, progress_cb: Optional[ProgressCallback] = None) -> Dict[str, Any]:
     """Imports sprites from a directory containing chara.mpk, manifest.json, or Kurisu PNGs."""
     if not dir_path.is_dir():
-        raise ValueError(f"Diretorio nao encontrado: {dir_path}")
+        raise ValueError(f"Directory not found: {dir_path}")
 
-    # 1. Check for chara.mpk inside directory
     mpk_hits = [p for p in dir_path.rglob("*.mpk") if p.name.lower() == "chara.mpk"]
     if mpk_hits:
         return import_from_mpk(mpk_hits[0], progress_cb=progress_cb)
 
-    # 2. Check for Custom Avatar Pack manifest.json
     manifests = list(dir_path.rglob("manifest.json"))
     if manifests:
         return _import_custom_pack_dir(manifests[0].parent, progress_cb=progress_cb)
 
-    # 3. Fallback: flat/nested PNG sprite set
     pngs = sorted(p for p in dir_path.rglob("*.png") if p.is_file())
     if not pngs:
-        raise ValueError("Nenhum chara.mpk, manifest.json ou arquivo .png encontrado nesta pasta.")
+        raise ValueError("No chara.mpk, manifest.json, or .png files found in this folder.")
     return _import_canonical_pngs(pngs, progress_cb=progress_cb)
 
 
 def import_from_path(source_path: Path, progress_cb: Optional[ProgressCallback] = None) -> Dict[str, Any]:
     """Auto-detects .mpk, .zip, or directory and runs the appropriate importer."""
     if not source_path.exists():
-        raise FileNotFoundError(f"Caminho nao encontrado: {source_path}")
+        raise FileNotFoundError(f"Path not found: {source_path}")
     if source_path.is_dir():
         return import_from_directory(source_path, progress_cb=progress_cb)
     suffix = source_path.suffix.lower()
@@ -391,7 +415,7 @@ def import_from_path(source_path: Path, progress_cb: Optional[ProgressCallback] 
         return import_from_mpk(source_path, progress_cb=progress_cb)
     if suffix == ".zip":
         return import_from_zip(source_path, progress_cb=progress_cb)
-    raise ValueError("Formato nao suportado. Use chara.mpk, um arquivo .zip ou uma pasta com sprites.")
+    raise ValueError("Unsupported format. Use chara.mpk, a .zip archive, or a sprite folder.")
 
 
 def build_custom_pack_template_zip() -> bytes:

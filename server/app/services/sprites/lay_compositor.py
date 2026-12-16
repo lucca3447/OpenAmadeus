@@ -69,7 +69,7 @@ class LayLayout:
 
 def _infer_tile_geometry(raw_tiles: List[Tuple[float, float, float, float]]) -> Tuple[int, int, int]:
     """
-    Infers (tile_size, src_inset) for MAGES. .lay tile blocks.
+    Infers (tile_w, tile_h, src_inset) for MAGES. .lay tile blocks.
     In Steins;Gate 0 PC (MAGES. Engine):
     - Tiles are 30x30 interior pixels packed inside 32x32 atlas cells (1px border on each side).
     - Coordinates may already include the +1px border (src % 32 == 1) or point to cell origin (src % 32 == 0).
@@ -78,7 +78,6 @@ def _infer_tile_geometry(raw_tiles: List[Tuple[float, float, float, float]]) -> 
     if not raw_tiles:
         return 30, 30, 0
 
-    # Check common non-zero deltas between consecutive destination coordinates
     deltas: List[int] = []
     for i in range(1, min(len(raw_tiles), 256)):
         dx = abs(round(raw_tiles[i][0] - raw_tiles[i - 1][0]))
@@ -90,19 +89,20 @@ def _infer_tile_geometry(raw_tiles: List[Tuple[float, float, float, float]]) -> 
 
     tile_size = 30
     if deltas:
-        # Pick the smallest common grid step (typically 30 or 32)
         freq: Dict[int, int] = {}
         for d in deltas:
             freq[d] = freq.get(d, 0) + 1
         tile_size = max(freq.items(), key=lambda kv: kv[1])[0]
 
-    # Check whether src coordinates already point inside the 1px border (e.g. 1, 33, 65...)
-    mod32_ones = sum(1 for _, _, sx, sy in raw_tiles[:128] if (int(round(sx)) % 32 == 1 or int(round(sy)) % 32 == 1))
-    mod32_zeros = sum(1 for _, _, sx, sy in raw_tiles[:128] if (int(round(sx)) % 32 == 0 and int(round(sy)) % 32 == 0))
-    if tile_size == 30 and mod32_zeros > mod32_ones:
-        src_inset = 1
-    else:
-        src_inset = 0
+    mod32_ones = sum(
+        1 for _, _, sx, sy in raw_tiles[:128]
+        if (int(round(sx)) % 32 == 1 or int(round(sy)) % 32 == 1)
+    )
+    mod32_zeros = sum(
+        1 for _, _, sx, sy in raw_tiles[:128]
+        if (int(round(sx)) % 32 == 0 and int(round(sy)) % 32 == 0)
+    )
+    src_inset = 1 if (tile_size == 30 and mod32_zeros > mod32_ones) else 0
 
     return tile_size, tile_size, src_inset
 
@@ -110,12 +110,12 @@ def _infer_tile_geometry(raw_tiles: List[Tuple[float, float, float, float]]) -> 
 def parse_lay_bytes(data: bytes) -> LayLayout:
     """Parses a MAGES. .lay binary layout file (Little-Endian PC format)."""
     if len(data) < 8:
-        raise ValueError("Arquivo .lay truncado (menos de 8 bytes).")
+        raise ValueError("Truncated .lay file (fewer than 8 bytes).")
 
     states_count, coords_count = struct.unpack_from("<II", data, 0)
     states_end = 8 + states_count * 12
     if states_end > len(data):
-        raise ValueError(f"Tabela de estados .lay invalida (states={states_count}).")
+        raise ValueError(f"Invalid .lay state table (states={states_count}).")
 
     states: Dict[int, LayState] = {}
     for i in range(states_count):
@@ -138,21 +138,30 @@ def parse_lay_bytes(data: bytes) -> LayLayout:
             raw_quads.append(struct.unpack_from("<ffff", data, off))
         tile_w, tile_h, inset = _infer_tile_geometry(raw_quads)
         for dx, dy, sx, sy in raw_quads:
-            tiles.append(LayTile(dst_x=dx, dst_y=dy, src_x=sx + inset, src_y=sy + inset, width=tile_w, height=tile_h))
+            tiles.append(
+                LayTile(dst_x=dx, dst_y=dy, src_x=sx + inset, src_y=sy + inset, width=tile_w, height=tile_h)
+            )
         return LayLayout(states=states, tiles=tiles, tile_w=tile_w, tile_h=tile_h)
 
     if bytes_per_tile == 12:
-        # Explicit rect variant: 6x int16 (dst_x, dst_y, src_x, src_y, w, h)
         for i in range(coords_count):
             off = states_end + i * 12
             dx, dy, sx, sy, w, h = struct.unpack_from("<hhhhhh", data, off)
-            tiles.append(LayTile(dst_x=float(dx), dst_y=float(dy), src_x=float(sx), src_y=float(sy), width=max(1, w), height=max(1, h)))
+            tiles.append(
+                LayTile(
+                    dst_x=float(dx),
+                    dst_y=float(dy),
+                    src_x=float(sx),
+                    src_y=float(sy),
+                    width=max(1, w),
+                    height=max(1, h),
+                )
+            )
         tw = tiles[0].width if tiles else 30
         th = tiles[0].height if tiles else 30
         return LayLayout(states=states, tiles=tiles, tile_w=tw, tile_h=th)
 
     if bytes_per_tile == 8:
-        # Compact int16 variant: 4x int16 (dst_x, dst_y, src_x, src_y)
         raw_quads = []
         for i in range(coords_count):
             off = states_end + i * 8
@@ -160,20 +169,22 @@ def parse_lay_bytes(data: bytes) -> LayLayout:
             raw_quads.append((float(dx), float(dy), float(sx), float(sy)))
         tile_w, tile_h, inset = _infer_tile_geometry(raw_quads)
         for dx, dy, sx, sy in raw_quads:
-            tiles.append(LayTile(dst_x=dx, dst_y=dy, src_x=sx + inset, src_y=sy + inset, width=tile_w, height=tile_h))
+            tiles.append(
+                LayTile(dst_x=dx, dst_y=dy, src_x=sx + inset, src_y=sy + inset, width=tile_w, height=tile_h)
+            )
         return LayLayout(states=states, tiles=tiles, tile_w=tile_w, tile_h=tile_h)
 
     raise ValueError(
-        f"Formato de bloco .lay nao reconhecido (bytes_per_tile={bytes_per_tile}, coords={coords_count})."
+        f"Unrecognized .lay tile block format (bytes_per_tile={bytes_per_tile}, coords={coords_count})."
     )
 
 
 def _resolve_layer_chain(layout: LayLayout, sid: int) -> List[int]:
     """
     MAGES. .lay sprites are layered:
-      0x00000001            = base body
-      0x20000000 | slot     = expression face/eyes overlay
-      0x40000000 | slot<<8 | mouth = lip-sync mouth overlay
+      0x00000001                    = base body
+      0x20000000 | slot             = expression face/eyes overlay
+      0x40000000 | slot<<8 | mouth  = lip-sync mouth overlay
     Returns ordered existing state IDs to composite for `sid`.
     """
     chain: List[int] = []

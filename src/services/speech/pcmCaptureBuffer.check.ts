@@ -18,25 +18,25 @@ function makeFrame(len: number, fillValue: number): Float32Array {
   for (let i = 0; i < 6; i++) {
     buf.appendFrame(makeFrame(2000, 0.25), false);
   }
-  assert.equal(buf.preRollSampleCount, 6000); // 4*2000=8000 > 7200 -> shifts down to 6000
+  assert.equal(buf.preRollSampleCount, 8000); // 5*2000=10000 > 9600 -> shifts down to 8000
   assert.equal(buf.speechSamples, 0);
 
   buf.appendFrame(makeFrame(1000, 0.5), true);
   assert.equal(buf.preRollSampleCount, 0);
-  assert.equal(buf.speechSamples, 7000);
+  assert.equal(buf.speechSamples, 9000);
 }
 
 // 2. Abandoned onset folds speech back into pre-roll while honoring PRE_ROLL_MAX_SAMPLES
 {
   const buf = new PcmCaptureBuffer();
-  buf.appendFrame(makeFrame(4000, 0.1), false);
-  buf.appendFrame(makeFrame(5000, 0.2), true);
-  assert.equal(buf.speechSamples, 9000);
+  buf.appendFrame(makeFrame(5000, 0.1), false);
+  buf.appendFrame(makeFrame(6000, 0.2), true);
+  assert.equal(buf.speechSamples, 11000);
 
   buf.foldAbandonedOnsetToPreRoll();
   assert.equal(buf.speechSamples, 0);
   assert.ok(buf.preRollSampleCount <= PRE_ROLL_MAX_SAMPLES);
-  assert.equal(buf.preRollSampleCount, 5000);
+  assert.equal(buf.preRollSampleCount, 6000);
 }
 
 // 3. Smart Turn snapshot returns null below minSamples and slices the trailing window above maxSamples

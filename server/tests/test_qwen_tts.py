@@ -227,6 +227,39 @@ class TestQwenTTS(unittest.TestCase):
         unchanged = apply_boundary_continuity(chunk, None)
         np.testing.assert_array_equal(unchanged, chunk)
 
+    def test_japanese_segmentation_and_sanitization(self):
+        from app.services.qwen_tts.qwen_worker import sanitize_for_qwen, prepare_worker_segments
+
+        # Interrobang -> full-width ？, ASCII spaces between JA sentences dropped, closing quotes kept intact
+        self.assertEqual(sanitize_for_qwen("本当に?! 「冗談よ。」 次の実験よ", language="Japanese"), "本当に？「冗談よ。」次の実験よ。")
+        self.assertEqual(sanitize_for_qwen("「それだけよ。」", language="Japanese"), "「それだけよ。」")
+
+        # Default JA cap (~70 chars) splits long multi-sentence Japanese without explicit max_single_pass_chars
+        long_ja = (
+            "相対性理論と閉じた時間的曲線について整理すると、カーブラックホールの解は理論上とても興味深いわ。"
+            "でも量子真空の揺らぎがある以上、因果律を破る通信はそう簡単には成立しないのよ。"
+        )
+        segs = prepare_worker_segments(long_ja, language="Japanese")
+        self.assertGreaterEqual(len(segs), 2)
+        self.assertTrue(all(len(s) <= 70 for s in segs))
+
+        # Single long Japanese sentence (>70 chars) without mid-sentence 。 splits on 、 with clean EOS
+        long_clause_ja = (
+            "まず観測データのノイズを除去してから、次に時間軸のズレを補正して、"
+            "最後に統計的な有意差を確認すれば、この仮説の妥当性がはっきり見えてくるはずよ。"
+        )
+        clause_segs = prepare_worker_segments(long_clause_ja, language="Japanese")
+        self.assertGreaterEqual(len(clause_segs), 2)
+        self.assertTrue(all(s[-1] in "。？！" for s in clause_segs))
+
+        # Closing Japanese quote stays attached to its terminal punctuation when splitting (>70 chars)
+        quoted = (
+            "「それって本当に検証済みなの？」"
+            "私は実験データの再現性と対照群の確認が取れない限り、どんなに魅力的な仮説や理論であっても鵜呑みにはしない主義なのよ。"
+        )
+        quoted_segs = prepare_worker_segments(quoted, language="Japanese")
+        self.assertEqual(quoted_segs[0], "「それって本当に検証済みなの？」")
+
 
 if __name__ == "__main__":
     unittest.main()

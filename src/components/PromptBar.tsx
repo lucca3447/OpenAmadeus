@@ -128,7 +128,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 pb-4 pt-2 z-20 font-mono select-none">
+    <div className="w-full max-w-4xl mx-auto px-2.5 sm:px-4 pb-2.5 sm:pb-4 pt-1.5 sm:pt-2 z-20 font-mono select-none">
       {/* Topics Carousel */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-2 text-[11px] scrollbar-none">
         <span className="text-zinc-400 font-bold flex items-center gap-1 mr-1 shrink-0">
@@ -148,7 +148,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       </div>
 
       {/* Main Prompt Bar Container */}
-      <div className="widescreen-steel-deck rounded-lg p-3 transition-all">
+      <div className="widescreen-steel-deck rounded-lg p-2.5 sm:p-3 transition-all">
         <form onSubmit={handleSend} className="flex flex-col gap-2">
           {onRemovePendingImage && onRemovePendingTextFile && onPreviewAttachment && (
             <AttachmentTray
@@ -186,15 +186,15 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           />
 
           {/* Bottom Tools Row */}
-          <div className="flex items-center justify-between pt-2 border-t border-amber-900/30">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-900/30">
             {/* Model Selector Pill Dropdown */}
-            <div className="flex items-center gap-2">
-              <div className="relative flex items-center">
+            <div className="flex items-center gap-1.5 min-w-0 max-w-full sm:max-w-[230px]">
+              <div className="relative flex items-center min-w-0 max-w-full">
                 <select
                   value={currentModel}
                   onChange={(e) => onSelectModel(e.target.value)}
                   disabled={disabled}
-                  className="appearance-none bg-[#0a0807] border border-amber-900/60 text-amber-100 text-[11px] font-mono rounded pl-2.5 pr-6 py-1 focus:outline-none focus:border-orange-400 cursor-pointer disabled:opacity-50 transition-colors"
+                  className="appearance-none w-full max-w-[175px] sm:max-w-[215px] truncate bg-[#0a0807] border border-amber-900/60 text-amber-100 text-[11px] font-mono rounded pl-2.5 pr-6 py-1 focus:outline-none focus:border-orange-400 cursor-pointer disabled:opacity-50 transition-colors"
                 >
                   {(modelOptions && modelOptions.length > 0 ? modelOptions : MODEL_OPTIONS).map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -205,14 +205,14 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 <ChevronDown className="w-3 h-3 text-orange-400 absolute right-1.5 top-2 pointer-events-none" />
               </div>
               {modelOptions?.find((m) => m.id === currentModel && 'isDecommissioned' in m && m.isDecommissioned) && (
-                <span title={t.modelDecommissionedTitle}>
+                <span title={t.modelDecommissionedTitle} className="shrink-0">
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
                 </span>
               )}
             </div>
 
               {/* Action Buttons: Vision, Barge-In, Mic, VAD/PTT, Stream, Sound & Transmit */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto">
               {/* Screen Share Toggle */}
               {onToggleScreen && (
                 <button
@@ -375,10 +375,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 type="submit"
                 disabled={disabled || (!input.trim() && !hasAttachments)}
                 title={t.sendTitle}
-                className="copper-capsule h-8 px-3.5 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40"
+                aria-label={t.sendTitle}
+                className="copper-capsule h-8 px-2.5 sm:px-3.5 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40"
               >
                 <Send className="w-3.5 h-3.5 text-orange-400" />
-                <span className="engraved-serif text-[11px] font-bold tracking-widest">{t.sendBtn}</span>
+                <span className="engraved-serif text-[10px] sm:text-[11px] font-bold tracking-widest">{t.sendBtn}</span>
               </button>
 
               {/* Metallic Red CANCEL Pill */}
@@ -387,10 +388,11 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   type="button"
                   onClick={onEndCall}
                   title={t.endCallTitle}
-                  className="h-8 px-3 rounded-full bg-gradient-to-b from-rose-900/80 to-black border border-rose-500/60 text-rose-200 hover:text-white hover:border-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.3)] transition-all flex items-center gap-1.5"
+                  aria-label={t.endCallTitle}
+                  className="h-8 px-2.5 sm:px-3 rounded-full bg-gradient-to-b from-rose-900/80 to-black border border-rose-500/60 text-rose-200 hover:text-white hover:border-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.3)] transition-all flex items-center gap-1.5"
                 >
                   <PhoneOff className="w-3.5 h-3.5 text-rose-400" />
-                  <span className="engraved-serif text-[11px] font-bold tracking-widest">CANCEL</span>
+                  <span className="hidden sm:inline engraved-serif text-[11px] font-bold tracking-widest">CANCEL</span>
                 </button>
               )}
             </div>

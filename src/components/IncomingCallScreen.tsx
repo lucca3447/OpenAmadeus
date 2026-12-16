@@ -1,16 +1,17 @@
-﻿import React from 'react';
-import { Phone, PhoneOff, PictureInPicture2 } from 'lucide-react';
+﻿import React, { useEffect, useState } from 'react';
+import { Phone, PhoneOff } from 'lucide-react';
 import { PersonaProfile } from '../types/amadeus';
-import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
-import { isDesktopApp, setFloatingMascotMode } from '../services/desktopBridge';
+import { resolveKurisuSprite } from '../services/spriteCatalog';
 import { LabBackground } from './LabBackground';
 import { getUiText } from '../i18n';
+import { OpenAmadeusLockup, OpenAmadeusMark } from './OpenAmadeusBrand';
 
 interface IncomingCallScreenProps {
   persona: PersonaProfile;
   onAccept: () => void;
   onDecline: () => void;
   scanlines?: boolean;
+  spriteRevision?: number;
   lang?: string;
 }
 
@@ -19,46 +20,63 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   onAccept,
   onDecline,
   scanlines = false,
+  spriteRevision = 1,
   lang,
 }) => {
   const t = getUiText(lang).incoming;
+  const avatarUrl = resolveKurisuSprite('neutral', 'closed', false, 'default', 'closeup');
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [avatarUrl, spriteRevision]);
   return (
-    <div className="relative w-full h-screen flex flex-col items-center justify-between p-6 bg-[#09090b] overflow-hidden select-none font-mono">
+    <div className="relative w-full min-h-[100dvh] flex flex-col items-center justify-between gap-4 p-4 sm:p-6 bg-[#09090b] overflow-y-auto select-none font-mono">
       <LabBackground scanlines={scanlines} />
 
       {/* Top Banner */}
-      <div className="z-10 text-center space-y-1.5 pt-6">
-        <div className="inline-flex items-center gap-2 copper-capsule px-4 py-1 text-amber-200 text-xs">
-          <span className="w-2 h-2 rounded-full bg-orange-400 animate-ping" />
-          <span className="engraved-serif font-bold tracking-widest">{t.incomingCallBadge} // OPENAMADEUS</span>
+      <div className="z-10 text-center space-y-1.5 pt-2 sm:pt-6 max-w-full">
+        <div className="inline-flex items-center gap-2 copper-capsule px-3 sm:px-4 py-1 text-amber-200 text-[11px] sm:text-xs max-w-full">
+          <OpenAmadeusMark showDockAccent className="w-3.5 h-3.5 shrink-0" />
+          <span className="engraved-serif font-bold tracking-widest truncate">{t.incomingCallBadge} // OPENAMADEUS</span>
         </div>
-        <h1 className="engraved-heading text-xl md:text-2xl font-bold tracking-widest pt-2">
-          OPENAMADEUS WORKBENCH
+        <h1 className="pt-1 sm:pt-2 flex justify-center">
+          <OpenAmadeusLockup tight className="h-9 sm:h-12 md:h-14 w-auto max-w-full" title="OpenAmadeus Workbench" />
         </h1>
-        <p className="text-xs text-zinc-400 tracking-wider uppercase">
+        <p className="text-[11px] sm:text-xs text-zinc-400 tracking-wider uppercase px-2">
           {t.systemHeader}
         </p>
       </div>
 
       {/* Center Clockwork Astrolabe / Caller Profile */}
-      <div className="z-10 flex flex-col items-center justify-center space-y-6">
+      <div className="z-10 flex flex-col items-center justify-center space-y-4 sm:space-y-6 my-auto">
         <div className="relative flex items-center justify-center">
           {/* Concentric Clockwork SVG Rings */}
-          <svg className="absolute w-56 h-56 md:w-64 md:h-64 spin-cw-slow pointer-events-none" viewBox="0 0 200 200">
+          <svg className="absolute w-44 h-44 sm:w-56 sm:h-56 md:w-64 md:h-64 spin-cw-slow pointer-events-none" viewBox="0 0 200 200">
             <circle cx="100" cy="100" r="92" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="6 4" opacity="0.45" />
             <circle cx="100" cy="100" r="82" fill="none" stroke="#fbbf24" strokeWidth="0.75" opacity="0.3" />
           </svg>
-          <svg className="absolute w-48 h-48 md:w-56 md:h-56 spin-ccw-med pointer-events-none" viewBox="0 0 200 200">
+          <svg className="absolute w-36 h-36 sm:w-48 sm:h-48 md:w-56 md:h-56 spin-ccw-med pointer-events-none" viewBox="0 0 200 200">
             <circle cx="100" cy="100" r="88" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="16 8" opacity="0.4" />
           </svg>
 
           {/* Avatar Ring */}
-          <div className="w-32 h-32 md:w-40 md:h-40 rounded-full border-2 border-orange-400 p-1 shadow-[0_0_35px_rgba(249,115,22,0.45)] bg-[#120e0b] flex items-center justify-center overflow-hidden">
-            <img
-              src={KURISU_AVATAR_DEFAULT}
-              alt={persona.name}
-              className="w-full h-full object-cover object-top scale-150 translate-y-3"
-            />
+          <div className="w-28 h-28 sm:w-32 sm:h-32 md:w-40 md:h-40 rounded-full border-2 border-orange-400 p-1 shadow-[0_0_35px_rgba(249,115,22,0.45)] bg-[#120e0b] flex items-center justify-center overflow-hidden">
+            {avatarUrl && !avatarError ? (
+              <img
+                src={avatarUrl}
+                alt={persona.name}
+                onError={() => setAvatarError(true)}
+                className="w-full h-full object-cover object-top scale-150 translate-y-3"
+              />
+            ) : (
+              <svg viewBox="0 0 100 100" className="w-20 h-20 text-orange-400" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M50 18 A18 18 0 0 0 32 36 C32 44 36 49 40 52 C30 56 20 66 18 80 C28 83 40 84 50 84 C60 84 72 83 82 80 C80 66 70 56 60 52 C64 49 68 44 68 36 A18 18 0 0 0 50 18 Z"
+                  opacity="0.88"
+                />
+              </svg>
+            )}
           </div>
         </div>
 
@@ -77,7 +95,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       </div>
 
       {/* Bottom Call Action Buttons */}
-      <div className="z-10 w-full max-w-sm flex items-center justify-around pb-10">
+      <div className="z-10 w-full max-w-sm flex items-center justify-around gap-4 pb-4 sm:pb-10">
         {/* Decline Button */}
         <button
           onClick={onDecline}
@@ -90,23 +108,6 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
             {t.declineBtn}
           </span>
         </button>
-
-        {/* Direct Floating Mascot Button (Electron desktop only) */}
-        {isDesktopApp() && (
-          <button
-            type="button"
-            onClick={() => void setFloatingMascotMode(true)}
-            title="Abrir direto no Modo Mascote Flutuante (Ctrl+Shift+M)"
-            className="flex flex-col items-center gap-2 group transition-transform active:scale-95"
-          >
-            <div className="w-14 h-14 rounded-full bg-amber-950/60 border-2 border-amber-400/80 flex items-center justify-center text-amber-200 group-hover:bg-amber-400 group-hover:text-black transition-all shadow-[0_0_20px_rgba(251,191,36,0.3)]">
-              <PictureInPicture2 className="w-6 h-6" />
-            </div>
-            <span className="engraved-serif text-[11px] text-amber-200 group-hover:text-white tracking-widest font-bold">
-              MASCOTE
-            </span>
-          </button>
-        )}
 
         {/* Accept Button */}
         <button

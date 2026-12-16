@@ -2,14 +2,15 @@
 
 ## Token & Execution Guardrails
 
-- Read only explicit files or direct symbol hits; never read/grep `node_modules/`, `server/.venv*/`, `server/rvc_env/`, `server/qwen_env/`, `venv/`, `.venv*/`, `dist/`, `server/data/`, `server/weights/`, `public/`, `assets/`, `scratch/`, `videosteste/`, `logs/`, `server/training/*.jsonl`, `*.db*`, `*.sqlite*`, `*.pth`, `*.safetensors`, `*.onnx`, `*.wav`, or lockfiles.
+- Read only explicit files or direct symbol hits; never read/grep `node_modules/`, `server/.venv*/`, `server/rvc_env/`, `server/qwen_env/`, `venv/`, `.venv*/`, `dist/`, `dist-electron/`, `release/`, `build/`, `server/data/`, `server/weights/`, `public/`, `assets/`, `scratch/`, `videosteste/`, `logs/`, `server/training/*.jsonl`, `*.db*`, `*.sqlite*`, `*.pth`, `*.safetensors`, `*.onnx`, `*.wav`, or lockfiles.
 - Native execution is primary (`README.md`); Docker is optional CPU/Cloud only.
 - Run targeted checks only by default (full suite only when requested):
   - Frontend: `npm run typecheck` and `npm run test:frontend`
   - Backend: `python -m unittest <module>` (canonical venv: `server/.venv`, legacy fallback: `server/rvc_env`; omit `-v` to keep stdout compact).
-- If a fix fails twice, STOP and report the root cause instead of looping.
-- Load subtree rules when editing inside [`src/AGENTS.md`](src/AGENTS.md) or [`server/AGENTS.md`](server/AGENTS.md).
-
+- When `context-mode` MCP is connected:
+  - Route verbose commands (full `unittest`/`npm`, builds, large `git diff`/`log`, `run_evals.py`, `benchmark_amadeus.py`) through `ctx_execute` and filter stdout to ≤25 lines (counts, pass/fail summary, or failing tracebacks only).
+  - Never re-run a command just to inspect truncated output — query it with `ctx_search` first; use `ctx_index` + `ctx_search` instead of reading large docs/logs in full.
+  
 ## Repository Map
 
 - `src/App.tsx`: Top-level UI shell and turn orchestration.
@@ -35,3 +36,4 @@
 - Checks & comments: add 1 small test or assert check for non-trivial new logic (none for trivial edits). Comment only non-obvious _why_ (1 line); mark shortcuts as `shortcut: <limit>, <when to upgrade>`.
 - Never cut: trust-boundary validation, data-loss error handling, security, accessibility, hardware calibration, or explicit user asks.
 - End replies with 1–2 lines: what you skipped/didn't check, and any risk to know.
+```[cite: 1]

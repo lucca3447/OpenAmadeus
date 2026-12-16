@@ -1,11 +1,11 @@
 import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import { OFFLINE_MODEL_ID, type AIResult } from './llmCatalog';
-import { resolveDesktopBackendUrl } from './desktopBridge';
 import type {
   VisionImagePayload,
   VisionRequestConfigPayload,
   VisionTextAttachmentPayload,
 } from './vision/types';
+import type { CustomSpriteManifest } from './spriteCatalog';
 import type { PdfExtractionResult } from './vision/fileIntake';
 import {
   AffectState,
@@ -44,19 +44,13 @@ export const DEFAULT_PERSONA_STUB: PersonaProfile = {
   memories: [],
 };
 
-const INITIAL_BACKEND_URL =
-  (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL || 'http://localhost:8000';
+const desktopBackendUrl =
+  typeof window !== 'undefined' ? window.amadeusDesktop?.backendUrl?.trim() : undefined;
 
-export let BACKEND_URL = INITIAL_BACKEND_URL;
-
-export function getBackendUrl(): string {
-  return BACKEND_URL;
-}
-
-export async function initDesktopBackendUrl(): Promise<string> {
-  BACKEND_URL = await resolveDesktopBackendUrl(INITIAL_BACKEND_URL);
-  return BACKEND_URL;
-}
+export const BACKEND_URL =
+  desktopBackendUrl ||
+  (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL ||
+  'http://localhost:8000';
 
 export interface BackendHealth {
   status: string;
@@ -137,6 +131,171 @@ export interface ActiveWindowSnapshot {
   title: string | null;
   isSensitive: boolean;
   matchedRule: string | null;
+}
+
+export interface SetupDoctorCheck {
+  id: string;
+  status: 'ok' | 'warn' | 'error';
+  code?: string;
+  params?: Record<string, string | number | boolean | null>;
+  detail: string;
+}
+
+export interface SetupDiskInfo {
+  path: string;
+  free_mb: number | null;
+  total_mb: number | null;
+  writable: boolean;
+}
+
+export interface SetupStatusSnapshot {
+  os: string;
+  os_release: string;
+  arch: string;
+  python_version: string;
+  cpu_cores: number;
+  ram: { total_mb: number | null; available_mb: number | null };
+  gpu: {
+    available: boolean;
+    name: string | null;
+    vram_total_mb: number;
+    vram_free_mb: number;
+    driver_version: string | null;
+  };
+  storage: {
+    data_dir: SetupDiskInfo;
+    weights_dir: SetupDiskInfo;
+    runtime_dir: string;
+  };
+  uv_available: boolean;
+  uv_path?: string | null;
+  runtimes: Record<string, string | null>;
+  weights: Record<string, boolean>;
+  recommended_voice_tier: 'qwen3_local' | 'rvc_local' | 'kokoro_onnx' | 'edge_cloud';
+  doctor: SetupDoctorCheck[];
+  desktop_mode: boolean;
+  server_llm_provider: string;
+}
+
+export interface StorageUpdateResult {
+  status: string;
+  weights_dir: string;
+  free_mb: number;
+  total_mb: number;
+}
+
+export interface BackupRestoreResult {
+  status: string;
+  restored: string[];
+  restart_required: boolean;
+}
+
+export interface ModelHubGpuInfo {
+  available: boolean;
+  name: string | null;
+  vram_total_mb: number;
+  vram_free_mb: number;
+  driver_version: string | null;
+}
+
+export interface ModelHubReadyManifest {
+  torch_version?: string;
+  cuda_version?: string;
+  gpu_name?: string;
+  installed_at?: string;
+}
+
+export interface ModelHubItem {
+  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | string;
+  tier: 'tts' | 'stt' | string;
+  size_mb: number;
+  languages: string[];
+  installed: boolean;
+  recommended: boolean;
+  requires_gpu?: boolean;
+  min_free_mb?: number;
+  min_vram_mb?: number | null;
+  recommended_vram_mb?: number | null;
+  gpu_compatible?: boolean;
+  ready_manifest?: ModelHubReadyManifest | null;
+}
+
+export interface ModelHubCatalogSnapshot {
+  items: ModelHubItem[];
+  recommended_voice_tier: string;
+  weights_dir: SetupDiskInfo;
+  gpu?: ModelHubGpuInfo;
+  uv_available: boolean;
+}
+
+export interface ModelHubJobEvent {
+  job_id: string;
+  item_id: string;
+  stage:
+    | 'queued'
+    | 'validating_hardware'
+    | 'creating_venv'
+    | 'installing_deps'
+    | 'installing_cuda_runtime'
+    | 'downloading'
+    | 'downloading_weights'
+    | 'verifying_cuda'
+    | 'done'
+    | 'cancelled'
+    | 'error'
+    | string;
+  percent: number;
+  downloaded_mb: number;
+  total_mb: number;
+  eta_s: number | null;
+  message: string;
+  done: boolean;
+  cancelled: boolean;
+  error: string | null;
+  catalog?: ModelHubCatalogSnapshot;
+}
+
+export interface LocalSttResult {
+  text: string;
+  language: string;
+  latency_ms: number;
+  backend: string;
+}
+
+export interface SpritePackInfo {
+  id: string;
+  name: string;
+  author?: string;
+  kind: 'canonical' | 'builtin' | 'custom';
+  count: number;
+  expected?: number;
+  ready?: boolean;
+  manifest?: CustomSpriteManifest;
+}
+
+export interface SpritesStatusSnapshot {
+  count: number;
+  expected: number;
+  ready: boolean;
+  active_pack_id: string;
+  active_manifest?: CustomSpriteManifest | null;
+  revision: number;
+  packs: SpritePackInfo[];
+  steam_detected_path?: string | null;
+  sprites_dir?: string;
+}
+
+export interface SpriteJobEvent {
+  job_id: string;
+  stage: string;
+  current: number;
+  total: number;
+  percent: number;
+  message: string;
+  done: boolean;
+  error?: string | null;
+  result?: Record<string, unknown> | null;
+  status?: SpritesStatusSnapshot;
 }
 
 export interface ChatStreamHandlers {
@@ -354,7 +513,7 @@ export class BackendService {
     let timedOut = false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let idleTimer: number | null = null;
-    const IDLE_TIMEOUT_MS = 60000;
+    const IDLE_TIMEOUT_MS = 45000;
 
     const resetIdleTimer = () => {
       if (idleTimer !== null) window.clearTimeout(idleTimer);
@@ -371,7 +530,7 @@ export class BackendService {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
         handlers.onMeta?.(lastMeta);
       } else if (ev.event === 'sentence') {
-        spoken.push(ev.text);
+        if (ev.text) spoken.push(ev.text);
         const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
           ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
           : lastMeta ?? undefined;
@@ -1096,9 +1255,15 @@ export class BackendService {
   }
 
   /**
-   * Discovers available RVC and engine voice models
+   * Discovers available RVC, Kokoro ONNX, and local STT capabilities
    */
-  static async getVoiceModels(): Promise<{ rvc_models: string[]; kokoro_voices: string[]; edge_voices: string[] } | null> {
+  static async getVoiceModels(): Promise<{
+    rvc_models: string[];
+    kokoro_voices: string[];
+    kokoro_onnx_available?: boolean;
+    local_stt_available?: boolean;
+    edge_voices: string[];
+  } | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/voice/models`);
       if (res.ok) {
@@ -1211,8 +1376,6 @@ export class BackendService {
     return (await res.json()) as PdfExtractionResult;
   }
 
-  // --- v0.6.0 Setup, Voice Hub, Local STT & VN Sprite Studio ---
-
   static async getSetupStatus(force = false): Promise<SetupStatusSnapshot | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/setup/status${force ? '?force=true' : ''}`);
@@ -1223,7 +1386,7 @@ export class BackendService {
     return null;
   }
 
-  static async updateWeightsDir(weightsDir: string): Promise<{ status: string; weights_dir: string; free_mb: number }> {
+  static async updateWeightsDir(weightsDir: string): Promise<StorageUpdateResult> {
     const res = await fetch(`${BACKEND_URL}/api/setup/storage`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -1231,16 +1394,16 @@ export class BackendService {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha ao atualizar pasta de modelos (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Storage update failed (HTTP ${res.status})`);
     }
-    return await res.json();
+    return (await res.json()) as StorageUpdateResult;
   }
 
   static getBackupDownloadUrl(): string {
     return `${BACKEND_URL}/api/setup/backup`;
   }
 
-  static async restoreBackup(file: File): Promise<{ status: string; restored: string[] }> {
+  static async restoreBackup(file: File): Promise<BackupRestoreResult> {
     const res = await fetch(`${BACKEND_URL}/api/setup/restore`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
@@ -1248,91 +1411,121 @@ export class BackendService {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha ao restaurar backup (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Backup restore failed (HTTP ${res.status})`);
     }
-    return await res.json();
+    return (await res.json()) as BackupRestoreResult;
   }
 
-  static async getVoiceHubCatalog(force = false): Promise<VoiceHubCatalogSnapshot | null> {
+  static async getModelHubCatalog(force = false): Promise<ModelHubCatalogSnapshot | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/voice/hub/catalog${force ? '?force=true' : ''}`);
-      if (res.ok) return (await res.json()) as VoiceHubCatalogSnapshot;
+      if (res.ok) return (await res.json()) as ModelHubCatalogSnapshot;
     } catch {
       // ignore
     }
     return null;
   }
 
-  static async installVoiceHubItem(itemId: string): Promise<{ job_id: string; item_id: string }> {
+  static async installModelHubItem(itemId: string): Promise<{ job_id: string; item_id: string }> {
     const res = await fetch(`${BACKEND_URL}/api/voice/hub/install/${encodeURIComponent(itemId)}`, {
       method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha ao iniciar instalacao (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Install request failed (HTTP ${res.status})`);
     }
-    return await res.json();
+    return (await res.json()) as { job_id: string; item_id: string };
   }
 
-  static async cancelVoiceHubJob(jobId: string): Promise<void> {
-    await fetch(`${BACKEND_URL}/api/voice/hub/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' }).catch(() => {});
+  static async cancelModelHubJob(jobId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/voice/hub/cancel/${encodeURIComponent(jobId)}`, {
+        method: 'POST',
+        headers: { 'X-Amadeus-Request': '1' },
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
-  static async deleteVoiceHubWeights(itemId: string): Promise<void> {
+  static async deleteModelHubWeights(itemId: string): Promise<{ status: string; item_id: string; removed: boolean }> {
     const res = await fetch(`${BACKEND_URL}/api/voice/hub/weights/${encodeURIComponent(itemId)}`, {
       method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha ao remover pesos (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Delete weights failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { status: string; item_id: string; removed: boolean };
+  }
+
+  static async unloadUnusedVoiceEngines(targetEngine: string, qwenMode?: string): Promise<void> {
+    try {
+      await fetch(`${BACKEND_URL}/api/voice/unload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({ target_engine: targetEngine, qwen_mode: qwenMode || 'remote' }),
+      });
+    } catch {
+      // Non-blocking best-effort VRAM/RAM release
     }
   }
 
-  static subscribeVoiceHubJob(jobId: string, onEvent: (ev: VoiceHubJobEvent) => void): () => void {
-    const es = new EventSource(`${BACKEND_URL}/api/voice/hub/jobs/${encodeURIComponent(jobId)}/events`);
-    es.onmessage = (msg) => {
+  static subscribeModelHubJob(
+    jobId: string,
+    onEvent: (ev: ModelHubJobEvent) => void,
+    onError?: (message: string) => void,
+  ): () => void {
+    const ctrl = new AbortController();
+    (async () => {
       try {
-        const parsed = JSON.parse(msg.data) as VoiceHubJobEvent;
-        onEvent(parsed);
-        if (parsed.done) es.close();
-      } catch {
-        // ignore malformed chunk
+        const res = await fetch(`${BACKEND_URL}/api/voice/hub/jobs/${encodeURIComponent(jobId)}/events`, {
+          headers: { Accept: 'text/event-stream' },
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream failed (HTTP ${res.status})`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            for (const line of frame.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              const parsed = JSON.parse(line.slice(6)) as ModelHubJobEvent;
+              onEvent(parsed);
+            }
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+        onError?.(err?.message || 'SSE connection lost');
       }
-    };
-    es.onerror = () => {
-      es.close();
-    };
-    return () => es.close();
-  }
-
-  static async unloadVram(idleUnloadMinutes?: number): Promise<{
-    status: string;
-    qwen_unloaded: boolean;
-    rvc_unloaded: boolean;
-    stt_unloaded: boolean;
-    idle_unload_minutes: number;
-  }> {
-    const res = await fetch(`${BACKEND_URL}/api/voice/hub/unload-vram`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        idleUnloadMinutes !== undefined ? { idle_unload_minutes: idleUnloadMinutes } : {}
-      ),
-    });
-    if (!res.ok) {
-      throw new Error(`Falha ao liberar VRAM (HTTP ${res.status})`);
-    }
-    return await res.json();
+    })();
+    return () => ctrl.abort();
   }
 
   static async transcribeLocalAudio(
     audioBlob: Blob,
-    lang: string,
-    signal?: AbortSignal
-  ): Promise<{ text: string; language: string; latency_ms: number; backend: string }> {
-    const res = await fetch(`${BACKEND_URL}/api/voice/transcribe?lang=${encodeURIComponent(lang)}`, {
+    lang: string = 'pt',
+    signal?: AbortSignal,
+  ): Promise<LocalSttResult> {
+    const params = new URLSearchParams({ lang });
+    const res = await fetch(`${BACKEND_URL}/api/voice/transcribe?${params.toString()}`, {
       method: 'POST',
-      headers: { 'Content-Type': audioBlob.type || 'audio/webm' },
+      headers: {
+        'Content-Type': audioBlob.type || 'audio/webm',
+        'X-Amadeus-Request': '1',
+      },
       body: audioBlob,
       signal,
     });
@@ -1340,7 +1533,7 @@ export class BackendService {
       const data = await res.json().catch(() => null);
       throw new Error(data?.detail || `Local STT HTTP ${res.status}`);
     }
-    return await res.json();
+    return (await res.json()) as LocalSttResult;
   }
 
   static async getSpritesStatus(probeSteam = true): Promise<SpritesStatusSnapshot | null> {
@@ -1354,25 +1547,31 @@ export class BackendService {
   }
 
   static async importSpritesFromSteam(): Promise<{ job_id: string; source: string }> {
-    const res = await fetch(`${BACKEND_URL}/api/sprites/import/steam`, { method: 'POST' });
+    const res = await fetch(`${BACKEND_URL}/api/sprites/import/steam`, {
+      method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha ao iniciar extracao Steam (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Steam import failed (HTTP ${res.status})`);
     }
-    return await res.json();
+    return (await res.json()) as { job_id: string; source: string };
   }
 
   static async importSpritesFromPath(path: string): Promise<{ job_id: string; source: string }> {
     const res = await fetch(`${BACKEND_URL}/api/sprites/import/path`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Amadeus-Request': '1',
+      },
       body: JSON.stringify({ path }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha ao importar caminho (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Path import failed (HTTP ${res.status})`);
     }
-    return await res.json();
+    return (await res.json()) as { job_id: string; source: string };
   }
 
   static async importSpritesFromUpload(file: File): Promise<{ job_id: string; bytes: number; filename: string }> {
@@ -1381,42 +1580,69 @@ export class BackendService {
       headers: {
         'Content-Type': 'application/octet-stream',
         'X-Filename': file.name || 'sprites.zip',
+        'X-Amadeus-Request': '1',
       },
       body: file,
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha no upload de sprites (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Sprite upload failed (HTTP ${res.status})`);
     }
-    return await res.json();
+    return (await res.json()) as { job_id: string; bytes: number; filename: string };
   }
 
-  static subscribeSpriteJob(jobId: string, onEvent: (ev: SpriteJobEvent) => void): () => void {
-    const es = new EventSource(`${BACKEND_URL}/api/sprites/jobs/${encodeURIComponent(jobId)}/events`);
-    es.onmessage = (msg) => {
+  static subscribeSpriteJob(
+    jobId: string,
+    onEvent: (ev: SpriteJobEvent) => void,
+    onError?: (message: string) => void,
+  ): () => void {
+    const ctrl = new AbortController();
+    (async () => {
       try {
-        const parsed = JSON.parse(msg.data) as SpriteJobEvent;
-        onEvent(parsed);
-        if (parsed.done) es.close();
-      } catch {
-        // ignore
+        const res = await fetch(`${BACKEND_URL}/api/sprites/jobs/${encodeURIComponent(jobId)}/events`, {
+          headers: { Accept: 'text/event-stream' },
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream failed (HTTP ${res.status})`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            for (const line of frame.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              const parsed = JSON.parse(line.slice(6)) as SpriteJobEvent;
+              onEvent(parsed);
+            }
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+        onError?.(err?.message || 'SSE connection lost');
       }
-    };
-    es.onerror = () => {
-      es.close();
-    };
-    return () => es.close();
+    })();
+    return () => ctrl.abort();
   }
 
   static async setActiveSpritePack(packId: string): Promise<SpritesStatusSnapshot> {
     const res = await fetch(`${BACKEND_URL}/api/sprites/packs/active`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Amadeus-Request': '1',
+      },
       body: JSON.stringify({ pack_id: packId }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `Falha ao trocar pack (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Pack switch failed (HTTP ${res.status})`);
     }
     return (await res.json()) as SpritesStatusSnapshot;
   }
@@ -1424,116 +1650,4 @@ export class BackendService {
   static getSpriteTemplateUrl(): string {
     return `${BACKEND_URL}/api/sprites/template`;
   }
-}
-
-export interface SetupDoctorCheck {
-  id: string;
-  status: 'ok' | 'warn' | 'error';
-  detail: string;
-}
-
-export interface SetupStatusSnapshot {
-  os: string;
-  os_release: string;
-  arch: string;
-  python_version: string;
-  cpu_cores: number;
-  ram: { total_mb: number | null; available_mb: number | null };
-  gpu: {
-    available: boolean;
-    name: string | null;
-    vram_total_mb: number;
-    vram_free_mb: number;
-    driver_version: string | null;
-  };
-  storage: {
-    data_dir: { path: string; free_mb: number | null; total_mb: number | null; writable: boolean };
-    weights_dir: { path: string; free_mb: number | null; total_mb: number | null; writable: boolean };
-    sprites_dir: string;
-    runtime_dir: string;
-  };
-  uv_available: boolean;
-  weights: Record<string, boolean>;
-  recommended_voice_tier: 'qwen3_local' | 'rvc_local' | 'kokoro_onnx' | 'edge_cloud';
-  doctor: SetupDoctorCheck[];
-  desktop_mode: boolean;
-  server_llm_provider: string;
-  sprites: SpritesStatusSnapshot;
-}
-
-export interface VoiceHubItem {
-  id: string;
-  tier: string;
-  name: string;
-  size_mb: number;
-  installed: boolean;
-  recommended: boolean;
-  requires_nvidia_gpu: boolean;
-  min_vram_mb: number;
-  gpu_compatible: boolean;
-}
-
-export interface VoiceHubCatalogSnapshot {
-  items: VoiceHubItem[];
-  recommended_voice_tier: string;
-  gpu: SetupStatusSnapshot['gpu'];
-  weights_dir: SetupStatusSnapshot['storage']['weights_dir'];
-  colab_url: string;
-  vram: {
-    qwen_running: boolean;
-    rvc_running: boolean;
-    stt_loaded: boolean;
-    idle_unload_minutes: number;
-  };
-}
-
-export interface VoiceHubJobEvent {
-  job_id: string;
-  item_id: string;
-  stage: string;
-  percent: number;
-  downloaded_mb: number;
-  total_mb: number;
-  eta_s: number | null;
-  message: string;
-  done: boolean;
-  cancelled?: boolean;
-  error?: string | null;
-  catalog?: VoiceHubCatalogSnapshot;
-}
-
-export interface SpritePackSummary {
-  id: string;
-  name: string;
-  author?: string;
-  kind: 'canonical' | 'builtin' | 'custom';
-  count: number;
-  expected?: number;
-  ready?: boolean;
-  manifest?: import('./spriteCatalog').CustomSpriteManifest;
-}
-
-export interface SpritesStatusSnapshot {
-  count: number;
-  expected: number;
-  ready: boolean;
-  active_pack_id: string;
-  active_manifest?: import('./spriteCatalog').CustomSpriteManifest | null;
-  revision: number;
-  packs: SpritePackSummary[];
-  steam_detected_path?: string | null;
-  sprites_dir?: string;
-}
-
-export interface SpriteJobEvent {
-  job_id: string;
-  stage: string;
-  current: number;
-  total: number;
-  percent: number;
-  message: string;
-  done: boolean;
-  error?: string | null;
-  result?: { pack_id: string; imported: number; revision: number; kind: string } | null;
-  status?: SpritesStatusSnapshot;
 }

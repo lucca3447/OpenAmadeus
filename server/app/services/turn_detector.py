@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from app.core import config as app_config
 from app.core.config import WEIGHTS_DIR
 
 logger = logging.getLogger(__name__)
@@ -185,11 +186,12 @@ class SmartTurnDetector:
 
     def __init__(
         self,
-        model_path: Path = DEFAULT_MODEL_PATH,
+        model_path: Optional[Path] = None,
         threshold: float = DEFAULT_THRESHOLD,
         allow_background_download: bool = False,
     ) -> None:
-        self.model_path = Path(model_path)
+        self._explicit_model_path = Path(model_path) if model_path is not None else None
+        self.model_path = self._explicit_model_path or (app_config.get_weights_dir() / "smart_turn" / SMART_TURN_FILENAME)
         self.threshold = float(threshold)
         self.allow_background_download = allow_background_download
         self._lock = threading.Lock()

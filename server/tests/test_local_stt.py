@@ -1,0 +1,177 @@
+import asyncio
+import io
+import math
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+SERVER_DIR = Path(__file__).resolve().parent.parent
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+from app.core import config
+from app.services import local_stt
+from app.services.local_stt import LocalSTTService, find_local_whisper_dir, is_hallucination_text
+
+
+def _make_wav_bytes(
+    duration_s: float = 0.8,
+    sample_rate: int = 16000,
+    channels: int = 1,
+    amplitude: float = 0.25,
+    freq_hz: float = 440.0,
+) -> bytes:
+    n_frames = int(round(duration_s * sample_rate))
+    t = np.arange(n_frames, dtype=np.float32) / float(sample_rate)
+    mono = (amplitude * np.sin(2.0 * math.pi * freq_hz * t)).astype(np.float32)
+    if channels > 1:
+        interleaved = np.repeat(mono[:, None], channels, axis=1).reshape(-1)
+    else:
+        interleaved = mono
+    pcm16 = np.clip(interleaved * 32767.0, -32768, 32767).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+class _Seg:
+    def __init__(self, text, no_speech_prob=0.05, avg_logprob=-0.25, compression_ratio=1.1):
+        self.text = text
+        self.no_speech_prob = no_speech_prob
+        self.avg_logprob = avg_logprob
+        self.compression_ratio = compression_ratio
+
+
+class _Info:
+    def __init__(self, language="pt", duration=1.0):
+        self.language = language
+        self.duration = duration
+
+
+class TestLocalSTTPipeline(unittest.TestCase):
+    def tearDown(self):
+        LocalSTTService.unload()
+
+    def test_model_dir_priority_prefers_higher_quality_over_alphabetical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            for name in ("base", "small", "tiny", "medium.part"):
+                d = wdir / "faster_whisper" / name
+                d.mkdir(parents=True)
+                (d / "model.bin").write_bytes(b"weights")
+            with patch.object(config, "get_weights_search_roots", return_value=[wdir]):
+                chosen = find_local_whisper_dir()
+                self.assertEqual(chosen, wdir / "faster_whisper" / "small")
+
+    def test_wav_decoding_resamples_stereo_48k_to_16k_mono_and_discards_silence(self):
+        silent_wav = _make_wav_bytes(duration_s=0.6, sample_rate=16000, amplitude=0.0)
+        called = []
+
+        class _ShouldNotRun:
+            def transcribe(self, *_args, **_kwargs):
+                called.append(True)
+                return [], _Info()
+
+        with patch.object(LocalSTTService, "_get_model", return_value=_ShouldNotRun()):
+            res = asyncio.run(LocalSTTService.transcribe(silent_wav, lang="pt", mime_type="audio/wav"))
+        self.assertEqual(res["text"], "")
+        self.assertEqual(res.get("discarded_reason"), "silence")
+        self.assertEqual(called, [])
+
+        # Stereo 48 kHz voiced WAV decodes cleanly to 16 kHz mono float32 ndarray
+        voiced_48k = _make_wav_bytes(duration_s=0.5, sample_rate=48000, channels=2, amplitude=0.3)
+        seen = {}
+
+        class _CaptureModel:
+            def transcribe(self, audio_input, **kwargs):
+                seen["audio"] = audio_input
+                seen["kwargs"] = kwargs
+                return [_Seg("ola kurisu")], _Info(language="pt", duration=0.5)
+
+        with patch.object(LocalSTTService, "_get_model", return_value=_CaptureModel()):
+            res = asyncio.run(LocalSTTService.transcribe(voiced_48k, lang="pt-BR", mime_type="audio/wav"))
+
+        self.assertEqual(res["text"], "ola kurisu")
+        self.assertIsInstance(seen["audio"], np.ndarray)
+        self.assertEqual(seen["audio"].dtype, np.float32)
+        self.assertAlmostEqual(seen["audio"].size, 8000, delta=32)
+        # Short clip <= 1.2s disables internal faster-whisper VAD so short words are not dropped
+        self.assertEqual(seen["kwargs"]["language"], "pt")
+        self.assertFalse(seen["kwargs"]["condition_on_previous_text"])
+        self.assertGreaterEqual(seen["kwargs"]["beam_size"], 3)
+        self.assertFalse(seen["kwargs"]["vad_filter"])
+
+    def test_long_clip_enables_tuned_vad_and_filters_hallucinations_and_low_confidence(self):
+        long_wav = _make_wav_bytes(duration_s=2.0, sample_rate=16000, amplitude=0.25)
+        captured_kwargs = {}
+
+        class _HallucinatingModel:
+            def transcribe(self, _audio, **kwargs):
+                captured_kwargs.update(kwargs)
+                return [_Seg("Obrigado por assistir.")], _Info(language="pt", duration=2.0)
+
+        with patch.object(LocalSTTService, "_get_model", return_value=_HallucinatingModel()):
+            res = asyncio.run(LocalSTTService.transcribe(long_wav, lang="pt", mime_type="audio/wav"))
+        self.assertEqual(res["text"], "")
+        self.assertEqual(res.get("discarded_reason"), "hallucination")
+        self.assertTrue(captured_kwargs["vad_filter"])
+        self.assertEqual(captured_kwargs["vad_parameters"]["threshold"], 0.35)
+
+        class _NoSpeechModel:
+            def transcribe(self, _audio, **_kwargs):
+                return [_Seg("hmm", no_speech_prob=0.88, avg_logprob=-1.5)], _Info(language="en", duration=2.0)
+
+        with patch.object(LocalSTTService, "_get_model", return_value=_NoSpeechModel()):
+            res2 = asyncio.run(LocalSTTService.transcribe(long_wav, lang="en", mime_type="audio/wav"))
+        self.assertEqual(res2["text"], "")
+        self.assertEqual(res2.get("discarded_reason"), "low_confidence")
+
+        # Direct hallucination helper checks (PT/EN/JA + repetition loop)
+        for sample in (
+            "Obrigado por assistir!",
+            "Thank you for watching.",
+            "ご視聴ありがとうございました。",
+            "teste, teste, teste, teste, teste",
+        ):
+            self.assertTrue(is_hallucination_text(sample), sample)
+        self.assertFalse(is_hallucination_text("Abre o VS Code por favor"))
+
+    def test_cuda_load_falls_back_cleanly_to_cpu_int8(self):
+        calls = []
+
+        class _FakeWhisperModel:
+            def __init__(self, model_dir, device, compute_type):
+                calls.append((device, compute_type))
+                if device == "cuda":
+                    raise RuntimeError("cublas64_12.dll not found")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "faster_whisper" / "small"
+            mdir.mkdir(parents=True)
+            (mdir / "model.bin").write_bytes(b"ok")
+
+            fake_fw = type("FakeFW", (), {"WhisperModel": _FakeWhisperModel})
+            with patch.object(config, "get_weights_search_roots", return_value=[Path(tmp)]), \
+                 patch.object(local_stt, "_can_use_cuda", return_value=(True, "cuda_ready")), \
+                 patch.dict(sys.modules, {"faster_whisper": fake_fw}):
+                model = LocalSTTService._get_model()
+
+            self.assertIsNotNone(model)
+            self.assertEqual(calls, [("cuda", "float16"), ("cuda", "int8_float16"), ("cpu", "int8")])
+            info = LocalSTTService.get_runtime_info()
+            self.assertEqual(info["device"], "cpu")
+            self.assertEqual(info["compute_type"], "int8")
+            self.assertEqual(info["model"], "small")
+
+
+if __name__ == "__main__":
+    unittest.main()

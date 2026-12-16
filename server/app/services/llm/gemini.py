@@ -55,10 +55,14 @@ def build_gemini_generation_config(
         "temperature": temperature,
         "maxOutputTokens": max_output_tokens,
     }
-    # Only explicit gemini-2.5-flash* models accept thinkingBudget=0; *-latest and 3.x/4.x reject it with 400 INVALID_ARGUMENT.
+    # Disable hidden thinking on real-time Flash/Lite chat turns unless the user explicitly enabled deep reasoning.
+    # Rolling -latest aliases omit thinkingConfig to avoid 2.5 (thinkingBudget) vs 3.x+ (thinkingLevel) 400 mismatches.
     low = (model or "").lower()
-    if not enable_reasoning and low and "pro" not in low and re.search(r"gemini-2\.5-flash", low):
-        cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    if not enable_reasoning and low and "pro" not in low and "latest" not in low:
+        if re.search(r"gemini-2\.5", low):
+            cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        elif re.search(r"gemini-3(?:\.\d+)?-flash", low):
+            cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
     return cfg
 
 
@@ -79,8 +83,10 @@ def is_gemini_retryable_400(code: int, message: str) -> bool:
             "thinkingconfig",
             "thinking_budget",
             "thinking budget",
+            "thinkinglevel",
+            "thinking_level",
+            "thinking level",
             "thinking is not",
-            "invalid argument",
         )
     )
 

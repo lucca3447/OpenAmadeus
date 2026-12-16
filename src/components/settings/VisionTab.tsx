@@ -246,7 +246,7 @@ export const VisionTab: React.FC<VisionTabProps> = ({
 
         <div className="space-y-1.5">
           <div className="engraved-label">{t.qualityPresetLabel}</div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {qualityOptions.map((opt) => {
               const active = visionSettings.qualityPreset === opt.id;
               return (
@@ -324,7 +324,7 @@ export const VisionTab: React.FC<VisionTabProps> = ({
         <div className="space-y-1.5">
           <div className="engraved-label">{t.proactiveSectionLabel}</div>
           <p className="text-[11px] text-zinc-400 font-sans">{t.proactiveSectionDesc}</p>
-          <div className="grid grid-cols-3 gap-2 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
             {proactiveModes.map((m) => {
               const active = visionSettings.proactiveMode === m.id;
               return (

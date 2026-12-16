@@ -1,4 +1,4 @@
-"""FastAPI endpoints for the 1-Click Voice & STT Model Hub and VRAM management."""
+"""FastAPI endpoints for the 1-Click Model Hub (Kokoro ONNX & local faster-whisper)."""
 
 from __future__ import annotations
 
@@ -8,26 +8,21 @@ from typing import Any, AsyncGenerator, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
 
-from app.services import voice_hub
+from app.services import model_hub
 
 router = APIRouter()
 
 
-class UnloadVramRequest(BaseModel):
-    idle_unload_minutes: Optional[int] = None
-
-
 @router.get("/voice/hub/catalog")
 async def get_voice_hub_catalog(force: bool = Query(default=False)) -> Dict[str, Any]:
-    return await asyncio.to_thread(voice_hub.get_hub_catalog, force)
+    return await asyncio.to_thread(model_hub.get_hub_catalog, force)
 
 
 @router.post("/voice/hub/install/{item_id}")
 async def install_voice_hub_item(item_id: str) -> Dict[str, Any]:
     try:
-        job_id = voice_hub.start_install_job(item_id)
+        job_id = model_hub.start_install_job(item_id)
         return {"job_id": job_id, "item_id": item_id}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -35,35 +30,30 @@ async def install_voice_hub_item(item_id: str) -> Dict[str, Any]:
 
 @router.post("/voice/hub/cancel/{job_id}")
 async def cancel_voice_hub_job(job_id: str) -> Dict[str, Any]:
-    ok = voice_hub.cancel_install_job(job_id)
+    ok = model_hub.cancel_install_job(job_id)
     if not ok:
-        raise HTTPException(status_code=404, detail="Job nao encontrado.")
+        raise HTTPException(status_code=404, detail="Job not found.")
     return {"status": "cancelling", "job_id": job_id}
 
 
 @router.delete("/voice/hub/weights/{item_id}")
 async def delete_voice_hub_weights(item_id: str) -> Dict[str, Any]:
     try:
-        return await asyncio.to_thread(voice_hub.delete_item_weights, item_id)
+        if item_id == model_hub.QWEN_GPU_ITEM_ID:
+            from app.services.qwen_tts.qwen_manager import QwenTTSManager
+            await QwenTTSManager.shutdown()
+        return await asyncio.to_thread(model_hub.delete_item_weights, item_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-
-
-@router.post("/voice/hub/unload-vram")
-async def unload_vram_endpoint(req: Optional[UnloadVramRequest] = None) -> Dict[str, Any]:
-    res = await voice_hub.unload_vram_workers()
-    if req is not None and req.idle_unload_minutes is not None:
-        res["idle_unload_minutes"] = voice_hub.set_idle_unload_minutes(req.idle_unload_minutes)
-    else:
-        res["idle_unload_minutes"] = voice_hub.get_idle_unload_minutes()
-    return res
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail=f"Could not delete weights (file in use): {exc}")
 
 
 @router.get("/voice/hub/jobs/{job_id}/events")
 async def stream_voice_hub_job(job_id: str) -> StreamingResponse:
-    job = voice_hub.get_job(job_id)
+    job = model_hub.get_job(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job nao encontrado.")
+        raise HTTPException(status_code=404, detail="Job not found.")
 
     async def _gen() -> AsyncGenerator[str, None]:
         last_sig: Optional[tuple] = None
@@ -85,7 +75,7 @@ async def stream_voice_hub_job(job_id: str) -> StreamingResponse:
                     "error": job.error,
                 }
                 if job.done and not job.error:
-                    payload["catalog"] = await asyncio.to_thread(voice_hub.get_hub_catalog, True)
+                    payload["catalog"] = await asyncio.to_thread(model_hub.get_hub_catalog, True)
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if job.done:
                 break

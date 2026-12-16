@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { SpeechService } from '../services/speechService';
+import { getSpriteRuntimeConfig } from '../services/spriteCatalog';
+import type {
+  AppLanguage,
+  CameraFraming,
+  CameraMode,
+  CharacterPose,
+  Emotion,
+  MouthState,
+} from '../types/amadeus';
+import type { DesktopCompanionAction } from '../types/desktop';
+
+interface UseDesktopCompanionParams {
+  callState: 'incoming' | 'connected' | 'disconnected';
+  personaName: string;
+  emotion: Emotion;
+  pose: CharacterPose;
+  camera?: CameraFraming;
+  cameraMode: CameraMode;
+  spriteRevision: number;
+  isSpeaking: boolean;
+  isListening: boolean;
+  isTranscribing?: boolean;
+  isProcessing: boolean;
+  subtitle: string;
+  interimTranscript: string;
+  micError?: string | null;
+  uiLang: AppLanguage;
+  showEmotionHud: boolean;
+  onAcceptCall: () => void;
+  onToggleMic: () => void;
+  onStopSpeaking: () => void;
+  onSendMessage: (text: string) => void;
+}
+
+export function useDesktopCompanion({
+  callState,
+  personaName,
+  emotion,
+  pose,
+  camera,
+  cameraMode,
+  spriteRevision,
+  isSpeaking,
+  isListening,
+  isTranscribing = false,
+  isProcessing,
+  subtitle,
+  interimTranscript,
+  micError = null,
+  uiLang,
+  showEmotionHud,
+  onAcceptCall,
+  onToggleMic,
+  onStopSpeaking,
+  onSendMessage,
+}: UseDesktopCompanionParams) {
+  const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+  const [isCompanionMode, setIsCompanionMode] = useState(false);
+  const [mouthState, setMouthState] = useState<MouthState>('closed');
+
+  const actionsRef = useRef({
+    callState,
+    onAcceptCall,
+    onToggleMic,
+    onStopSpeaking,
+    onSendMessage,
+  });
+  actionsRef.current = {
+    callState,
+    onAcceptCall,
+    onToggleMic,
+    onStopSpeaking,
+    onSendMessage,
+  };
+
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    const unsubscribe = bridge.onCompanionModeChanged((next) => {
+      if (active) setIsCompanionMode(Boolean(next));
+    });
+    void bridge.getCompanionMode().then((initial) => {
+      if (active) setIsCompanionMode(Boolean(initial));
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [bridge]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.onCompanionAction((action: DesktopCompanionAction) => {
+      const current = actionsRef.current;
+      switch (action.type) {
+        case 'accept-call':
+          if (current.callState !== 'connected') current.onAcceptCall();
+          break;
+        case 'toggle-mic':
+          if (current.callState !== 'connected') current.onAcceptCall();
+          current.onToggleMic();
+          break;
+        case 'stop-speaking':
+          current.onStopSpeaking();
+          break;
+        case 'send-message':
+          if (action.text.trim()) {
+            if (current.callState !== 'connected') current.onAcceptCall();
+            current.onSendMessage(action.text.trim());
+          }
+          break;
+        default:
+          break;
+      }
+    });
+  }, [bridge]);
+
+  // Subscribe to acoustic lip-sync ONLY while Companion Mode is visible and speaking
+  useEffect(() => {
+    if (!bridge || !isCompanionMode || !isSpeaking) {
+      setMouthState('closed');
+      return;
+    }
+
+    let lastMouth: MouthState = 'closed';
+    const unsubscribe = SpeechService.addLipSyncListener((isOpen, amplitude, formantMouth) => {
+      const next: MouthState = formantMouth
+        ? formantMouth
+        : !isOpen
+          ? 'closed'
+          : amplitude > 0.45
+            ? 'open'
+            : 'half';
+      if (next !== lastMouth) {
+        lastMouth = next;
+        setMouthState(next);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      setMouthState('closed');
+    };
+  }, [bridge, isCompanionMode, isSpeaking]);
+
+  // Push compact visual snapshot to Companion window whenever active state changes
+  useEffect(() => {
+    if (!bridge || !isCompanionMode) return;
+    const spriteConfig = getSpriteRuntimeConfig();
+    bridge.sendCompanionState({
+      callState,
+      personaName,
+      emotion,
+      pose,
+      camera,
+      cameraMode,
+      mouthState,
+      isSpeaking,
+      isListening,
+      isTranscribing,
+      isProcessing,
+      subtitle,
+      interimTranscript,
+      micError,
+      uiLang,
+      showEmotionHud,
+      spriteConfig,
+    });
+  }, [
+    bridge,
+    isCompanionMode,
+    callState,
+    personaName,
+    emotion,
+    pose,
+    camera,
+    cameraMode,
+    spriteRevision,
+    mouthState,
+    isSpeaking,
+    isListening,
+    isTranscribing,
+    isProcessing,
+    subtitle,
+    interimTranscript,
+    micError,
+    uiLang,
+    showEmotionHud,
+  ]);
+
+  const handleToggleCompanionMode = useCallback(() => {
+    if (!bridge) return;
+    void bridge.toggleCompanionMode();
+  }, [bridge]);
+
+  return {
+    isDesktop: Boolean(bridge),
+    isCompanionMode,
+    handleToggleCompanionMode,
+  };
+}

@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
 import {
   MessageSquare,
   Video,
@@ -14,12 +14,16 @@ import {
   Activity,
   Eye,
   PictureInPicture2,
+  ArrowUpCircle,
+  MoreHorizontal,
+  X,
 } from 'lucide-react';
-import { isDesktopApp, setFloatingMascotMode } from '../services/desktopBridge';
+import type { DesktopUpdateInfo } from '../types/desktop';
 import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
 import { AppLanguage, ClientTurnTelemetry, LLMFallbackSettings, SettingsSectionId, VoiceSettings } from '../types/amadeus';
 import { getUiText, normalizeAppLang } from '../i18n';
+import { OpenAmadeusLockup } from './OpenAmadeusBrand';
 
 interface CallHeaderProps {
   viewMode?: 'terminal' | 'call';
@@ -48,7 +52,44 @@ interface CallHeaderProps {
   onToggleCanonicalJp?: () => void;
   visionLive?: boolean;
   visionModeLabel?: string;
+  onToggleCompanionMode?: () => void;
+  updateInfo?: DesktopUpdateInfo | null;
+  onOpenUpdateRelease?: () => void;
+  onDismissUpdate?: () => void;
 }
+
+const APP_LANG_CODES: AppLanguage[] = ['pt', 'en', 'ja'];
+
+const LangSelectControl: React.FC<{
+  badge: string;
+  value: AppLanguage;
+  title: string;
+  onChange: (lang: AppLanguage) => void;
+  toneClass: string;
+  badgeClass: string;
+  compact?: boolean;
+}> = ({ badge, value, title, onChange, toneClass, badgeClass, compact = false }) => (
+  <label
+    className={`flex items-center ${compact ? 'justify-between' : ''} gap-1 bg-zinc-900/90 border border-zinc-800 hover:border-amber-500/50 rounded px-1.5 py-1 transition-colors`}
+  >
+    <span className={`text-[9px] font-mono font-bold uppercase select-none ${badgeClass}`}>
+      {compact ? badge : `${badge}:`}
+    </span>
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value as AppLanguage)}
+      title={title}
+      aria-label={title}
+      className={`bg-transparent text-[11px] font-bold focus:outline-none cursor-pointer ${toneClass}`}
+    >
+      {APP_LANG_CODES.map((code) => (
+        <option key={code} value={code} className="bg-zinc-900 text-zinc-100">
+          {code.toUpperCase()}
+        </option>
+      ))}
+    </select>
+  </label>
+);
 
 export const CallHeader: React.FC<CallHeaderProps> = ({
   viewMode = 'terminal',
@@ -77,11 +118,35 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   onToggleCanonicalJp,
   visionLive = false,
   visionModeLabel,
+  onToggleCompanionMode,
+  updateInfo,
+  onOpenUpdateRelease,
+  onDismissUpdate,
 }) => {
   const effectiveUiLang = uiLang ? normalizeAppLang(uiLang) : normalizeAppLang(lang);
   const effectiveConvLang = convLang ? normalizeAppLang(convLang) : normalizeAppLang(voiceSettings?.lang || lang);
   const t = getUiText(effectiveUiLang).header;
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!isCalling) {
@@ -123,100 +188,78 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           : 'OFFLINE';
 
   return (
-    <header className="relative z-30 h-14 border-b border-orange-500/30 bg-[#0d0c0e]/95 backdrop-blur-md px-4 flex items-center justify-between font-mono select-none">
+    <header className="relative z-30 h-14 border-b border-orange-500/30 bg-[#0d0c0e]/95 backdrop-blur-md px-2.5 sm:px-4 flex items-center justify-between gap-2 font-mono select-none min-w-0">
       {/* Left: Sidebar Toggle & OpenAmadeus Clockwork Brand */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
         {onToggleSidebar && viewMode === 'terminal' && (
           <button
             type="button"
             onClick={onToggleSidebar}
             title={t.sidebarToggleTitle}
             aria-label={t.sidebarToggleTitle}
-            className="p-1.5 rounded border border-zinc-800 bg-zinc-900/90 text-orange-400 hover:text-white hover:border-orange-500 transition-colors"
+            className="p-1.5 rounded border border-zinc-800 bg-zinc-900/90 text-orange-400 hover:text-white hover:border-orange-500 transition-colors shrink-0"
           >
             <Menu className="w-4 h-4" />
           </button>
         )}
 
-        <div className="flex items-center gap-2.5">
-          {/* Clockwork Orbital Gear Emblem */}
-          <div className="relative w-9 h-9 flex items-center justify-center shrink-0">
-            <svg className="w-9 h-9 spin-cw-slow" viewBox="0 0 64 64">
-              <circle cx="32" cy="32" r="28" fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="5 3" opacity="0.75" />
-              <circle cx="32" cy="32" r="21" fill="none" stroke="#fbbf24" strokeWidth="1" opacity="0.45" />
-              <path d="M32 2 L32 9 M32 55 L32 62 M2 32 L9 32 M55 32 L62 32" stroke="#f97316" strokeWidth="2" />
-            </svg>
-            <span className="absolute engraved-serif font-bold text-orange-400 text-xs tracking-tighter">OA</span>
-          </div>
-          <div className="flex flex-col">
-            <span className="engraved-serif font-bold text-sm tracking-widest text-amber-100 leading-none">
-              OPEN<span className="text-orange-400">AMADEUS</span>
-            </span>
-            <span className="text-[9px] text-zinc-400 font-mono leading-tight mt-0.5 uppercase tracking-widest">
-              {isCalling ? `NEURAL WORKBENCH • ${personaName.toUpperCase()} (${formatTimer(elapsedSeconds)})` : 'NEURAL COMPANION ARCHITECTURE'}
-            </span>
-          </div>
+        <div className="flex flex-col justify-center min-w-0">
+          <OpenAmadeusLockup tight className="h-[22px] sm:h-[32px] w-auto shrink-0" title="OpenAmadeus" />
+          <span className="hidden sm:block text-[8px] text-zinc-400 font-mono leading-none mt-0.5 uppercase tracking-widest truncate max-w-[165px] md:max-w-[210px] lg:max-w-[230px] 2xl:max-w-none">
+            {isCalling ? `NEURAL WORKBENCH • ${personaName.toUpperCase()} (${formatTimer(elapsedSeconds)})` : 'NEURAL COMPANION ARCHITECTURE'}
+          </span>
         </div>
       </div>
 
       {/* Center: View Mode Switcher */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center shrink-0">
         {onSwitchViewMode && (
           <div className="flex items-center p-0.5 rounded border border-amber-900/50 bg-[#080706]">
             <button
               type="button"
               onClick={() => onSwitchViewMode('terminal')}
               title={t.viewTerminalTitle}
-              className={`px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all ${
+              aria-label={t.viewTerminalTitle}
+              className={`px-2 sm:px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all ${
                 viewMode === 'terminal'
                   ? 'bg-orange-500 text-black shadow-[0_0_12px_rgba(249,115,22,0.5)]'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{t.viewTerminal}</span>
+              <span className="hidden md:inline">{t.viewTerminal}</span>
             </button>
             <button
               type="button"
               onClick={() => onSwitchViewMode('call')}
               title={t.viewCallTitle}
-              className={`px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all ${
+              aria-label={t.viewCallTitle}
+              className={`px-2 sm:px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 transition-all ${
                 viewMode === 'call'
                   ? 'bg-orange-500 text-black shadow-[0_0_12px_rgba(249,115,22,0.5)]'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Video className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{t.viewCall}</span>
+              <span className="hidden md:inline">{t.viewCall}</span>
             </button>
-            {isDesktopApp() && (
-              <button
-                type="button"
-                onClick={() => void setFloatingMascotMode(true)}
-                title={`${t.viewMascotTitle} (Ctrl+Shift+M)`}
-                className="ml-0.5 px-2.5 py-1 rounded-sm text-[11px] font-bold flex items-center gap-1.5 border border-orange-500/45 bg-orange-500/15 text-amber-100 hover:bg-orange-500 hover:text-black transition-all"
-              >
-                <PictureInPicture2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{t.viewMascot}</span>
-              </button>
-            )}
           </div>
         )}
       </div>
 
       {/* Right: Interactive Subsystem Status Pills & Workbench Controls */}
-      <div className="flex items-center gap-1.5 text-xs">
+      <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
         {/* LLM Subsystem Pill */}
         <button
           type="button"
           onClick={() => onOpenSettingsWithSection?.('cortex')}
           title={t.openCortexTitle}
-          className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors"
+          className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors max-w-[165px]"
         >
-          <Cpu className={`w-3.5 h-3.5 ${aiStatus.kind === 'error' ? 'text-rose-400' : 'text-orange-400'}`} />
-          <span className="text-[11px] text-zinc-200 font-medium">{aiLabel}</span>
+          <Cpu className={`w-3.5 h-3.5 shrink-0 ${aiStatus.kind === 'error' ? 'text-rose-400' : 'text-orange-400'}`} />
+          <span className="text-[11px] text-zinc-200 font-medium truncate">{aiLabel}</span>
           <span
-            className={`text-[9px] px-1.5 py-0.2 rounded border uppercase ${
+            className={`text-[9px] px-1.5 py-0.2 rounded border uppercase shrink-0 ${
               isLlmStrict
                 ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
                 : 'bg-zinc-800 text-zinc-400 border-zinc-700'
@@ -227,7 +270,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         </button>
 
         {/* TTS Subsystem Pill */}
-        <div className="hidden xl:flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors">
+        <div className="hidden 2xl:flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors">
           <button
             type="button"
             onClick={() => onOpenSettingsWithSection?.('voice')}
@@ -337,45 +380,38 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             type="button"
             onClick={onRetryBackend}
             title={t.backendOfflineRetryTitle}
+            aria-label={t.backendOfflineRetryTitle}
             className="flex items-center gap-1.5 px-2 py-1 rounded border border-rose-500/50 bg-rose-950/60 hover:bg-rose-900/70 text-[10px] font-bold text-rose-300 transition-colors"
           >
-            <RefreshCw className="w-3 h-3" />
-            <span>{t.backendOfflineBadge}</span>
+            <RefreshCw className="w-3 h-3 shrink-0" />
+            <span className="hidden sm:inline">{t.backendOfflineBadge}</span>
           </button>
         ) : null}
 
-        {/* Dual Language selectors: UI & Conversation */}
+        {/* Dual Language selectors: UI & Conversation (inline >= lg, inside overflow menu < lg) */}
         {onChangeUiLang && (
-          <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-800 hover:border-amber-500/50 rounded px-1.5 py-1 transition-colors">
-            <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase select-none">{t.badgeUi || 'UI'}:</span>
-            <select
+          <div className="hidden lg:block">
+            <LangSelectControl
+              badge={t.badgeUi || 'UI'}
               value={effectiveUiLang}
-              onChange={(e) => onChangeUiLang(e.target.value as AppLanguage)}
               title={t.uiLangSelectorTitle}
-              aria-label={t.uiLangSelectorTitle}
-              className="bg-transparent text-[11px] font-bold text-amber-200 focus:outline-none cursor-pointer"
-            >
-              <option value="pt" className="bg-zinc-900 text-zinc-100">PT</option>
-              <option value="en" className="bg-zinc-900 text-zinc-100">EN</option>
-              <option value="ja" className="bg-zinc-900 text-zinc-100">JA</option>
-            </select>
+              onChange={onChangeUiLang}
+              toneClass="text-amber-200"
+              badgeClass="text-zinc-400"
+            />
           </div>
         )}
 
         {onChangeConvLang && (
-          <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 rounded px-1.5 py-1 transition-colors">
-            <span className="text-[9px] font-mono font-bold text-orange-400 uppercase select-none">{t.badgeTalk || 'FALA'}:</span>
-            <select
+          <div className="hidden lg:block">
+            <LangSelectControl
+              badge={t.badgeTalk || 'FALA'}
               value={effectiveConvLang}
-              onChange={(e) => onChangeConvLang(e.target.value as AppLanguage)}
               title={t.convLangSelectorTitle}
-              aria-label={t.convLangSelectorTitle}
-              className="bg-transparent text-[11px] font-bold text-orange-300 focus:outline-none cursor-pointer"
-            >
-              <option value="pt" className="bg-zinc-900 text-zinc-100">PT</option>
-              <option value="en" className="bg-zinc-900 text-zinc-100">EN</option>
-              <option value="ja" className="bg-zinc-900 text-zinc-100">JA</option>
-            </select>
+              onChange={onChangeConvLang}
+              toneClass="text-orange-300"
+              badgeClass="text-orange-400"
+            />
           </div>
         )}
 
@@ -385,13 +421,14 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             onClick={onToggleCanonicalJp}
             title={t.jpVoiceToggleTitle}
             aria-pressed={Boolean(voiceSettings?.canonicalJpVoice)}
-            className={`px-2 py-1 rounded text-[11px] font-bold border transition-all ${
+            className={`hidden xl:inline-flex px-2 py-1 rounded text-[11px] font-bold border transition-all ${
               voiceSettings?.canonicalJpVoice
                 ? 'bg-[#201509] border-orange-500 text-orange-400'
                 : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-orange-400'
             }`}
           >
-            {t.jpVoiceBadge}
+            <span className="2xl:hidden">JP</span>
+            <span className="hidden 2xl:inline">{t.jpVoiceBadge}</span>
           </button>
         )}
 
@@ -400,15 +437,56 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           <button
             onClick={onToggleScanlines}
             title={t.scanlinesTitle}
-            className={`flex items-center gap-1 px-2 py-1 rounded transition-all text-[11px] font-bold ${
+            aria-label={t.scanlinesTitle}
+            className={`hidden xl:flex items-center gap-1 px-2 py-1 rounded transition-all text-[11px] font-bold ${
               scanlines
                 ? 'bg-[#201509] border border-orange-500 text-orange-400 shadow-[0_0_10px_rgba(249,115,22,0.3)]'
                 : 'bg-zinc-900/90 border border-zinc-800 text-zinc-400 hover:text-orange-400 hover:border-orange-500/50'
             }`}
           >
             <Tv className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">CRT</span>
+            <span className="hidden 2xl:inline">CRT</span>
           </button>
+        )}
+
+        {/* Floating Companion Mode (Electron Desktop only) */}
+        {onToggleCompanionMode && (
+          <button
+            type="button"
+            onClick={onToggleCompanionMode}
+            title={t.companionToggleTitle}
+            aria-label={t.companionToggleTitle}
+            className="hidden xl:flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 text-zinc-300 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[11px] font-bold"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5 text-orange-400" />
+            <span className="hidden 2xl:inline">{t.companionToggleBadge}</span>
+          </button>
+        )}
+
+        {/* Discreet GitHub Releases Update Pill (Electron Desktop only) */}
+        {updateInfo?.available && updateInfo.latestVersion && onOpenUpdateRelease && (
+          <div className="flex items-center rounded bg-amber-950/80 border border-amber-500/60 text-amber-200 text-[11px] font-bold shadow-[0_0_8px_rgba(245,158,11,0.2)]">
+            <button
+              type="button"
+              onClick={onOpenUpdateRelease}
+              title={t.updateAvailableTitle.replace('{version}', updateInfo.latestVersion)}
+              className="flex items-center gap-1 px-1.5 sm:px-2 py-1 hover:text-white transition-colors"
+            >
+              <ArrowUpCircle className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">v{updateInfo.latestVersion}</span>
+            </button>
+            {onDismissUpdate && (
+              <button
+                type="button"
+                onClick={onDismissUpdate}
+                title={t.updateDismissTitle}
+                aria-label={t.updateDismissTitle}
+                className="pr-1.5 pl-0.5 py-1 text-amber-400/70 hover:text-white transition-colors"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         )}
 
         {/* Legal Notice */}
@@ -416,10 +494,11 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           <button
             onClick={onOpenLegal}
             title={t.legalTitle}
-            className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 text-zinc-400 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[11px] font-bold"
+            aria-label={t.legalTitle}
+            className="hidden xl:flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 text-zinc-400 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[11px] font-bold"
           >
             <Scale className="w-3.5 h-3.5 text-orange-400" />
-            <span className="hidden sm:inline">LEGAL</span>
+            <span className="hidden 2xl:inline">LEGAL</span>
           </button>
         )}
 
@@ -428,12 +507,192 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           <button
             onClick={onNewCall}
             title={t.newSessionTitle}
-            className="hidden sm:flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[10px] font-bold"
+            aria-label={t.newSessionTitle}
+            className="hidden xl:flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[10px] font-bold"
           >
             <RefreshCw className="w-3 h-3 text-orange-400" />
-            <span>REINICIAR</span>
+            <span className="hidden 2xl:inline">REINICIAR</span>
           </button>
         )}
+
+        {/* Responsive Overflow Controls Menu (< xl) */}
+        <div ref={moreMenuRef} className="relative xl:hidden">
+          <button
+            type="button"
+            onClick={() => setMoreMenuOpen((prev) => !prev)}
+            title={t.moreControlsTitle}
+            aria-label={t.moreControlsTitle}
+            aria-expanded={moreMenuOpen}
+            aria-haspopup="true"
+            className={`p-1.5 rounded border transition-colors ${
+              moreMenuOpen
+                ? 'bg-[#201509] border-orange-500 text-orange-300'
+                : 'bg-zinc-900/90 border-zinc-800 text-zinc-300 hover:text-orange-400 hover:border-orange-500/50'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+
+          {moreMenuOpen && (
+            <div
+              aria-label={t.moreControlsTitle}
+              className="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-1rem)] p-3 rounded border border-orange-500/50 bg-[#0d0c0e]/98 backdrop-blur-md shadow-[0_12px_36px_rgba(0,0,0,0.95)] space-y-2.5 z-50"
+            >
+              {/* Compact Subsystem Links */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenSettingsWithSection?.('cortex');
+                  }}
+                  className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 text-left min-w-0"
+                >
+                  <Cpu className={`w-3.5 h-3.5 shrink-0 ${aiStatus.kind === 'error' ? 'text-rose-400' : 'text-orange-400'}`} />
+                  <span className="text-[10px] text-zinc-200 truncate">{aiLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenSettingsWithSection?.('voice');
+                  }}
+                  className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 text-left min-w-0"
+                >
+                  <Volume2 className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                  <span className="text-[10px] text-zinc-200 truncate">
+                    {activeEngineLabel}{ttfaMs != null ? ` · ${ttfaMs}ms` : ''}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenSettingsWithSection?.('vision');
+                  }}
+                  className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 text-left min-w-0"
+                >
+                  <Eye className={`w-3.5 h-3.5 shrink-0 ${visionLive ? 'text-sky-400' : 'text-amber-400'}`} />
+                  <span className="text-[10px] text-zinc-200 truncate">
+                    Vision · {visionLive ? 'LIVE' : visionModeLabel || 'AUTO'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenSettingsWithSection?.('whisper');
+                  }}
+                  className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 text-left min-w-0"
+                >
+                  <Mic className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                  <span className="text-[10px] text-zinc-200 truncate">
+                    {isSttDedicated ? t.sttDedicated : t.sttUnified}
+                  </span>
+                </button>
+              </div>
+
+              {/* Languages (shown inside menu < lg) */}
+              {(onChangeUiLang || onChangeConvLang) && (
+                <div className="lg:hidden grid grid-cols-2 gap-1.5 pt-2 border-t border-amber-900/35">
+                  {onChangeUiLang && (
+                    <LangSelectControl
+                      badge={t.badgeUi || 'UI'}
+                      value={effectiveUiLang}
+                      title={t.uiLangSelectorTitle}
+                      onChange={onChangeUiLang}
+                      toneClass="text-amber-200"
+                      badgeClass="text-zinc-400"
+                      compact
+                    />
+                  )}
+                  {onChangeConvLang && (
+                    <LangSelectControl
+                      badge={t.badgeTalk || 'FALA'}
+                      value={effectiveConvLang}
+                      title={t.convLangSelectorTitle}
+                      onChange={onChangeConvLang}
+                      toneClass="text-orange-300"
+                      badgeClass="text-orange-400"
+                      compact
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* Quick Toggles & Actions */}
+              <div className="flex flex-wrap gap-1.5 pt-2 border-t border-amber-900/35">
+                {onToggleCanonicalJp && effectiveConvLang !== 'ja' && (
+                  <button
+                    type="button"
+                    onClick={onToggleCanonicalJp}
+                    aria-pressed={Boolean(voiceSettings?.canonicalJpVoice)}
+                    className={`px-2 py-1 rounded text-[10px] font-bold border transition-all ${
+                      voiceSettings?.canonicalJpVoice
+                        ? 'bg-[#201509] border-orange-500 text-orange-400'
+                        : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-orange-400'
+                    }`}
+                  >
+                    {t.jpVoiceBadge}
+                  </button>
+                )}
+                {onToggleScanlines && (
+                  <button
+                    type="button"
+                    onClick={onToggleScanlines}
+                    className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border transition-all ${
+                      scanlines
+                        ? 'bg-[#201509] border-orange-500 text-orange-400'
+                        : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-orange-400'
+                    }`}
+                  >
+                    <Tv className="w-3 h-3" />
+                    <span>CRT</span>
+                  </button>
+                )}
+                {onToggleCompanionMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onToggleCompanionMode();
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:text-orange-400 text-[10px] font-bold"
+                  >
+                    <PictureInPicture2 className="w-3 h-3 text-orange-400" />
+                    <span>{t.companionToggleBadge}</span>
+                  </button>
+                )}
+                {onOpenLegal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenLegal();
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:text-orange-400 text-[10px] font-bold"
+                  >
+                    <Scale className="w-3 h-3 text-orange-400" />
+                    <span>LEGAL</span>
+                  </button>
+                )}
+                {onNewCall && viewMode === 'call' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onNewCall();
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:text-orange-400 text-[10px] font-bold"
+                  >
+                    <RefreshCw className="w-3 h-3 text-orange-400" />
+                    <span>REINICIAR</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Direct Setup Menu Capsule Button */}
         {onOpenSettingsWithSection && (
@@ -441,9 +700,9 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             type="button"
             onClick={() => onOpenSettingsWithSection('cortex')}
             title={t.openSetupTitle}
-            className="copper-capsule px-3 py-1 flex items-center gap-1.5 text-[11px] font-bold text-amber-200"
+            className="copper-capsule px-2 sm:px-3 py-1 flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-bold text-amber-200"
           >
-            <Sliders className="w-3.5 h-3.5 text-orange-400" />
+            <Sliders className="w-3.5 h-3.5 text-orange-400 shrink-0" />
             <span>SETUP</span>
           </button>
         )}

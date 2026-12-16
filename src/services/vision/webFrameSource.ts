@@ -43,10 +43,11 @@ export class WebFrameSource implements FrameSource {
 
   getCapabilities(): FrameSourceCapabilities {
     const hasMedia = typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices);
+    const isDesktop = typeof window !== 'undefined' && Boolean(window.amadeusDesktop?.isDesktop);
     return {
       screen: hasMedia && typeof navigator.mediaDevices.getDisplayMedia === 'function',
       camera: hasMedia && typeof navigator.mediaDevices.getUserMedia === 'function',
-      nativeDesktop: false,
+      nativeDesktop: isDesktop,
     };
   }
 
@@ -108,10 +109,20 @@ export class WebFrameSource implements FrameSource {
       height: { ideal: 480 },
       ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'user' }),
     };
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: videoConstraints,
-      audio: false,
-    });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints,
+        audio: false,
+      });
+    } catch (err: any) {
+      // Desktop USB webcams can reject facingMode/resolution constraints with OverconstrainedError
+      if (!deviceId && err?.name === 'OverconstrainedError') {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } else {
+        throw err;
+      }
+    }
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack) {
       videoTrack.onended = () => {

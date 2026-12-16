@@ -1,7 +1,11 @@
 import asyncio
+import logging
 from typing import Optional
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 from fastapi.responses import StreamingResponse
 from app.schemas.voice import (
     TTSRequest,
@@ -61,8 +65,6 @@ async def text_to_speech(req: TTSRequest):
         headers["X-TTS-Mode"] = str(tts_meta.get("mode", "unknown"))
         if tts_meta.get("handshake_ms") is not None:
             headers["X-TTS-Handshake-Ms"] = str(tts_meta["handshake_ms"])
-        if tts_meta.get("remote_stale"):
-            headers["X-TTS-Remote-Stale"] = "true"
     if "L16" in content_type:
         headers["X-Audio-Format"] = "pcm_s16le"
         headers["X-Sample-Rate"] = "24000"
@@ -233,35 +235,63 @@ async def transcribe_local_audio(
     request: Request,
     lang: str = Query(default="pt"),
 ):
-    """Offline CPU speech-to-text via faster-whisper (unlocks offline mic STT without Groq)."""
+    """Offline speech-to-text via local faster-whisper (CUDA float16 or CPU INT8)."""
     if not LocalSTTService.is_available():
+        logger.warning("[STT] /api/voice/transcribe rejected: local faster-whisper unavailable")
         raise HTTPException(
             status_code=503,
-            detail="Whisper Local (faster-whisper) nao instalado. Instale em Setup -> VOICE / WHISPER.",
+            detail="Whisper Local (faster-whisper) is not installed. Install it in Setup -> WHISPER.",
         )
     chunks = bytearray()
     async for chunk in request.stream():
         if len(chunks) + len(chunk) > MAX_STT_AUDIO_BYTES:
-            raise HTTPException(status_code=413, detail="Audio excede limite de 10 MB.")
+            logger.warning("[STT] /api/voice/transcribe rejected: payload exceeds %d bytes", MAX_STT_AUDIO_BYTES)
+            raise HTTPException(status_code=413, detail="Audio exceeds 10 MB limit.")
         chunks.extend(chunk)
     if not chunks:
-        raise HTTPException(status_code=400, detail="Audio vazio para transcricao.")
+        logger.warning("[STT] /api/voice/transcribe rejected: empty audio payload")
+        raise HTTPException(status_code=400, detail="Empty audio payload for transcription.")
 
     mime_type = request.headers.get("content-type", "audio/webm")
     try:
         return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type)
+    except ValueError as exc:
+        logger.warning("[STT] /api/voice/transcribe bad audio (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Falha na transcricao local: {exc}")
+        logger.warning("[STT] /api/voice/transcribe failed (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
+        raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
+
+
+class VoiceUnloadRequest(BaseModel):
+    target_engine: Optional[str] = None
+    qwen_mode: Optional[str] = None
+
+
+@router.post("/voice/unload")
+@router.post("/unload")
+async def unload_unused_voice_engines(req: Optional[VoiceUnloadRequest] = None):
+    """Proactively unloads inactive local TTS engines (Qwen3 VRAM / Kokoro RAM) on engine switch."""
+    target = ((req.target_engine if req else None) or "").strip().lower()
+    qwen_mode = ((req.qwen_mode if req else None) or "remote").strip().lower()
+    unloaded = []
+    if target != "qwen3" or qwen_mode == "remote":
+        if await QwenTTSManager.shutdown():
+            unloaded.append("qwen3_local")
+    if target != "kokoro":
+        if KokoroTTSManager.unload():
+            unloaded.append("kokoro")
+    return {"status": "ok", "unloaded": unloaded}
 
 
 @router.get("/voice/models")
 @router.get("/models")
 async def get_voice_models():
-    """Returns available RVC voice timbre models discovered in server/weights/"""
+    """Returns available local voice/STT capabilities discovered in weights directories."""
     return {
         "rvc_models": RVCManager.list_available_models(),
         "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha"],
         "kokoro_onnx_available": KokoroTTSManager.is_onnx_available(),
         "local_stt_available": LocalSTTService.is_available(),
-        "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "en-US-JennyNeural", "ja-JP-NanamiNeural"]
+        "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "en-US-JennyNeural", "ja-JP-NanamiNeural"],
     }

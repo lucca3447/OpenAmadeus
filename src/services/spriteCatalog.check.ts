@@ -12,6 +12,7 @@ configureSpriteRuntime({
   revision: 1,
   customManifest: null,
 });
+
 assert.equal(
   resolveKurisuSprite('neutral', 'closed', false, 'default', 'closeup'),
   '/assets/sprites/kurisu/CRS_JLD_40000100.png'
@@ -32,6 +33,7 @@ configureSpriteRuntime({
   revision: 7,
   customManifest: null,
 });
+
 assert.equal(
   resolveKurisuSprite('blushing', 'half', false, 'default', 'closeup'),
   'http://127.0.0.1:8000/api/assets/sprites/kurisu/CRS_JLD_40000801.png?v=7'
@@ -51,23 +53,22 @@ const manifest: CustomSpriteManifest = {
     happy: { closed: 'happy_closed.png', blink: 'happy_blink.png' },
   },
 };
+
 configureSpriteRuntime({
   backendBaseUrl: 'http://127.0.0.1:8000',
   activePackId: 'my-oc',
   revision: 3,
   customManifest: manifest,
 });
-// half falls back to open when half is omitted
+
 assert.equal(
   resolveKurisuSprite('neutral', 'half', false),
   'http://127.0.0.1:8000/api/assets/sprites/my-oc/neutral_open.png?v=3'
 );
-// unmapped emotion falls back to neutral
 assert.equal(
   resolveKurisuSprite('surprised', 'closed', false),
   'http://127.0.0.1:8000/api/assets/sprites/my-oc/neutral_closed.png?v=3'
 );
-// blink uses explicit blink sprite when available
 assert.equal(
   resolveKurisuSprite('happy', 'closed', true),
   'http://127.0.0.1:8000/api/assets/sprites/my-oc/happy_blink.png?v=3'

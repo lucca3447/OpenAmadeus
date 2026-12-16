@@ -1,8 +1,12 @@
 import json
+import logging
 import os
+import shutil
 from pathlib import Path
 from typing import List, Tuple
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 # Base Directories
 CORE_DIR = Path(__file__).resolve().parent
@@ -12,10 +16,10 @@ REPO_ROOT = SERVER_DIR.parent
 load_dotenv(SERVER_DIR / ".env")
 
 DATA_DIR = Path((os.environ.get("AMADEUS_DATA_DIR") or "").strip() or str(SERVER_DIR / "data"))
-PERSONAS_DIR = SERVER_DIR / "personas"
-TRAINING_DIR = SERVER_DIR / "training"
 SPRITES_DIR = DATA_DIR / "sprites"
 PUBLIC_SPRITES_DIR = REPO_ROOT / "public" / "assets" / "sprites"
+PERSONAS_DIR = SERVER_DIR / "personas"
+TRAINING_DIR = SERVER_DIR / "training"
 RUNTIME_DIR = Path((os.environ.get("AMADEUS_RUNTIME_DIR") or "").strip() or str(SERVER_DIR))
 STORAGE_CONFIG_PATH = DATA_DIR / "storage_config.json"
 
@@ -32,7 +36,7 @@ def _read_storage_config() -> dict:
 
 
 def get_weights_dir() -> Path:
-    """Resolves weights directory: AMADEUS_WEIGHTS_DIR env > storage_config.json > DATA_DIR/weights (desktop) > server/weights."""
+    """Resolves weights directory: AMADEUS_WEIGHTS_DIR > storage_config.json > DATA_DIR/weights (desktop) > server/weights."""
     env_dir = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
     if env_dir:
         return Path(env_dir)
@@ -46,6 +50,20 @@ def get_weights_dir() -> Path:
     return SERVER_DIR / "weights"
 
 
+def get_weights_search_roots() -> List[Path]:
+    """Returns deduplicated roots to search for local model weights (active dir first, legacy fallback second)."""
+    active = get_weights_dir()
+    legacy = SERVER_DIR / "weights"
+    roots: List[Path] = [active]
+    try:
+        if active.resolve() != legacy.resolve():
+            roots.append(legacy)
+    except OSError:
+        if active != legacy:
+            roots.append(legacy)
+    return roots
+
+
 def set_weights_dir(new_dir: Path) -> Path:
     """Persists a custom weights_dir into storage_config.json and updates runtime WEIGHTS_DIR."""
     global WEIGHTS_DIR
@@ -57,6 +75,22 @@ def set_weights_dir(new_dir: Path) -> Path:
     STORAGE_CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     WEIGHTS_DIR = resolved
     return resolved
+
+
+def apply_pending_chroma_restore(data_dir: Path, chroma_dir: Path) -> bool:
+    """Applies a staged ChromaDB restore directory before PersistentClient opens file handles."""
+    pending = data_dir / "memory_db.pending_restore"
+    if not pending.is_dir():
+        return False
+    try:
+        if chroma_dir.is_dir():
+            shutil.rmtree(chroma_dir)
+        shutil.move(str(pending), str(chroma_dir))
+        logger.info("Applied pending ChromaDB restore into %s", chroma_dir)
+        return True
+    except OSError as exc:
+        logger.warning("Could not apply pending ChromaDB restore (%s): %s", pending, exc)
+        return False
 
 
 WEIGHTS_DIR = get_weights_dir()
@@ -79,13 +113,17 @@ GRAPH_RECALL_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_GRAPH_TIMEOUT_SE
 # Ensure runtime directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SPRITES_DIR.mkdir(parents=True, exist_ok=True)
-PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
+for _readonly_dir in (PERSONAS_DIR, TRAINING_DIR):
+    try:
+        _readonly_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Install directory may be read-only (e.g. Program Files) when packaged
+        pass
 try:
     WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
 except OSError:
-    # Custom drive might be temporarily unmounted; fall back lazily when accessed.
+    # Custom weights drive may be temporarily unmounted; created lazily when accessed.
     pass
-TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
 # System Meta
 APP_TITLE = "Amadeus System Core API"
@@ -97,10 +135,11 @@ API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 MAX_HISTORY_MESSAGES = 20
 
 PREFERRED_GEMINI_MODELS: List[str] = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-flash-latest",
     "gemini-flash-lite-latest",
+    "gemini-flash-latest",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
 ]
 
 OPENROUTER_FREE_MODELS: List[str] = [
@@ -187,7 +226,12 @@ MCP_APPROVAL_TTL_SEC: float = 300.0
 
 def get_mcp_config_path() -> Path:
     raw = (os.environ.get("AMADEUS_MCP_CONFIG") or "").strip()
-    return Path(raw) if raw else (SERVER_DIR / "mcp_servers.json")
+    if raw:
+        return Path(raw)
+    data_cfg = DATA_DIR / "mcp_servers.json"
+    if data_cfg.is_file():
+        return data_cfg
+    return SERVER_DIR / "mcp_servers.json"
 
 
 def is_mcp_enabled() -> bool:

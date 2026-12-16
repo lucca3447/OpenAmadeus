@@ -36,9 +36,9 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       className="amadeus-modal-dialog animate-fadeIn select-none"
     >
-      <div className="relative w-[calc(100vw-2rem)] max-w-3xl max-h-[88vh] flex flex-col chalkboard-grid border border-orange-500/45 bg-[#0d0c0e]/95 shadow-[0_0_45px_rgba(0,0,0,0.95)] overflow-hidden font-mono">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-amber-900/40 bg-black/60">
-          <div className="flex items-center gap-2 min-w-0">
+      <div className="relative w-[calc(100vw-1rem)] sm:w-[calc(100vw-2rem)] max-w-3xl max-h-[88dvh] flex flex-col chalkboard-grid border border-orange-500/45 bg-[#0d0c0e]/95 shadow-[0_0_45px_rgba(0,0,0,0.95)] overflow-hidden font-mono">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-amber-900/40 bg-black/60">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <h3 id="amadeus-attachment-preview-title" className="text-xs font-bold text-amber-100 truncate">
               {title}
             </h3>
@@ -52,7 +52,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {onRemove && (
               <button
                 type="button"

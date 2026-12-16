@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="docs/brand/openamadeus-banner-crt.png" alt="OpenAmadeus — Analog CRT Identity" width="100%">
+</p>
+
 # OpenAmadeus Companion
 
-A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)** multimodal conversational AI runtime & Windows desktop companion inspired by the **Amadeus System** from *Steins;Gate 0*. It features **3 canon-scoped personas** (`amadeus_kurisu`, `makise_kurisu`, `amadeus_real`) with isolated memory, a **Cognitive Core** (RAM Core Memory, asynchronous Sleep-Time Consolidation, bitemporal SQLite + FTS5/ChromaDB Hybrid RRF recall, ACT-R Beliefs, and a 3D PAD + Rapport affective engine), **3-Tier Multimodal Vision** (Screen, Webcam, PDFs & Local VLM), **fail-closed First-Party MCP agentic tools** (local Lab Notes + allowlisted HTTPS Wikipedia, YouTube & Music search/open with HITL approvals), **Smart Turn v3** CPU ONNX semantic end-of-turn detection, **Electron Desktop Shell** (System Tray, Always-on-Top Floating Mascot & Global PTT), **1-Click Voice & STT Model Hub**, **pure-Python VN Sprite Studio** (with procedural Amadeus Hologram v2 fallback), F1/F2 spectral formant lip-sync, Silero neural VAD, real-time HTML5 Canvas oscilloscope telemetry, ultra-low-latency neural speech synthesis (**Kurisu Qwen3-TTS Multilingual with CUDA Graphs**, trilingual **Kokoro ONNX 82M**, **Microsoft Edge-TTS**, and **Kurisu RVC v2**), offline **faster-whisper** CPU STT, and fault-tolerant multi-provider LLM orchestration.
+A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)** multimodal conversational AI runtime & Windows desktop companion inspired by the **Amadeus System** from *Steins;Gate 0*. It features **3 canon-scoped personas** (`amadeus_kurisu`, `makise_kurisu`, `amadeus_real`) with isolated memory, a **Cognitive Core** (RAM Core Memory, asynchronous Sleep-Time Consolidation, bitemporal SQLite + FTS5/ChromaDB Hybrid RRF recall, ACT-R Beliefs, and a 3D PAD + Rapport affective engine), **3-Tier Multimodal Vision** (Screen, Webcam, PDFs & Local VLM), **fail-closed First-Party MCP agentic tools** (local Lab Notes + allowlisted HTTPS Wikipedia, YouTube & Music search/open with HITL approvals), **Smart Turn v3** CPU ONNX semantic end-of-turn detection, **Electron Desktop Shell** (System Tray, Always-on-Top Floating Companion & Global PTT), **1-Click Model Hub**, **pure-Python VN Sprite Studio** (with procedural Amadeus Hologram v2 fallback), F1/F2 spectral formant lip-sync, Silero neural VAD, real-time HTML5 Canvas oscilloscope telemetry, ultra-low-latency neural speech synthesis (**Kurisu Qwen3-TTS Multilingual with CUDA Graphs**, trilingual **Kokoro ONNX 82M**, **Microsoft Edge-TTS**, and **Kurisu RVC v2**), offline **faster-whisper** CPU STT, and fault-tolerant multi-provider LLM orchestration.
 
 [![Version](https://img.shields.io/badge/version-0.6.0-blue.svg)](https://semver.org/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
@@ -19,9 +23,9 @@ A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)**
 
 ## 📸 Interface & Demonstrations
 
-| Neural Workbench HUD & 3D PAD Continuity | Electron Floating Mascot (Always-on-Top Overlay) |
+| Neural Workbench HUD & 3D PAD Continuity | Electron Floating Companion (Always-on-Top Overlay) |
 | :---: | :---: |
-| ![Workbench HUD](docs/screenshots/01_workbench_terminal_hud.png)<br><sub>*Workbench HUD showing `AMADEUS [KURISU]`, live `PAD` & `Rapport` telemetry, `Mascot` quick toggle, Screen/Camera/Attach controls, and audio-reactive sprite*</sub> | ![Floating Mascot Overlay](docs/screenshots/02_floating_mascot_overlay.png)<br><sub>*Transparent Always-on-Top Floating Mascot (`Ctrl+Shift+M`) reacting visually to a figurine on screen with click-through & quick-chat controls*</sub> |
+| ![Workbench HUD](docs/screenshots/01_workbench_terminal_hud.png)<br><sub>*Workbench HUD showing `AMADEUS [KURISU]`, live `PAD` & `Rapport` telemetry, `Companion` quick toggle, Screen/Camera/Attach controls, and audio-reactive sprite*</sub> | ![Floating Companion Overlay](docs/screenshots/02_floating_mascot_overlay.png)<br><sub>*Transparent Always-on-Top Floating Companion (`Ctrl+Shift+M`) reacting visually on screen with compact quick-chat controls*</sub> |
 
 | Visual Novel Call Mode + Live Camera PiP | VN Sprite Studio & Electron Desktop Shell |
 | :---: | :---: |
@@ -37,7 +41,7 @@ A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)**
 
 ### Core Highlights
 
-- **Turnkey Desktop Shell (Electron), 1-Click Voice/STT Hub & VN Sprite Studio (`v0.6.0`)**: Windows desktop shell (`electron/` + `electron-builder.yml`) with managed Python sidecar (`uv.exe` bootstrap, `AMADEUS_PARENT_PID` watchdog + `taskkill /T /F`, and guaranteed GPU VRAM unload on app quit), loopback static UI server, System Tray, dark-themed Always-on-Top **Floating Mascot** (`Ctrl+Shift+M` toggle + `40 ms` click-through watchdog), native screen capture (`desktopCapturer`), and Global Push-to-Talk (`Ctrl+Shift+Space`); 4-step First-Run Onboarding Wizard, System Doctor, and SQLite/ChromaDB `.zip` Backup/Restore; 1-click **Voice & STT Model Hub** (trilingual CPU **Kokoro ONNX**, offline CPU **faster-whisper**, **Smart Turn v3**, unified `.venv-gpu` for **Qwen3-TTS + RVC v2**, mutual VRAM unload, Colab circuit-breaker, and custom weights disk picker); and legal pure-Python **VN Sprite Studio** extracting all 174 canonical `CRS_J*` sprites directly from your local Steam *STEINS;GATE 0* `chara.mpk` (~9s, ~19.6 MB), plus Custom Avatar Packs with downloadable `.zip` template and Amadeus Hologram v2.
+- **Turnkey Desktop Shell (Electron), 1-Click Model Hub & VN Sprite Studio (`v0.6.0`)**: Windows desktop shell (`electron/` + `electron-builder.yml`) bundling a relocatable CPU-only Python sidecar (`run_sidecar.py` with Win32 Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `stdin` EOF watcher, and `taskkill /F /T` cleanup, plus bundled `uv.exe`), loopback static UI server (`staticServer.ts`), CRT System Tray (`trayIcon.ts`), live `DesktopLogViewer`, always-on-top **Floating Companion** (`Ctrl+Shift+M`, `FloatingCompanionApp.tsx`), native screen/window capture picker (`desktopCapturer`), Global Push-to-Talk (`Ctrl+Shift+Space`), and GitHub Releases update notifier (`updateChecker.ts`); 4-step First-Run Onboarding Wizard, System Doctor, and SQLite/ChromaDB `.zip` Backup/Restore; 1-click **Model Hub** (`model_hub.py`: trilingual CPU **Kokoro ONNX**, offline CPU **faster-whisper**, and on-demand CUDA **Qwen3-TTS GPU** installed into `<AMADEUS_DATA_DIR>/venvs/qwen3`, with automatic engine unload on switch and custom weights disk picker); and legal pure-Python **VN Sprite Studio** extracting all 174 canonical `CRS_J*` sprites directly from your local Steam *STEINS;GATE 0* `chara.mpk`, plus Custom Avatar Packs with downloadable `.zip` template and Amadeus Hologram v2.
 - **3 Canon-Scoped Personas & Isolated Memory (`server/personas/`)**: Switch seamlessly in **Setup → CÓRTEX** (or Onboarding) between **`amadeus_kurisu`** (SG0 AI backup at Viktor Chondria Lab 304), **`makise_kurisu`** (human LabMem 004 from *Steins;Gate*), and **`amadeus_real`** (open-source local AI companion grounded in the real world), each with isolated SQLite/ChromaDB memories, sessions, PAD affect, and persona-scoped exemplar retrieval (plus `server/scripts/mine_vn_exemplars.py` for optional local VN script mining).
 - **3-Tier Multimodal Vision (Screen + Camera + Files) & Privacy-First Co-Pilot (`v0.5.0`)**: Live Screen (`getDisplayMedia` / Electron `desktopCapturer`) and Webcam (`getUserMedia`) perception in both Workbench and Visual Novel Call Mode, `Ctrl+V` / Drag & Drop images, code, and PDFs (`pypdf`), auto-promoted Cloud Vision (`Gemini Flash`, `Groq Llama 4 Scout`, `OpenRouter Gemma 4`) + 100% private Local VLM via **Ollama / LM Studio**, first-time per-provider Cloud consent gate, automatic secret redaction, sensitive-window auto-pause, and opt-in Canvas-Diff Proactive Co-Pilot (`[NO_COMMENT]`).
 - **Cognitive Core, Bitemporal Hybrid RAG & 3D PAD Affect Engine (`v0.4.0`)**: RAM-resident 4-block Core Memory (`0 ms` KV-prefix injection) + per-persona diary blocks, Sleep-Time Consolidation (`CognitiveWorker`), SQLite FTS5 + ChromaDB Reciprocal Rank Fusion, ACT-R/Ebbinghaus Beliefs, optional Graphiti bridge, and continuous 3D **PAD + Rapport** emotional continuity with toggleable HUD visibility.
@@ -64,7 +68,7 @@ OpenAmadeus scales from CPU-only laptops to local NVIDIA GPUs and free/low-cost 
 | **Tier 4: Qwen3-TTS (`faster`)** | **Streaming PCM16 (CUDA Graphs)** | **Colab L4/A100 or Local GPU (~4–6 GB VRAM)** | **~391 ms** | **1.92x** *(L4)* | End-to-end Kurisu synthesis with natural sighs, calibrated cadence, and pure-weight SFT stability |
 | **Tier 4 (Legacy): Qwen3-TTS (`stock`)** | Batch WAV (Dynamic Cache) | NVIDIA GPU (~6 GB VRAM) | ~14,000–20,000 ms | ~0.44x | Fallback batch mode when `faster-qwen3-tts` is disabled (`QWEN_BACKEND=stock`) |
 
-> **Offline Speech-to-Text (STT):** In addition to **Groq Whisper** (`whisper-large-v3-turbo`), OpenAmadeus supports 100% offline CPU speech recognition via **faster-whisper** (INT8 `base`, `POST /api/voice/transcribe`), installable in 1 click from the **Voice & STT Model Hub** (`Setup → WHISPER` or Onboarding Step 3).
+> **Offline Speech-to-Text (STT):** In addition to **Groq Whisper** (`whisper-large-v3-turbo`), OpenAmadeus supports 100% offline CPU speech recognition via **faster-whisper** (INT8 `small`, `POST /api/voice/transcribe`), installable in 1 click from the **Model Hub** (`Setup → WHISPER` or Onboarding Step 3).
 
 ### 📈 Measured Performance, Evals & Optimization Gains (`v0.3.2` → `v0.4.0`)
 
@@ -119,12 +123,12 @@ Empirical runtime measurements collected with OpenAmadeus' built-in telemetry (`
 ```mermaid
 flowchart TD
     subgraph Desktop["Desktop Shell - Electron Windows"]
-        Tray["System Tray, Global PTT, Floating Mascot"]
-        Sidecar["Managed Python Sidecar + VRAM Cleanup"]
+        Tray["System Tray, Global PTT, Floating Companion"]
+        Sidecar["Managed Python Sidecar + Job Object Cleanup"]
     end
 
     subgraph Client["Frontend - React 19 / TypeScript / Vite"]
-        UI["HUD, Onboarding, 6-Tab Setup, FloatingMascotView"]
+        UI["HUD, Onboarding, 6-Tab Setup, FloatingCompanionApp"]
         SpriteEngine["AmadeusSpriteView - 174 Sprites / Custom Packs / Hologram v2"]
         Oscilloscope["AudioOscilloscope - HTML5 Canvas FFT"]
         MicVAD["Silero VAD v5 + Groq / Local faster-whisper STT"]
@@ -144,7 +148,7 @@ flowchart TD
         Orchestrator["Multi-Provider LLM + 3 Personas + Lorebook"]
         Cognitive["CognitiveWorker + 3D PAD Affect + MCP/HITL Tools"]
         EmotionParser["Emotion Tags, SentenceStream & Smart Turn v3"]
-        VoiceManager["voice_service.py - 4-Stage Cascade + Voice Hub"]
+        VoiceManager["voice_service.py - 4-Stage Cascade + Model Hub"]
         Router --> Orchestrator
         Router --> VoiceManager
         Orchestrator --> Cognitive
@@ -193,7 +197,7 @@ flowchart TD
 
 ## 🎙️ Neural Voice Models & Asset Setup
 
-The easiest way to provision voice and speech-recognition models is through the built-in **1-Click Voice & STT Model Hub** inside **Setup → VOICE** / **Setup → WHISPER** (or during the **First-Run Onboarding Wizard**), which automatically detects your NVIDIA GPU, lets you pick a custom weights folder (`AMADEUS_WEIGHTS_DIR`), and installs `kokoro_onnx`, `whisper_local` (`faster-whisper`), `smart_turn`, `kurisu_rvc`, or `kurisu_qwen3` (in an isolated `.venv-gpu` via `uv`).
+The easiest way to provision supported voice and speech-recognition packages is through the built-in **1-Click Model Hub** inside **Setup → VOICE** / **Setup → WHISPER** (or during the **First-Run Onboarding Wizard**), which lets you pick a custom weights folder (`AMADEUS_WEIGHTS_DIR`) and installs `kokoro_onnx` (trilingual CPU), `whisper_local` (`faster-whisper` CPU), or `qwen3-tts-gpu` (isolated CUDA venv via `uv` + `server/requirements-qwen-gpu.txt` after GPU/VRAM/disk preflight checks).
 
 For manual setup or offline pre-seeding:
 
@@ -255,12 +259,12 @@ If you wish to enable the authentic 174-sprite visual novel expressions or a cus
    pip install -r requirements.txt
    cd ..
    ```
-2. Launch the full Electron desktop shell (Vite + managed FastAPI sidecar + System Tray + Floating Mascot `Ctrl+Shift+M` + Global PTT `Ctrl+Shift+Space`):
+2. Launch the full Electron desktop shell (Vite + managed FastAPI sidecar + System Tray + Floating Companion `Ctrl+Shift+M` + Global PTT `Ctrl+Shift+Space`):
    ```powershell
-   npm run electron:dev
+   npm run dev:electron
    ```
-   > **Portable Web Launcher:** Prefer your system browser instead of Electron? Run `scripts\Start-Amadeus.bat` to build `dist/` (if missing) and serve both UI and API from `http://127.0.0.1:8000`.
-   > **Windows Installer Build:** Run `npm run electron:pack` (unpacked directory) or `npm run electron:dist` (NSIS `.exe` installer under `release/`).
+   > **Local Production Preview:** Run `npm run start:electron` to build `dist/` + `dist-electron/` and launch Electron against the bundled static server.
+   > **Windows Installer Build:** Run `npm run dist:win:dir` (unpacked directory under `release/`) or `npm run dist:win` (NSIS installer `OpenAmadeus-Setup-0.6.0-win-x64.exe` under `release/`).
 
 ### Option 2: Web Dev Mode (Frontend + FastAPI Separately)
 
@@ -371,17 +375,19 @@ docker compose up --build -d
 | `/api/setup/storage` | `PUT` | Relocates `AMADEUS_WEIGHTS_DIR` to a custom drive/directory via `storage_config.json` |
 | `/api/setup/backup` | `GET` | Exports an atomic `.zip` snapshot of SQLite (`amadeus.db`), ChromaDB (`memory_db/`), and storage config |
 | `/api/setup/restore` | `POST` | Restores a validated `.zip` backup (zip-slip & SQLite magic-byte guarded, `<= 250 MB`) |
-| `/api/voice/hub/catalog` | `GET` | Lists the 5-item Voice & STT Hub catalog with hardware compatibility and install state |
-| `/api/voice/hub/install/{id}` | `POST` | Starts an atomic `.part` download / `uv` `.venv-gpu` install job with SSE progress (`/jobs/{id}/events`) |
+| `/api/voice/hub/catalog` | `GET` | Lists the 3-item Model Hub catalog (`kokoro_onnx`, `qwen3-tts-gpu`, `whisper_local`) with hardware compatibility and install state |
+| `/api/voice/hub/install/{id}` | `POST` | Starts an atomic `.part` download / `uv` venv install job with SSE progress (`/api/voice/hub/jobs/{id}/events`) |
 | `/api/voice/hub/cancel/{id}` | `POST` | Cancels an in-flight Hub download/install job |
-| `/api/voice/hub/weights/{id}` | `DELETE` | Deletes downloaded Hub model weights to reclaim disk space |
-| `/api/voice/hub/unload-vram` | `POST` | Immediately unloads GPU Qwen3/RVC/STT workers from VRAM and updates idle auto-unload timer |
+| `/api/voice/hub/weights/{id}` | `DELETE` | Deletes downloaded Hub model weights (and isolated `qwen3` venv) to reclaim disk space |
+| `/api/voice/unload` | `POST` | Proactively unloads inactive local TTS engines (Qwen3 VRAM / Kokoro RAM) on engine switch |
 | `/api/voice/transcribe` | `POST` | Offline CPU speech-to-text via `faster-whisper` INT8 (`<= 10 MB` audio) |
 | `/api/sprites/status` | `GET` | Reports extracted Kurisu sprite count (`0/174`), Steam `chara.mpk` detection, and Custom Packs |
 | `/api/sprites/import/*` | `POST` | Extracts sprites from detected Steam `chara.mpk` (`/steam`), local path (`/path`), or upload (`/upload`) + SSE events |
 | `/api/sprites/packs/active` | `POST` | Hot-swaps active visual pack (`hologram`, `kurisu`, or custom pack ID) |
 | `/api/sprites/template` | `GET` | Downloads `amadeus_custom_avatar_template.zip` starter template for Custom Avatar Packs |
-| `/api/core-memory` | `GET` / `PUT` / `DELETE` | RAM-resident 4-block Core Memory + per-persona diary inspection and manual editing |
+| `/api/assets/sprites/{pack_id}/{filename}` | `GET` | Serves extracted or custom sprite pack images directly from the backend |
+| `/api/core-memory` | `GET` / `PUT` / `DELETE` | RAM-resident 4-block Core Memory inspection and manual editing |
+| `/api/persona-memory/{persona_id}` | `PUT` / `DELETE` | Per-persona diary block editing and deletion |
 | `/api/affect` | `GET` / `POST /reset` | Continuous 3D PAD + Rapport affective state readout and PAD recalibration |
 | `/api/tools` | `GET` | Lists connected MCP servers and registered tools with `read_only` / `mutating` / `blocked` policy levels |
 | `/api/tools/approvals` | `GET` / `POST /{id}/approve` / `POST /{id}/reject` | Atomic single-use SQLite HITL approval queue with natural spoken confirmation |
@@ -405,15 +411,18 @@ docker compose up --build -d
 
 ```text
 OpenAmadeus/
-├── build/                                 # Electron app icons (icon.ico, 32x32.png, 128x128.png)
+├── build/                                 # Staged relocatable Python + uv.exe sidecar runtime (gitignored)
+├── build-resources/                       # Electron installer & app icons (icon.ico, icon.png)
+├── docs/                                  # Brand assets, screenshots, and roadmap (ROADMAP.md)
 ├── electron/                              # Electron Windows Desktop Shell (v0.6.0)
-│   ├── main.ts                            # Window lifecycle, IPC handlers, desktopCapturer, global shortcuts
-│   ├── overlay.ts                         # Always-on-Top Floating Mascot & 40 ms click-through watchdog
-│   ├── sidecar.ts                         # Managed Python FastAPI sidecar (uv.exe bootstrap & VRAM cleanup)
-│   ├── hotkeys.ts                         # Global PTT (Ctrl+Shift+Space) & Mascot Toggle (Ctrl+Shift+M)
-│   ├── tray.ts                            # System Tray controls (Floating Mascot, Click-Through, Unload VRAM)
+│   ├── main.ts                            # Window lifecycle, tray, Companion window, desktopCapturer, global shortcuts
+│   ├── preload.ts                         # Sandboxed IPC contextBridge (window.amadeusDesktop)
+│   ├── sidecarManager.ts                  # Managed Python FastAPI sidecar lifecycle & taskkill tree cleanup
+│   ├── sidecarConfig.ts                   # Relocatable Python/uv path resolution, env isolation & port picker
 │   ├── staticServer.ts                    # Loopback static UI server for packaged builds
-│   └── preload.cts                        # Sandboxed IPC contextBridge
+│   ├── trayIcon.ts                        # Pure-Node zlib 05 Wide Counter CRT tray icon generator
+│   ├── updateChecker.ts                   # Lightweight GitHub Releases SemVer update checker
+│   └── logger.ts                          # Circular-buffer FileLogger & LogBatcher (800 entries, 120 ms flush)
 ├── notebooks/
 │   ├── Amadeus_Qwen3_TTS_Colab.ipynb      # Remote Colab GPU worker (FasterQwen3TTS + Cloudflare Tunnel)
 │   ├── Amadeus_Qwen3_TTS_PTBR_LoRA.ipynb  # LoRA training notebook adding PT-BR while preserving JA/EN
@@ -423,15 +432,16 @@ OpenAmadeus/
 │   ├── vad/                               # Local Silero VAD ONNX & ONNX Runtime WASM assets (postinstall)
 │   └── assets/sprites/kurisu/             # Legacy/optional local sprite PNGs (gitignored)
 ├── scripts/
-│   ├── Start-Amadeus.bat                  # Portable Windows launcher (builds dist/ & opens browser)
-│   ├── electron-dev.mjs                   # Launches Vite + TypeScript Electron main + Desktop window
+│   ├── dev-electron.mjs                   # Builds Electron main + launches Vite + Desktop window
+│   ├── build-sidecar.mjs                  # Stages relocatable CPU Python + uv.exe into build/sidecar-runtime
+│   ├── generate-app-icon.mjs              # Generates Electron build-resources/icon.ico & icon.png
 │   ├── copy-vad-assets.mjs                # Copies @ricky0123/vad-web & onnxruntime-web files to public/vad/
 │   ├── eval_emotion_fidelity.py           # Emotion/tag fidelity evaluation helper
 │   ├── optimize_sprites.py                # Sprite image optimizer
 │   └── setup_sprites.py                   # Sprite asset pack validator and directory initializer
 ├── server/                                # FastAPI Python Backend
 │   ├── app/
-│   │   ├── api/v1/endpoints/              # chat, voice, voice_hub, sprites, setup, vision, memory, persona, tools, health
+│   │   ├── api/v1/endpoints/              # chat, voice, model_hub, sprites, setup, vision, memory, persona, tools, health
 │   │   ├── core/                          # config.py, ssrf.py, media_policy.py, and FastAPI lifespan
 │   │   ├── db/                            # Hybrid SQLite (bitemporal/FTS5/Core Memory/PAD/HITL) + ChromaDB (memory_store.py)
 │   │   ├── schemas/                       # Pydantic request/response contracts (chat, cognitive, memory, tools, voice)
@@ -444,7 +454,7 @@ OpenAmadeus/
 │   │       ├── rvc/                       # rvc_manager.py, rvc_worker.py, pipeline.py & lib/ (HuBERT, RMVPE)
 │   │       ├── sprites/                   # mpk_reader.py, lay_compositor.py, steam_locator.py, sprite_manager.py
 │   │       ├── vision/                    # local_vlm.py, pdf_extract.py, privacy.py, window_sensor.py
-│   │       ├── voice_hub.py               # 1-Click Voice & STT Hub (atomic .part downloads, .venv-gpu, VRAM unload)
+│   │       ├── model_hub.py               # 1-Click Model Hub (kokoro_onnx, qwen3-tts-gpu, whisper_local)
 │   │       ├── local_stt.py               # Offline CPU faster-whisper speech-to-text service
 │   │       ├── system_probe.py            # Hardware GPU/VRAM, disk space, uv.exe & System Doctor diagnostics
 │   │       ├── affect_engine.py           # Continuous 3D PAD + Rapport affective engine & 22-emotion mapping
@@ -458,21 +468,24 @@ OpenAmadeus/
 │   ├── personas/                          # 3 active personas (amadeus_kurisu, makise_kurisu, amadeus_real)
 │   ├── scripts/                           # MCP servers, mine_vn_exemplars.py, run_evals.py, benchmark_amadeus.py
 │   ├── training/                          # Per-persona PT/EN/JA exemplar packs, 154-pair enhanced pack, Unsloth & Modelfile
-│   ├── tests/                             # Backend unittest suite (Cognitive, Bitemporal, Vision, Voice Hub, Sprites, Setup)
+│   ├── tests/                             # Backend unittest suite (Cognitive, Bitemporal, Vision, Model Hub, Sprites, Setup)
 │   ├── weights/                           # Local model directory (overridable via AMADEUS_WEIGHTS_DIR)
 │   ├── mcp_servers.example.json           # Opt-in first-party MCP server config template (copy to mcp_servers.json)
-│   ├── main.py                            # FastAPI gateway entry point (also serves dist/ when AMADEUS_SERVE_DIST=1)
+│   ├── main.py                            # FastAPI gateway entry point
+│   ├── run_sidecar.py                     # Desktop sidecar runner (Win32 Job Object + stdin EOF shutdown)
 │   ├── remote_worker.py                   # Standalone remote worker runner
 │   ├── requirements.txt                   # Universal CPU backend dependencies
-│   └── requirements-qwen.txt              # GPU worker dependencies (faster-qwen3-tts, transformers==5.15.1)
+│   ├── requirements-desktop.txt           # Relocatable desktop CPU sidecar dependencies
+│   ├── requirements-qwen.txt              # Manual local Qwen3-TTS worker dependencies
+│   └── requirements-qwen-gpu.txt          # On-demand GPU Model Hub dependencies (qwen3-tts-gpu)
 ├── src/                                   # React 19 + TypeScript + Vite Frontend
-│   ├── components/                        # OnboardingWizard, FloatingMascotView, SettingsModal, settings/*, memory/*, vision/*
-│   ├── hooks/                             # useChatTurn, usePersistedSettings, useToolApprovals, useVision, useVisionCoPilot, etc.
+│   ├── components/                        # OnboardingWizard, FloatingCompanionApp, OpenAmadeusBrand, SettingsModal, settings/*, memory/*, vision/*
+│   ├── hooks/                             # useChatTurn, useDesktopCompanion, usePersistedSettings, useToolApprovals, useVision, etc.
 │   ├── data/personas/                     # Frontend persona metadata (kurisu.ts)
-│   ├── services/                          # backendService, speechService, desktopBridge, spriteCatalog, llmCatalog, vision/*
-│   ├── types/                             # TypeScript domain contracts (amadeus.ts)
+│   ├── services/                          # backendService, speechService, modelHub, systemDoctor, spriteCatalog, llmCatalog, vision/*
+│   ├── types/                             # TypeScript domain contracts (amadeus.ts, desktop.ts)
 │   ├── i18n/                              # Modular PT-BR / EN / JA translation dictionaries (pt.ts, en.ts, ja.ts)
-│   ├── App.tsx                            # Main visual novel, call & floating mascot orchestrator
+│   ├── App.tsx                            # Main visual novel, call & companion state orchestrator
 │   └── main.tsx                           # React DOM entry point
 ├── electron-builder.yml                   # Windows NSIS packaging & extraResources configuration
 ├── docker-compose.yml                     # Full-stack multi-container orchestration
@@ -519,6 +532,8 @@ Timestamped JSON and Markdown benchmark reports are saved automatically to `serv
 OpenAmadeus follows [Semantic Versioning 2.0.0](https://semver.org/) (`MAJOR.MINOR.PATCH`) under a strict **3-Tier Execution Triad** (Free Cloud / Local Mainstream 8–12GB GPU / Local Ultra-Lightweight CPU).
 
 For the complete granular evolution timeline, technical milestones, and architectural decisions from `v0.1.0` through `v1.0.0`, see **[docs/ROADMAP.md](docs/ROADMAP.md)**.
+
+> **Note:** The order and scope of planned milestones may change based on ongoing priority reviews. Suggestions, feature requests, and community contributions are always welcome!
 
 ## 🤝 Contributing, Versioning & Commit Standards
 

@@ -25,18 +25,18 @@ export const LegalNoticeModal: React.FC<LegalNoticeModalProps> = ({ isOpen, onCl
       {...({ closedby: 'any' } as Record<string, string>)}
       className="amadeus-modal-dialog animate-fadeIn select-none font-mono"
     >
-      <div className="w-[min(92vw,42rem)] bg-[#0e1117] border border-[#2a3040] rounded-xl shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="w-[calc(100vw-1rem)] sm:w-[min(92vw,42rem)] bg-[#0e1117] border border-[#2a3040] rounded-xl shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-[90dvh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#1f2430] bg-[#13161f]">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1.5 rounded-lg bg-[#f59e0b]/10 border border-[#f59e0b]/30 text-[#f59e0b]">
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-4 border-b border-[#1f2430] bg-[#13161f]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-1.5 rounded-lg bg-[#f59e0b]/10 border border-[#f59e0b]/30 text-[#f59e0b] shrink-0">
               <Scale className="w-5 h-5 text-glow-nixie" />
             </div>
-            <div>
-              <h2 id="legal-notice-title" className="text-sm font-bold text-[#f59e0b] tracking-wider text-glow-nixie">
+            <div className="min-w-0">
+              <h2 id="legal-notice-title" className="text-sm font-bold text-[#f59e0b] tracking-wider text-glow-nixie truncate">
                 {t.title}
               </h2>
-              <span className="text-[11px] text-[#717d96]">
+              <span className="text-[11px] text-[#717d96] block truncate">
                 {t.subtitle}
               </span>
             </div>
@@ -44,14 +44,14 @@ export const LegalNoticeModal: React.FC<LegalNoticeModalProps> = ({ isOpen, onCl
           <button
             onClick={onClose}
             aria-label={t.closeModalAria}
-            className="p-1.5 rounded-lg border border-[#262c3a] bg-[#181c26] text-[#8892a4] hover:text-white hover:border-[#f59e0b] transition-colors"
+            className="p-1.5 rounded-lg border border-[#262c3a] bg-[#181c26] text-[#8892a4] hover:text-white hover:border-[#f59e0b] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="p-6 overflow-y-auto space-y-5 text-xs text-[#cbd5e1] leading-relaxed custom-scrollbar">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 text-xs text-[#cbd5e1] leading-relaxed custom-scrollbar">
           {/* Section 1: Non-commercial Fan Project */}
           <div className="p-4 rounded-lg bg-[#141822] border border-[#252c3c] space-y-2">
             <div className="flex items-center gap-2 text-[#f59e0b] font-bold text-[13px]">
@@ -99,12 +99,12 @@ export const LegalNoticeModal: React.FC<LegalNoticeModalProps> = ({ isOpen, onCl
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-[#1f2430] bg-[#12151c] flex items-center justify-between text-[11px]">
+        <div className="px-4 sm:px-5 py-3 border-t border-[#1f2430] bg-[#12151c] flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="text-[#717d96]">{t.footerLicense}</span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-[#f59e0b] text-black font-bold hover:bg-[#fbbf24] transition-colors shadow-[0_0_12px_rgba(245,158,11,0.3)]"
+            className="px-4 py-1.5 rounded-lg bg-[#f59e0b] text-black font-bold hover:bg-[#fbbf24] transition-colors shadow-[0_0_12px_rgba(245,158,11,0.3)] ml-auto"
           >
             {t.understoodBtn}
           </button>

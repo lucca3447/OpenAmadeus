@@ -24,7 +24,6 @@ interface AmadeusSpriteViewProps {
   isProcessing?: boolean;
   memoryPulse?: number;
   scanlines?: boolean;
-  floating?: boolean;
   className?: string;
   lang?: string;
 }
@@ -57,7 +56,6 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
   isProcessing = false,
   memoryPulse = 0,
   scanlines = false,
-  floating = false,
   className = '',
   lang,
 }) => {
@@ -390,65 +388,59 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
       }}
     >
       {/* Corner Optical Reticles (+) */}
-      {!floating && (
-        <>
-          <div className="absolute top-2.5 left-2.5 w-3 h-3 border-t border-l border-orange-500/50 pointer-events-none z-20" />
-          <div className="absolute top-2.5 right-2.5 w-3 h-3 border-t border-r border-orange-500/50 pointer-events-none z-20" />
-          <div className="absolute bottom-2.5 left-2.5 w-3 h-3 border-b border-l border-orange-500/50 pointer-events-none z-20" />
-          <div className="absolute bottom-2.5 right-2.5 w-3 h-3 border-b border-r border-orange-500/50 pointer-events-none z-20" />
+      <div className="absolute top-2.5 left-2.5 w-3 h-3 border-t border-l border-orange-500/50 pointer-events-none z-20" />
+      <div className="absolute top-2.5 right-2.5 w-3 h-3 border-t border-r border-orange-500/50 pointer-events-none z-20" />
+      <div className="absolute bottom-2.5 left-2.5 w-3 h-3 border-b border-l border-orange-500/50 pointer-events-none z-20" />
+      <div className="absolute bottom-2.5 right-2.5 w-3 h-3 border-b border-r border-orange-500/50 pointer-events-none z-20" />
 
-          {/* Top Centered Position & Camera Control Bar */}
-          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCyclePose}
-              title={t.togglePoseTitle}
-              className="copper-capsule flex items-center gap-1.5 px-3 py-1 text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap"
-            >
-              <User className="w-3 h-3 text-orange-400 shrink-0" />
-              <span className="engraved-serif font-bold tracking-wider">
-                {(t.poses as Record<string, string>)[poseOverride] || POSE_LABELS[poseOverride]}
-              </span>
-            </button>
+      {/* Top Centered Position & Camera Control Bar */}
+      <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+        <button
+          type="button"
+          onClick={handleCyclePose}
+          title={t.togglePoseTitle}
+          className="copper-capsule flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-[9px] sm:text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap max-w-full"
+        >
+          <User className="w-3 h-3 text-orange-400 shrink-0" />
+          <span className="engraved-serif font-bold tracking-wider truncate">
+            {(t.poses as Record<string, string>)[poseOverride] || POSE_LABELS[poseOverride]}
+          </span>
+        </button>
 
-            <button
-              type="button"
-              onClick={handleCycleCamera}
-              title={t.toggleCameraTitle}
-              className="copper-capsule flex items-center gap-1.5 px-3 py-1 text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap"
-            >
-              <Camera className="w-3 h-3 text-orange-400 shrink-0" />
-              <span className="engraved-serif font-bold tracking-wider">
-                {cameraMode === 'auto'
-                  ? `AUTO · ${(t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}`
-                  : (t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}
-              </span>
-            </button>
-          </div>
+        <button
+          type="button"
+          onClick={handleCycleCamera}
+          title={t.toggleCameraTitle}
+          className="copper-capsule flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-[9px] sm:text-[10px] font-mono text-amber-200 hover:text-white whitespace-nowrap max-w-full"
+        >
+          <Camera className="w-3 h-3 text-orange-400 shrink-0" />
+          <span className="engraved-serif font-bold tracking-wider truncate">
+            {cameraMode === 'auto'
+              ? `AUTO · ${(t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}`
+              : (t.cameras as Record<string, string>)[activeCamera] || CAMERA_LABELS[activeCamera]}
+          </span>
+        </button>
+      </div>
 
-          {/* Concentric Clockwork Astrolabe Rings behind Kurisu (centered) */}
-          <div
-            ref={ringStageRef}
-            className="absolute inset-0 flex items-center justify-center pointer-events-none transition-transform duration-300 ease-out"
-          >
-            <svg className="w-72 h-72 md:w-80 md:h-80 spin-cw-slow opacity-25" viewBox="0 0 260 260">
-              <circle cx="130" cy="130" r="120" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="8 4" />
-              <circle cx="130" cy="130" r="102" fill="none" stroke="#fbbf24" strokeWidth="0.75" />
-              <path d="M130 4 L130 18 M130 242 L130 256 M4 130 L18 130 M242 130 L256 130" stroke="#f97316" strokeWidth="1.5" />
-            </svg>
-            <svg className="absolute w-56 h-56 md:w-64 md:h-64 spin-ccw-med opacity-20" viewBox="0 0 200 200">
-              <circle cx="100" cy="100" r="90" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="18 10" />
-            </svg>
-          </div>
-        </>
-      )}
+      {/* Concentric Clockwork Astrolabe Rings behind Kurisu (centered) */}
+      <div
+        ref={ringStageRef}
+        className="absolute inset-0 flex items-center justify-center pointer-events-none transition-transform duration-300 ease-out"
+      >
+        <svg className="w-52 h-52 sm:w-72 sm:h-72 md:w-80 md:h-80 spin-cw-slow opacity-25" viewBox="0 0 260 260">
+          <circle cx="130" cy="130" r="120" fill="none" stroke="#f97316" strokeWidth="1" strokeDasharray="8 4" />
+          <circle cx="130" cy="130" r="102" fill="none" stroke="#fbbf24" strokeWidth="0.75" />
+          <path d="M130 4 L130 18 M130 242 L130 256 M4 130 L18 130 M242 130 L256 130" stroke="#f97316" strokeWidth="1.5" />
+        </svg>
+        <svg className="absolute w-40 h-40 sm:w-56 sm:h-56 md:w-64 md:h-64 spin-ccw-med opacity-20" viewBox="0 0 200 200">
+          <circle cx="100" cy="100" r="90" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="18 10" />
+        </svg>
+      </div>
 
       {/* Centered Character Sprite Stage */}
       <div
         ref={spriteStageRef}
-        className={`relative z-10 w-full h-full flex ${
-          floating ? 'items-end justify-center pt-1 pb-0 px-1' : 'items-center justify-center pt-11 pb-2 px-2'
-        } pointer-events-none transition-transform duration-150 ease-out`}
+        className="relative z-10 w-full h-full flex items-center justify-center pointer-events-none pt-14 sm:pt-11 pb-2 px-2 transition-transform duration-150 ease-out"
       >
         {currentFrameUrl && !imageError ? (
           <div
@@ -472,9 +464,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
               alt="OpenAmadeus Companion Sprite"
               className="mx-auto my-auto max-h-full max-w-full w-auto h-auto object-contain object-center transition-opacity duration-150"
               style={{
-                filter: floating
-                  ? 'drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45)) drop-shadow(0 0 18px rgba(249, 115, 22, 0.28))'
-                  : 'drop-shadow(0 0 28px rgba(249, 115, 22, 0.24))',
+                filter: 'drop-shadow(0 0 28px rgba(249, 115, 22, 0.24))',
               }}
               draggable={false}
               onError={() => setImageError(true)}
@@ -482,11 +472,11 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
             />
           </div>
         ) : (
-          /* Amadeus Holographic Core v2 (Audio & Emotion Reactive) */
-          <div className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center select-none animate-fadeIn">
-            <div className="relative flex items-center justify-center mb-5">
+          /* Amadeus Holographic Core (Audio & Emotion Reactive) */
+          <div className="relative w-full h-full flex flex-col items-center justify-center p-4 sm:p-6 text-center select-none animate-fadeIn">
+            <div className="relative flex items-center justify-center mb-4 sm:mb-5">
               <div
-                className={`absolute w-44 h-44 rounded-full border border-orange-500/35 transition-all duration-300 ${
+                className={`absolute w-36 h-36 sm:w-44 sm:h-44 rounded-full border border-orange-500/35 transition-all duration-300 ${
                   isSpeaking
                     ? 'scale-125 opacity-85 animate-ping'
                     : isProcessing
@@ -495,11 +485,11 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
                 }`}
               />
               <div
-                className={`absolute w-36 h-36 rounded-full border border-amber-400/30 transition-transform duration-200 ${
+                className={`absolute w-28 h-28 sm:w-36 sm:h-36 rounded-full border border-amber-400/30 transition-transform duration-200 ${
                   mouthState === 'open' ? 'scale-110' : mouthState === 'half' ? 'scale-105' : 'scale-100'
                 }`}
               />
-              <div className="relative w-32 h-32 rounded-full bg-gradient-to-b from-[#1f160e] via-[#120d09] to-[#080605] border-2 border-orange-400/90 shadow-[0_0_42px_rgba(249,115,22,0.4)] flex flex-col items-center justify-center overflow-hidden">
+              <div className="relative w-24 h-24 sm:w-32 sm:h-32 rounded-full bg-gradient-to-b from-[#1f160e] via-[#120d09] to-[#080605] border-2 border-orange-400/90 shadow-[0_0_42px_rgba(249,115,22,0.4)] flex flex-col items-center justify-center overflow-hidden">
                 <svg
                   viewBox="0 0 100 100"
                   className={`w-20 h-20 text-orange-400 transition-transform duration-150 ${
@@ -517,18 +507,17 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
                 {/* Reactive voice waveform bars */}
                 <div className="absolute bottom-2.5 flex items-end gap-1 h-3">
                   {[0, 1, 2, 3, 4].map((bar) => {
-                    const activeH =
-                      !isSpeaking
-                        ? 'h-1 opacity-40'
-                        : mouthState === 'open'
-                          ? bar === 2
-                            ? 'h-3 opacity-100'
-                            : 'h-2.5 opacity-90'
-                          : mouthState === 'half'
-                            ? bar % 2 === 0
-                              ? 'h-2 opacity-85'
-                              : 'h-1.5 opacity-75'
-                            : 'h-1 opacity-55';
+                    const activeH = !isSpeaking
+                      ? 'h-1 opacity-40'
+                      : mouthState === 'open'
+                        ? bar === 2
+                          ? 'h-3 opacity-100'
+                          : 'h-2.5 opacity-90'
+                        : mouthState === 'half'
+                          ? bar % 2 === 0
+                            ? 'h-2 opacity-85'
+                            : 'h-1.5 opacity-75'
+                          : 'h-1 opacity-55';
                     return (
                       <span
                         key={bar}
@@ -543,7 +532,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
             <div className="space-y-2 max-w-xs pointer-events-auto">
               <div className="flex items-center justify-center gap-2">
                 <span className="engraved-serif text-[10px] px-2.5 py-0.5 bg-black/80 border border-amber-900/60 text-orange-400 tracking-widest font-bold">
-                  AMADEUS HOLOGRAM · {canonicalEmotion.toUpperCase()}
+                  {t.hologramBadge} · {canonicalEmotion.toUpperCase()}
                 </span>
               </div>
               {onOpenSpritesSetup && (
@@ -553,7 +542,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
                   className="copper-capsule inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-mono text-amber-200 hover:text-white transition-colors"
                 >
                   <ImagePlus className="w-3.5 h-3.5 text-orange-400" />
-                  <span>{t.fallbackSilhouette}</span>
+                  <span>{t.configureSpritesBtn}</span>
                 </button>
               )}
             </div>
@@ -562,17 +551,15 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
       </div>
 
       {/* Neural Processing Scan Beam when LLM is thinking */}
-      {!floating && isProcessing && (
+      {isProcessing && (
         <div className="absolute inset-x-0 h-16 bg-gradient-to-b from-transparent via-orange-500/15 to-transparent animate-pulse pointer-events-none z-20" />
       )}
 
       {/* Local Scanline Overlay if enabled */}
-      {!floating && scanlines && <div className="absolute inset-0 crt-scanlines pointer-events-none z-20" />}
+      {scanlines && <div className="absolute inset-0 crt-scanlines pointer-events-none z-20" />}
 
       {/* Subtle Depth Vignette */}
-      {!floating && (
-        <div className="absolute inset-0 pointer-events-none z-20 shadow-[inset_0_0_85px_rgba(0,0,0,0.88)]" />
-      )}
+      <div className="absolute inset-0 pointer-events-none z-20 shadow-[inset_0_0_85px_rgba(0,0,0,0.88)]" />
     </div>
   );
 });

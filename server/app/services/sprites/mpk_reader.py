@@ -15,6 +15,8 @@ import zlib
 MPK_MAGIC = b"MPK\x00"
 MPK_HEADER_SIZE = 64
 MPK_ENTRY_SIZE = 256
+MAX_MPK_FILE_COUNT = 100_000
+MAX_ENTRY_DECOMPRESSED_BYTES = 128 * 1024 * 1024  # 128 MB cap per texture/layout
 
 KURISU_CANONICAL_STEMS: Set[str] = {
     "CRS_JLD", "CRS_JLE", "CRS_JLF",
@@ -35,28 +37,42 @@ class MpkEntry:
     uncomp_size: int
 
 
+def _safe_decompress(blob: bytes) -> bytes:
+    """Decompresses a zlib entry with a hard output cap to prevent decompression bombs."""
+    decomp = zlib.decompressobj()
+    out = decomp.decompress(blob, MAX_ENTRY_DECOMPRESSED_BYTES + 1)
+    if len(out) > MAX_ENTRY_DECOMPRESSED_BYTES:
+        raise ValueError("MPK entry exceeds 128 MB decompression safety limit.")
+    tail = decomp.flush(MAX_ENTRY_DECOMPRESSED_BYTES - len(out) + 1)
+    if len(out) + len(tail) > MAX_ENTRY_DECOMPRESSED_BYTES:
+        raise ValueError("MPK entry exceeds 128 MB decompression safety limit.")
+    return out + tail
+
+
 def list_mpk_entries(mpk_path: Path) -> List[MpkEntry]:
     """Reads the MPK v2 header and entry table via streaming I/O."""
     if not mpk_path.is_file():
-        raise FileNotFoundError(f"Arquivo MPK nao encontrado: {mpk_path}")
+        raise FileNotFoundError(f"MPK file not found: {mpk_path}")
 
     file_size = mpk_path.stat().st_size
     if file_size < MPK_HEADER_SIZE:
-        raise ValueError(f"Arquivo MPK invalido ou truncado: {mpk_path}")
+        raise ValueError(f"Invalid or truncated MPK file: {mpk_path}")
 
     entries: List[MpkEntry] = []
     with open(mpk_path, "rb") as f:
         header = f.read(MPK_HEADER_SIZE)
         if header[:4] != MPK_MAGIC:
-            raise ValueError(f"Cabecalho MPK invalido (esperado MPK\\0): {mpk_path.name}")
+            raise ValueError(f"Invalid MPK header (expected MPK\\0): {mpk_path.name}")
 
         version_minor, version_major, file_count = struct.unpack_from("<HHQ", header, 4)
         if version_major < 2:
-            raise ValueError(f"Versao MPK nao suportada ({version_major}.{version_minor}); esperado v2+.")
+            raise ValueError(f"Unsupported MPK version ({version_major}.{version_minor}); expected v2+.")
+        if file_count > MAX_MPK_FILE_COUNT:
+            raise ValueError(f"MPK entry count exceeds safety limit ({file_count}).")
 
         table_bytes = file_count * MPK_ENTRY_SIZE
         if MPK_HEADER_SIZE + table_bytes > file_size:
-            raise ValueError("Tabela de entradas MPK excede o tamanho do arquivo.")
+            raise ValueError("MPK entry table exceeds file size.")
 
         table = f.read(table_bytes)
         for i in range(file_count):
@@ -83,12 +99,14 @@ def list_mpk_entries(mpk_path: Path) -> List[MpkEntry]:
 
 def read_mpk_entry_bytes(mpk_path: Path, entry: MpkEntry) -> bytes:
     """Seeks directly to a single MPK entry and decompresses it if needed."""
+    if entry.comp_size > MAX_ENTRY_DECOMPRESSED_BYTES:
+        raise ValueError(f"MPK entry '{entry.name}' exceeds size limit.")
     with open(mpk_path, "rb") as f:
         f.seek(entry.data_offset)
         blob = f.read(entry.comp_size)
     if entry.compression == 1 or (entry.comp_size != entry.uncomp_size and entry.uncomp_size > 0):
         try:
-            blob = zlib.decompress(blob)
+            blob = _safe_decompress(blob)
         except zlib.error:
             pass
     return blob
@@ -109,10 +127,9 @@ def extract_kurisu_assets(
 
     selected: List[tuple[MpkEntry, str, str]] = []
     for entry in entries:
-        # Reject any suspicious traversal components before touching disk
         parts = Path(entry.name).parts
         if ".." in parts:
-            raise ValueError(f"Entrada MPK insegura bloqueada (path traversal): {entry.name}")
+            raise ValueError(f"Unsafe MPK entry blocked (path traversal): {entry.name}")
         leaf = Path(entry.name).name
         # MAGES. chara.mpk names layout files with a trailing underscore (e.g. CRS_JLD_.lay)
         stem_upper = Path(leaf).stem.upper().rstrip("_")
@@ -122,8 +139,8 @@ def extract_kurisu_assets(
 
     if not selected:
         raise ValueError(
-            "Nenhum asset da Kurisu (CRS_JL/JM/JS D/E/F) foi encontrado neste chara.mpk. "
-            "Verifique se o arquivo pertence a STEINS;GATE 0 (Steam)."
+            "No Kurisu assets (CRS_JL/JM/JS D/E/F) found in this chara.mpk. "
+            "Verify that the file belongs to STEINS;GATE 0 (Steam/GOG)."
         )
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -136,13 +153,15 @@ def extract_kurisu_assets(
             safe_filename = f"{stem_upper}{ext_lower}"
             target = (out_dir / safe_filename).resolve()
             if not target.is_relative_to(out_resolved):
-                raise ValueError(f"Caminho de saida fora do diretorio alvo: {safe_filename}")
+                raise ValueError(f"Output path outside target directory: {safe_filename}")
+            if entry.comp_size > MAX_ENTRY_DECOMPRESSED_BYTES:
+                raise ValueError(f"MPK entry '{entry.name}' exceeds size limit.")
 
             f.seek(entry.data_offset)
             blob = f.read(entry.comp_size)
             if entry.compression == 1 or (entry.comp_size != entry.uncomp_size and entry.uncomp_size > 0):
                 try:
-                    blob = zlib.decompress(blob)
+                    blob = _safe_decompress(blob)
                 except zlib.error:
                     pass
             target.write_bytes(blob)

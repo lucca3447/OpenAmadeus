@@ -226,8 +226,10 @@ export interface VoiceSettings {
   rvcIndexRate?: number;
   rvcProtect?: number;
   micMode?: MicMode;
+  micDeviceId?: string;
   sttKeyMode?: SttKeyMode;
   separateGroqSttKey?: string;
+  preferLocalStt?: boolean;
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   allowTtsFallback?: boolean;

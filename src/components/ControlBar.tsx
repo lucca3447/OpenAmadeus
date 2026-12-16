@@ -100,7 +100,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   };
 
   return (
-    <div className="w-full max-w-5xl mx-auto flex flex-col gap-1.5 pt-2 pb-3 px-2 z-30 select-none font-mono">
+    <div className="w-full max-w-5xl mx-auto flex flex-col gap-1.5 pt-1 sm:pt-2 pb-1 sm:pb-3 px-1 sm:px-2 z-30 select-none font-mono">
       {onRemovePendingImage && onRemovePendingTextFile && onPreviewAttachment && (
         <AttachmentTray
           images={pendingImages}
@@ -112,9 +112,9 @@ export const ControlBar: React.FC<ControlBarProps> = ({
           lang={lang}
         />
       )}
-      <div className="w-full flex flex-col md:flex-row items-center gap-2.5">
+      <div className="w-full flex flex-col lg:flex-row items-center gap-2 sm:gap-2.5">
       {/* Left Astrolabe Ring Controls */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 max-w-full lg:shrink-0">
         {/* Astrolabe Mic Toggle */}
         <button
           type="button"
@@ -239,7 +239,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
       </div>
 
       {/* Center Input + Metallic TRANSMIT Capsule */}
-      <form onSubmit={handleSend} className="w-full flex-1 flex items-center gap-2">
+      <form onSubmit={handleSend} className="w-full flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2">
         <input
           type="text"
           value={inputValue}
@@ -257,21 +257,22 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                   : t.placeholderDefault
           }
           disabled={disabled}
-          className="flex-1 h-10 bg-[#080706]/95 border border-amber-900/60 focus:border-orange-400 rounded-full px-4 text-sm text-zinc-100 placeholder-zinc-500 outline-none font-sans shadow-inner transition-colors"
+          className="flex-1 min-w-0 h-10 bg-[#080706]/95 border border-amber-900/60 focus:border-orange-400 rounded-full px-3.5 sm:px-4 text-sm text-zinc-100 placeholder-zinc-500 outline-none font-sans shadow-inner transition-colors"
         />
         <button
           type="submit"
           disabled={disabled || (!inputValue.trim() && !hasAttachments)}
           title={t.sendTitle}
-          className="copper-capsule h-10 px-4 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40 shrink-0"
+          aria-label={t.sendTitle}
+          className="copper-capsule h-10 px-3 sm:px-4 flex items-center gap-1.5 text-amber-200 hover:text-white disabled:opacity-40 shrink-0"
         >
           <Send className="w-3.5 h-3.5 text-orange-400" />
-          <span className="engraved-serif text-xs font-bold tracking-widest">{t.sendBtn}</span>
+          <span className="hidden sm:inline engraved-serif text-xs font-bold tracking-widest">{t.sendBtn}</span>
         </button>
       </form>
 
       {/* Right Astrolabe Ring Actions + Metallic Red CANCEL Pill */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 max-w-full lg:shrink-0">
         {isQwen && onToggleStream && (
           <button
             type="button"

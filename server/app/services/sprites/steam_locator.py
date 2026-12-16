@@ -1,11 +1,11 @@
-"""Read-only Steam / GOG locator for the user's local STEINS;GATE 0 chara.mpk."""
+"""Cross-platform Steam/GOG auto-detection for local STEINS;GATE 0 chara.mpk."""
 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 from typing import List, Optional
 
 _GAME_FOLDERS = (
@@ -67,6 +67,7 @@ def _parse_libraryfolders_vdf(vdf_path: Path) -> List[Path]:
 def discover_steam_libraries() -> List[Path]:
     roots: List[Path] = []
     candidates: List[Path] = []
+
     if sys.platform == "win32":
         candidates.extend(_read_windows_steam_paths())
         for drive in ("C", "D", "E", "F", "G"):
@@ -87,6 +88,7 @@ def discover_steam_libraries() -> List[Path]:
             for extra in _parse_libraryfolders_vdf(base / "steamapps" / "libraryfolders.vdf"):
                 if extra not in roots:
                     roots.append(extra)
+
     return roots
 
 
@@ -108,7 +110,6 @@ def find_sg0_chara_mpk() -> Optional[Path]:
                 if cand.is_file():
                     return cand
 
-    # Check common GOG / standalone install locations on Windows
     if sys.platform == "win32":
         for drive in ("C", "D", "E"):
             for base in (f"{drive}:\\GOG Games", f"{drive}:\\Games"):

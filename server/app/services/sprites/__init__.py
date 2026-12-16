@@ -1,1 +1,1 @@
-"""Visual Novel sprite extraction, .lay composition, and Custom Avatar Pack management."""
+"""VN Sprite Studio services (Steam auto-detect, MPK v2 reader, .lay compositor, Custom Packs)."""

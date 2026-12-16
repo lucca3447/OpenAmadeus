@@ -1,7 +1,6 @@
 ﻿import React from 'react';
-import { Eye, EyeOff, PictureInPicture2 } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { AffectState, CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
-import { isDesktopApp, setFloatingMascotMode } from '../services/desktopBridge';
 import { AmadeusSpriteView } from './AmadeusSpriteView';
 import { AudioOscilloscope } from './AudioOscilloscope';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
@@ -12,6 +11,8 @@ interface CompanionPanelProps {
   camera?: CameraFraming;
   cameraMode?: 'auto' | CameraFraming;
   onChangeCameraMode?: (mode: 'auto' | CameraFraming) => void;
+  onOpenSpritesSetup?: () => void;
+  spriteRevision?: number;
   isSpeaking: boolean;
   isListening: boolean;
   isProcessing?: boolean;
@@ -21,8 +22,6 @@ interface CompanionPanelProps {
   affectState?: AffectState | null;
   showEmotionHud?: boolean;
   onToggleEmotionHud?: () => void;
-  onOpenSpritesSetup?: () => void;
-  spriteRevision?: number;
   lang?: string;
 }
 
@@ -32,6 +31,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   camera,
   cameraMode,
   onChangeCameraMode,
+  onOpenSpritesSetup,
+  spriteRevision = 1,
   isSpeaking,
   isListening,
   isProcessing = false,
@@ -41,8 +42,6 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   affectState,
   showEmotionHud = true,
   onToggleEmotionHud,
-  onOpenSpritesSetup,
-  spriteRevision = 1,
   lang,
 }) => {
   const t = getUiText(lang).companion;
@@ -61,22 +60,9 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
               {personaName.toUpperCase()}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            {isDesktopApp() && (
-              <button
-                type="button"
-                onClick={() => void setFloatingMascotMode(true)}
-                title="Destacar como Mascote Flutuante (Ctrl+Shift+M)"
-                className="inline-flex items-center gap-1 px-2 py-0.5 bg-orange-500/15 border border-orange-400/60 text-amber-100 hover:bg-orange-500 hover:text-black text-[10px] font-bold tracking-wider transition-colors"
-              >
-                <PictureInPicture2 className="w-3 h-3" />
-                <span>MASCOTE</span>
-              </button>
-            )}
-            <span className="text-[10px] px-2.5 py-0.5 bg-black/80 border border-amber-900/60 text-orange-400 font-bold tracking-wider">
-              {t.liveLinkBadge}
-            </span>
-          </div>
+          <span className="text-[10px] px-2.5 py-0.5 bg-black/80 border border-amber-900/60 text-orange-400 font-bold tracking-wider">
+            {t.liveLinkBadge}
+          </span>
         </div>
         <div className="bus-line-horizontal w-full" />
       </div>
@@ -86,11 +72,11 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
         <AmadeusSpriteView
           emotion={emotion}
           pose={pose}
-          onOpenSpritesSetup={onOpenSpritesSetup}
-          spriteRevision={spriteRevision}
           camera={camera}
           cameraMode={cameraMode}
           onChangeCameraMode={onChangeCameraMode}
+          onOpenSpritesSetup={onOpenSpritesSetup}
+          spriteRevision={spriteRevision}
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}

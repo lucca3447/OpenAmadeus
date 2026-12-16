@@ -20,10 +20,10 @@ export const EngravedToggleRow: React.FC<EngravedToggleRowProps> = ({
   className = 'space-y-1.5 pt-2',
 }) => (
   <div className={className}>
-    <div className="flex items-baseline">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
       <span className="engraved-label">{label}</span>
-      <div className="dotted-leader" />
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="dotted-leader hidden sm:block min-w-[16px]" />
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 max-w-full">
         <button
           type="button"
           className="engraved-toggle"

@@ -9,14 +9,14 @@ import sqlite3
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.core import config
-from app.services.sprites import sprite_manager
+from app.db.memory_store import memory_store
 from app.services.system_probe import get_system_probe, invalidate_probe_cache
 
 logger = logging.getLogger(__name__)
@@ -41,41 +41,32 @@ class StorageUpdateRequest(BaseModel):
 def _detect_server_llm_provider() -> str:
     if (os.environ.get("GROQ_API_KEY") or "").strip():
         return "groq"
-    if (os.environ.get("GEMINI_API_KEY") or "").strip():
-        return "gemini"
     if (os.environ.get("OPENROUTER_API_KEY") or "").strip():
         return "openrouter"
+    if (os.environ.get("GEMINI_API_KEY") or "").strip():
+        return "gemini"
     return "offline"
-
-
-def _quick_sprite_count() -> int:
-    for root in (config.SPRITES_DIR / "kurisu", config.PUBLIC_SPRITES_DIR / "kurisu"):
-        if root.is_dir():
-            count = sum(1 for f in root.iterdir() if f.is_file() and f.suffix.lower() == ".png")
-            if count > 0:
-                return count
-    return 0
 
 
 def _validate_weights_dir(raw_path: str) -> Path:
     cleaned = (raw_path or "").strip()
     if not cleaned:
-        raise HTTPException(status_code=400, detail="Caminho de pasta de modelos nao pode ser vazio.")
+        raise HTTPException(status_code=400, detail="Weights directory path cannot be empty.")
     if ".." in Path(cleaned).parts:
-        raise HTTPException(status_code=400, detail="Caminho invalido (path traversal bloqueado).")
+        raise HTTPException(status_code=400, detail="Invalid path (path traversal blocked).")
 
     candidate = Path(cleaned)
     if not candidate.is_absolute():
-        raise HTTPException(status_code=400, detail="Informe um caminho absoluto (ex.: D:\\AmadeusModels).")
+        raise HTTPException(status_code=400, detail="Provide an absolute path (e.g., D:\\AmadeusModels).")
 
     resolved = candidate.resolve()
     norm_lower = str(resolved).lower().rstrip("\\/")
     if os.name == "nt":
         if any(norm_lower == p or norm_lower.startswith(p + "\\") for p in _FORBIDDEN_WIN_PREFIXES):
-            raise HTTPException(status_code=400, detail="Diretorio de sistema protegido nao permitido.")
+            raise HTTPException(status_code=400, detail="Protected system directory is not allowed.")
     else:
         if any(norm_lower == p or norm_lower.startswith(p + "/") for p in _FORBIDDEN_POSIX_PREFIXES):
-            raise HTTPException(status_code=400, detail="Diretorio de sistema protegido nao permitido.")
+            raise HTTPException(status_code=400, detail="Protected system directory is not allowed.")
 
     try:
         resolved.mkdir(parents=True, exist_ok=True)
@@ -83,7 +74,7 @@ def _validate_weights_dir(raw_path: str) -> Path:
         probe_file.write_text("ok", encoding="utf-8")
         probe_file.unlink(missing_ok=True)
     except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"Pasta sem permissao de escrita: {exc}")
+        raise HTTPException(status_code=400, detail=f"Directory is not writable: {exc}")
 
     return resolved
 
@@ -122,18 +113,38 @@ def _create_backup_zip_bytes() -> bytes:
     return buf.getvalue()
 
 
-def _restore_backup_zip_bytes(raw_bytes: bytes) -> List[str]:
+def _verify_sqlite_integrity(db_path: Path) -> None:
+    with open(db_path, "rb") as f:
+        if f.read(16) != SQLITE_MAGIC:
+            raise HTTPException(status_code=400, detail="Invalid backup: amadeus.db header is corrupted.")
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            row = conn.execute("PRAGMA quick_check;").fetchone()
+            if not row or str(row[0]).lower() != "ok":
+                raise HTTPException(status_code=400, detail="Invalid backup: SQLite integrity check failed.")
+        finally:
+            conn.close()
+    except HTTPException:
+        raise
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid backup: SQLite error ({exc}).")
+
+
+def _restore_backup_zip_bytes(
+    raw_bytes: bytes,
+    store: Optional[Any] = None,
+) -> Dict[str, Any]:
     if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Arquivo de backup vazio.")
+        raise HTTPException(status_code=400, detail="Backup file is empty.")
     if len(raw_bytes) > MAX_BACKUP_RESTORE_BYTES:
-        raise HTTPException(status_code=413, detail="Backup excede o limite de 250 MB.")
+        raise HTTPException(status_code=413, detail="Backup exceeds the 250 MB size limit.")
 
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
     except zipfile.BadZipFile:
-        raise HTTPException(status_code=400, detail="Arquivo nao e um .zip valido.")
+        raise HTTPException(status_code=400, detail="File is not a valid .zip archive.")
 
-    restored: List[str] = []
     with zf, tempfile.TemporaryDirectory(prefix="amadeus_restore_") as tmp_dir:
         tmp_root = Path(tmp_dir).resolve()
         total_uncompressed = 0
@@ -142,45 +153,82 @@ def _restore_backup_zip_bytes(raw_bytes: bytes) -> List[str]:
                 continue
             total_uncompressed += info.file_size
             if total_uncompressed > MAX_BACKUP_RESTORE_BYTES * 2:
-                raise HTTPException(status_code=413, detail="Backup descompactado excede limite de seguranca.")
+                raise HTTPException(status_code=413, detail="Uncompressed backup exceeds safety limit.")
             dest = (tmp_root / info.filename).resolve()
             if not dest.is_relative_to(tmp_root):
-                raise HTTPException(status_code=400, detail="Arquivo .zip contem caminho inseguro (zip-slip).")
+                raise HTTPException(status_code=400, detail="Archive contains unsafe path (zip-slip blocked).")
             dest.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info, "r") as src_f, open(dest, "wb") as dst_f:
                 shutil.copyfileobj(src_f, dst_f)
 
         extracted_db = tmp_root / "amadeus.db"
         if not extracted_db.is_file():
-            raise HTTPException(status_code=400, detail="Backup invalido: amadeus.db nao encontrado no .zip.")
-        with open(extracted_db, "rb") as f:
-            if f.read(16) != SQLITE_MAGIC:
-                raise HTTPException(status_code=400, detail="Backup invalido: amadeus.db corrompido.")
-
-        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        if config.SQLITE_PATH.is_file():
-            shutil.copy2(config.SQLITE_PATH, config.DATA_DIR / "amadeus.db.bak")
-        shutil.copy2(extracted_db, config.SQLITE_PATH)
-        restored.append("amadeus.db")
+            raise HTTPException(status_code=400, detail="Invalid backup: amadeus.db not found in archive.")
+        _verify_sqlite_integrity(extracted_db)
 
         extracted_chroma = tmp_root / "memory_db"
-        if extracted_chroma.is_dir():
-            if config.CHROMA_DIR.is_dir():
-                shutil.rmtree(config.CHROMA_DIR, ignore_errors=True)
-            shutil.copytree(extracted_chroma, config.CHROMA_DIR, dirs_exist_ok=True)
-            restored.append("memory_db/")
+        chroma_src = extracted_chroma if extracted_chroma.is_dir() else None
 
-    return restored
+        active_store = store if store is not None else memory_store
+        if (
+            active_store is not None
+            and hasattr(active_store, "reload_after_restore")
+            and Path(active_store.sqlite_path).resolve() == config.SQLITE_PATH.resolve()
+        ):
+            result = active_store.reload_after_restore(extracted_db, chroma_src)
+            restored: List[str] = list(result["restored"])
+            restart_required: bool = bool(result["restart_required"])
+        else:
+            # Isolated/patched config fallback (e.g., offline restore or unit tests patching config paths)
+            restored = []
+            restart_required = False
+            config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+            if config.SQLITE_PATH.is_file():
+                shutil.copy2(config.SQLITE_PATH, config.DATA_DIR / "amadeus.db.bak")
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{config.SQLITE_PATH}{suffix}")
+                if sidecar.exists():
+                    sidecar.unlink(missing_ok=True)
+            shutil.copy2(extracted_db, config.SQLITE_PATH)
+            restored.append("amadeus.db")
+
+            if chroma_src is not None:
+                try:
+                    if config.CHROMA_DIR.is_dir():
+                        shutil.rmtree(config.CHROMA_DIR)
+                    shutil.copytree(chroma_src, config.CHROMA_DIR, dirs_exist_ok=True)
+                    restored.append("memory_db/")
+                except OSError as exc:
+                    logger.warning("ChromaDB swap locked (%s); staging pending restore.", exc)
+                    pending = config.DATA_DIR / "memory_db.pending_restore"
+                    if pending.is_dir():
+                        shutil.rmtree(pending, ignore_errors=True)
+                    shutil.copytree(chroma_src, pending, dirs_exist_ok=True)
+                    restored.append("memory_db/ (pending restart)")
+                    restart_required = True
+
+        extracted_cfg = tmp_root / "storage_config.json"
+        if extracted_cfg.is_file():
+            try:
+                parsed = json.loads(extracted_cfg.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(extracted_cfg, config.STORAGE_CONFIG_PATH)
+                    restored.append("storage_config.json")
+            except Exception:
+                logger.debug("Skipping malformed storage_config.json in backup archive.")
+
+        invalidate_probe_cache()
+
+    return {"restored": restored, "restart_required": restart_required}
 
 
 @router.get("/setup/status")
 async def get_setup_status(force: bool = Query(default=False)) -> Dict[str, Any]:
     probe = await asyncio.to_thread(get_system_probe, force)
-    sprites_status = await asyncio.to_thread(sprite_manager.get_sprites_status, True)
     return {
         **probe,
         "server_llm_provider": _detect_server_llm_provider(),
-        "sprites": sprites_status,
     }
 
 
@@ -217,7 +265,11 @@ async def restore_backup(request: Request) -> Dict[str, Any]:
     chunks = bytearray()
     async for chunk in request.stream():
         if len(chunks) + len(chunk) > MAX_BACKUP_RESTORE_BYTES:
-            raise HTTPException(status_code=413, detail="Backup excede o limite de 250 MB.")
+            raise HTTPException(status_code=413, detail="Backup exceeds the 250 MB size limit.")
         chunks.extend(chunk)
-    restored = await asyncio.to_thread(_restore_backup_zip_bytes, bytes(chunks))
-    return {"status": "ok", "restored": restored}
+    outcome = await asyncio.to_thread(_restore_backup_zip_bytes, bytes(chunks))
+    return {
+        "status": "ok",
+        "restored": outcome["restored"],
+        "restart_required": outcome["restart_required"],
+    }

@@ -1,10 +1,22 @@
-import React from 'react';
-import { AlertTriangle } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Keyboard, Mic, RefreshCw } from 'lucide-react';
 import { VoiceSettings } from '../../types/amadeus';
 import { getUiText } from '../../i18n';
+import {
+  DEFAULT_GLOBAL_PTT_ACCELERATOR,
+  GLOBAL_PTT_ACCELERATOR_KEY,
+  GLOBAL_PTT_ENABLED_KEY,
+} from '../../hooks/useVoiceInput';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
-import { VoiceHubPanel } from './VoiceHubPanel';
+import { ModelHubPanel } from './ModelHubPanel';
+
+const GLOBAL_PTT_PRESETS: { value: string; label: string }[] = [
+  { value: 'CommandOrControl+Shift+Space', label: 'Ctrl+Shift+Space' },
+  { value: 'Alt+Shift+Space', label: 'Alt+Shift+Space' },
+  { value: 'CommandOrControl+Alt+Space', label: 'Ctrl+Alt+Space' },
+  { value: 'F9', label: 'F9' },
+];
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -16,6 +28,7 @@ interface WhisperTabProps {
   isMainKeyGroq: boolean;
   tempSttKey: string;
   setTempSttKey: (val: string) => void;
+  onOpenStorage?: () => void;
 }
 
 export const WhisperTab: React.FC<WhisperTabProps> = ({
@@ -26,7 +39,86 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
   isMainKeyGroq,
   tempSttKey,
   setTempSttKey,
-}) => (
+  onOpenStorage,
+}) => {
+  const desktopBridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+  const [globalPttEnabled, setGlobalPttEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(GLOBAL_PTT_ENABLED_KEY);
+      return saved === null ? true : saved !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [globalPttAccel, setGlobalPttAccel] = useState<string>(() => {
+    try {
+      return (localStorage.getItem(GLOBAL_PTT_ACCELERATOR_KEY) || '').trim() || DEFAULT_GLOBAL_PTT_ACCELERATOR;
+    } catch {
+      return DEFAULT_GLOBAL_PTT_ACCELERATOR;
+    }
+  });
+  const [globalPttError, setGlobalPttError] = useState<string | null>(null);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const [loadingMics, setLoadingMics] = useState(false);
+
+  const loadMicDevices = useCallback(async (requestPermission = false) => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    setLoadingMics(true);
+    try {
+      if (requestPermission && navigator.mediaDevices.getUserMedia) {
+        const tmpStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        tmpStream.getTracks().forEach((tr) => tr.stop());
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter(
+        (d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications'
+      );
+      setMicDevices(inputs);
+    } catch {
+      // Ignore permission denial here; user can still use system default
+    } finally {
+      setLoadingMics(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMicDevices(false);
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md?.addEventListener) return;
+    const onDeviceChange = () => {
+      void loadMicDevices(false);
+    };
+    md.addEventListener('devicechange', onDeviceChange);
+    return () => {
+      md.removeEventListener('devicechange', onDeviceChange);
+    };
+  }, [loadMicDevices]);
+
+  const savedMicId = voiceSettings.micDeviceId || '';
+  const hasUnlabeledMics = micDevices.some((d) => !d.label);
+  const savedMicMissing = Boolean(savedMicId && !micDevices.some((d) => d.deviceId === savedMicId));
+
+  const applyGlobalPtt = async (nextEnabled: boolean, nextAccel: string) => {
+    setGlobalPttEnabled(nextEnabled);
+    setGlobalPttAccel(nextAccel);
+    setGlobalPttError(null);
+    try {
+      localStorage.setItem(GLOBAL_PTT_ENABLED_KEY, String(nextEnabled));
+      localStorage.setItem(GLOBAL_PTT_ACCELERATOR_KEY, nextAccel);
+    } catch {
+      // Ignore storage errors
+    }
+    if (!desktopBridge) return;
+    const res = await desktopBridge.configureGlobalPtt({
+      enabled: nextEnabled,
+      accelerator: nextAccel,
+    });
+    if (!res.ok) {
+      setGlobalPttError(res.error || t.whisperSec.globalPttConflictError);
+    }
+  };
+
+  return (
   <div className="space-y-6">
     <div className="space-y-2">
       <EngravedToggleRow
@@ -87,6 +179,92 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
 
+    {/* Input Microphone Device Selector */}
+    <div className="space-y-2 pt-3 border-t border-amber-900/30">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor="setup-mic-device" className="engraved-label inline-flex items-center gap-1.5">
+          <Mic className="w-3.5 h-3.5 text-orange-400" />
+          <span>{t.whisperSec.micDeviceLabel}</span>
+        </label>
+        <button
+          type="button"
+          onClick={() => void loadMicDevices(hasUnlabeledMics || micDevices.length === 0)}
+          disabled={loadingMics}
+          className="px-2 py-1 border border-amber-900/60 bg-black/70 text-[10px] font-mono text-zinc-300 hover:text-amber-100 hover:border-orange-400 inline-flex items-center gap-1 disabled:opacity-40"
+        >
+          <RefreshCw className={`w-3 h-3 text-orange-400 ${loadingMics ? 'animate-spin' : ''}`} />
+          <span>{t.whisperSec.micDeviceRefreshBtn}</span>
+        </button>
+      </div>
+      <select
+        id="setup-mic-device"
+        value={savedMicId}
+        onChange={(e) =>
+          onSaveVoiceSettings({ ...voiceSettings, micDeviceId: e.target.value })
+        }
+        className="w-full h-9 bg-black/85 border border-amber-900/60 focus:border-orange-400 px-3 text-amber-100 font-mono text-xs outline-none shadow-inner"
+      >
+        <option value="">{t.whisperSec.micDeviceDefaultOption}</option>
+        {savedMicMissing && (
+          <option value={savedMicId}>
+            {t.whisperSec.micDeviceSavedUnavailable}
+          </option>
+        )}
+        {micDevices.map((dev, idx) => (
+          <option key={dev.deviceId} value={dev.deviceId}>
+            {dev.label || `${t.whisperSec.micDeviceFallbackName} #${idx + 1}`}
+          </option>
+        ))}
+      </select>
+      <p className="text-[11px] font-sans text-zinc-400 leading-snug">
+        {t.whisperSec.micDeviceDesc}
+      </p>
+    </div>
+
+    {desktopBridge && (
+      <div className="pt-3 border-t border-amber-900/30 space-y-2.5">
+        <EngravedToggleRow
+          label={t.whisperSec.globalPttLabel}
+          description={t.whisperSec.globalPttDesc}
+          active={globalPttEnabled}
+          onChange={(enabled) => void applyGlobalPtt(enabled, globalPttAccel)}
+        />
+        {globalPttEnabled && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <span className="text-zinc-400 inline-flex items-center gap-1">
+              <Keyboard className="w-3.5 h-3.5 text-orange-400" />
+              <span>{t.whisperSec.globalPttShortcutLabel}:</span>
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {GLOBAL_PTT_PRESETS.map((preset) => {
+                const selected = globalPttAccel === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => void applyGlobalPtt(true, preset.value)}
+                    className={`px-2.5 py-1 border text-[10px] font-bold transition-colors ${
+                      selected
+                        ? 'border-orange-400 bg-orange-950/40 text-amber-100'
+                        : 'border-zinc-800 bg-black/70 text-zinc-400 hover:text-amber-200 hover:border-amber-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {globalPttError && (
+          <div className="flex items-start gap-2 p-2 border border-rose-500/50 bg-rose-950/30 text-rose-200 text-[11px] font-sans">
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+            <span>{globalPttError}</span>
+          </div>
+        )}
+      </div>
+    )}
+
     {/* VAD Gate Sensitivity Plasma Meter */}
     <PlasmaMeter
       label={t.whisperSec.vadSensitivityLabel}
@@ -100,8 +278,18 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
 
-    {/* 1-Click Local Offline Whisper (faster-whisper CPU) + Smart Turn */}
-    <VoiceHubPanel filterMode="stt" />
+    {/* 1-Click Local Model Hub (faster-whisper CPU) */}
+    <ModelHubPanel t={t} filter="stt" onOpenStorage={onOpenStorage} />
+
+    <EngravedToggleRow
+      className="space-y-1.5 pt-3 border-t border-amber-900/30"
+      label={t.whisperSec.preferLocalSttLabel}
+      description={t.whisperSec.preferLocalSttDesc}
+      active={Boolean(voiceSettings.preferLocalStt)}
+      onChange={(preferLocalStt) =>
+        onSaveVoiceSettings({ ...voiceSettings, preferLocalStt })
+      }
+    />
 
     <EngravedToggleRow
       className="space-y-1.5 pt-3 border-t border-amber-900/30"
@@ -123,4 +311,5 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
   </div>
-);
+  );
+};

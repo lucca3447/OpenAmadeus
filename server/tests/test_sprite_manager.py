@@ -5,10 +5,14 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 SERVER_DIR = Path(__file__).resolve().parent.parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+from app.api.v1.endpoints import sprites as sprites_endpoint
 from app.core import config
 from app.services.sprites import sprite_manager
 
@@ -41,11 +45,9 @@ class TestSpriteManager(unittest.TestCase):
                 self.assertIsNotNone(resolved)
                 self.assertTrue(resolved.is_file())
 
-                # Path traversal must be blocked
                 self.assertIsNone(sprite_manager.resolve_sprite_file("my-custom-avatar", "../state.json"))
                 self.assertIsNone(sprite_manager.resolve_sprite_file("../etc", "passwd.png"))
 
-                # Switch to hologram pack
                 holo = sprite_manager.set_active_pack("hologram")
                 self.assertEqual(holo["active_pack_id"], "hologram")
 
@@ -59,6 +61,33 @@ class TestSpriteManager(unittest.TestCase):
             with patch.object(config, "SPRITES_DIR", tmp_path / "sprites"):
                 with self.assertRaises(ValueError):
                     sprite_manager.import_from_zip(evil_zip)
+
+    def test_sprites_api_status_template_and_pack_switch(self):
+        app = FastAPI()
+        app.include_router(sprites_endpoint.router, prefix="/api")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with patch.object(config, "SPRITES_DIR", tmp_path / "sprites"), \
+                 patch.object(config, "PUBLIC_SPRITES_DIR", tmp_path / "public_sprites"):
+                client = TestClient(app)
+
+                r_status = client.get("/api/sprites/status?probe_steam=false")
+                self.assertEqual(r_status.status_code, 200)
+                body = r_status.json()
+                self.assertEqual(body["expected"], 174)
+                self.assertGreaterEqual(len(body["packs"]), 2)
+
+                r_tpl = client.get("/api/sprites/template")
+                self.assertEqual(r_tpl.status_code, 200)
+                self.assertEqual(r_tpl.headers["content-type"], "application/zip")
+
+                r_pack = client.post("/api/sprites/packs/active", json={"pack_id": "hologram"})
+                self.assertEqual(r_pack.status_code, 200)
+                self.assertEqual(r_pack.json()["active_pack_id"], "hologram")
+
+                r_bad = client.post("/api/sprites/packs/active", json={"pack_id": "nonexistent"})
+                self.assertEqual(r_bad.status_code, 400)
 
 
 if __name__ == "__main__":

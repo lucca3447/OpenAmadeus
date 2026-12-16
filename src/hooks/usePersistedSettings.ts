@@ -45,15 +45,16 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   volume: 1.0,
   autoSpeak: true,
   lang: 'pt-BR',
-  engine: 'edge_rvc',
+  engine: 'qwen3',
   qwenMode: 'remote',
   qwenRemoteUrl: '',
-  stream: true,
+  stream: false,
   useNeural: true,
   neuralVoice: 'pt-BR-FranciscaNeural',
-  useRvc: false,
+  useRvc: true,
   rvcModel: 'KurisuRVCv147',
   micMode: 'ptt',
+  micDeviceId: '',
   sttKeyMode: 'unified',
   separateGroqSttKey: '',
   allowSttWebSpeechFallback: true,
@@ -107,6 +108,7 @@ export function usePersistedSettings({
   );
 
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) return false;
     const saved = safeGet('amadeus_sidebar_open');
     return saved !== null ? saved === 'true' : true;
   });

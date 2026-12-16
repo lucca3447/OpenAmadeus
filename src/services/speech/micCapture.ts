@@ -17,10 +17,14 @@ export class MicCaptureController {
 
   private recognition: any = null;
   private isListening = false;
+  private isStarting = false;
   private micMode: 'ptt' | 'hands_free' = 'ptt';
+  private micDeviceId = '';
   private groqApiKey = '';
   private sttKeyMode: 'unified' | 'separate' = 'unified';
   private separateGroqSttKey = '';
+  private preferLocalStt = false;
+  private localSttAvailable = false;
   private allowSttWebSpeechFallback = true;
   private vadSensitivity = 1.0;
   private sttLang = 'pt-BR';
@@ -31,16 +35,19 @@ export class MicCaptureController {
   private micAnalyser: AnalyserNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
-  private vadAnimFrame: number | null = null;
+  private vadTimer: number | null = null;
+  private deferredStopStream: MediaStream | null = null;
+  private deferredStopTimer: number | null = null;
   private hasVocalActivity = false;
   private shouldTranscribeOnStop = false;
   private isHoldingPtt = false;
+  private ttsEchoGuardUntil = 0;
+  private wasEngineSpeaking = false;
   private pendingWebSpeechInterim = '';
   private lastVoiceTime = 0;
   private voiceStartTime = 0;
   private recordCycleStart = 0;
   private usingGroqRecorder = false;
-  private localSttAvailable = false;
 
   // Silero neural VAD (ONNX in public/vad); null prob until loaded or if it fails -> RMS gate
   private silero: MicVAD | null = null;
@@ -62,6 +69,7 @@ export class MicCaptureController {
   private onErrorCb: ((message: string) => void) | null = null;
   private onInterimCb: ((text: string) => void) | null = null;
   private onUtteranceEndCb: (() => void) | null = null;
+  private onTranscribingCb: ((transcribing: boolean) => void) | null = null;
 
   constructor(engine: SpeechAudioEngine, onBargeIn: () => void) {
     this.engine = engine;
@@ -87,6 +95,7 @@ export class MicCaptureController {
    */
   setMicConfig(config: MicConfig): void {
     const prevMode = this.micMode;
+    const prevDeviceId = this.micDeviceId;
     if (config.lang) {
       const l = config.lang.toLowerCase();
       this.sttLang = l.startsWith('ja') ? 'ja-JP' : l.startsWith('en') ? 'en-US' : 'pt-BR';
@@ -96,6 +105,9 @@ export class MicCaptureController {
     }
     if (config.mode) {
       this.micMode = config.mode;
+    }
+    if (config.micDeviceId !== undefined) {
+      this.micDeviceId = config.micDeviceId.trim();
     }
     if (config.sttKeyMode) {
       this.sttKeyMode = config.sttKeyMode;
@@ -115,6 +127,9 @@ export class MicCaptureController {
     if (config.allowSttWebSpeechFallback !== undefined) {
       this.allowSttWebSpeechFallback = config.allowSttWebSpeechFallback;
     }
+    if (config.preferLocalStt !== undefined) {
+      this.preferLocalStt = Boolean(config.preferLocalStt);
+    }
     if (typeof config.vadSensitivity === 'number' && !Number.isNaN(config.vadSensitivity)) {
       this.vadSensitivity = Math.max(0.5, Math.min(2.0, config.vadSensitivity));
     }
@@ -125,7 +140,7 @@ export class MicCaptureController {
       const trimmed = config.apiKey.trim();
       this.groqApiKey = trimmed.startsWith('gsk_') ? trimmed : '';
     }
-    if (this.isListening && prevMode !== this.micMode) {
+    if (this.isListening && (prevMode !== this.micMode || prevDeviceId !== this.micDeviceId)) {
       this.stopListening(true);
       void this.startListening();
     }
@@ -158,6 +173,10 @@ export class MicCaptureController {
     this.localSttAvailable = Boolean(available);
   }
 
+  isLocalSttAvailable(): boolean {
+    return this.localSttAvailable;
+  }
+
   getMicAnalyser(): AnalyserNode | null {
     return this.micAnalyser;
   }
@@ -170,9 +189,11 @@ export class MicCaptureController {
     onStateChange: SpeechStateCallback,
     onError?: (message: string) => void,
     onInterim?: (text: string) => void,
-    onUtteranceEnd?: () => void
+    onUtteranceEnd?: () => void,
+    onTranscribing?: (transcribing: boolean) => void
   ): boolean {
     this.onUtteranceEndCb = onUtteranceEnd || null;
+    this.onTranscribingCb = onTranscribing || null;
     this.onResultCb = onResult;
     this.onStateChangeCb = onStateChange;
     this.onErrorCb = onError || null;
@@ -204,15 +225,26 @@ export class MicCaptureController {
             }
           }
 
+          const echoBlocked = this.engine.isSpeakingAudio || Date.now() < this.ttsEchoGuardUntil;
+
           if (interim.trim()) {
+            if (echoBlocked) {
+              if (this.micMode === 'hands_free' && this.engine.isSpeakingAudio && interim.trim().length > 4) {
+                this.onBargeIn();
+              } else {
+                return;
+              }
+            }
             this.pendingWebSpeechInterim = interim.trim();
             this.onInterimCb?.(this.pendingWebSpeechInterim);
-            if (this.micMode === 'hands_free' && this.engine.isSpeakingAudio && this.pendingWebSpeechInterim.length > 2) {
-              this.onBargeIn();
-            }
           }
 
           if (finalTranscript.trim()) {
+            if (echoBlocked) {
+              this.pendingWebSpeechInterim = '';
+              this.onInterimCb?.('');
+              return;
+            }
             this.pendingWebSpeechInterim = '';
             this.onInterimCb?.('');
             const cleaned = normalizeTranscriptLore(finalTranscript);
@@ -255,19 +287,49 @@ export class MicCaptureController {
     return this.isRecognitionSupported();
   }
 
+  private flushDeferredStreamStop(): void {
+    if (this.deferredStopTimer !== null) {
+      window.clearTimeout(this.deferredStopTimer);
+      this.deferredStopTimer = null;
+    }
+    if (this.deferredStopStream) {
+      this.deferredStopStream.getTracks().forEach((t) => t.stop());
+      this.deferredStopStream = null;
+    }
+  }
+
   private async setupMicAnalyser(): Promise<MediaStream | null> {
     if (!navigator.mediaDevices?.getUserMedia) return null;
+    this.flushDeferredStreamStop();
+    const baseAudioConstraints: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: { ideal: 1 },
+      sampleRate: { ideal: 16000 },
+    };
     try {
       if (!this.micStream || !this.micStream.active) {
-        this.micStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
+        const constraints: MediaStreamConstraints = {
+          audio: this.micDeviceId
+            ? { ...baseAudioConstraints, deviceId: { ideal: this.micDeviceId } }
+            : baseAudioConstraints,
+        };
+        try {
+          this.micStream = await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err: any) {
+          if (
+            this.micDeviceId &&
+            (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError')
+          ) {
+            console.warn('[STT] Preferred mic device unavailable, falling back to system default:', err?.name);
+            this.micStream = await navigator.mediaDevices.getUserMedia({ audio: baseAudioConstraints });
+          } else {
+            throw err;
+          }
+        }
       }
-      const { ctx } = this.engine.ensureAudioContext();
+      const { ctx } = await this.engine.ensureAudioContextResumed();
       if (!this.micAnalyser) {
         this.micAnalyser = ctx.createAnalyser();
         this.micAnalyser.fftSize = 256;
@@ -285,6 +347,11 @@ export class MicCaptureController {
     } catch (err: any) {
       if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
         this.onErrorCb?.('Microfone bloqueado. Clique no cadeado da barra de endereços e permita o acesso ao Microfone.');
+      } else if (err?.name === 'NotFoundError') {
+        this.onErrorCb?.('Nenhum microfone encontrado. Verifique se ele está conectado.');
+      } else {
+        console.warn('[STT] getUserMedia failed:', err);
+        this.onErrorCb?.(`Erro ao abrir microfone: ${err?.message || err?.name || 'desconhecido'}`);
       }
       return null;
     }
@@ -318,7 +385,10 @@ export class MicCaptureController {
         this.recordedChunks = [];
         this.shouldTranscribeOnStop = false;
 
-        if (shouldSend && chunks.length > 0 && durationMs >= 220) {
+        // Release mic tracks only after MediaRecorder has flushed its final encoded chunk
+        this.flushDeferredStreamStop();
+
+        if (shouldSend && chunks.length > 0 && durationMs >= 180) {
           const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
           void this.transcribeWithGroq(blob);
         }
@@ -340,41 +410,64 @@ export class MicCaptureController {
   private async transcribeWithGroq(audioBlob: Blob): Promise<void> {
     const key = this.getEffectiveGroqKey();
     const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+    const useLocal = this.localSttAvailable && (this.preferLocalStt || !key);
 
-    if (!key) {
-      if (!this.localSttAvailable) return;
+    if (useLocal) {
       this.groqAbortCtrl?.abort();
       const ctrl = new AbortController();
       this.groqAbortCtrl = ctrl;
+
       this.onUtteranceEndCb?.();
-      this.onInterimCb?.('Transcrevendo fala (Whisper Local CPU)...');
+      this.onTranscribingCb?.(true);
+      const interimLabel =
+        whisperLang === 'ja'
+          ? '音声を文字起こし中 (Whisper Local)...'
+          : whisperLang === 'en'
+            ? 'Transcribing speech (Local Whisper)...'
+            : 'Transcrevendo fala (Whisper Local)...';
+      this.onInterimCb?.(interimLabel);
       try {
         const tStt0 = performance.now();
         const data = await BackendService.transcribeLocalAudio(audioBlob, whisperLang, ctrl.signal);
         this.onInterimCb?.('');
         if (ctrl.signal.aborted) return;
-        const cleaned = normalizeTranscriptLore(data?.text || '');
+        const rawText = (data?.text || '').trim();
+        const cleaned = normalizeTranscriptLore(rawText);
         if (cleaned) {
           this.lastSttMs = Math.round(performance.now() - tStt0);
           this.onResultCb?.(cleaned);
+        } else if (rawText) {
+          console.warn(`[STT] Local Whisper output filtered by lore/hallucination guard: "${rawText.slice(0, 80)}"`);
         }
       } catch (err: any) {
         this.onInterimCb?.('');
         if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
         console.warn('[SpeechService] Local Whisper STT failed:', err);
-        this.onErrorCb?.(`Falha na transcrição local (${err?.message || 'erro'}).`);
+        this.onErrorCb?.(`Local Whisper STT: ${err?.message || 'error'}`);
       } finally {
-        if (this.groqAbortCtrl === ctrl) this.groqAbortCtrl = null;
+        if (this.groqAbortCtrl === ctrl) {
+          this.groqAbortCtrl = null;
+          this.onTranscribingCb?.(false);
+        }
       }
       return;
     }
+
+    if (!key) return;
 
     this.groqAbortCtrl?.abort();
     const ctrl = new AbortController();
     this.groqAbortCtrl = ctrl;
 
     this.onUtteranceEndCb?.(); // end of VAD: lets the sprite react before the transcript arrives
-    this.onInterimCb?.('Transcrevendo fala (Whisper Turbo)...');
+    this.onTranscribingCb?.(true);
+    const groqLabel =
+      whisperLang === 'ja'
+        ? '音声を文字起こし中 (Whisper Turbo)...'
+        : whisperLang === 'en'
+          ? 'Transcribing speech (Whisper Turbo)...'
+          : 'Transcrevendo fala (Whisper Turbo)...';
+    this.onInterimCb?.(groqLabel);
     try {
       const ext = audioBlob.type.includes('wav')
         ? 'wav'
@@ -420,6 +513,9 @@ export class MicCaptureController {
       const data = await res.json();
       if (ctrl.signal.aborted) return;
       if (isLowConfidenceWhisperOutput(data?.text || '', data?.segments)) {
+        console.warn(
+          `[STT] Groq Whisper discarded low-confidence/hallucination (lang=${whisperLang}, bytes=${audioBlob.size}): "${String(data?.text || '').slice(0, 80)}"`
+        );
         return;
       }
       const cleaned = normalizeTranscriptLore(data?.text || '');
@@ -435,6 +531,7 @@ export class MicCaptureController {
     } finally {
       if (this.groqAbortCtrl === ctrl) {
         this.groqAbortCtrl = null;
+        this.onTranscribingCb?.(false);
       }
     }
   }
@@ -451,6 +548,10 @@ export class MicCaptureController {
 
   private appendSileroFrame(frame?: Float32Array): void {
     if (!this.isListening) return;
+    // Never buffer speaker output into pre-roll while Amadeus is talking or in post-TTS echo tail
+    if ((this.engine.isSpeakingAudio || Date.now() < this.ttsEchoGuardUntil) && !this.hasVocalActivity) {
+      return;
+    }
     this.pcmBuffer.appendFrame(frame, this.hasVocalActivity || this.voiceStartTime > 0);
   }
 
@@ -482,18 +583,40 @@ export class MicCaptureController {
     }
   }
 
+  private stopVadLoop(): void {
+    if (this.vadTimer !== null) {
+      window.clearInterval(this.vadTimer);
+      this.vadTimer = null;
+    }
+  }
+
   private startVadLoop(): void {
-    if (this.vadAnimFrame) cancelAnimationFrame(this.vadAnimFrame);
+    this.stopVadLoop();
     const timeData = new Uint8Array(this.micAnalyser?.fftSize || 256);
     this.voiceStartTime = 0;
     this.lastVoiceTime = 0;
+    this.wasEngineSpeaking = this.engine.isSpeakingAudio;
     let noiseFloor = 0.012;
 
     const checkVad = () => {
       if (!this.isListening || !this.micAnalyser) {
-        this.vadAnimFrame = null;
+        this.stopVadLoop();
         return;
       }
+
+      const now = Date.now();
+      const speakingNow = this.engine.isSpeakingAudio;
+      if (speakingNow) {
+        this.wasEngineSpeaking = true;
+      } else if (this.wasEngineSpeaking) {
+        // Guard 400ms after TTS ends so speaker reverb cannot trigger a false echo turn
+        this.wasEngineSpeaking = false;
+        this.ttsEchoGuardUntil = now + 400;
+        if (!this.hasVocalActivity) {
+          this.pcmBuffer.resetAll();
+        }
+      }
+      const isSpeaking = speakingNow || now < this.ttsEchoGuardUntil;
 
       // Linear time-domain RMS amplitude (immune to logarithmic dB floor inflation from AGC)
       this.micAnalyser.getByteTimeDomainData(timeData);
@@ -503,7 +626,6 @@ export class MicCaptureController {
         sumSq += sample * sample;
       }
       const rms = Math.sqrt(sumSq / timeData.length);
-      const isSpeaking = this.engine.isSpeakingAudio;
 
       // Adapt ambient noise floor only when neither the operator nor Kurisu is speaking
       if (rms < noiseFloor) {
@@ -519,7 +641,6 @@ export class MicCaptureController {
       const baseThreshold = this.hasVocalActivity ? sustainThreshold : onsetThreshold;
       // Higher threshold while Kurisu is speaking to prevent speaker echo false barge-ins
       const threshold = isSpeaking ? Math.max(onsetThreshold * 2.2, 0.065 * sensScale) : baseThreshold;
-      const now = Date.now();
 
       if (
         isVoiced({
@@ -547,10 +668,15 @@ export class MicCaptureController {
           if (!this.hasVocalActivity) {
             this.hasVocalActivity = true;
             if (this.usingGroqRecorder) {
-              this.onInterimCb?.('Captando sua fala...');
+              const capLabel = this.sttLang.startsWith('ja')
+                ? '音声を収音中...'
+                : this.sttLang.startsWith('en')
+                  ? 'Listening to your voice...'
+                  : 'Captando sua fala...';
+              this.onInterimCb?.(capLabel);
             }
           }
-          if (this.micMode === 'hands_free' && this.engine.isSpeakingAudio) {
+          if (this.micMode === 'hands_free' && speakingNow) {
             // Instant acoustic Barge-In: interrupt Kurisu's speech immediately
             this.onBargeIn();
           }
@@ -564,7 +690,8 @@ export class MicCaptureController {
         if (this.hasVocalActivity && this.lastVoiceTime > 0) {
           const silenceMs = now - this.lastVoiceTime;
           if (this.micMode === 'ptt') {
-            if (silenceMs > 650 && !this.isHoldingPtt) {
+            // Generous silence redemption in toggle/Global PTT so natural pauses never cut off mid-sentence
+            if (silenceMs > 2200 && !this.isHoldingPtt) {
               this.stopListening(false);
               return;
             }
@@ -572,16 +699,16 @@ export class MicCaptureController {
             const canSemanticCheck =
               this.smartTurnEnabled && this.silero !== null && this.pcmBuffer.speechSamples >= SMART_TURN_MIN_SAMPLES;
             if (!canSemanticCheck) {
-              if (silenceMs >= 650) {
+              if (silenceMs >= 900) {
                 this.commitHandsFreeUtterance();
               }
-            } else if (silenceMs >= 1250) {
+            } else if (silenceMs >= 1350) {
               this.commitHandsFreeUtterance();
             } else if (this.turnHoldUsed) {
               if (now >= this.turnHoldUntil) {
                 this.commitHandsFreeUtterance();
               }
-            } else if (silenceMs >= 650 && !this.turnCheckInFlight) {
+            } else if (silenceMs >= 750 && !this.turnCheckInFlight) {
               const pcmBuf = this.pcmBuffer.snapshotForSmartTurn();
               if (!pcmBuf) {
                 this.commitHandsFreeUtterance();
@@ -632,11 +759,10 @@ export class MicCaptureController {
           } catch {}
         }
       }
-
-      this.vadAnimFrame = requestAnimationFrame(checkVad);
     };
 
-    this.vadAnimFrame = requestAnimationFrame(checkVad);
+    // setInterval keeps VAD running even when Electron mainWindow is hidden (Tray / Companion Mode), unlike rAF
+    this.vadTimer = window.setInterval(checkVad, 30);
   }
 
   // Loads Silero in the background on the already-open mic; the RMS gate covers the load time and any failure
@@ -683,7 +809,8 @@ export class MicCaptureController {
   }
 
   async startListening(): Promise<boolean> {
-    if (this.isListening) return true;
+    if (this.isListening || this.isStarting) return true;
+    this.isStarting = true;
     const epoch = ++this.listenEpoch;
 
     if (this.micMode === 'ptt' && this.engine.isSpeakingAudio) {
@@ -694,9 +821,14 @@ export class MicCaptureController {
     const hasRecorderApi =
       typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function';
     const canUseGroq = Boolean(groqKey && hasRecorderApi);
-    const canUseLocalStt = Boolean(!canUseGroq && this.localSttAvailable && hasRecorderApi);
+    const canUseLocalStt = Boolean(this.localSttAvailable && hasRecorderApi);
 
-    const stream = await this.setupMicAnalyser();
+    let stream: MediaStream | null = null;
+    try {
+      stream = await this.setupMicAnalyser();
+    } finally {
+      this.isStarting = false;
+    }
     if (epoch !== this.listenEpoch) {
       if (this.micSource) {
         try {
@@ -710,7 +842,7 @@ export class MicCaptureController {
       }
       return false;
     }
-    if (stream) this.startSilero(stream, epoch);
+    if (stream && this.micMode === 'hands_free') this.startSilero(stream, epoch);
     if (!stream && !this.recognition) {
       this.onErrorCb?.('Microfone indisponível neste navegador.');
       return false;
@@ -730,7 +862,7 @@ export class MicCaptureController {
     if (!this.allowSttWebSpeechFallback) {
       this.stopListening(true);
       this.onErrorCb?.(
-        '[MODO ESTRITO STT] Configure uma chave Groq (gsk_...) ou instale o Whisper Local Offline em Setup → WHISPER.'
+        '[MODO ESTRITO STT] Nenhuma chave Groq (gsk_...) ativa para o Whisper e o fallback para reconhecimento do navegador está desativado.'
       );
       return false;
     }
@@ -758,20 +890,24 @@ export class MicCaptureController {
     const wasListening = this.isListening;
     this.listenEpoch += 1;
     this.isListening = false;
+    this.isStarting = false;
     this.isHoldingPtt = false;
 
     const hadSilero = this.silero !== null;
     const { chunks: pcmChunks, sampleCount: pcmSamples } = this.pcmBuffer.takeUtterance();
+    // In PTT mode, MediaRecorder owns the full clip from t=0 so late-loaded Silero never drops first syllables
     const shouldTranscribeSilero =
       !discard &&
       hadSilero &&
       this.usingGroqRecorder &&
-      (this.micMode === 'ptt' || this.hasVocalActivity) &&
+      this.micMode === 'hands_free' &&
+      this.hasVocalActivity &&
       pcmSamples >= 3600;
 
     if (discard) {
       this.groqAbortCtrl?.abort();
       this.groqAbortCtrl = null;
+      this.onTranscribingCb?.(false);
     }
 
     this.silero?.destroy();
@@ -780,11 +916,9 @@ export class MicCaptureController {
     this.sileroProb = null;
     this.pcmBuffer.resetAll();
 
-    if (this.vadAnimFrame) {
-      cancelAnimationFrame(this.vadAnimFrame);
-      this.vadAnimFrame = null;
-    }
+    this.stopVadLoop();
 
+    let deferStreamRelease = false;
     if (shouldTranscribeSilero) {
       this.shouldTranscribeOnStop = false;
       this.hasVocalActivity = false;
@@ -796,9 +930,17 @@ export class MicCaptureController {
       this.resetTurnBuffer();
       if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
         this.shouldTranscribeOnStop = hasRecorderSpeech;
+        deferStreamRelease = hasRecorderSpeech && Boolean(this.micStream);
+        if (deferStreamRelease && this.micStream) {
+          this.deferredStopStream = this.micStream;
+          this.micStream = null;
+          this.deferredStopTimer = window.setTimeout(() => this.flushDeferredStreamStop(), 500);
+        }
         try {
           this.mediaRecorder.stop();
-        } catch {}
+        } catch {
+          this.flushDeferredStreamStop();
+        }
       }
       this.hasVocalActivity = false;
     }
@@ -817,7 +959,7 @@ export class MicCaptureController {
       this.micSource = null;
     }
 
-    if (this.micStream) {
+    if (!deferStreamRelease && this.micStream) {
       this.micStream.getTracks().forEach((t) => t.stop());
       this.micStream = null;
     }
@@ -828,7 +970,7 @@ export class MicCaptureController {
   }
 
   toggleListening(): boolean {
-    if (this.isListening) {
+    if (this.isListening || this.isStarting) {
       this.stopListening(false);
       return false;
     }
