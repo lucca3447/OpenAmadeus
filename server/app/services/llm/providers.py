@@ -408,11 +408,20 @@ async def complete_chat(
 
     for candidate_model in candidates:
         try:
+            # Rolling -latest Gemini aliases keep hidden thinking active; give proactive turns headroom so thinking never starves text output.
+            if max_tokens is not None:
+                gemini_max_tokens = (
+                    max(max_tokens, 1024)
+                    if "latest" in candidate_model.lower()
+                    else max(max_tokens, 384)
+                )
+            else:
+                gemini_max_tokens = 4096
             payload = {
                 **base_payload,
                 "generationConfig": build_gemini_generation_config(
                     candidate_model,
-                    max_output_tokens=max_tokens or 4096,
+                    max_output_tokens=gemini_max_tokens,
                     enable_reasoning=enable_reasoning,
                 ),
             }

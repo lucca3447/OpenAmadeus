@@ -313,12 +313,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         last_session_topic = temporal_ctx.get("lastSessionTopic") or ""
         persona_diary = memory_store.get_persona_memory_snapshot(persona_id)
         if is_proactive_vision:
+            recent_assistant_comments = [
+                t["content"] for t in history_turns if t.get("role") != "user"
+            ][-3:]
             effective_user_prompt = _build_vision_proactive_prompt(
                 lang=req.lang or "pt",
                 canonical_voice=bool(getattr(req, "canonicalVoice", False)),
                 has_screen=visual_parts["screen_frames"] > 0,
                 has_camera=visual_parts["camera_frames"] > 0,
                 active_window_title=visual_parts["safe_window"] or None,
+                proactive_style=getattr(req, "proactiveStyle", "focus") or "focus",
+                recent_comments=recent_assistant_comments,
             )
         elif is_system_event:
             effective_user_prompt = _build_system_event_prompt(

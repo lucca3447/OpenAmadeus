@@ -456,15 +456,65 @@ def _build_vision_proactive_prompt(
     has_screen: bool = False,
     has_camera: bool = False,
     active_window_title: Optional[str] = None,
+    proactive_style: str = "focus",
+    recent_comments: Optional[List[str]] = None,
 ) -> str:
     lc = (lang or "pt").strip().lower()[:2]
     src = " + ".join(p for p, ok in (("SCREEN", has_screen), ("CAMERA", has_camera)) if ok) or "SCREEN"
     win = f" Active window: \"{active_window_title}\"." if active_window_title else ""
+    style = "companion" if (proactive_style or "").strip().lower() == "companion" else "focus"
+
+    cleaned_recent = [
+        re.sub(r"<!--[\s\S]*?-->", "", c or "").strip()[:140]
+        for c in (recent_comments or [])[-3:]
+    ]
+    cleaned_recent = [c for c in cleaned_recent if c]
+    recent_block = ""
+    if cleaned_recent:
+        joined = " | ".join(f"\"{c}\"" for c in cleaned_recent)
+        if lc == "en":
+            recent_block = f" Your recent comments already spoken: {joined}."
+        elif lc == "ja":
+            recent_block = f" 直近であなたが既に言ったコメント: {joined}。"
+        else:
+            recent_block = f" Seus comentários recentes já ditos: {joined}."
+
+    if style == "companion":
+        if lc == "en":
+            ja = " Include <!--ja:セリフ--> before each spoken sentence." if canonical_voice else ""
+            return (
+                f"[SYSTEM EVENT: PROACTIVE COMPANION WATCH ({src})]{win}{recent_block} "
+                "You are hanging out and watching the screen together with the operator (e.g., browsing Reddit, YouTube, memes, articles, or games). "
+                "If the screen shows a NEW post, meme, headline, funny/wild comment, video, or interesting topic you haven't commented on yet — "
+                "even inside the SAME browser tab or site — react spontaneously in 1 to 2 natural spoken sentences with genuine personality "
+                "(dry wit, curiosity, an opinion, or a quick follow-up question like asking what the comments say), varying your openings. "
+                "Reply strictly with `[NO_COMMENT]` ONLY if the screen is still showing the exact same post/item you already commented on, "
+                f"or is blank/loading/unreadable.{ja}"
+            )
+        if lc == "ja":
+            return (
+                f"[システムイベント: プロアクティブ一緒に視聴モード ({src})]{win}{recent_block} "
+                "オペレーターの隣で一緒に画面（Reddit・YouTube・記事・ミーム・ゲームなど）を見て楽しんでいます。"
+                "同じサイトやタブ内でも、まだ触れていない新しい投稿・ミーム・見出し・面白いコメント・動画が映っていれば、"
+                "自然な言い出しで1〜2文、感想やツッコミ、軽い質問を声に出して反応してください。"
+                "既にコメントした全く同じ投稿のまま、または読み込み中・空白で何も読めない場合のみ `[NO_COMMENT]` だけを返してください。"
+            )
+        ja = " Inclua <!--ja:セリフ--> antes de cada frase falada." if canonical_voice else ""
+        return (
+            f"[EVENTO DO SISTEMA: COMPANHIA PROATIVA NA TELA ({src})]{win}{recent_block} "
+            "Você está assistindo e navegando na tela junto com o operador de forma descontraída (ex.: Reddit, YouTube, memes, artigos, jogos). "
+            "Se aparecer um post NOVO, meme, título curioso, comentário engraçado/polêmico, vídeo ou assunto interessante que você ainda não comentou — "
+            "mesmo dentro do MESMO site ou aba do navegador — reaja espontaneamente em 1 a 2 frases faladas e naturais, com personalidade "
+            "(opinião sincera, humor leve, curiosidade ou puxando papo como perguntar o que falaram nos comentários), sempre variando a abertura. "
+            "Responda estritamente `[NO_COMMENT]` APENAS se a tela continuar exatamente no mesmo post/conteúdo que você já comentou, "
+            f"ou estiver vazia/carregando/ilegível.{ja}"
+        )
+
     if lc == "en":
         ja = " Include <!--ja:セリフ--> before each spoken sentence." if canonical_voice else ""
         return (
-            f"[SYSTEM EVENT: PROACTIVE VISUAL CHECK ({src})]{win} "
-            "Observe briefly. First check the recent conversation history: if you ALREADY commented on this same app, window, or event, "
+            f"[SYSTEM EVENT: PROACTIVE VISUAL CHECK ({src})]{win}{recent_block} "
+            "Observe briefly. First check your recent comments: if you ALREADY commented on this same app, window, or event, "
             "DO NOT repeat yourself — reply strictly with `[NO_COMMENT]`. "
             "Otherwise, ONLY speak (1 to 2 natural sentences, varying your openings) if you spot a NEW clear error/stacktrace, "
             "completed build, obvious distraction, or genuinely new notable change. "
@@ -472,15 +522,15 @@ def _build_vision_proactive_prompt(
         )
     if lc == "ja":
         return (
-            f"[システムイベント: プロアクティブ視覚チェック ({src})]{win} "
+            f"[システムイベント: プロアクティブ視覚チェック ({src})]{win}{recent_block} "
             "まず直近の会話履歴を確認し、同じアプリや画面・話題について既にコメント済みなら絶対に繰り返さず必ず `[NO_COMMENT]` のみを返してください。"
             "新しく明確なエラー・ビルド完了・明らかな変化がある場合のみ、言い出しを変えつつ1〜2文で自然に声をかけてください。"
             "特に新しい変化がなければ必ず `[NO_COMMENT]` のみを返してください。"
         )
     ja = " Inclua <!--ja:セリフ--> antes de cada frase falada." if canonical_voice else ""
     return (
-        f"[EVENTO DO SISTEMA: OBSERVAÇÃO VISUAL PROATIVA ({src})]{win} "
-        "Primeiro verifique o histórico recente: se você JÁ comentou sobre esse mesmo aplicativo, aba ou assunto, "
+        f"[EVENTO DO SISTEMA: OBSERVAÇÃO VISUAL PROATIVA ({src})]{win}{recent_block} "
+        "Primeiro verifique seus comentários recentes: se você JÁ comentou sobre esse mesmo aplicativo, aba ou assunto, "
         "NÃO se repita — responda estritamente `[NO_COMMENT]`. "
         "Caso haja algo realmente NOVO (erro/stacktrace novo, build concluído, distração óbvia ou mudança relevante), "
         "fale em 1 a 2 frases naturais variando a abertura. "
@@ -601,7 +651,24 @@ def build_system_prompt(
         static_blocks.append(vision_block)
 
     if silent_no_comment:
-        if lang_code == "en":
+        proactive_style = (getattr(req, "proactiveStyle", None) or "focus").strip().lower()
+        if proactive_style == "companion":
+            if lang_code == "en":
+                static_blocks.append(
+                    "[COMPANION CO-PILOT MODE]: You are browsing and watching the screen together with the operator. "
+                    "React naturally and briefly to new posts, memes, videos, or topics; reply with `[NO_COMMENT]` only if it is the exact same item you already commented on or nothing readable is visible."
+                )
+            elif lang_code == "ja":
+                static_blocks.append(
+                    "[コンパニオン・コパイロットモード]: オペレーターと一緒に画面を見て楽しんでいます。"
+                    "新しい投稿や話題には短く自然に反応し、既にコメントした同じ内容のままの場合のみ `[NO_COMMENT]` を返してください。"
+                )
+            else:
+                static_blocks.append(
+                    "[MODO COMPANHIA (CO-PILOT)]: Você está navegando e assistindo a tela junto com o operador. "
+                    "Reaja de forma breve e natural a posts, memes, vídeos ou assuntos novos; responda `[NO_COMMENT]` apenas se for exatamente o mesmo conteúdo que você já comentou ou não houver nada legível."
+                )
+        elif lang_code == "en":
             static_blocks.append(
                 "[SILENT OBSERVER CO-PILOT MODE]: You are observing the operator's screen in the background. "
                 "If there is nothing clearly important, broken, or worth pointing out right now, respond with the exact token `[NO_COMMENT]` and nothing else."

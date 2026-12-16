@@ -20,6 +20,7 @@ from main import app
 from app.db.memory_store import memory_store
 from app.schemas.chat import ChatRequest, VisionImageAttachment
 from app.services.llm import orchestrator as orch_module
+from app.services.llm.gemini import clear_gemini_model_cache
 from app.services.llm.groq import clear_groq_model_cache
 from app.services.llm.providers import filter_vision_candidates, is_vision_capable_model
 from app.services.metrics import metrics_registry
@@ -76,6 +77,7 @@ class TestVisionRouting(unittest.TestCase):
     def setUp(self):
         metrics_registry.reset()
         clear_groq_model_cache()
+        clear_gemini_model_cache()
         orch_module.orchestrator.model_cache.clear()
 
     def test_01_schema_validation_limits_and_mimes(self):
@@ -334,6 +336,76 @@ class TestVisionRouting(unittest.TestCase):
             req, {"systemPrompt": "Base", "languageProfiles": {}}, [], "Oi", [], "", None, ""
         )
         self.assertNotIn("[PERCEPÇÃO MULTIMODAL]", prompt)
+
+    def test_08_proactive_companion_style_injects_recent_comments_and_gemini_latest_headroom(self):
+        seen_bodies = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/models"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {
+                                "name": "models/gemini-flash-latest",
+                                "supportedGenerationMethods": ["generateContent"],
+                            }
+                        ]
+                    },
+                )
+            body = json.loads(request.content.decode())
+            seen_bodies.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": "<!--emotion:wink,pose:default,camera:closeup--> Espera, esse post no r/programming é sério mesmo?"
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        sid = memory_store.create_session()
+        # Simulate consecutive assistant-only turns (greeting + prior proactive comment), which Gemini's model-pop would otherwise drop
+        memory_store.save_message(sid, "amadeus", "Oi! Pronto pra navegar?")
+        memory_store.save_message(sid, "amadeus", "Aquele meme do gato no teclado foi ótimo.")
+
+        with _mock_transport(handler):
+            res = self.client.post(
+                "/api/chat",
+                json={
+                    "message": "[PROACTIVE_VISION]",
+                    "sessionId": sid,
+                    "apiKey": GEMINI_KEY,
+                    "lang": "pt",
+                    "systemEvent": "vision_proactive",
+                    "silentNoComment": True,
+                    "proactiveStyle": "companion",
+                    "activeWindowTitle": "r/programming - Google Chrome",
+                    "images": [{"data": TINY_PNG_B64, "mimeType": "image/png", "source": "screen"}],
+                },
+            )
+
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertFalse(data.get("noComment"))
+        self.assertIn("r/programming", data.get("response") or "")
+        self.assertEqual(len(seen_bodies), 1)
+        body = seen_bodies[0]
+        # Gemini -latest alias gets >= 1024 output tokens so hidden thinking cannot starve proactive text
+        self.assertGreaterEqual(body["generationConfig"]["maxOutputTokens"], 1024)
+        user_text = body["contents"][-1]["parts"][0]["text"]
+        self.assertIn("COMPANHIA PROATIVA NA TELA", user_text)
+        self.assertIn("Aquele meme do gato no teclado foi ótimo.", user_text)
+        sys_text = body["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("[MODO COMPANHIA (CO-PILOT)]", sys_text)
 
 
 if __name__ == "__main__":
