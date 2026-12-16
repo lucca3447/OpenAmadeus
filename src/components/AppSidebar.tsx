@@ -12,6 +12,7 @@ import {
 import { CallSession } from '../types/amadeus';
 import { BackendHealth } from '../services/backendService';
 import { getUiText, getBcp47Lang } from '../i18n';
+import { OpenAmadeusMark } from './OpenAmadeusBrand';
 
 interface AppSidebarProps {
   isOpen: boolean;
@@ -238,8 +239,9 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
               <span>...</span>
             </span>
           )}
-          <span className="engraved-serif text-[9px] text-orange-400/90 tracking-widest font-bold">
-            OPENAMADEUS
+          <span className="inline-flex items-center gap-1.5 engraved-serif text-[9px] text-orange-400/90 tracking-widest font-bold">
+            <OpenAmadeusMark showDockAccent className="w-3.5 h-3.5 shrink-0" />
+            <span>OPENAMADEUS</span>
           </span>
         </div>
       </div>

@@ -19,6 +19,7 @@ import {
 import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
 import { ToolApprovalCard } from './ToolApprovalCard';
+import { OpenAmadeusLockup } from './OpenAmadeusBrand';
 
 interface ChatFeedStreamProps {
   messages: ChatMessage[];
@@ -548,16 +549,13 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
     <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 chalkboard-grid">
       {messages.length === 0 ? (
         <div className="h-full flex flex-col items-center justify-center text-center p-8 text-zinc-400 space-y-4 select-none">
-          {/* Clockwork Orbital Gear Emblem */}
-          <div className="relative w-20 h-20 flex items-center justify-center">
-            <svg className="w-20 h-20 spin-cw-slow" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" r="44" fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="6 4" opacity="0.7" />
-              <circle cx="50" cy="50" r="34" fill="none" stroke="#fbbf24" strokeWidth="1" opacity="0.4" />
-              <path d="M50 2 L50 12 M50 88 L50 98 M2 50 L12 50 M88 50 L98 50" stroke="#f97316" strokeWidth="2" />
-            </svg>
-            <span className="absolute engraved-serif font-bold text-orange-400 text-lg tracking-widest">
-              OA
-            </span>
+          {/* Analog CRT Brand Lockup */}
+          <div className="relative px-7 py-5 bg-[#090A0C] border border-amber-500/30 shadow-[0_0_28px_rgba(255,176,0,0.08)]">
+            <span className="absolute top-0 left-0 w-2.5 h-2.5 border-t-2 border-l-2 border-amber-400" />
+            <span className="absolute top-0 right-0 w-2.5 h-2.5 border-t-2 border-r-2 border-amber-400" />
+            <span className="absolute bottom-0 left-0 w-2.5 h-2.5 border-b-2 border-l-2 border-amber-400" />
+            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 border-b-2 border-r-2 border-amber-400" />
+            <OpenAmadeusLockup tight className="h-14 w-auto" title="OpenAmadeus" />
           </div>
 
           <div className="space-y-1.5 max-w-md">

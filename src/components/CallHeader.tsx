@@ -22,6 +22,7 @@ import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
 import { AppLanguage, ClientTurnTelemetry, LLMFallbackSettings, SettingsSectionId, VoiceSettings } from '../types/amadeus';
 import { getUiText, normalizeAppLang } from '../i18n';
+import { OpenAmadeusLockup } from './OpenAmadeusBrand';
 
 interface CallHeaderProps {
   viewMode?: 'terminal' | 'call';
@@ -148,24 +149,11 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           </button>
         )}
 
-        <div className="flex items-center gap-2.5">
-          {/* Clockwork Orbital Gear Emblem */}
-          <div className="relative w-9 h-9 flex items-center justify-center shrink-0">
-            <svg className="w-9 h-9 spin-cw-slow" viewBox="0 0 64 64">
-              <circle cx="32" cy="32" r="28" fill="none" stroke="#f97316" strokeWidth="1.5" strokeDasharray="5 3" opacity="0.75" />
-              <circle cx="32" cy="32" r="21" fill="none" stroke="#fbbf24" strokeWidth="1" opacity="0.45" />
-              <path d="M32 2 L32 9 M32 55 L32 62 M2 32 L9 32 M55 32 L62 32" stroke="#f97316" strokeWidth="2" />
-            </svg>
-            <span className="absolute engraved-serif font-bold text-orange-400 text-xs tracking-tighter">OA</span>
-          </div>
-          <div className="flex flex-col">
-            <span className="engraved-serif font-bold text-sm tracking-widest text-amber-100 leading-none">
-              OPEN<span className="text-orange-400">AMADEUS</span>
-            </span>
-            <span className="text-[9px] text-zinc-400 font-mono leading-tight mt-0.5 uppercase tracking-widest">
-              {isCalling ? `NEURAL WORKBENCH • ${personaName.toUpperCase()} (${formatTimer(elapsedSeconds)})` : 'NEURAL COMPANION ARCHITECTURE'}
-            </span>
-          </div>
+        <div className="flex flex-col justify-center">
+          <OpenAmadeusLockup tight className="h-8 sm:h-[34px] w-auto" title="OpenAmadeus" />
+          <span className="text-[8px] text-zinc-400 font-mono leading-none mt-0.5 uppercase tracking-widest">
+            {isCalling ? `NEURAL WORKBENCH • ${personaName.toUpperCase()} (${formatTimer(elapsedSeconds)})` : 'NEURAL COMPANION ARCHITECTURE'}
+          </span>
         </div>
       </div>
 

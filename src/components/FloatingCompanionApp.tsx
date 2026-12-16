@@ -12,6 +12,7 @@ import {
   Square,
 } from 'lucide-react';
 import { EMOTION_LABELS, getUiText } from '../i18n';
+import { OpenAmadeusMark } from './OpenAmadeusBrand';
 import {
   configureSpriteRuntime,
   inferCameraFraming,
@@ -256,7 +257,7 @@ export const FloatingCompanionApp: React.FC = () => {
           />
         ) : (
           <div className="w-32 h-32 rounded-full bg-[#09090b]/92 border-2 border-orange-400/90 shadow-[0_8px_28px_rgba(0,0,0,0.92)] flex flex-col items-center justify-center gap-1 text-center">
-            <span className="engraved-serif text-lg font-bold text-orange-400">OA</span>
+            <OpenAmadeusMark showDockAccent className="w-16 h-16" title="OpenAmadeus" />
             <span className="text-[9px] text-amber-200 uppercase tracking-widest">
               {canonicalEmotion}
             </span>

@@ -4,6 +4,7 @@ import { PersonaProfile } from '../types/amadeus';
 import { resolveKurisuSprite } from '../services/spriteCatalog';
 import { LabBackground } from './LabBackground';
 import { getUiText } from '../i18n';
+import { OpenAmadeusLockup, OpenAmadeusMark } from './OpenAmadeusBrand';
 
 interface IncomingCallScreenProps {
   persona: PersonaProfile;
@@ -36,11 +37,11 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       {/* Top Banner */}
       <div className="z-10 text-center space-y-1.5 pt-6">
         <div className="inline-flex items-center gap-2 copper-capsule px-4 py-1 text-amber-200 text-xs">
-          <span className="w-2 h-2 rounded-full bg-orange-400 animate-ping" />
+          <OpenAmadeusMark showDockAccent className="w-3.5 h-3.5 shrink-0" />
           <span className="engraved-serif font-bold tracking-widest">{t.incomingCallBadge} // OPENAMADEUS</span>
         </div>
-        <h1 className="engraved-heading text-xl md:text-2xl font-bold tracking-widest pt-2">
-          OPENAMADEUS WORKBENCH
+        <h1 className="pt-2 flex justify-center">
+          <OpenAmadeusLockup tight className="h-12 md:h-14 w-auto" title="OpenAmadeus Workbench" />
         </h1>
         <p className="text-xs text-zinc-400 tracking-wider uppercase">
           {t.systemHeader}

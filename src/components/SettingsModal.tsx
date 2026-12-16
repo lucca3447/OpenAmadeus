@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
+import { OpenAmadeusMark } from './OpenAmadeusBrand';
 import {
   Volume2,
   X,
@@ -488,12 +489,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Bottom SETUP MENU Rectangular Plate + Horizontal Bus Line */}
           <div className="hidden md:block relative z-10 pt-6">
-            <div className="bg-black/95 border border-orange-500/60 px-3 py-2 shadow-[0_0_20px_rgba(249,115,22,0.2)]">
-              <div className="engraved-serif text-sm font-bold tracking-widest text-amber-100">
-                SETUP MENU
-              </div>
-              <div className="text-[9px] font-mono text-orange-400/80 tracking-widest uppercase">
-                OPENAMADEUS WORKBENCH
+            <div className="bg-black/95 border border-orange-500/60 px-3 py-2 shadow-[0_0_20px_rgba(249,115,22,0.2)] flex items-center gap-2.5">
+              <OpenAmadeusMark showDockAccent className="w-6 h-6 shrink-0" />
+              <div>
+                <div className="engraved-serif text-sm font-bold tracking-widest text-amber-100">
+                  SETUP MENU
+                </div>
+                <div className="text-[9px] font-mono text-orange-400/80 tracking-widest uppercase">
+                  OPENAMADEUS WORKBENCH
+                </div>
               </div>
             </div>
             <div className="bus-line-horizontal w-full mt-1" />
