@@ -11,6 +11,7 @@ import {
   SettingsSectionId,
   ClientTurnTelemetry,
 } from './types/amadeus';
+import type { DesktopUpdateInfo } from './types/desktop';
 import { SessionCache } from './services/sessionCache';
 import {
   BACKEND_URL,
@@ -117,6 +118,54 @@ export const App: React.FC = () => {
   const [spriteRevision, setSpriteRevision] = useState<number>(1);
   const [previewAttachment, setPreviewAttachment] = useState<PreviewableAttachment | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateInfo | null>(null);
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string>(() => {
+    try {
+      return localStorage.getItem('amadeus_dismissed_update_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+    if (!bridge?.getUpdateInfo || !bridge?.onUpdateAvailable) return;
+    let active = true;
+    const unsub = bridge.onUpdateAvailable((info) => {
+      if (active && info?.available) setDesktopUpdate(info);
+    });
+    void bridge.getUpdateInfo().then((initial) => {
+      if (active && initial?.available) setDesktopUpdate(initial);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const visibleDesktopUpdate =
+    desktopUpdate?.available &&
+    desktopUpdate.latestVersion &&
+    desktopUpdate.latestVersion !== dismissedUpdateVer
+      ? desktopUpdate
+      : null;
+
+  const handleOpenUpdateRelease = useCallback(() => {
+    const url = visibleDesktopUpdate?.releaseUrl;
+    if (!url) return;
+    void window.amadeusDesktop?.openReleaseUrl?.(url);
+  }, [visibleDesktopUpdate]);
+
+  const handleDismissUpdate = useCallback(() => {
+    const ver = visibleDesktopUpdate?.latestVersion;
+    if (!ver) return;
+    setDismissedUpdateVer(ver);
+    try {
+      localStorage.setItem('amadeus_dismissed_update_v1', ver);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [visibleDesktopUpdate]);
 
   const handleSpritesUpdated = useCallback((status: SpritesStatusSnapshot) => {
     configureSpriteRuntime({
@@ -826,6 +875,9 @@ export const App: React.FC = () => {
               : 'AUTO'
         }
         onToggleCompanionMode={isDesktop ? handleToggleCompanionMode : undefined}
+        updateInfo={visibleDesktopUpdate}
+        onOpenUpdateRelease={handleOpenUpdateRelease}
+        onDismissUpdate={handleDismissUpdate}
       />
 
       {vision.visionError && (

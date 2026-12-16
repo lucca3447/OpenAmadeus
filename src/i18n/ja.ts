@@ -45,6 +45,9 @@ export const JA_UI_TEXT = {
     ragStorageTitle: 'シナプスストレージ',
     companionToggleTitle: 'フローティング・コンパニオンモード (Ctrl+Shift+M)',
     companionToggleBadge: 'COMPANION',
+    updateAvailableBadge: '更新あり',
+    updateAvailableTitle: '新しいバージョン v{version} がGitHubで公開されています — クリックしてダウンロード',
+    updateDismissTitle: '更新通知を閉じる',
   },
   sidebar: {
     headerTitle: 'セッション履歴',

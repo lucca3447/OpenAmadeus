@@ -25,6 +25,7 @@ import {
 import { SidecarManager, type SidecarStatus } from './sidecarManager';
 import { startProductionStaticServer, type StaticServerHandle } from './staticServer';
 import { createTrayIconPngBuffer } from './trayIcon';
+import { checkForUpdates, isSafeReleaseUrl, type DesktopUpdateInfo } from './updateChecker';
 
 const DEV_URL = (process.env.AMADEUS_DEV_URL || '').trim().replace(/\/+$/, '');
 const IS_DEV = Boolean(DEV_URL);
@@ -41,6 +42,7 @@ interface RuntimeContext {
   backendUrl: string;
   dataDir: string;
   logPath: string;
+  appVersion: string;
   icon: NativeImage;
 }
 
@@ -77,6 +79,10 @@ let captureRequestSeq = 1;
 let companionModeActive = false;
 let savedCompanionBounds: Rectangle | null = null;
 let lastCompanionState: unknown = null;
+
+// Lightweight update notifier state
+let latestUpdateInfo: DesktopUpdateInfo | null = null;
+let updateCheckTimer: NodeJS.Timeout | null = null;
 
 function parseEnvPort(name: string, fallback: number): number {
   const raw = (process.env[name] || '').trim();
@@ -252,6 +258,7 @@ function ensureCompanionWindow(): BrowserWindow | null {
         `--amadeus-backend-url=${runtimeCtx.backendUrl}`,
         `--amadeus-data-dir=${runtimeCtx.dataDir}`,
         `--amadeus-log-path=${runtimeCtx.logPath}`,
+        `--amadeus-app-version=${runtimeCtx.appVersion}`,
       ],
     },
   });
@@ -399,6 +406,10 @@ async function shutdownAll(reason: string): Promise<void> {
   isShuttingDown = true;
   shutdownPromise = (async () => {
     logger?.info('electron', `Shutdown initiated (${reason}).`);
+    if (updateCheckTimer) {
+      clearTimeout(updateCheckTimer);
+      updateCheckTimer = null;
+    }
     cancelPendingCapture();
     stopLogStreaming();
     try {
@@ -544,6 +555,7 @@ function createMainWindow(ctx: RuntimeContext): BrowserWindow {
         `--amadeus-backend-url=${ctx.backendUrl}`,
         `--amadeus-data-dir=${ctx.dataDir}`,
         `--amadeus-log-path=${ctx.logPath}`,
+        `--amadeus-app-version=${ctx.appVersion}`,
       ],
     },
   });
@@ -690,6 +702,21 @@ function registerIpcHandlers(): void {
     }
     safeSend(mainWindow, 'amadeus:companion-action', action);
   });
+
+  ipcMain.handle('amadeus:get-update-info', () => latestUpdateInfo);
+  ipcMain.handle('amadeus:open-release-url', async (_event, rawUrl: string) => {
+    if (!isSafeReleaseUrl(rawUrl)) {
+      logger?.warn('electron', `Blocked unsafe release URL: ${String(rawUrl)}`);
+      return false;
+    }
+    try {
+      await shell.openExternal(rawUrl);
+      return true;
+    } catch (err) {
+      logger?.warn('electron', `Failed to open release URL: ${String(err)}`);
+      return false;
+    }
+  });
 }
 
 // Enforce single desktop instance so SQLite/ChromaDB/ports never collide
@@ -772,13 +799,15 @@ if (!gotLock) {
       : await pickAvailablePort(preferredBackendPort, 8010, 8029, '127.0.0.1');
     const backendUrl = `http://127.0.0.1:${backendPort}`;
 
-    const icon = nativeImage.createFromBuffer(createTrayIconPngBuffer(32));
+    const appVersion = app.getVersion();
+    const icon = nativeImage.createFromBuffer(createTrayIconPngBuffer(64));
     runtimeCtx = {
       uiUrl,
       uiOrigin,
       backendUrl,
       dataDir,
       logPath,
+      appVersion,
       icon,
     };
 
@@ -815,6 +844,20 @@ if (!gotLock) {
 
     // Launch sidecar in parallel with window render so UI opens immediately without blocking
     void sidecar.start();
+
+    // Non-blocking GitHub Releases update check (silent fallback when offline)
+    if (process.env.AMADEUS_DISABLE_UPDATE_CHECK !== '1') {
+      updateCheckTimer = setTimeout(() => {
+        updateCheckTimer = null;
+        void checkForUpdates({ currentVersion: appVersion }).then((info) => {
+          latestUpdateInfo = info;
+          if (info.available && info.latestVersion) {
+            logger?.info('electron', `New OpenAmadeus release available: v${info.latestVersion} (${info.releaseUrl})`);
+            safeSend(mainWindow, 'amadeus:update-available', info);
+          }
+        });
+      }, 4_000);
+    }
   }).catch((err) => {
     logger?.error('electron', `Fatal startup error: ${err instanceof Error ? err.stack || err.message : String(err)}`);
     void shutdownAll('startup-error').finally(() => app.exit(1));

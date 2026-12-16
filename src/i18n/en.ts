@@ -45,6 +45,9 @@ export const EN_UI_TEXT = {
     ragStorageTitle: 'Synaptic Storage',
     companionToggleTitle: 'Floating Companion Mode (Ctrl+Shift+M)',
     companionToggleBadge: 'COMPANION',
+    updateAvailableBadge: 'UPDATE',
+    updateAvailableTitle: 'New version v{version} available on GitHub — click to download',
+    updateDismissTitle: 'Dismiss update notice',
   },
   sidebar: {
     headerTitle: 'SESSION LOGS',

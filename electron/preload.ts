@@ -29,10 +29,12 @@ function subscribeChannel<T>(channel: string, listener: (payload: T) => void): (
 const backendUrl = readArg('--amadeus-backend-url=', 'http://127.0.0.1:8000');
 const dataDir = readArg('--amadeus-data-dir=', '');
 const logPath = readArg('--amadeus-log-path=', '');
+const appVersion = readArg('--amadeus-app-version=', '0.6.0');
 
 contextBridge.exposeInMainWorld('amadeusDesktop', {
   isDesktop: true as const,
   platform: process.platform,
+  appVersion,
   backendUrl,
   dataDir,
   logPath,
@@ -86,4 +88,11 @@ contextBridge.exposeInMainWorld('amadeusDesktop', {
   },
   onCompanionAction: (listener: (action: unknown) => void): (() => void) =>
     subscribeChannel('amadeus:companion-action', listener),
+
+  // Lightweight GitHub Releases update notifier
+  getUpdateInfo: () => ipcRenderer.invoke('amadeus:get-update-info'),
+  onUpdateAvailable: (listener: (info: unknown) => void): (() => void) =>
+    subscribeChannel('amadeus:update-available', listener),
+  openReleaseUrl: (url: string): Promise<boolean> =>
+    ipcRenderer.invoke('amadeus:open-release-url', url),
 });

@@ -14,7 +14,10 @@ import {
   Activity,
   Eye,
   PictureInPicture2,
+  ArrowUpCircle,
+  X,
 } from 'lucide-react';
+import type { DesktopUpdateInfo } from '../types/desktop';
 import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
 import { AppLanguage, ClientTurnTelemetry, LLMFallbackSettings, SettingsSectionId, VoiceSettings } from '../types/amadeus';
@@ -48,6 +51,9 @@ interface CallHeaderProps {
   visionLive?: boolean;
   visionModeLabel?: string;
   onToggleCompanionMode?: () => void;
+  updateInfo?: DesktopUpdateInfo | null;
+  onOpenUpdateRelease?: () => void;
+  onDismissUpdate?: () => void;
 }
 
 export const CallHeader: React.FC<CallHeaderProps> = ({
@@ -78,6 +84,9 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   visionLive = false,
   visionModeLabel,
   onToggleCompanionMode,
+  updateInfo,
+  onOpenUpdateRelease,
+  onDismissUpdate,
 }) => {
   const effectiveUiLang = uiLang ? normalizeAppLang(uiLang) : normalizeAppLang(lang);
   const effectiveConvLang = convLang ? normalizeAppLang(convLang) : normalizeAppLang(voiceSettings?.lang || lang);
@@ -413,6 +422,32 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             <PictureInPicture2 className="w-3.5 h-3.5 text-orange-400" />
             <span className="hidden xl:inline">{t.companionToggleBadge}</span>
           </button>
+        )}
+
+        {/* Discreet GitHub Releases Update Pill (Electron Desktop only) */}
+        {updateInfo?.available && updateInfo.latestVersion && onOpenUpdateRelease && (
+          <div className="flex items-center rounded bg-amber-950/80 border border-amber-500/60 text-amber-200 text-[11px] font-bold shadow-[0_0_8px_rgba(245,158,11,0.2)]">
+            <button
+              type="button"
+              onClick={onOpenUpdateRelease}
+              title={t.updateAvailableTitle.replace('{version}', updateInfo.latestVersion)}
+              className="flex items-center gap-1 px-2 py-1 hover:text-white transition-colors"
+            >
+              <ArrowUpCircle className="w-3.5 h-3.5 text-amber-400" />
+              <span>v{updateInfo.latestVersion}</span>
+            </button>
+            {onDismissUpdate && (
+              <button
+                type="button"
+                onClick={onDismissUpdate}
+                title={t.updateDismissTitle}
+                aria-label={t.updateDismissTitle}
+                className="pr-1.5 pl-0.5 py-1 text-amber-400/70 hover:text-white transition-colors"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         )}
 
         {/* Legal Notice */}

@@ -76,9 +76,19 @@ export type DesktopCompanionAction =
   | { type: 'send-message'; text: string }
   | { type: 'exit' };
 
+export interface DesktopUpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  releaseName: string | null;
+  publishedAt: string | null;
+}
+
 export interface AmadeusDesktopBridge {
   readonly isDesktop: true;
   readonly platform: string;
+  readonly appVersion?: string;
   readonly backendUrl: string;
   readonly dataDir: string;
   readonly logPath: string;
@@ -108,6 +118,11 @@ export interface AmadeusDesktopBridge {
   onCompanionState(listener: (state: DesktopCompanionState) => void): () => void;
   sendCompanionAction(action: DesktopCompanionAction): void;
   onCompanionAction(listener: (action: DesktopCompanionAction) => void): () => void;
+
+  // Lightweight GitHub Releases update notifier
+  getUpdateInfo(): Promise<DesktopUpdateInfo | null>;
+  onUpdateAvailable(listener: (info: DesktopUpdateInfo) => void): () => void;
+  openReleaseUrl(url: string): Promise<boolean>;
 }
 
 declare global {

@@ -45,6 +45,9 @@ export const PT_UI_TEXT = {
     ragStorageTitle: 'Armazenamento Sináptico',
     companionToggleTitle: 'Modo Companion Flutuante (Ctrl+Shift+M)',
     companionToggleBadge: 'COMPANION',
+    updateAvailableBadge: 'ATUALIZAÇÃO',
+    updateAvailableTitle: 'Nova versão v{version} disponível no GitHub — clique para baixar',
+    updateDismissTitle: 'Ocultar aviso de atualização',
   },
   sidebar: {
     headerTitle: 'REGISTROS DE SESSÃO',
