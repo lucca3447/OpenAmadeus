@@ -120,8 +120,10 @@ def probe_nvidia_gpu() -> Dict[str, Any]:
 
 
 def find_uv_executable() -> Optional[str]:
+    uv_name = "uv.exe" if sys.platform == "win32" else "uv"
     for candidate in (
         os.environ.get("AMADEUS_UV_BIN", ""),
+        str(config.RUNTIME_DIR.parent / "sidecar" / "bin" / uv_name),
         str(config.RUNTIME_DIR / "uv.exe"),
         str(config.RUNTIME_DIR / "uv"),
         shutil.which("uv") or "",
@@ -141,6 +143,13 @@ def probe_python_runtimes() -> Dict[str, Optional[str]]:
         "venv_core": ".venv",
     }
     found: Dict[str, Optional[str]] = {}
+    qwen_hub_dir = config.DATA_DIR / "venvs" / "qwen3"
+    qwen_hub_py = qwen_hub_dir / ("Scripts" if sys.platform == "win32" else "bin") / (
+        "python.exe" if sys.platform == "win32" else "python"
+    )
+    found["venv_qwen_hub"] = (
+        str(qwen_hub_py) if (qwen_hub_dir / ".ready.json").is_file() and qwen_hub_py.is_file() else None
+    )
     for key, folder in names.items():
         match: Optional[str] = None
         for base in bases:
@@ -172,7 +181,11 @@ def probe_weights_inventory() -> Dict[str, bool]:
         return False
 
     def _has_qwen_safetensors() -> bool:
-        candidates = [root / "kurisu_qwen3" for root in roots] + [config.SERVER_DIR / "Kurisu_Qwen3_TTS"]
+        candidates = (
+            [root / "qwen3" for root in roots]
+            + [root / "kurisu_qwen3" for root in roots]
+            + [config.SERVER_DIR / "Kurisu_Qwen3_TTS"]
+        )
         for cand in candidates:
             if cand.is_dir() and any(f.endswith(".safetensors") for f in os.listdir(cand)):
                 return True
@@ -301,7 +314,13 @@ def _build_doctor_checks(
             "detail": "No local voice weights found (using Edge-TTS)",
         })
 
-    has_gpu_venv = bool(runtimes.get("venv_gpu") or runtimes.get("venv_qwen") or runtimes.get("venv_rvc") or runtimes.get("rvc_env"))
+    has_gpu_venv = bool(
+        runtimes.get("venv_qwen_hub")
+        or runtimes.get("venv_gpu")
+        or runtimes.get("venv_qwen")
+        or runtimes.get("venv_rvc")
+        or runtimes.get("rvc_env")
+    )
     if gpu.get("available") and not has_gpu_venv:
         checks.append({
             "id": "gpu_runtime",

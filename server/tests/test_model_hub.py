@@ -32,7 +32,7 @@ class TestModelHubAndEngines(unittest.TestCase):
         system_probe.invalidate_probe_cache()
 
     def test_catalog_is_scoped_and_anti_ssrf_blocks_untrusted_urls(self):
-        self.assertEqual(set(model_hub.MODEL_HUB_CATALOG.keys()), {"kokoro_onnx", "whisper_local"})
+        self.assertEqual(set(model_hub.MODEL_HUB_CATALOG.keys()), {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local"})
         # Valid allowlisted HTTPS URL passes
         safe = model_hub.validate_hub_download_url(
             "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
@@ -246,11 +246,13 @@ class TestModelHubAndEngines(unittest.TestCase):
                  patch.object(config, "get_weights_search_roots", return_value=[wdir]):
                 client = TestClient(server_main.app)
 
-                # Catalog lists both Phase 1C items
+                # Catalog lists Kokoro, Qwen3 GPU, and Whisper items
                 cat_res = client.get("/api/voice/hub/catalog?force=true")
                 self.assertEqual(cat_res.status_code, 200)
-                ids = {item["id"] for item in cat_res.json()["items"]}
-                self.assertEqual(ids, {"kokoro_onnx", "whisper_local"})
+                body = cat_res.json()
+                ids = {item["id"] for item in body["items"]}
+                self.assertEqual(ids, {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local"})
+                self.assertIn("gpu", body)
 
                 # Unknown item_id returns 404
                 bad_res = client.post("/api/voice/hub/install/nonexistent")
@@ -320,6 +322,224 @@ class TestModelHubAndEngines(unittest.TestCase):
         ):
             missing = model_hub._missing_pip_packages(("kokoro-onnx", "espeakng-loader"))
         self.assertEqual(missing, ("espeakng-loader",))
+
+    def test_qwen_gpu_preflight_blocks_missing_gpu_and_low_disk(self):
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.QWEN_GPU_ITEM_ID]
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            weights_dir = data_dir / "weights"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            weights_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1. Missing NVIDIA GPU fails fast without creating venv
+            job = model_hub.HubJob(job_id="j_nogpu", item_id=item.id)
+            with patch.object(config, "DATA_DIR", data_dir), \
+                 patch.object(config, "get_weights_dir", return_value=weights_dir), \
+                 patch.object(model_hub, "probe_nvidia_gpu", return_value={"available": False, "name": None, "vram_total_mb": 0, "vram_free_mb": 0, "driver_version": None}):
+                with self.assertRaises(RuntimeError) as ctx:
+                    model_hub._run_install_job(job, item)
+                self.assertIn("NVIDIA", str(ctx.exception))
+                self.assertFalse((data_dir / "venvs" / "qwen3").exists())
+
+            # 2. Insufficient free disk space (< 10 GB) fails fast
+            job2 = model_hub.HubJob(job_id="j_disk", item_id=item.id)
+            fake_usage = MagicMock(free=2 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+            with patch.object(config, "DATA_DIR", data_dir), \
+                 patch.object(config, "get_weights_dir", return_value=weights_dir), \
+                 patch.object(model_hub, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000, "driver_version": "560.70"}), \
+                 patch.object(model_hub, "find_uv_executable", return_value="uv.exe"), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage):
+                with self.assertRaises(RuntimeError) as ctx2:
+                    model_hub._run_install_job(job2, item)
+                self.assertIn("Insufficient free", str(ctx2.exception))
+                self.assertFalse((data_dir / "venvs" / "qwen3").exists())
+
+    def test_qwen_gpu_phased_install_ready_manifest_and_uninstall(self):
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.QWEN_GPU_ITEM_ID]
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            weights_dir = data_dir / "weights"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            weights_dir.mkdir(parents=True, exist_ok=True)
+            fake_usage = MagicMock(free=30 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+            seen_stages = []
+
+            def _fake_subproc(cmd, env, cancel_event=None, on_line=None):
+                seen_stages.append(job.stage)
+                if job.stage == "creating_venv":
+                    py = model_hub.get_qwen_venv_python(data_dir / "venvs" / "qwen3")
+                    py.parent.mkdir(parents=True, exist_ok=True)
+                    py.write_bytes(b"exe")
+                    return 0, ["Created venv"]
+                if job.stage == "installing_cuda_runtime":
+                    if on_line:
+                        on_line("Installed 24 packages")
+                    return 0, ["Installed 24 packages"]
+                if job.stage == "downloading_weights":
+                    qdir = weights_dir / "qwen3"
+                    qdir.mkdir(parents=True, exist_ok=True)
+                    (qdir / "model.safetensors").write_bytes(b"weights")
+                    if on_line:
+                        on_line("PROGRESS:1048576:2097152:model.safetensors")
+                    return 0, ["DOWNLOAD_OK"]
+                if job.stage == "verifying_cuda":
+                    return 0, [json.dumps({"torch_version": "2.6.0+cu124", "cuda_version": "12.4", "gpu_name": "RTX 4070"})]
+                return 0, []
+
+            job = model_hub.HubJob(job_id="j_ok", item_id=item.id)
+            with patch.object(config, "DATA_DIR", data_dir), \
+                 patch.object(config, "get_weights_dir", return_value=weights_dir), \
+                 patch.object(config, "get_weights_search_roots", return_value=[weights_dir]), \
+                 patch.object(model_hub, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000, "driver_version": "560.70"}), \
+                 patch.object(model_hub, "find_uv_executable", return_value="uv.exe"), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(model_hub, "_run_cancellable_subprocess", side_effect=_fake_subproc), \
+                 patch.object(QwenTTSManager, "shutdown_sync", return_value=True) as mock_shutdown:
+                model_hub._run_install_job(job, item)
+
+                self.assertEqual(
+                    seen_stages,
+                    ["creating_venv", "installing_cuda_runtime", "downloading_weights", "verifying_cuda"],
+                )
+                self.assertTrue(model_hub.is_item_installed(model_hub.QWEN_GPU_ITEM_ID))
+                manifest = model_hub.read_qwen_ready_manifest()
+                self.assertIsNotNone(manifest)
+                self.assertEqual(manifest["torch_version"], "2.6.0+cu124")
+                self.assertEqual(manifest["requirements_sha256"], model_hub.get_qwen_requirements_hash())
+
+                # Uninstall shuts down active worker and removes venv + weights
+                mock_shutdown.reset_mock()
+                res = model_hub.delete_item_weights(model_hub.QWEN_GPU_ITEM_ID)
+                mock_shutdown.assert_called_once()
+                self.assertTrue(res["removed"])
+                self.assertFalse((data_dir / "venvs" / "qwen3").exists())
+                self.assertFalse((weights_dir / "qwen3").exists())
+                self.assertFalse(model_hub.is_item_installed(model_hub.QWEN_GPU_ITEM_ID))
+
+    def test_qwen_gpu_cancel_and_selftest_failure_rollback_cleanly(self):
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.QWEN_GPU_ITEM_ID]
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            weights_dir = data_dir / "weights"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            weights_dir.mkdir(parents=True, exist_ok=True)
+            fake_usage = MagicMock(free=30 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+
+            def _cancel_on_pip(cmd, env, cancel_event=None, on_line=None):
+                if job.stage == "creating_venv":
+                    py = model_hub.get_qwen_venv_python(data_dir / "venvs" / "qwen3")
+                    py.parent.mkdir(parents=True, exist_ok=True)
+                    py.write_bytes(b"exe")
+                    return 0, []
+                raise InterruptedError("Installation cancelled.")
+
+            job = model_hub.HubJob(job_id="j_cancel", item_id=item.id)
+            with patch.object(config, "DATA_DIR", data_dir), \
+                 patch.object(config, "get_weights_dir", return_value=weights_dir), \
+                 patch.object(config, "get_weights_search_roots", return_value=[weights_dir]), \
+                 patch.object(model_hub, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000, "driver_version": "560.70"}), \
+                 patch.object(model_hub, "find_uv_executable", return_value="uv.exe"), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(model_hub, "_run_cancellable_subprocess", side_effect=_cancel_on_pip), \
+                 patch.object(QwenTTSManager, "shutdown_sync", return_value=False):
+                with self.assertRaises(InterruptedError):
+                    model_hub._run_install_job(job, item)
+                self.assertFalse((data_dir / "venvs" / "qwen3").exists())
+                self.assertFalse(model_hub.is_item_installed(model_hub.QWEN_GPU_ITEM_ID))
+
+            # Failure during CUDA self-test also rolls back venv + weights
+            def _fail_selftest(cmd, env, cancel_event=None, on_line=None):
+                if job2.stage == "creating_venv":
+                    py = model_hub.get_qwen_venv_python(data_dir / "venvs" / "qwen3")
+                    py.parent.mkdir(parents=True, exist_ok=True)
+                    py.write_bytes(b"exe")
+                    return 0, []
+                if job2.stage == "downloading_weights":
+                    qdir = weights_dir / "qwen3"
+                    qdir.mkdir(parents=True, exist_ok=True)
+                    (qdir / "model.safetensors").write_bytes(b"w")
+                    return 0, []
+                if job2.stage == "verifying_cuda":
+                    return 1, ["AssertionError: torch.cuda.is_available() returned False"]
+                return 0, []
+
+            job2 = model_hub.HubJob(job_id="j_fail_cuda", item_id=item.id)
+            with patch.object(config, "DATA_DIR", data_dir), \
+                 patch.object(config, "get_weights_dir", return_value=weights_dir), \
+                 patch.object(config, "get_weights_search_roots", return_value=[weights_dir]), \
+                 patch.object(model_hub, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000, "driver_version": "560.70"}), \
+                 patch.object(model_hub, "find_uv_executable", return_value="uv.exe"), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(model_hub, "_run_cancellable_subprocess", side_effect=_fail_selftest), \
+                 patch.object(QwenTTSManager, "shutdown_sync", return_value=False):
+                with self.assertRaises(RuntimeError) as ctx:
+                    model_hub._run_install_job(job2, item)
+                self.assertIn("CUDA self-test failed", str(ctx.exception))
+                self.assertFalse((data_dir / "venvs" / "qwen3").exists())
+                self.assertFalse((weights_dir / "qwen3").exists())
+
+    def test_qwen_manager_python_priority_readiness_and_voice_unload_endpoint(self):
+        import os
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            fake_server = root / "server"
+            explicit_py = root / "custom_python.exe"
+            explicit_py.write_bytes(b"custom")
+            managed_py = model_hub.get_qwen_venv_python(data_dir / "venvs" / "qwen3")
+            managed_py.parent.mkdir(parents=True, exist_ok=True)
+            managed_py.write_bytes(b"managed")
+            dev_py = fake_server / "rvc_env" / ("Scripts" if sys.platform == "win32" else "bin") / (
+                "python.exe" if sys.platform == "win32" else "python"
+            )
+            dev_py.parent.mkdir(parents=True, exist_ok=True)
+            dev_py.write_bytes(b"dev")
+
+            with patch.object(config, "DATA_DIR", data_dir), \
+                 patch("app.services.qwen_tts.qwen_manager.SERVER_DIR", str(fake_server)):
+                # 1. Explicit AMADEUS_QWEN_PYTHON wins
+                with patch.dict(os.environ, {"AMADEUS_QWEN_PYTHON": str(explicit_py), "QWEN_PYTHON": "", "AMADEUS_DESKTOP": "1"}):
+                    self.assertEqual(QwenTTSManager.get_python_executable(), str(explicit_py))
+
+                # 2. Managed venv ignored without .ready.json -> falls through to dev venv
+                with patch.dict(os.environ, {"AMADEUS_QWEN_PYTHON": "", "QWEN_PYTHON": "", "AMADEUS_DESKTOP": "1"}):
+                    self.assertEqual(QwenTTSManager.get_python_executable(), str(dev_py))
+
+                    # 3. Once .ready.json exists, managed Model Hub venv beats dev venv
+                    (data_dir / "venvs" / "qwen3" / ".ready.json").write_text("{}", encoding="utf-8")
+                    self.assertEqual(QwenTTSManager.get_python_executable(), str(managed_py))
+
+                # 4. Actionable readiness error when no GPU or no package installed
+                with patch.object(system_probe, "probe_nvidia_gpu", return_value={"available": False, "name": None, "vram_total_mb": 0, "vram_free_mb": 0, "driver_version": None}):
+                    ok, msg = QwenTTSManager.check_local_readiness()
+                    self.assertFalse(ok)
+                    self.assertIn("NVIDIA", msg or "")
+
+                with patch.object(system_probe, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000, "driver_version": "560.70"}), \
+                     patch.object(QwenTTSManager, "get_python_executable", return_value=None):
+                    ok, msg = QwenTTSManager.check_local_readiness()
+                    self.assertFalse(ok)
+                    self.assertIn("Model Hub", msg or "")
+
+        # 5. POST /api/voice/unload releases inactive engines
+        client = TestClient(server_main.app)
+        with patch.object(QwenTTSManager, "shutdown", return_value=True) as mock_qwen_down, \
+             patch.object(KokoroTTSManager, "unload", return_value=True) as mock_kokoro_down:
+            res = client.post(
+                "/api/voice/unload",
+                json={"target_engine": "edge_rvc", "qwen_mode": "remote"},
+                headers={"X-Amadeus-Request": "1"},
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(set(res.json()["unloaded"]), {"qwen3_local", "kokoro"})
+            mock_qwen_down.assert_called_once()
+            mock_kokoro_down.assert_called_once()
 
 
 if __name__ == "__main__":

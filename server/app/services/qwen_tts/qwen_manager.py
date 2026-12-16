@@ -93,11 +93,90 @@ class QwenTTSManager:
         return _client
 
     @classmethod
-    def get_python_executable(cls) -> Optional[str]:
-        for candidate in CANDIDATE_PYTHONS:
-            if candidate and os.path.exists(candidate):
-                return candidate
+    def _is_desktop_mode(cls) -> bool:
+        return os.environ.get("AMADEUS_DESKTOP", "0").strip().lower() in ("1", "true", "yes")
+
+    @classmethod
+    def get_managed_venv_python(cls) -> Optional[str]:
+        from app.core import config as app_config
+
+        venv_dir = app_config.DATA_DIR / "venvs" / "qwen3"
+        ready_manifest = venv_dir / ".ready.json"
+        py_rel = os.path.join("Scripts", "python.exe") if sys.platform == "win32" else os.path.join("bin", "python")
+        py_path = venv_dir / py_rel
+        if ready_manifest.is_file() and py_path.is_file():
+            return str(py_path)
         return None
+
+    @classmethod
+    def get_python_executable(cls) -> Optional[str]:
+        """Priority: AMADEUS_QWEN_PYTHON > QWEN_PYTHON > managed Model Hub venv > dev venvs."""
+        for env_key in ("AMADEUS_QWEN_PYTHON", "QWEN_PYTHON"):
+            explicit = (os.environ.get(env_key) or "").strip()
+            if explicit and os.path.isfile(explicit):
+                return explicit
+
+        managed = cls.get_managed_venv_python()
+        if managed:
+            return managed
+
+        py_rel_win = os.path.join("Scripts", "python.exe")
+        py_rel_posix = os.path.join("bin", "python")
+        for folder in ("rvc_env", ".venv-qwen", "qwen_env", ".venv", "venv"):
+            for rel in (py_rel_win, py_rel_posix):
+                candidate = os.path.join(SERVER_DIR, folder, rel)
+                if os.path.isfile(candidate):
+                    return candidate
+
+        if not cls._is_desktop_mode() and sys.executable and os.path.isfile(sys.executable):
+            return sys.executable
+        return None
+
+    @classmethod
+    def has_local_weights(cls) -> bool:
+        from app.core import config as app_config
+
+        candidates = []
+        for root in app_config.get_weights_search_roots():
+            candidates.append(root / "qwen3")
+            candidates.append(root / "kurisu_qwen3")
+        candidates.append(app_config.SERVER_DIR / "Kurisu_Qwen3_TTS")
+        for cand in candidates:
+            if cand.is_dir():
+                try:
+                    if any(p.is_file() and p.name.endswith(".safetensors") for p in cand.iterdir()):
+                        return True
+                except OSError:
+                    continue
+        return False
+
+    @classmethod
+    def check_local_readiness(cls) -> Tuple[bool, Optional[str]]:
+        """Validates GPU availability, isolated runtime, and weights before spawning local worker."""
+        from app.services.system_probe import probe_nvidia_gpu
+
+        gpu = probe_nvidia_gpu()
+        if not gpu.get("available"):
+            return (
+                False,
+                "Nenhuma GPU NVIDIA detectada para Qwen3-TTS local. Use Kokoro ONNX (CPU), Edge-TTS ou configure um worker Qwen3 remoto (Colab).",
+            )
+        py_exe = cls.get_python_executable()
+        if not py_exe:
+            return (
+                False,
+                "Pacote Qwen3-TTS (GPU NVIDIA) não está instalado. Instale-o em Configurações -> Voz -> Model Hub (1-Click) ou use Kokoro / Edge-TTS.",
+            )
+        if cls._is_desktop_mode() and not cls.has_local_weights():
+            return (
+                False,
+                "Pesos do Qwen3-TTS não encontrados no disco. Instale o pacote Qwen3-TTS (GPU NVIDIA) no Model Hub.",
+            )
+        return True, None
+
+    @classmethod
+    def is_running_local(cls) -> bool:
+        return _worker_process is not None and _worker_process.poll() is None
 
     @classmethod
     def is_allowed_worker_url(cls, url: str) -> bool:
@@ -215,6 +294,11 @@ class QwenTTSManager:
             }
         except Exception as e:
             ping_ms = round((time.perf_counter() - t0) * 1000, 1)
+            err_msg = str(e)
+            if not cls.is_remote_url(url):
+                ready, reason = cls.check_local_readiness()
+                if not ready and reason:
+                    err_msg = reason
             return {
                 "status": "offline",
                 "device": None,
@@ -222,7 +306,7 @@ class QwenTTSManager:
                 "ping_ms": ping_ms,
                 "url": url,
                 "mode": "remote" if cls.is_remote_url(url) else "local",
-                "error": str(e),
+                "error": err_msg,
             }
 
     @classmethod
@@ -265,10 +349,17 @@ class QwenTTSManager:
             env = os.environ.copy()
             for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
                 env.pop(secret_key, None)
+            # Prevent host/sidecar Python paths from leaking into the isolated GPU venv
+            env.pop("PYTHONPATH", None)
+            env.pop("PYTHONHOME", None)
+            weights_dir = app_config.get_weights_dir()
             env["PYTHONUNBUFFERED"] = "1"
+            env["PYTHONNOUSERSITE"] = "1"
+            env["PYTHONUTF8"] = "1"
             env["QWEN_WORKER_PORT"] = str(WORKER_PORT)
             env["AMADEUS_DATA_DIR"] = str(app_config.DATA_DIR)
-            env["AMADEUS_WEIGHTS_DIR"] = str(app_config.get_weights_dir())
+            env["AMADEUS_WEIGHTS_DIR"] = str(weights_dir)
+            env["HF_HOME"] = str(weights_dir / "qwen3" / ".hf_cache")
             env["HF_HUB_OFFLINE"] = "1"
             env["TRANSFORMERS_OFFLINE"] = "1"
 
@@ -287,26 +378,38 @@ class QwenTTSManager:
             return False
 
     @classmethod
-    async def shutdown(cls) -> None:
-        global _worker_process, _client
+    def shutdown_sync(cls) -> bool:
+        """Synchronously terminates the local Qwen3 worker process to release VRAM and Windows file locks."""
+        global _worker_process
+        stopped = False
+        if _worker_process is not None and _worker_process.poll() is None:
+            proc = _worker_process
+            stopped = True
+            try:
+                proc.terminate()
+                proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+        _worker_process = None
+        if is_port_in_use(WORKER_PORT):
+            kill_process_on_port(WORKER_PORT)
+            stopped = True
+        return stopped
+
+    @classmethod
+    async def shutdown(cls) -> bool:
+        global _client
         if _client is not None and not _client.is_closed:
             try:
                 await _client.aclose()
             except Exception:
                 pass
         _client = None
-        if _worker_process is not None and _worker_process.poll() is None:
-            proc = _worker_process
-            try:
-                proc.terminate()
-                await asyncio.to_thread(proc.wait, 3.0)
-            except Exception:
-                try:
-                    proc.kill()
-                    await asyncio.to_thread(proc.wait, 2.0)
-                except Exception:
-                    pass
-        _worker_process = None
+        return await asyncio.to_thread(cls.shutdown_sync)
 
     @classmethod
     async def get_worker_status(cls, target_url: Optional[str] = None) -> Optional[str]:
@@ -392,6 +495,9 @@ class QwenTTSManager:
                 return None
         else:
             # Local worker management
+            ready, reason = await asyncio.to_thread(cls.check_local_readiness)
+            if not ready and not await cls.is_worker_healthy(target_url):
+                raise RuntimeError(reason or "Qwen3-TTS local runtime is not installed.")
             is_healthy = await cls.ensure_worker(max_wait_sec=150.0, target_url=target_url)
             if not is_healthy:
                 print("[Qwen3 Manager] Local worker offline or initialization timed out.")
@@ -448,6 +554,9 @@ class QwenTTSManager:
         print(f"[Qwen3 Manager] Selected streaming target: {target_url} (mode: {'remote' if is_remote else 'local'})")
 
         if not is_remote:
+            ready, reason = await asyncio.to_thread(cls.check_local_readiness)
+            if not ready and not await cls.is_worker_healthy(target_url):
+                raise RuntimeError(reason or "Qwen3-TTS local runtime is not installed.")
             is_healthy = await cls.ensure_worker(max_wait_sec=150.0, target_url=target_url)
             if not is_healthy:
                 raise RuntimeError("Local Qwen3 worker offline or initialization timed out.")

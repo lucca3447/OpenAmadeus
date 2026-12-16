@@ -3,6 +3,7 @@ import logging
 from typing import Optional
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 from fastapi.responses import StreamingResponse
@@ -260,6 +261,27 @@ async def transcribe_local_audio(
     except Exception as exc:
         logger.warning("[STT] /api/voice/transcribe failed (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
         raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
+
+
+class VoiceUnloadRequest(BaseModel):
+    target_engine: Optional[str] = None
+    qwen_mode: Optional[str] = None
+
+
+@router.post("/voice/unload")
+@router.post("/unload")
+async def unload_unused_voice_engines(req: Optional[VoiceUnloadRequest] = None):
+    """Proactively unloads inactive local TTS engines (Qwen3 VRAM / Kokoro RAM) on engine switch."""
+    target = ((req.target_engine if req else None) or "").strip().lower()
+    qwen_mode = ((req.qwen_mode if req else None) or "remote").strip().lower()
+    unloaded = []
+    if target != "qwen3" or qwen_mode == "remote":
+        if await QwenTTSManager.shutdown():
+            unloaded.append("qwen3_local")
+    if target != "kokoro":
+        if KokoroTTSManager.unload():
+            unloaded.append("kokoro")
+    return {"status": "ok", "unloaded": unloaded}
 
 
 @router.get("/voice/models")

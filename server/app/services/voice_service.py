@@ -281,6 +281,19 @@ async def synthesize_speech(
 
     requested_engine = (engine or "qwen3").lower()
     active_engine = requested_engine
+    eff_requested_qwen_mode = (qwen_mode or "remote").lower()
+
+    # Release inactive engine memory/VRAM when explicitly switching TTS engines
+    if requested_engine == "qwen3":
+        KokoroTTSManager.unload()
+        if eff_requested_qwen_mode == "remote" and QwenTTSManager.is_running_local():
+            await QwenTTSManager.shutdown()
+    else:
+        if QwenTTSManager.is_running_local():
+            await QwenTTSManager.shutdown()
+        if requested_engine != "kokoro":
+            KokoroTTSManager.unload()
+
     permitted = set(allowed_fallbacks if allowed_fallbacks is not None else ["qwen_local", "kokoro", "edge_rvc"])
     fallback_chain: List[str] = []
 

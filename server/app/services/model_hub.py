@@ -12,10 +12,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import datetime
+import hashlib
 import importlib.util
+import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -31,13 +35,25 @@ from app.core import config
 from app.core.ssrf import validate_ssrf_url
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
 from app.services.local_stt import LocalSTTService
-from app.services.system_probe import find_uv_executable, get_system_probe, invalidate_probe_cache
+from app.services.system_probe import (
+    find_uv_executable,
+    get_system_probe,
+    invalidate_probe_cache,
+    probe_nvidia_gpu,
+)
 
 logger = logging.getLogger(__name__)
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _SECRET_ENV_KEYS = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY")
 _MAX_RETAINED_JOBS = 24
+
+QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
+DEFAULT_QWEN_MODEL_ID = "lucca3447/Makise_Kurisu_Qwen3_TTS_PTBR_added"
+QWEN_MIN_FREE_MB = 10240
+QWEN_MIN_VRAM_MB = 4000
+QWEN_RECOMMENDED_VRAM_MB = 6000
+_SAFE_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 _ALLOWED_EXACT_HOSTS = frozenset({
     "github.com",
@@ -69,6 +85,10 @@ class HubCatalogItem:
     files: Tuple[HubDownloadFile, ...] = ()
     core_pip_packages: Tuple[str, ...] = ()
     whisper_model_size: Optional[str] = None
+    requires_gpu: bool = False
+    min_free_mb: Optional[int] = None
+    min_vram_mb: Optional[int] = None
+    recommended_vram_mb: Optional[int] = None
 
 
 # Immutable hardcoded catalog (anti-SSRF: client can only select by item_id)
@@ -90,6 +110,17 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
         core_pip_packages=("kokoro-onnx", "espeakng-loader"),
+    ),
+    QWEN_GPU_ITEM_ID: HubCatalogItem(
+        id=QWEN_GPU_ITEM_ID,
+        tier="tts",
+        size_mb=9500,
+        languages=("pt", "en", "ja"),
+        weight_subdir="qwen3",
+        requires_gpu=True,
+        min_free_mb=QWEN_MIN_FREE_MB,
+        min_vram_mb=QWEN_MIN_VRAM_MB,
+        recommended_vram_mb=QWEN_RECOMMENDED_VRAM_MB,
     ),
     "whisper_local": HubCatalogItem(
         id="whisper_local",
@@ -151,9 +182,78 @@ def validate_hub_download_url(url: str) -> str:
     return result
 
 
+def get_qwen_venv_dir() -> Path:
+    return config.DATA_DIR / "venvs" / "qwen3"
+
+
+def get_qwen_venv_python(venv_dir: Optional[Path] = None) -> Path:
+    base = venv_dir or get_qwen_venv_dir()
+    if sys.platform == "win32":
+        return base / "Scripts" / "python.exe"
+    return base / "bin" / "python"
+
+
+def get_qwen_ready_manifest_path(venv_dir: Optional[Path] = None) -> Path:
+    return (venv_dir or get_qwen_venv_dir()) / ".ready.json"
+
+
+def get_qwen_requirements_path() -> Path:
+    return config.SERVER_DIR / "requirements-qwen-gpu.txt"
+
+
+def get_qwen_requirements_hash() -> str:
+    req_path = get_qwen_requirements_path()
+    if not req_path.is_file():
+        return ""
+    return hashlib.sha256(req_path.read_bytes()).hexdigest()
+
+
+def get_qwen_weights_dir() -> Path:
+    return config.get_weights_dir() / "qwen3"
+
+
+def _dir_has_safetensors(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    try:
+        return any(p.is_file() and p.name.endswith(".safetensors") for p in path.iterdir())
+    except OSError:
+        return False
+
+
+def read_qwen_ready_manifest() -> Optional[Dict[str, Any]]:
+    """Returns parsed .ready.json only when venv python, requirements hash, and weights are intact."""
+    venv_dir = get_qwen_venv_dir()
+    manifest_path = get_qwen_ready_manifest_path(venv_dir)
+    if not manifest_path.is_file():
+        return None
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("item_id") != QWEN_GPU_ITEM_ID:
+        return None
+    py_exe = get_qwen_venv_python(venv_dir)
+    if not py_exe.is_file():
+        return None
+    expected_hash = get_qwen_requirements_hash()
+    saved_hash = str(data.get("requirements_sha256") or "")
+    if expected_hash and saved_hash != expected_hash:
+        return None
+    weights_candidates = []
+    if data.get("weights_dir"):
+        weights_candidates.append(Path(str(data["weights_dir"])))
+    weights_candidates.extend(root / "qwen3" for root in config.get_weights_search_roots())
+    if not any(_dir_has_safetensors(c) for c in weights_candidates):
+        return None
+    return data
+
+
 def is_item_installed(item_id: str) -> bool:
     if item_id == "kokoro_onnx":
         return KokoroTTSManager.is_onnx_available()
+    if item_id == QWEN_GPU_ITEM_ID:
+        return read_qwen_ready_manifest() is not None
     if item_id == "whisper_local":
         return LocalSTTService.is_available()
     return False
@@ -163,23 +263,58 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
     probe = get_system_probe(force=force_probe)
     recommended_tier = probe.get("recommended_voice_tier", "kokoro_onnx")
     weights_disk = (probe.get("storage") or {}).get("weights_dir") or {}
+    gpu = probe.get("gpu") or {
+        "available": False,
+        "name": None,
+        "vram_total_mb": 0,
+        "vram_free_mb": 0,
+        "driver_version": None,
+    }
+    gpu_ok = bool(gpu.get("available"))
+    gpu_vram = int(gpu.get("vram_total_mb") or 0)
+    qwen_manifest = read_qwen_ready_manifest()
 
     items: List[Dict[str, Any]] = []
     for item in MODEL_HUB_CATALOG.values():
-        items.append({
+        installed = (
+            qwen_manifest is not None
+            if item.id == QWEN_GPU_ITEM_ID
+            else is_item_installed(item.id)
+        )
+        min_free = item.min_free_mb if item.min_free_mb is not None else (item.size_mb + 150)
+        gpu_compatible = (not item.requires_gpu) or (gpu_ok and gpu_vram >= (item.min_vram_mb or 0))
+        recommended = (
+            (recommended_tier == "qwen3_local" and item.id == QWEN_GPU_ITEM_ID)
+            or (recommended_tier == "kokoro_onnx" and item.id == "kokoro_onnx")
+            or item.id == "whisper_local"
+        )
+        entry: Dict[str, Any] = {
             "id": item.id,
             "tier": item.tier,
             "size_mb": item.size_mb,
             "languages": list(item.languages),
-            "installed": is_item_installed(item.id),
-            "recommended": (recommended_tier == "kokoro_onnx" and item.id == "kokoro_onnx")
-            or item.id == "whisper_local",
-        })
+            "installed": installed,
+            "recommended": recommended,
+            "requires_gpu": item.requires_gpu,
+            "min_free_mb": min_free,
+            "min_vram_mb": item.min_vram_mb,
+            "recommended_vram_mb": item.recommended_vram_mb,
+            "gpu_compatible": gpu_compatible,
+        }
+        if item.id == QWEN_GPU_ITEM_ID and qwen_manifest:
+            entry["ready_manifest"] = {
+                "torch_version": qwen_manifest.get("torch_version"),
+                "cuda_version": qwen_manifest.get("cuda_version"),
+                "gpu_name": qwen_manifest.get("gpu_name"),
+                "installed_at": qwen_manifest.get("installed_at"),
+            }
+        items.append(entry)
 
     return {
         "items": items,
         "recommended_voice_tier": recommended_tier,
         "weights_dir": weights_disk,
+        "gpu": gpu,
         "uv_available": bool(probe.get("uv_available")),
     }
 
@@ -306,7 +441,381 @@ def _download_whisper_atomic(
         raise
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=8,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        proc.kill()
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+
+
+def _run_cancellable_subprocess(
+    cmd: List[str],
+    env: Dict[str, str],
+    cancel_event: Optional[threading.Event] = None,
+    on_line: Optional[Callable[[str], None]] = None,
+) -> Tuple[int, List[str]]:
+    """Runs a subprocess with non-blocking stdout draining and instant tree kill on cancellation."""
+    if cancel_event and cancel_event.is_set():
+        raise InterruptedError("Installation cancelled.")
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        creationflags=_CREATE_NO_WINDOW,
+    )
+    tail: List[str] = []
+
+    def _drain() -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for raw in proc.stdout:
+                line = raw.strip()
+                if not line:
+                    continue
+                tail.append(line)
+                if len(tail) > 40:
+                    tail.pop(0)
+                if on_line:
+                    on_line(line)
+        except Exception:
+            pass
+
+    reader = threading.Thread(target=_drain, name="hub-proc-reader", daemon=True)
+    reader.start()
+
+    try:
+        while proc.poll() is None:
+            if cancel_event and cancel_event.is_set():
+                _kill_process_tree(proc)
+                reader.join(timeout=2.0)
+                raise InterruptedError("Installation cancelled.")
+            time.sleep(0.15)
+        reader.join(timeout=3.0)
+        if cancel_event and cancel_event.is_set():
+            raise InterruptedError("Installation cancelled.")
+        return int(proc.returncode or 0), tail
+    finally:
+        if proc.poll() is None:
+            _kill_process_tree(proc)
+
+
+def _rollback_qwen_gpu(venv_dir: Path, weights_dir: Path) -> None:
+    """Removes partial venv, .ready.json, and partial weights after failure or cancellation."""
+    for target in (venv_dir, weights_dir):
+        try:
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+        except Exception as exc:
+            logger.debug("Qwen GPU rollback cleanup note for %s: %s", target, exc)
+
+
+def _resolve_base_python_for_venv() -> str:
+    override = (os.environ.get("AMADEUS_BASE_PYTHON") or "").strip()
+    if override and os.path.isfile(override):
+        return override
+    return sys.executable
+
+
+def _resolve_qwen_model_id() -> str:
+    raw = (os.environ.get("QWEN_MODEL_ID") or DEFAULT_QWEN_MODEL_ID).strip()
+    if not _SAFE_HF_REPO_RE.fullmatch(raw):
+        raise ValueError(f"Invalid Hugging Face repository id: '{raw}'.")
+    return raw
+
+
+def _check_qwen_disk_space(data_dir: Path, weights_dir: Path, min_total_mb: int) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    weights_dir.mkdir(parents=True, exist_ok=True)
+    data_free_mb = int(shutil.disk_usage(data_dir).free // (1024 * 1024))
+    weights_free_mb = int(shutil.disk_usage(weights_dir).free // (1024 * 1024))
+
+    same_volume = False
+    try:
+        same_volume = (
+            os.path.splitdrive(str(data_dir.resolve()))[0].lower()
+            == os.path.splitdrive(str(weights_dir.resolve()))[0].lower()
+            and os.stat(data_dir).st_dev == os.stat(weights_dir).st_dev
+        )
+    except OSError:
+        same_volume = data_dir.resolve() == weights_dir.resolve()
+
+    if same_volume:
+        if weights_free_mb < min_total_mb:
+            raise RuntimeError(
+                f"Insufficient free disk space ({weights_free_mb} MB free; at least {min_total_mb} MB / ~10 GB required)."
+            )
+    else:
+        venv_needed = 6144
+        weights_needed = max(4096, min_total_mb - venv_needed)
+        if data_free_mb < venv_needed:
+            raise RuntimeError(
+                f"Insufficient free space in {data_dir} for GPU venv ({data_free_mb} MB free; ~{venv_needed} MB required)."
+            )
+        if weights_free_mb < weights_needed:
+            raise RuntimeError(
+                f"Insufficient free space in {weights_dir} for Qwen3 weights ({weights_free_mb} MB free; ~{weights_needed} MB required)."
+            )
+
+
+_QWEN_DOWNLOAD_SCRIPT = """
+import os, sys
+from huggingface_hub import HfApi, hf_hub_download
+
+repo_id = sys.argv[1]
+dest_dir = sys.argv[2]
+os.makedirs(dest_dir, exist_ok=True)
+api = HfApi()
+info = api.model_info(repo_id=repo_id, files_metadata=True)
+files = []
+for sibling in info.siblings or []:
+    name = getattr(sibling, "rfilename", "") or ""
+    if not name or name.startswith("training_") or name.startswith("eval/") or name.endswith(".md"):
+        continue
+    size = int(getattr(sibling, "size", 0) or 0)
+    files.append((name, size))
+total_bytes = sum(s for _, s in files)
+done_bytes = 0
+for name, size in files:
+    hf_hub_download(repo_id=repo_id, filename=name, local_dir=dest_dir)
+    done_bytes += size
+    print(f"PROGRESS:{done_bytes}:{total_bytes}:{name}", flush=True)
+print("DOWNLOAD_OK", flush=True)
+""".strip()
+
+_QWEN_SELFTEST_SCRIPT = """
+import json, torch, faster_qwen3_tts, peft, soundfile, fastapi, uvicorn
+assert torch.cuda.is_available(), "torch.cuda.is_available() returned False (check NVIDIA driver >= 550)"
+print(json.dumps({
+    "torch_version": getattr(torch, "__version__", ""),
+    "cuda_version": getattr(torch.version, "cuda", "") or "",
+    "gpu_name": torch.cuda.get_device_name(0),
+}))
+""".strip()
+
+
+def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem) -> None:
+    from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+    t_start = time.monotonic()
+    job.stage = "validating_hardware"
+    job.percent = 5
+    job.message = "NVIDIA GPU & disk check"
+    job.updated_at = time.monotonic()
+
+    gpu = probe_nvidia_gpu()
+    if not gpu.get("available"):
+        raise RuntimeError(
+            "No NVIDIA GPU detected via nvidia-smi. Qwen3-TTS local GPU requires an NVIDIA GPU; "
+            "use Kokoro ONNX (CPU), Edge-TTS, or a remote Qwen3 Colab worker instead."
+        )
+    vram_total = int(gpu.get("vram_total_mb") or 0)
+    if vram_total < (item.min_vram_mb or QWEN_MIN_VRAM_MB):
+        raise RuntimeError(
+            f"Detected GPU '{gpu.get('name')}' has {vram_total} MB VRAM; "
+            f"at least {item.min_vram_mb or QWEN_MIN_VRAM_MB} MB is required for Qwen3-TTS 1.7B."
+        )
+
+    uv_bin = find_uv_executable()
+    if not uv_bin:
+        raise RuntimeError(
+            "Bundled 'uv' executable not found. Reinstall OpenAmadeus or install uv on PATH."
+        )
+
+    req_path = get_qwen_requirements_path()
+    if not req_path.is_file():
+        raise RuntimeError(f"Missing GPU requirements manifest: {req_path}")
+    req_hash = get_qwen_requirements_hash()
+    model_id = _resolve_qwen_model_id()
+
+    venv_dir = get_qwen_venv_dir().resolve()
+    weights_dir = get_qwen_weights_dir().resolve()
+    data_root = config.DATA_DIR.resolve()
+    weights_root = config.get_weights_dir().resolve()
+    if not venv_dir.is_relative_to(data_root) or not weights_dir.is_relative_to(weights_root):
+        raise ValueError("Invalid Qwen3 installation path.")
+
+    _check_qwen_disk_space(data_root, weights_root, item.min_free_mb or QWEN_MIN_FREE_MB)
+
+    # Stop any active local Qwen worker before touching venv/weights
+    QwenTTSManager.shutdown_sync()
+    manifest_path = get_qwen_ready_manifest_path(venv_dir)
+    if manifest_path.exists():
+        manifest_path.unlink(missing_ok=True)
+
+    env = _sanitized_subprocess_env()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONUTF8"] = "1"
+    env["HF_HOME"] = str(weights_dir / ".hf_cache")
+    env.pop("HF_HUB_OFFLINE", None)
+    env.pop("TRANSFORMERS_OFFLINE", None)
+
+    base_py = _resolve_base_python_for_venv()
+    venv_py = get_qwen_venv_python(venv_dir)
+
+    try:
+        # Phase 2: Create isolated venv
+        job.stage = "creating_venv"
+        job.percent = 15
+        job.message = f"uv venv ({Path(base_py).name})"
+        job.updated_at = time.monotonic()
+        venv_dir.parent.mkdir(parents=True, exist_ok=True)
+        rc, tail = _run_cancellable_subprocess(
+            [uv_bin, "venv", str(venv_dir), "--python", base_py, "--clear"],
+            env=env,
+            cancel_event=job.cancel_event,
+        )
+        if rc != 0 or not venv_py.is_file():
+            raise RuntimeError(f"Failed to create isolated Qwen3 venv: {' | '.join(tail[-5:])}")
+
+        # Phase 3: Install PyTorch CUDA + Qwen3 dependencies
+        job.stage = "installing_cuda_runtime"
+        job.percent = 20
+        job.message = "PyTorch CUDA 12.4 + faster-qwen3-tts"
+        job.updated_at = time.monotonic()
+
+        pkg_steps = {"count": 0}
+
+        def _on_uv_line(line: str) -> None:
+            pkg_steps["count"] += 1
+            if any(tok in line for tok in ("Resolved", "Prepared", "Installed", "Downloading", "Using")):
+                job.message = line[:96]
+                job.percent = min(64, max(job.percent, 20 + min(44, pkg_steps["count"] // 2)))
+                job.updated_at = time.monotonic()
+
+        rc, tail = _run_cancellable_subprocess(
+            [
+                uv_bin,
+                "pip",
+                "install",
+                "--python",
+                str(venv_py),
+                "--index-strategy",
+                "unsafe-best-match",
+                "--no-cache",
+                "-r",
+                str(req_path),
+            ],
+            env=env,
+            cancel_event=job.cancel_event,
+            on_line=_on_uv_line,
+        )
+        if rc != 0:
+            raise RuntimeError(f"PyTorch CUDA / Qwen3 dependency install failed: {' | '.join(tail[-6:])}")
+
+        # Phase 4: Download weights into WEIGHTS_DIR/qwen3
+        job.stage = "downloading_weights"
+        job.percent = 65
+        job.message = model_id
+        job.updated_at = time.monotonic()
+        weights_dir.mkdir(parents=True, exist_ok=True)
+
+        dl_start = time.monotonic()
+
+        def _on_dl_line(line: str) -> None:
+            if line.startswith("PROGRESS:"):
+                parts = line.split(":", 3)
+                if len(parts) == 4:
+                    try:
+                        done_b = int(parts[1])
+                        tot_b = int(parts[2])
+                        fname = parts[3]
+                        job.downloaded_mb = round(done_b / (1024 * 1024), 1)
+                        if tot_b > 0:
+                            job.total_mb = round(tot_b / (1024 * 1024), 1)
+                            frac = min(1.0, done_b / tot_b)
+                            job.percent = min(91, max(65, 65 + int(frac * 26)))
+                            elapsed = max(0.5, time.monotonic() - dl_start)
+                            rate = done_b / elapsed
+                            if rate > 0:
+                                job.eta_s = max(1, int((tot_b - done_b) / rate))
+                        job.message = fname[:80]
+                        job.updated_at = time.monotonic()
+                    except ValueError:
+                        pass
+
+        rc, tail = _run_cancellable_subprocess(
+            [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir)],
+            env=env,
+            cancel_event=job.cancel_event,
+            on_line=_on_dl_line,
+        )
+        if rc != 0 or not _dir_has_safetensors(weights_dir):
+            raise RuntimeError(f"Failed to download Qwen3-TTS weights ({model_id}): {' | '.join(tail[-5:])}")
+
+        # Phase 5: CUDA self-test inside the newly provisioned venv
+        job.stage = "verifying_cuda"
+        job.percent = 94
+        job.message = "torch.cuda.is_available()"
+        job.updated_at = time.monotonic()
+
+        rc, tail = _run_cancellable_subprocess(
+            [str(venv_py), "-I", "-c", _QWEN_SELFTEST_SCRIPT],
+            env=env,
+            cancel_event=job.cancel_event,
+        )
+        if rc != 0:
+            raise RuntimeError(f"CUDA self-test failed: {' | '.join(tail[-5:])}")
+
+        probe_meta: Dict[str, Any] = {}
+        for line in reversed(tail):
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    probe_meta = json.loads(line)
+                    break
+                except Exception:
+                    pass
+
+        manifest = {
+            "item_id": QWEN_GPU_ITEM_ID,
+            "schema_version": 1,
+            "requirements_sha256": req_hash,
+            "model_id": model_id,
+            "weights_dir": str(weights_dir),
+            "python_exe": str(venv_py),
+            "torch_version": probe_meta.get("torch_version", ""),
+            "cuda_version": probe_meta.get("cuda_version", ""),
+            "gpu_name": probe_meta.get("gpu_name") or gpu.get("name") or "",
+            "driver_version": gpu.get("driver_version") or "",
+            "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "elapsed_sec": round(time.monotonic() - t_start, 1),
+        }
+        tmp_manifest = manifest_path.with_suffix(".json.tmp")
+        tmp_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_manifest, manifest_path)
+        invalidate_probe_cache()
+    except BaseException:
+        _rollback_qwen_gpu(venv_dir, weights_dir)
+        invalidate_probe_cache()
+        raise
+
+
 def _run_install_job(job: HubJob, item: HubCatalogItem) -> None:
+    if item.id == QWEN_GPU_ITEM_ID:
+        _install_qwen_gpu_job(job, item)
+        return
+
     wdir = config.get_weights_dir().resolve()
     wdir.mkdir(parents=True, exist_ok=True)
     usage = shutil.disk_usage(wdir)
@@ -451,8 +960,20 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
         KokoroTTSManager.unload()
     elif item_id == "whisper_local":
         LocalSTTService.unload()
+    elif item_id == QWEN_GPU_ITEM_ID:
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+        QwenTTSManager.shutdown_sync()
 
     removed = False
+    if item_id == QWEN_GPU_ITEM_ID:
+        data_root = config.DATA_DIR.resolve()
+        venv_dir = get_qwen_venv_dir().resolve()
+        if not venv_dir.is_relative_to(data_root) or venv_dir == data_root:
+            raise ValueError("Invalid Qwen3 venv removal path.")
+        if venv_dir.is_dir():
+            shutil.rmtree(venv_dir)
+            removed = True
+
     for root in config.get_weights_search_roots():
         root_resolved = root.resolve()
         target = (root_resolved / item.weight_subdir).resolve()

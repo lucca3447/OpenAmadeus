@@ -212,11 +212,14 @@ def _resolve_model_source() -> str:
     local_candidates = []
     env_weights = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
     if env_weights:
+        local_candidates.append(os.path.join(env_weights, "qwen3"))
         local_candidates.append(os.path.join(env_weights, "kurisu_qwen3"))
     env_data = (os.environ.get("AMADEUS_DATA_DIR") or "").strip()
     if env_data:
+        local_candidates.append(os.path.join(env_data, "weights", "qwen3"))
         local_candidates.append(os.path.join(env_data, "weights", "kurisu_qwen3"))
     local_candidates.extend([
+        os.path.join(server_root, "weights", "qwen3"),
         os.path.join(server_root, "weights", "kurisu_qwen3"),
         os.path.join(server_root, "Kurisu_Qwen3_TTS"),
     ])
@@ -359,10 +362,17 @@ def _load_model_worker():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global model
     # Load and capture CUDA Graphs on the dedicated _gpu_executor thread
     _gpu_executor.submit(_load_model_worker)
     yield
-    print("[Qwen3 Worker] Worker shutting down cleanly.")
+    print("[Qwen3 Worker] Worker shutting down cleanly; releasing VRAM.")
+    model = None
+    if torch is not None and torch.cuda.is_available():
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
 
 
 app = FastAPI(title="Amadeus Kurisu Qwen3-TTS Worker", version="0.3.3", lifespan=lifespan)

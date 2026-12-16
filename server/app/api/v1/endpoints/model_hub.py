@@ -39,6 +39,9 @@ async def cancel_voice_hub_job(job_id: str) -> Dict[str, Any]:
 @router.delete("/voice/hub/weights/{item_id}")
 async def delete_voice_hub_weights(item_id: str) -> Dict[str, Any]:
     try:
+        if item_id == model_hub.QWEN_GPU_ITEM_ID:
+            from app.services.qwen_tts.qwen_manager import QwenTTSManager
+            await QwenTTSManager.shutdown()
         return await asyncio.to_thread(model_hub.delete_item_weights, item_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
