@@ -1,11 +1,3 @@
-<p align="center">
-  <img src="docs/brand/openamadeus-banner-crt.png" alt="OpenAmadeus — Analog CRT Identity" width="100%">
-</p>
-
-# OpenAmadeus Companion
-
-A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)** multimodal conversational AI runtime & Windows desktop companion inspired by the **Amadeus System** from *Steins;Gate 0*. It features **3 canon-scoped personas** (`amadeus_kurisu`, `makise_kurisu`, `amadeus_real`) with isolated memory, a **Cognitive Core** (RAM Core Memory, asynchronous Sleep-Time Consolidation, bitemporal SQLite + FTS5/ChromaDB Hybrid RRF recall, ACT-R Beliefs, and a 3D PAD + Rapport affective engine), **3-Tier Multimodal Vision** (Screen, Webcam, PDFs & Local VLM), **fail-closed First-Party MCP agentic tools** (local Lab Notes + allowlisted HTTPS Wikipedia, YouTube & Music search/open with HITL approvals), **Smart Turn v3** CPU ONNX semantic end-of-turn detection, **Electron Desktop Shell** (System Tray, Always-on-Top Floating Companion & Global PTT), **1-Click Model Hub**, **pure-Python VN Sprite Studio** (with procedural Amadeus Hologram v2 fallback), F1/F2 spectral formant lip-sync, Silero neural VAD, real-time HTML5 Canvas oscilloscope telemetry, ultra-low-latency neural speech synthesis (**Kurisu Qwen3-TTS Multilingual with CUDA Graphs**, trilingual **Kokoro ONNX 82M**, **Microsoft Edge-TTS**, and **Kurisu RVC v2**), offline **faster-whisper** CPU STT, and fault-tolerant multi-provider LLM orchestration.
-
 [![Version](https://img.shields.io/badge/version-0.6.0-blue.svg)](https://semver.org/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -20,6 +12,17 @@ A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)**
 [![Kurisu-RVC](https://img.shields.io/badge/RVC_v2-Kurisu--RVC-FF6B6B)](https://huggingface.co/FrancescoCaracciolo/Kurisu-RVC)
 [![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector_RAG-orange)](https://www.trychroma.com/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
+
+<p align="center">
+  <img src="docs/brand/openamadeus-banner-crt.png" alt="OpenAmadeus — Analog CRT Identity" width="100%">
+</p>
+
+
+# OpenAmadeus Companion
+
+A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)** multimodal conversational AI runtime & Windows desktop companion inspired by the **Amadeus System** from *Steins;Gate 0*. 
+
+
 
 ## 📸 Interface & Demonstrations
 
@@ -41,20 +44,15 @@ A full-stack, modular **trilingual (Japanese / English / Brazilian Portuguese)**
 
 ### Core Highlights
 
-- **Turnkey Desktop Shell (Electron), 1-Click Model Hub & VN Sprite Studio (`v0.6.0`)**: Windows desktop shell (`electron/` + `electron-builder.yml`) bundling a relocatable CPU-only Python sidecar (`run_sidecar.py` with Win32 Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `stdin` EOF watcher, and `taskkill /F /T` cleanup, plus bundled `uv.exe`), loopback static UI server (`staticServer.ts`), CRT System Tray (`trayIcon.ts`), live `DesktopLogViewer`, always-on-top **Floating Companion** (`Ctrl+Shift+M`, `FloatingCompanionApp.tsx`), native screen/window capture picker (`desktopCapturer`), Global Push-to-Talk (`Ctrl+Shift+Space`), and GitHub Releases update notifier (`updateChecker.ts`); 4-step First-Run Onboarding Wizard, System Doctor, and SQLite/ChromaDB `.zip` Backup/Restore; 1-click **Model Hub** (`model_hub.py`: trilingual CPU **Kokoro ONNX**, offline CPU **faster-whisper**, and on-demand CUDA **Qwen3-TTS GPU** installed into `<AMADEUS_DATA_DIR>/venvs/qwen3`, with automatic engine unload on switch and custom weights disk picker); and legal pure-Python **VN Sprite Studio** extracting all 174 canonical `CRS_J*` sprites directly from your local Steam *STEINS;GATE 0* `chara.mpk`, plus Custom Avatar Packs with downloadable `.zip` template and Amadeus Hologram v2.
-- **3 Canon-Scoped Personas & Isolated Memory (`server/personas/`)**: Switch seamlessly in **Setup → CÓRTEX** (or Onboarding) between **`amadeus_kurisu`** (SG0 AI backup at Viktor Chondria Lab 304), **`makise_kurisu`** (human LabMem 004 from *Steins;Gate*), and **`amadeus_real`** (open-source local AI companion grounded in the real world), each with isolated SQLite/ChromaDB memories, sessions, PAD affect, and persona-scoped exemplar retrieval (plus `server/scripts/mine_vn_exemplars.py` for optional local VN script mining).
-- **3-Tier Multimodal Vision (Screen + Camera + Files) & Privacy-First Co-Pilot (`v0.5.0`)**: Live Screen (`getDisplayMedia` / Electron `desktopCapturer`) and Webcam (`getUserMedia`) perception in both Workbench and Visual Novel Call Mode, `Ctrl+V` / Drag & Drop images, code, and PDFs (`pypdf`), auto-promoted Cloud Vision (`Gemini Flash`, `Groq Llama 4 Scout`, `OpenRouter Gemma 4`) + 100% private Local VLM via **Ollama / LM Studio**, first-time per-provider Cloud consent gate, automatic secret redaction, sensitive-window auto-pause, and opt-in Canvas-Diff Proactive Co-Pilot (`[NO_COMMENT]`).
-- **Cognitive Core, Bitemporal Hybrid RAG & 3D PAD Affect Engine (`v0.4.0`)**: RAM-resident 4-block Core Memory (`0 ms` KV-prefix injection) + per-persona diary blocks, Sleep-Time Consolidation (`CognitiveWorker`), SQLite FTS5 + ChromaDB Reciprocal Rank Fusion, ACT-R/Ebbinghaus Beliefs, optional Graphiti bridge, and continuous 3D **PAD + Rapport** emotional continuity with toggleable HUD visibility.
-- **Fail-Closed MCP Agentic Tooling & Safe `web_media` Server (`server/app/services/mcp/`)**: Zero-dependency JSON-RPC 2.0 `stdio` & SSRF-guarded Streamable HTTP client (`allowed_http_hosts`), atomic SQLite HITL approval cards, local `lab_notes`, and first-party HTTPS-allowlisted `web_media` (`search_wikipedia`, `search_youtube`, `search_music`, `open_media_url` with hybrid HITL/auto-open toggle).
-- **Smart Turn v3 Semantic End-of-Turn & Opt-In Cached Micro-Fillers**: Pure-NumPy Whisper log-mel + CPU ONNX `pipecat-ai/smart-turn-v3` holding mid-sentence pauses in Hands-Free VAD (`POST /api/voice/turn-check`) plus timbre-isolated disk-cached micro-fillers (`Setup → VOICE`, default OFF).
-- **4-Stage Universal Voice Engine Cascade (`server/app/services/voice_service.py`)**: Automatic runtime cascade across **Kurisu Qwen3-TTS 1.7B** (Colab or local GPU), trilingual **Kokoro ONNX 82M** (CPU offline), **Microsoft Edge-TTS** (optional **Kurisu RVC v2** timbre morphing), and browser **Web Speech API**, with configurable strict-mode lock.
-- **Real-Time PCM16 Streaming & Web Audio DSP Chain (`src/services/speech/`)**: Gapless `audio/L16;rate=24000` streaming with server-side $C^0$ boundary continuity ramps, jitter buffering, make-up gain, dynamic compression, and live HTML5 Canvas FFT oscilloscope visualization (`AudioOscilloscope.tsx`).
-- **Visual State Machine, F1/F2 Formant Lip-Sync & Audio-Reactive HUD (`AmadeusSpriteView.tsx`)**: Synchronized mid-speech pose/expression/camera shifts (`default`, `crossed_arms`, `thinking`, `angry`, `backview` across `closeup`/`medium`/`full`), autonomous blinking, and real-time `F1/F2` formant mouth-frame animation.
-- **Neural Silero VAD, Offline Whisper STT, Hands-Free Call & Real Barge-In (`src/services/speechService.ts`)**: Local ONNX `@ricky0123/vad-web` speech gating paired with **Groq Whisper** or offline CPU **faster-whisper** (`POST /api/voice/transcribe`), plus instant voice barge-in cancelling active LLM & TTS streams.
-- **Trilingual Experience (`PT-BR` / `EN` / `JA`) & Canonical Japanese Voice Mode (`canonicalJpVoice`)**: Decoupled UI language (`src/i18n/`) vs. conversation language, with single-pass `<!--ja:...-->` Japanese dubbing and translated subtitles.
-- **Temporal Hiatus Telemetry ($\Delta t$), Live Call Greeting & End-of-Call Summarization**: Circadian time-of-day grounding, hiatus duration awareness across sessions, and single-pass sleep-time call summaries stored in SQLite/ChromaDB.
-- **Dynamic Few-Shot RAG, Canonical Lorebook & Episodic Memory (`server/training/` & [ChromaDB](https://www.trychroma.com/))**: Persona-scoped curated PT/EN/JA exemplars (`exemplars_<persona>.jsonl` + 154-pair enhanced pack) and deterministic *Steins;Gate* Lorebook injection with zero runtime overhead.
-- **Multi-Provider LLM Orchestration (`server/app/services/llm/`)**: KV-prefix-optimized prompts, sentence-level SSE streaming (`SentenceStream`), `.env` cross-provider failover across **Google Gemini**, **Groq LPU**, **OpenRouter Free Tier**, and a deterministic **Offline Simulator**, plus **Deep Reasoning** (`enableReasoning`) and **Subtext** (`enableSubtext`) toggles in `Setup → CÓRTEX`.
+- **Turnkey Windows Desktop Shell & 1-Click Model Hub (`v0.6.0`)**: Bundled Electron app with System Tray, Always-on-Top **Floating Companion** (`Ctrl+Shift+M`), Global PTT (`Ctrl+Shift+Space`), Onboarding Wizard, System Doctor, `.zip` Backup/Restore, and 1-click installer for **Kokoro ONNX**, offline **faster-whisper**, and CUDA **Qwen3-TTS**.
+- **VN Sprite Studio, Visual State Machine & Lip-Sync**: Procedural **Amadeus Hologram v2** out of the box, 1-click extraction of all 174 canonical sprites from Steam *STEINS;GATE 0* (`chara.mpk`), Custom Avatar Packs, synchronized pose/camera shifts, blinking, and real-time `F1/F2` formant lip-sync.
+- **3 Canon-Scoped Personas**: Switch between **`amadeus_kurisu`** (SG0 AI), **`makise_kurisu`** (human *Steins;Gate*), and **`amadeus_real`** (grounded local AI) with isolated memory, sessions, exemplars, and affect.
+- **Cognitive Core, Hybrid RAG & 3D PAD Affect (`v0.4.0`)**: 4-block RAM Core Memory, Sleep-Time Consolidation, bitemporal SQLite FTS5 + ChromaDB RRF recall, ACT-R Beliefs, continuous **PAD + Rapport** emotional continuity, dynamic few-shot/Lorebook grounding, and temporal hiatus awareness ($\Delta t$).
+- **3-Tier Multimodal Vision & Privacy-First Co-Pilot (`v0.5.0`)**: Screen, Webcam, image, code, and PDF perception via Cloud VLMs (**Gemini**, **Groq**, **OpenRouter**) or 100% local **Ollama / LM Studio**, with per-provider consent gates, secret redaction, sensitive-window auto-pause, and opt-in Proactive Co-Pilot.
+- **4-Stage Voice Cascade & Real-Time Audio DSP**: Automatic cascade across **Qwen3-TTS 1.7B** (CUDA Graphs), offline **Kokoro ONNX 82M**, **Edge-TTS** (+ optional **Kurisu RVC v2**), and Web Speech API, with gapless 24 kHz PCM16 streaming, Web Audio compression, and a live FFT oscilloscope.
+- **Hands-Free Voice Call, Smart Turn v3 & Offline STT**: Local **Silero VAD**, **Groq Whisper** or offline **faster-whisper** CPU STT, CPU ONNX **Smart Turn v3** pause holding, opt-in cached micro-fillers, instant voice barge-in, and automatic end-of-call summaries.
+- **Fail-Closed MCP Agentic Tooling**: Zero-dependency JSON-RPC 2.0 (`stdio` & SSRF-guarded HTTP) with atomic SQLite HITL approval cards, local `lab_notes`, and allowlisted HTTPS `web_media` (Wikipedia, YouTube, Music).
+- **Trilingual UX & Multi-Provider LLM Orchestration**: Decoupled `PT-BR` / `EN` / `JA` UI and chat languages (plus Japanese dub with translated subtitles), sentence-level SSE streaming across **Gemini**, **Groq**, **OpenRouter**, and an **Offline Simulator**, with toggleable **Deep Reasoning** and **Subtext**.
 
 ## 💻 Universal Hardware Compatibility & Benchmarks
 
