@@ -20,6 +20,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const REQUIREMENTS_FILE = path.join(REPO_ROOT, 'server', 'requirements-desktop.txt');
 const STAGE_ROOT = path.join(REPO_ROOT, 'build', 'sidecar-runtime');
 const STAGE_PYTHON_DIR = path.join(STAGE_ROOT, 'python');
+const STAGE_BIN_DIR = path.join(STAGE_ROOT, 'bin');
+const STAGE_UV_EXE = path.join(STAGE_BIN_DIR, process.platform === 'win32' ? 'uv.exe' : 'uv');
 const STAMP_FILE = path.join(STAGE_ROOT, '.build-stamp.json');
 
 const PYTHON_VERSION = process.env.AMADEUS_SIDECAR_PYTHON_VERSION || '3.10';
@@ -123,6 +125,29 @@ function pruneTree(rootDir) {
   walk(rootDir, false);
 }
 
+function findHostUvBinary() {
+  const override = (process.env.AMADEUS_UV_BIN || '').trim();
+  if (override && fs.existsSync(override)) {
+    return override;
+  }
+  const locator = process.platform === 'win32' ? 'where' : 'which';
+  const res = runOrThrow(locator, ['uv'], { capture: true });
+  const first = (res.stdout || '').trim().split(/\r?\n/)[0]?.trim();
+  if (!first || !fs.existsSync(first)) {
+    throw new Error('Could not locate host uv executable to bundle for Model Hub.');
+  }
+  return first;
+}
+
+function stageUvBinary() {
+  const srcUv = findHostUvBinary();
+  fs.mkdirSync(STAGE_BIN_DIR, { recursive: true });
+  fs.copyFileSync(srcUv, STAGE_UV_EXE);
+  const ver = runOrThrow(STAGE_UV_EXE, ['--version'], { capture: true }).stdout.trim();
+  const sizeMb = (fs.statSync(STAGE_UV_EXE).size / (1024 * 1024)).toFixed(1);
+  console.log(`[build-sidecar] Staged ${path.basename(STAGE_UV_EXE)} (${sizeMb} MB, ${ver}) -> ${STAGE_UV_EXE}`);
+}
+
 function verifyStagedRuntime(pythonExe) {
   const checkCode = [
     'import sqlite3, sys',
@@ -175,6 +200,9 @@ function main() {
     try {
       const stamp = JSON.parse(fs.readFileSync(STAMP_FILE, 'utf8'));
       if (stamp.reqHash === reqHash && stamp.pythonVersion === PYTHON_VERSION) {
+        if (!fs.existsSync(STAGE_UV_EXE)) {
+          stageUvBinary();
+        }
         console.log(`[build-sidecar] Reusing cached sidecar runtime (hash=${reqHash}). Running self-check...`);
         verifyStagedRuntime(stagedPyExe);
         return;
@@ -218,6 +246,7 @@ function main() {
 
   console.log('[build-sidecar] Running isolated native import self-check...');
   verifyStagedRuntime(stagedPyExe);
+  stageUvBinary();
 
   const totalMb = measureDirMb(STAGE_PYTHON_DIR);
   fs.writeFileSync(

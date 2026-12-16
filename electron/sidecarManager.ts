@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type { FileLogger } from './logger';
 import {
   buildSidecarEnv,
+  resolveBundledUvPath,
   resolveSidecarCommand,
   type ResolvedSidecarCommand,
 } from './sidecarConfig';
@@ -141,11 +142,17 @@ export class SidecarManager {
       return this.getStatus();
     }
 
+    const uvBinPath = resolveBundledUvPath({
+      isPackaged: this.opts.isPackaged,
+      resourcesPath: this.opts.resourcesPath,
+    });
     const env = buildSidecarEnv({
       dataDir: this.opts.dataDir,
       serverDir: resolved.serverDir,
       backendPort: this.opts.backendPort,
       uiOrigin: this.opts.uiOrigin,
+      uvBinPath,
+      basePythonPath: resolved.kind === 'python' ? resolved.command : null,
     });
 
     logger.info(

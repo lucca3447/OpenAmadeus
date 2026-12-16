@@ -30,11 +30,16 @@ extraResources:
       - "!**/__pycache__/**"
       - "!**/*.pyc"
       - "!**/*.pyo"
+  - from: build/sidecar-runtime/bin
+    to: sidecar/bin
+    filter:
+      - "uv.exe"
   - from: server
     to: server
     filter:
       - run_sidecar.py
       - main.py
+      - requirements-qwen-gpu.txt
       - mcp_servers.example.json
       - app/**/*.py
       - personas/*.json

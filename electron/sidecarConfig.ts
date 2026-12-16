@@ -32,6 +32,30 @@ export interface SidecarEnvInput {
   serverDir: string;
   backendPort: number;
   uiOrigin: string;
+  uvBinPath?: string | null;
+  basePythonPath?: string | null;
+}
+
+export function resolveBundledUvPath(input: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  existsSync?: (p: string) => boolean;
+}): string | null {
+  const env = input.env ?? process.env;
+  const envUv = (env.AMADEUS_UV_BIN || '').trim();
+  if (envUv) {
+    return envUv;
+  }
+  if (!input.isPackaged) {
+    return null;
+  }
+  const platform = input.platform ?? process.platform;
+  const exists = input.existsSync ?? fs.existsSync;
+  const uvName = platform === 'win32' ? 'uv.exe' : 'uv';
+  const bundled = path.join(input.resourcesPath, 'sidecar', 'bin', uvName);
+  return exists(bundled) ? bundled : null;
 }
 
 export function resolveDataDir(input: DataDirInput): string {
@@ -186,7 +210,7 @@ export function buildSidecarEnv(input: SidecarEnvInput): NodeJS.ProcessEnv {
     'http://127.0.0.1:5174',
   ]);
 
-  return {
+  const result: NodeJS.ProcessEnv = {
     ...base,
     AMADEUS_DESKTOP: '1',
     AMADEUS_DATA_DIR: input.dataDir,
@@ -201,6 +225,13 @@ export function buildSidecarEnv(input: SidecarEnvInput): NodeJS.ProcessEnv {
     PYTHONDONTWRITEBYTECODE: '1',
     CORS_ORIGINS: corsOrigins,
   };
+  if (input.uvBinPath && !base.AMADEUS_UV_BIN) {
+    result.AMADEUS_UV_BIN = input.uvBinPath;
+  }
+  if (input.basePythonPath && !base.AMADEUS_BASE_PYTHON) {
+    result.AMADEUS_BASE_PYTHON = input.basePythonPath;
+  }
+  return result;
 }
 
 export function isPortFree(port: number, host: string = '127.0.0.1'): Promise<boolean> {

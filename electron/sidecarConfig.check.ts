@@ -8,6 +8,7 @@ import {
   buildSidecarEnv,
   mergeCorsOrigins,
   normalizeOrigin,
+  resolveBundledUvPath,
   resolveDataDir,
   resolveLogPath,
   resolveSidecarCommand,
@@ -154,6 +155,39 @@ assert.equal(sidecarEnv.PYTHONPATH, undefined);
 assert.equal(sidecarEnv.PYTHONHOME, undefined);
 assert.ok(sidecarEnv.CORS_ORIGINS?.includes('http://127.0.0.1:5174'));
 assert.ok(!sidecarEnv.CORS_ORIGINS?.includes('tauri'));
+
+// 4b. resolveBundledUvPath + AMADEUS_UV_BIN / AMADEUS_BASE_PYTHON env propagation
+assert.equal(
+  resolveBundledUvPath({
+    isPackaged: true,
+    resourcesPath,
+    platform: 'win32',
+    env: {},
+    existsSync: (p) => p.endsWith(path.join('sidecar', 'bin', 'uv.exe')),
+  }),
+  path.join(resourcesPath, 'sidecar', 'bin', 'uv.exe'),
+);
+assert.equal(
+  resolveBundledUvPath({
+    isPackaged: false,
+    resourcesPath,
+    platform: 'win32',
+    env: {},
+    existsSync: () => true,
+  }),
+  null,
+);
+const gpuReadyEnv = buildSidecarEnv({
+  baseEnv: { PATH: 'test' },
+  dataDir: 'D:\\AmadeusData',
+  serverDir: path.join(resourcesPath, 'server'),
+  backendPort: 8000,
+  uiOrigin: 'http://127.0.0.1:5174',
+  uvBinPath: path.join(resourcesPath, 'sidecar', 'bin', 'uv.exe'),
+  basePythonPath: path.join(resourcesPath, 'sidecar', 'python', 'python.exe'),
+});
+assert.equal(gpuReadyEnv.AMADEUS_UV_BIN, path.join(resourcesPath, 'sidecar', 'bin', 'uv.exe'));
+assert.equal(gpuReadyEnv.AMADEUS_BASE_PYTHON, path.join(resourcesPath, 'sidecar', 'python', 'python.exe'));
 
 // 5. FileLogger line-buffered streaming + rotation
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amadeus-log-check-'));
