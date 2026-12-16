@@ -278,6 +278,7 @@ export interface ChatTurnMetrics {
   rag_ms: number | null;
   model_discovery_ms: number | null;
   llm_fallback_attempts: number;
+  fallback_hops?: string[];
   llm_ttft_ms: number | null;
   llm_first_sentence_ms: number | null;
   llm_total_ms: number | null;

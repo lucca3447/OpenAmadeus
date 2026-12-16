@@ -44,7 +44,13 @@ from app.services.mcp.tool_runner import (
     run_non_streaming_tool_loop,
     strip_leaked_text_tool_calls,
 )
-from app.services.llm.gemini import GeminiError, build_gemini_generation_config, is_gemini_retryable_400
+from app.services.llm.gemini import (
+    GeminiError,
+    build_gemini_generation_config,
+    clear_provider_cooldown,
+    is_gemini_retryable_400,
+    mark_provider_cooldown,
+)
 from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/evals compatibility
     LOREBOOK,
     _build_call_telemetry,
@@ -647,6 +653,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         )
         model_discovery_ms = 0.0
         fallback_attempts = 0
+        fallback_hops: List[str] = []
         llm_total_ms: Optional[float] = None
         req_max_tokens = VISION_PROACTIVE_MAX_TOKENS if is_proactive_vision else None
 
@@ -776,13 +783,18 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     silent_no_comment=silent_no_comment,
                                     max_tokens=req_max_tokens,
                                     enable_reasoning=bool(getattr(req, "enableReasoning", False)),
+                                    fallback_hops_out=fallback_hops,
                                 )
                                 fallback_attempts += comp_fallbacks
+                        clear_provider_cooldown(provider)
                         break
                     except httpx.HTTPError as http_err:
                         prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
                         if allow_model_fallback and prov_idx + 1 < len(active_keys):
+                            mark_provider_cooldown(provider)
                             fallback_attempts += 1
+                            if len(fallback_hops) < 8:
+                                fallback_hops.append(f"{provider}:http")
                             logger.warning(
                                 "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
                                 provider,
@@ -796,7 +808,10 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                             and prov_idx + 1 < len(active_keys)
                             and _is_provider_failover_error(prov_err)
                         ):
+                            mark_provider_cooldown(provider)
                             fallback_attempts += 1
+                            if len(fallback_hops) < 8:
+                                fallback_hops.append(f"{provider}:{prov_err.code or 'net'}")
                             logger.warning(
                                 "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
                                 provider,
@@ -846,6 +861,9 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals) or is_proactive_vision,
             )
+            used_raw_model = selected_gemini_model or (used_model.split(" ")[0] if used_model else "")
+            if allow_model_fallback and not require_vision and preferred_model and used_raw_model and used_raw_model != preferred_model:
+                response.fallbackModel = used_raw_model
             response.toolEvents = tool_events
             response.pendingApprovals = pending_approvals
             response.visionModelUsed = used_model if require_vision else None
@@ -873,6 +891,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 "rag_ms": rag_ms,
                 "model_discovery_ms": model_discovery_ms,
                 "llm_fallback_attempts": fallback_attempts,
+                "fallback_hops": list(fallback_hops),
                 "llm_ttft_ms": llm_total_ms,
                 "llm_first_sentence_ms": total_ms,
                 "llm_total_ms": llm_total_ms,

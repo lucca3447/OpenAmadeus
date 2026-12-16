@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AffectState,
   AppLanguage,
+  AudioTurnMetrics,
   LLMFallbackSettings,
   TtsFallbackEngine,
   VoiceSettings,
@@ -407,7 +408,14 @@ export function usePersistedSettings({
   }, [convLang, voiceSettings.neuralVoice]);
 
   const speak = useCallback(
-    (text: string, emotion?: string, ttsResponse?: string, force = false, onFinished?: () => void) => {
+    (
+      text: string,
+      emotion?: string,
+      ttsResponse?: string,
+      force = false,
+      onFinished?: () => void,
+      onMetrics?: (metrics: AudioTurnMetrics) => void
+    ) => {
       if (!voiceSettings.enabled || (!force && !voiceSettings.autoSpeak)) {
         onFinished?.();
         return;
@@ -416,6 +424,7 @@ export function usePersistedSettings({
       const baseOpts = buildSpeakOptions(emotion);
       const hasJaTts = Boolean(canonicalJp && ttsResponse);
       const opts: SpeakOptions = canonicalJp && !hasJaTts ? { ...baseOpts, ...getConvSpeakFallback() } : baseOpts;
+      if (onMetrics) opts.onMetrics = onMetrics;
       const origStart = opts.onStart;
       const origEnd = opts.onEnd;
       opts.onStart = () => {

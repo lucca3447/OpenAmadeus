@@ -11,9 +11,12 @@ import type {
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 const PREFERRED_GEMINI_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-1.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash',
   'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-flash-lite-latest',
   'gemini-flash-latest',
 ];
 
@@ -106,10 +109,12 @@ export const OPENROUTER_DEFAULT_MODELS: ModelOption[] = [
 ];
 
 export const GEMINI_DEFAULT_MODELS: ModelOption[] = [
-  { id: 'gemini-flash-latest', label: 'Gemini Flash (Latest)', provider: 'gemini', isRecommended: true },
-  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite (Latest)', provider: 'gemini' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'gemini' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', provider: 'gemini', isRecommended: true },
   { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite', provider: 'gemini' },
+  { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', provider: 'gemini' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'gemini' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite (Latest)', provider: 'gemini' },
+  { id: 'gemini-flash-latest', label: 'Gemini Flash (Latest)', provider: 'gemini' },
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', provider: 'gemini' },
 ];
 
@@ -159,6 +164,8 @@ export function formatModelOptionLabel(id: string, provider: AIProvider): string
   }
 
   if (provider === 'gemini') {
+    if (id === 'gemini-3.5-flash-lite') return 'Gemini 3.5 Flash Lite';
+    if (id === 'gemini-3.5-flash') return 'Gemini 3.5 Flash';
     if (id === 'gemini-2.5-flash') return 'Gemini 2.5 Flash';
     if (id === 'gemini-2.5-flash-lite') return 'Gemini 2.5 Flash Lite';
     if (id === 'gemini-2.5-pro') return 'Gemini 2.5 Pro';

@@ -260,6 +260,29 @@ class TestQwenTTS(unittest.TestCase):
         quoted_segs = prepare_worker_segments(quoted, language="Japanese")
         self.assertEqual(quoted_segs[0], "「それって本当に検証済みなの？」")
 
+    def test_remote_synthesize_skips_redundant_health_probe(self):
+        import httpx
+
+        seen = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            seen.append((req.method, req.url.path))
+            return httpx.Response(200, content=b"RIFF....WAVE")
+
+        async def _run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+                with patch.object(QwenTTSManager, "get_client", return_value=mock_client):
+                    with patch.object(QwenTTSManager, "is_allowed_worker_url", return_value=True):
+                        return await QwenTTSManager.synthesize(
+                            text="Teste de latência.",
+                            qwen_mode="remote",
+                            qwen_remote_url="https://mock-qwen.trycloudflare.com",
+                        )
+
+        wav = asyncio.run(_run())
+        self.assertEqual(wav, b"RIFF....WAVE")
+        self.assertEqual(seen, [("POST", "/synthesize")])
+
 
 if __name__ == "__main__":
     unittest.main()

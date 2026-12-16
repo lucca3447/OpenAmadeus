@@ -133,13 +133,17 @@ APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, 
 # LLM Config
 API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 MAX_HISTORY_MESSAGES = 20
+LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_LLM_TTFT_TIMEOUT_SEC") or "8.0")
+LLM_MAX_CANDIDATES_PER_PROVIDER: int = max(1, int(os.environ.get("AMADEUS_LLM_MAX_CANDIDATES") or "4"))
 
 PREFERRED_GEMINI_MODELS: List[str] = [
-    "gemini-flash-lite-latest",
-    "gemini-flash-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-3.8-flash",
     "gemini-2.5-flash",
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
 ]
 
 OPENROUTER_FREE_MODELS: List[str] = [

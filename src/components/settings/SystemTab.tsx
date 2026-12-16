@@ -537,6 +537,11 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                       {b.cold_start ? t.systemSec.coldBadge : t.systemSec.warmBadge}
                     </span>
                   )}
+                  {b && (
+                    <span className={`px-1.5 py-0.5 text-[9px] border ${b.stream ? 'border-sky-500/40 bg-sky-500/10 text-sky-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+                      {b.stream ? 'STREAM' : 'HTTP'}
+                    </span>
+                  )}
                   {((b?.llm_fallback_attempts || 0) > 0 || a?.ttsFallback) && (
                     <span className="px-1.5 py-0.5 text-[9px] border border-rose-500/50 bg-rose-500/15 text-rose-300">
                       {t.systemSec.fallbackBadge}
@@ -558,6 +563,11 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                   </div>
                 ))}
               </div>
+              {b?.fallback_hops && b.fallback_hops.length > 0 && (
+                <div className="text-[10px] font-mono text-rose-300/90 truncate" title={b.fallback_hops.join(' → ')}>
+                  Fallback hops: {b.fallback_hops.join(' → ')}
+                </div>
+              )}
             </div>
           );
         })() : (

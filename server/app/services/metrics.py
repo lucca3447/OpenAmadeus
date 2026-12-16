@@ -145,6 +145,7 @@ class MetricsRegistry:
             "rag_ms": _round_opt(event.get("rag_ms")),
             "model_discovery_ms": _round_opt(event.get("model_discovery_ms")),
             "llm_fallback_attempts": int(event.get("llm_fallback_attempts") or 0),
+            "fallback_hops": [str(h) for h in (event.get("fallback_hops") or [])][:8],
             "llm_ttft_ms": _round_opt(event.get("llm_ttft_ms")),
             "llm_first_sentence_ms": _round_opt(event.get("llm_first_sentence_ms")),
             "llm_total_ms": _round_opt(event.get("llm_total_ms")),

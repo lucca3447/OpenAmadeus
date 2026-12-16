@@ -487,13 +487,7 @@ class QwenTTSManager:
 
         print(f"[Qwen3 Manager] Selected target: {target_url} (mode: {'remote' if is_remote else 'local'})")
 
-        if is_remote:
-            # Remote check with quick probe
-            is_healthy = await cls.is_worker_healthy(target_url)
-            if not is_healthy:
-                print(f"[Qwen3 Manager] Remote worker at {target_url} is unreachable or not ready.")
-                return None
-        else:
+        if not is_remote:
             # Local worker management
             ready, reason = await asyncio.to_thread(cls.check_local_readiness)
             if not ready and not await cls.is_worker_healthy(target_url):
@@ -521,7 +515,7 @@ class QwenTTSManager:
                     "repetition_penalty": 1.05,
                     "max_new_tokens": 2048,
                 },
-                timeout=90.0,
+                timeout=httpx.Timeout(90.0, connect=5.0, read=90.0),
             )
             if res.status_code == 200:
                 return res.content

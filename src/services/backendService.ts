@@ -516,7 +516,7 @@ export class BackendService {
     let timedOut = false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let idleTimer: number | null = null;
-    const IDLE_TIMEOUT_MS = 45000;
+    const IDLE_TIMEOUT_MS = 35000;
 
     const resetIdleTimer = () => {
       if (idleTimer !== null) window.clearTimeout(idleTimer);
@@ -617,7 +617,11 @@ export class BackendService {
       }
     } catch (err) {
       if (timedOut) {
-        if (spoken.length === 0) throw new Error('[Backend] Timeout no stream de chat (45s sem resposta)');
+        if (spoken.length === 0) {
+          const timeoutErr = new Error('[Backend] Timeout no stream de chat (35s sem resposta)');
+          timeoutErr.name = 'StreamTimeoutError';
+          throw timeoutErr;
+        }
         console.warn('[OpenAmadeus] Chat stream idle timeout after partial sentences.');
       } else if (!ctrl.signal.aborted && spoken.length === 0) {
         throw err;
@@ -759,6 +763,10 @@ export class BackendService {
           ).catch((streamErr) => {
             if (streamErr?.name === 'AbortError') {
               return { response: '', emotion: 'neutral' as Emotion, recalledMemories: [], aborted: true };
+            }
+            if (streamErr?.name === 'StreamTimeoutError') {
+              // Do not double latency by retrying a full non-streaming /chat turn after the stream timed out.
+              throw streamErr;
             }
             console.warn('[OpenAmadeus] /chat/stream failed before the first sentence, using /chat:', streamErr);
             return this.queryChat(

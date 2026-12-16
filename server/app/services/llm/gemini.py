@@ -6,13 +6,16 @@ from app.core.config import API_BASE_GEMINI, PREFERRED_GEMINI_MODELS
 
 MODEL_LIST_TTL_SEC = 600.0
 MODEL_COOLDOWN_SEC = 180.0
+PROVIDER_COOLDOWN_SEC = 120.0
 _gemini_usable_cache: Dict[str, Tuple[float, List[str]]] = {}
 _model_cooldown_until: Dict[str, float] = {}
+_provider_cooldown_until: Dict[str, float] = {}
 
 
 def clear_gemini_model_cache() -> None:
     _gemini_usable_cache.clear()
     _model_cooldown_until.clear()
+    _provider_cooldown_until.clear()
 
 
 def mark_model_cooldown(model: str, ttl_sec: float = MODEL_COOLDOWN_SEC) -> None:
@@ -23,6 +26,40 @@ def mark_model_cooldown(model: str, ttl_sec: float = MODEL_COOLDOWN_SEC) -> None
 def clear_model_cooldown(model: str) -> None:
     if model:
         _model_cooldown_until.pop(model, None)
+
+
+def is_model_cooled(model: str) -> bool:
+    if not model:
+        return False
+    exp = _model_cooldown_until.get(model)
+    if exp is None:
+        return False
+    if exp <= time.monotonic():
+        _model_cooldown_until.pop(model, None)
+        return False
+    return True
+
+
+def mark_provider_cooldown(provider: str, ttl_sec: float = PROVIDER_COOLDOWN_SEC) -> None:
+    if provider:
+        _provider_cooldown_until[provider] = time.monotonic() + ttl_sec
+
+
+def clear_provider_cooldown(provider: str) -> None:
+    if provider:
+        _provider_cooldown_until.pop(provider, None)
+
+
+def is_provider_cooled(provider: str) -> bool:
+    if not provider:
+        return False
+    exp = _provider_cooldown_until.get(provider)
+    if exp is None:
+        return False
+    if exp <= time.monotonic():
+        _provider_cooldown_until.pop(provider, None)
+        return False
+    return True
 
 
 def partition_cooled_models(candidates: List[str]) -> List[str]:
@@ -106,14 +143,21 @@ def score_model(name: str) -> float:
         score -= 10
     return score
 
-async def gemini_request(client: httpx.AsyncClient, method: str, path: str, api_key: str, body: Optional[dict] = None) -> dict:
+async def gemini_request(
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    api_key: str,
+    body: Optional[dict] = None,
+    timeout_sec: float = 30.0,
+) -> dict:
     url = f"{API_BASE_GEMINI}/{path}"
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key
     }
     try:
-        res = await client.request(method, url, headers=headers, json=body, timeout=30.0)
+        res = await client.request(method, url, headers=headers, json=body, timeout=timeout_sec)
     except Exception as e:
         detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
         raise GeminiError(0, f"Sem conexão com a Google: {detail}")

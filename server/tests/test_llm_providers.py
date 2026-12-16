@@ -174,6 +174,85 @@ class TestLLMProvidersAndVision(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(used_model, "model-ok")
         self.assertIn("Olá.", raw)
 
+    async def test_stream_candidates_ttft_timeout_fails_over_on_hidden_thoughts(self):
+        from app.services.llm.gemini import clear_gemini_model_cache, is_model_cooled
+        from app.services.llm.streaming import gemini_delta, stream_candidates
+
+        class _SlowThoughtStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                chunk = (
+                    "data: "
+                    + json.dumps({"candidates": [{"content": {"parts": [{"text": "thinking...", "thought": True}]}}]})
+                    + "\n\n"
+                ).encode("utf-8")
+                for _ in range(10):
+                    yield chunk
+                    await asyncio.sleep(0.03)
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if "slow-thinker" in str(req.url):
+                return httpx.Response(200, stream=_SlowThoughtStream())
+            ok = (
+                "data: "
+                + json.dumps({"candidates": [{"content": {"parts": [{"text": "Resposta rápida."}]}}]})
+                + "\n\n"
+            ).encode("utf-8")
+            return httpx.Response(200, content=ok)
+
+        clear_gemini_model_cache()
+        events = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            async for ev in stream_candidates(
+                client,
+                lambda m: f"https://example.test/{m}:stream",
+                {},
+                lambda m: {"model": m},
+                ["slow-thinker", "fast-model"],
+                True,
+                (429, 503),
+                gemini_delta,
+                "GEMINI",
+                first_token_timeout_sec=0.07,
+            ):
+                events.append(ev)
+
+        self.assertIn(("fallback", "slow-thinker:ttft_timeout"), events)
+        self.assertIn(("model", "fast-model"), events)
+        self.assertIn(("delta", "Resposta rápida."), events)
+        self.assertTrue(is_model_cooled("slow-thinker"))
+        clear_gemini_model_cache()
+
+    def test_provider_cooldown_reorders_env_keys_and_gemini_prefers_versioned_fast(self):
+        import os
+        from unittest.mock import patch
+        from app.core.config import PREFERRED_GEMINI_MODELS
+        from app.services.llm.gemini import (
+            build_gemini_generation_config,
+            clear_gemini_model_cache,
+            mark_provider_cooldown,
+        )
+        from app.services.llm.providers import resolve_api_keys
+
+        # First preferred Gemini model should be versioned with thinkingConfig enabled (low-latency).
+        first_gem = PREFERRED_GEMINI_MODELS[0]
+        self.assertNotIn("latest", first_gem)
+        cfg = build_gemini_generation_config(first_gem, enable_reasoning=False)
+        self.assertIn("thinkingConfig", cfg)
+
+        clear_gemini_model_cache()
+        try:
+            with patch.dict(
+                os.environ,
+                {"GROQ_API_KEY": "gsk_test_key_1", "OPENROUTER_API_KEY": "", "GEMINI_API_KEY": "AIza_test_key_2"},
+                clear=False,
+            ):
+                req = ChatRequest(message="oi")
+                self.assertEqual(resolve_api_keys(req), ["gsk_test_key_1", "AIza_test_key_2"])
+                mark_provider_cooldown("groq")
+                self.assertEqual(resolve_api_keys(req), ["AIza_test_key_2", "gsk_test_key_1"])
+        finally:
+            clear_gemini_model_cache()
+
 
 if __name__ == "__main__":
     unittest.main()

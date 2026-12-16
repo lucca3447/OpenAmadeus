@@ -78,13 +78,36 @@ async def lifespan(app: FastAPI):
     # --- Startup ---
     await asyncio.to_thread(_seed_and_status_sync)
 
-    # Prime ONNX embeddings in the background so Turn 1 does not stall waiting for cold model load
+    # Prime ONNX embeddings & active LLM model discovery in background so Turn 1 stays warm
     async def _bg_warmup() -> None:
         try:
             ms = await asyncio.to_thread(memory_store.warmup_embeddings)
             print(f"[Amadeus Core] ChromaDB ONNX embeddings warm in {ms} ms.")
         except Exception as e:
             print(f"[Amadeus Core] Embedding warmup skipped: {e}")
+
+        try:
+            import os
+            import httpx
+            from app.services.llm.orchestrator import orchestrator
+            from app.services.llm.providers import detect_provider, discover_candidates
+
+            for env_name in ("GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"):
+                key = (os.environ.get(env_name) or "").strip()
+                if not key:
+                    continue
+                provider = detect_provider(key)
+                if provider == "openrouter":
+                    continue
+                async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0)) as client:
+                    cands, disc_ms = await discover_candidates(
+                        client, provider, key, orchestrator.model_cache, True, ""
+                    )
+                if cands:
+                    print(f"[Amadeus Core] LLM discovery warm ({provider}: {len(cands)} candidates in {round(disc_ms, 1)} ms).")
+                break
+        except Exception as e:
+            print(f"[Amadeus Core] LLM discovery warmup skipped: {e}")
 
     warmup_task = asyncio.create_task(_bg_warmup())
     cognitive_worker.start()

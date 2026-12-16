@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AffectState,
   AppLanguage,
+  AudioTurnMetrics,
   CallSession,
   CameraFraming,
   CharacterPose,
@@ -72,7 +73,8 @@ interface UseChatTurnParams {
     emotion?: Emotion,
     ttsText?: string,
     useOverride?: boolean,
-    onDone?: () => void
+    onDone?: () => void,
+    onMetrics?: (metrics: AudioTurnMetrics) => void
   ) => void;
   learnedToastPrefix: string;
   connectionErrorMsg: string;
@@ -602,7 +604,8 @@ export function useChatTurn(params: UseChatTurnParams) {
             ? () => {
                 void SpeechService.warmFillerCache(speakOpts, fillerVariant);
               }
-            : undefined
+            : undefined,
+          speakOpts.onMetrics
         );
       }
     } catch (err: unknown) {

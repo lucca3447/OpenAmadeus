@@ -6,7 +6,11 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import httpx
 
-from app.core.config import GROQ_VISION_FALLBACK_MODELS, OPENROUTER_FREE_MODELS
+from app.core.config import (
+    GROQ_VISION_FALLBACK_MODELS,
+    LLM_MAX_CANDIDATES_PER_PROVIDER,
+    OPENROUTER_FREE_MODELS,
+)
 from app.services.emotion_service import is_scratchpad_or_reasoning, sanitize_repetitive_openers, strip_thinking_tags
 from app.services.llm.gemini import (
     GeminiError,
@@ -15,6 +19,7 @@ from app.services.llm.gemini import (
     gemini_request,
     get_candidate_models,
     is_gemini_retryable_400,
+    is_provider_cooled,
     mark_model_cooldown,
     partition_cooled_models,
 )
@@ -58,7 +63,12 @@ def resolve_api_keys(req: Any) -> List[str]:
     elif ":free" in sel or "/" in sel and not sel.startswith(("openai/gpt-oss", "qwen/", "meta-llama/")):
         env_order = ["OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY"]
     keys = [os.environ.get(env_name, "").strip() for env_name in env_order]
-    return [k for k in keys if k]
+    present = [k for k in keys if k]
+    if len(present) > 1 and getattr(req, "allowModelFallback", True) is not False:
+        healthy = [k for k in present if not is_provider_cooled(detect_provider(k))]
+        cooled = [k for k in present if is_provider_cooled(detect_provider(k))]
+        return healthy + cooled
+    return present
 
 
 def resolve_api_key(req: Any) -> str:
@@ -67,7 +77,7 @@ def resolve_api_key(req: Any) -> str:
 
 
 def is_provider_failover_error(err: GeminiError) -> bool:
-    return err.code in (0, 404, 429, 502, 503) or is_gemini_retryable_400(err.code, err.message)
+    return err.code in (0, 404, 429, 502, 503, 504) or is_gemini_retryable_400(err.code, err.message)
 
 
 def is_no_comment_reply(raw_text: Optional[str]) -> bool:
@@ -216,7 +226,8 @@ async def discover_candidates(
         cached = model_cache.get(api_key[-8:])
         ordered = order_candidates(cands, cached, preferred)
     elif provider == "openrouter":
-        ordered = order_candidates(list(OPENROUTER_FREE_MODELS), None, preferred)
+        cached = model_cache.get(api_key[-8:])
+        ordered = order_candidates(list(OPENROUTER_FREE_MODELS), cached, preferred)
     else:
         t0 = time.perf_counter()
         cands = await get_candidate_models(client, api_key, model_cache)
@@ -226,7 +237,10 @@ async def discover_candidates(
     vision_filtered = filter_vision_candidates(
         provider, ordered, require_vision=require_vision, strict_vision=strict_vision
     )
-    return partition_cooled_models(vision_filtered), disc_ms
+    partitioned = partition_cooled_models(vision_filtered)
+    if allow_fallback and len(partitioned) > LLM_MAX_CANDIDATES_PER_PROVIDER:
+        partitioned = partitioned[:LLM_MAX_CANDIDATES_PER_PROVIDER]
+    return partitioned, disc_ms
 
 
 def apply_groq_latency_params(
@@ -258,6 +272,7 @@ async def _complete_openai_compat(
     silent_no_comment: bool = False,
     max_tokens: int = 2048,
     enable_reasoning: bool = False,
+    fallback_hops_out: Optional[List[str]] = None,
 ) -> Tuple[str, str, int, float]:
     is_groq = provider == "groq"
     url = "https://api.groq.com/openai/v1/chat/completions" if is_groq else "https://openrouter.ai/api/v1/chat/completions"
@@ -276,7 +291,13 @@ async def _complete_openai_compat(
     last_err: Optional[GeminiError] = None
     t0 = time.perf_counter()
 
-    for candidate in candidates:
+    def _hop(reason: str) -> None:
+        if fallback_hops_out is not None and len(fallback_hops_out) < 8:
+            fallback_hops_out.append(reason)
+
+    for idx, candidate in enumerate(candidates):
+        has_more = allow_fallback and (idx + 1 < len(candidates))
+        req_timeout = min(timeout_sec, 12.0) if (has_more and not enable_reasoning) else timeout_sec
         try:
             payload: Dict[str, Any] = {
                 "model": candidate,
@@ -290,7 +311,7 @@ async def _complete_openai_compat(
                 apply_groq_latency_params(payload, candidate, enable_reasoning=enable_reasoning)
             else:
                 payload["include_reasoning"] = bool(enable_reasoning)
-            res = await client.post(url, headers=headers, json=payload, timeout=timeout_sec)
+            res = await client.post(url, headers=headers, json=payload, timeout=req_timeout)
 
             if res.status_code != 200:
                 err_body = res.text
@@ -309,6 +330,7 @@ async def _complete_openai_compat(
                     mark_model_cooldown(candidate)
                     last_err = GeminiError(res.status_code, err_body)
                     fallback_attempts += 1
+                    _hop(f"{candidate}:{res.status_code}")
                     print(f"[OpenAmadeus Core] {label} model {candidate} returned {res.status_code}, trying next...")
                     continue
                 raise GeminiError(res.status_code, err_body)
@@ -325,8 +347,7 @@ async def _complete_openai_compat(
             if silent_no_comment and is_no_comment_reply(clean_candidate):
                 llm_total_ms = (time.perf_counter() - t0) * 1000.0
                 used = f"{candidate if is_groq else candidate.replace(':free', '')} {suffix}"
-                if is_groq:
-                    model_cache[fp] = candidate
+                model_cache[fp] = candidate
                 return "[NO_COMMENT]", used, fallback_attempts, llm_total_ms
 
             if not clean_candidate or is_scratchpad_or_reasoning(clean_candidate):
@@ -335,25 +356,29 @@ async def _complete_openai_compat(
                 mark_model_cooldown(candidate)
                 last_err = GeminiError(502, f"[{label} • {candidate}] Resposta vazia ou raciocínio interno.")
                 fallback_attempts += 1
+                _hop(f"{candidate}:empty")
                 print(f"[OpenAmadeus Core] {label} model {candidate} returned empty/reasoning, trying next candidate...")
                 continue
 
             clear_model_cooldown(candidate)
-            if is_groq:
-                model_cache[fp] = candidate
+            model_cache[fp] = candidate
             used = f"{candidate if is_groq else candidate.replace(':free', '')} {suffix}"
             llm_total_ms = (time.perf_counter() - t0) * 1000.0
             return clean_candidate, used, fallback_attempts, llm_total_ms
         except httpx.HTTPError as http_err:
             last_err = GeminiError(0, f"Erro de conexão ({label}): {type(http_err).__name__}: {http_err}")
             if allow_fallback:
+                mark_model_cooldown(candidate)
                 fallback_attempts += 1
+                _hop(f"{candidate}:network")
                 continue
             raise last_err
         except GeminiError as err:
             last_err = err
             if allow_fallback and err.code in retry_codes:
+                mark_model_cooldown(candidate)
                 fallback_attempts += 1
+                _hop(f"{candidate}:{err.code}")
                 continue
             raise
 
@@ -378,6 +403,7 @@ async def complete_chat(
     silent_no_comment: bool = False,
     max_tokens: Optional[int] = None,
     enable_reasoning: bool = False,
+    fallback_hops_out: Optional[List[str]] = None,
 ) -> Tuple[str, str, str, int, float]:
     """Executes non-streaming completion on Groq, OpenRouter, or Gemini."""
     if provider in ("groq", "openrouter"):
@@ -394,6 +420,7 @@ async def complete_chat(
             silent_no_comment=silent_no_comment,
             max_tokens=max_tokens or 2048,
             enable_reasoning=enable_reasoning,
+            fallback_hops_out=fallback_hops_out,
         )
         return raw_reply, used_model, "", fallbacks, llm_ms
 
@@ -406,7 +433,13 @@ async def complete_chat(
     last_err: Optional[GeminiError] = None
     t0 = time.perf_counter()
 
-    for candidate_model in candidates:
+    def _hop(reason: str) -> None:
+        if fallback_hops_out is not None and len(fallback_hops_out) < 8:
+            fallback_hops_out.append(reason)
+
+    for idx, candidate_model in enumerate(candidates):
+        has_more = allow_fallback and (idx + 1 < len(candidates))
+        req_timeout = min(timeout_sec, 12.0) if (has_more and not enable_reasoning) else timeout_sec
         try:
             # Rolling -latest Gemini aliases keep hidden thinking active; give proactive turns headroom so thinking never starves text output.
             if max_tokens is not None:
@@ -425,7 +458,14 @@ async def complete_chat(
                     enable_reasoning=enable_reasoning,
                 ),
             }
-            data = await gemini_request(client, "POST", f"models/{candidate_model}:generateContent", api_key, payload)
+            data = await gemini_request(
+                client,
+                "POST",
+                f"models/{candidate_model}:generateContent",
+                api_key,
+                payload,
+                timeout_sec=req_timeout,
+            )
             candidate = (data.get("candidates") or [{}])[0]
             parts = (candidate.get("content") or {}).get("parts") or []
             raw_reply = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
@@ -435,6 +475,7 @@ async def complete_chat(
                 mark_model_cooldown(candidate_model)
                 last_err = GeminiError(502, f"[GEMINI • {candidate_model}] Resposta vazia.")
                 fallback_attempts += 1
+                _hop(f"{candidate_model}:empty")
                 continue
             clear_model_cooldown(candidate_model)
             model_cache[api_key[-8:]] = candidate_model
@@ -445,13 +486,15 @@ async def complete_chat(
             if allow_fallback:
                 mark_model_cooldown(candidate_model)
                 fallback_attempts += 1
+                _hop(f"{candidate_model}:network")
                 continue
             raise last_err
         except GeminiError as e:
             last_err = e
-            if allow_fallback and (e.code in (0, 503, 429, 404) or is_gemini_retryable_400(e.code, e.message)):
+            if allow_fallback and (e.code in (0, 503, 429, 404, 504) or is_gemini_retryable_400(e.code, e.message)):
                 mark_model_cooldown(candidate_model)
                 fallback_attempts += 1
+                _hop(f"{candidate_model}:{e.code or 'net'}")
                 print(f"[OpenAmadeus Core] Model {candidate_model} returned {e.code}, trying next...")
                 continue
             raise

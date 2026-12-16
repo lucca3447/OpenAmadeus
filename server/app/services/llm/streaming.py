@@ -3,7 +3,9 @@
 Each generator yields ("model", name) once the provider accepted a candidate, then
 ("delta", text) per token chunk. Candidate fallback only happens BEFORE the first token.
 """
+import asyncio
 import json
+import time
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 import httpx
@@ -163,15 +165,28 @@ async def stream_candidates(
     *,
     collect_tool_calls: bool = False,
     retry_check: Optional[Callable[[int, str], bool]] = None,
+    first_token_timeout_sec: Optional[float] = None,
+    last_candidate_timeout_sec: Optional[float] = None,
 ) -> AsyncIterator[Event]:
     """Generic candidate loop: POST streaming request per model, extract text with delta_of(chunk)."""
     last_err: Optional[GeminiError] = None
-    for model in candidates:
+    total_candidates = len(candidates)
+    for idx, model in enumerate(candidates):
         started = False
         openai_tc_acc: Dict[int, Dict[str, str]] = {}
         gemini_fc_acc: List[Dict[str, Any]] = []
+        has_more = allow_fallback and (idx + 1 < total_candidates)
+        ttft_budget = first_token_timeout_sec if has_more else (last_candidate_timeout_sec or first_token_timeout_sec)
+        t_cand0 = time.monotonic()
         try:
-            async with client.stream("POST", url_for(model), headers=headers, json=body_for(model)) as res:
+            # Guard connection + response headers + hidden-thinking stalls before the first visible token.
+            stream_ctx = client.stream("POST", url_for(model), headers=headers, json=body_for(model))
+            res = await (
+                asyncio.wait_for(stream_ctx.__aenter__(), timeout=ttft_budget)
+                if ttft_budget is not None
+                else stream_ctx.__aenter__()
+            )
+            try:
                 if res.status_code != 200:
                     err_body = (await res.aread()).decode("utf-8", "ignore")
                     err = GeminiError(res.status_code, f"[{label} • {model}] {err_body}")
@@ -184,7 +199,21 @@ async def stream_candidates(
                         yield ("fallback", f"{model}:{res.status_code}")
                         continue
                     raise err
-                async for chunk in _sse_data(res):
+                sse_iter = _sse_data(res).__aiter__()
+                while True:
+                    if not started and ttft_budget is not None:
+                        remaining = ttft_budget - (time.monotonic() - t_cand0)
+                        if remaining <= 0:
+                            raise asyncio.TimeoutError("TTFT budget exceeded")
+                        try:
+                            chunk = await asyncio.wait_for(sse_iter.__anext__(), timeout=remaining)
+                        except StopAsyncIteration:
+                            break
+                    else:
+                        try:
+                            chunk = await sse_iter.__anext__()
+                        except StopAsyncIteration:
+                            break
                     if collect_tool_calls and _collect_chunk_tool_calls(chunk, openai_tc_acc, gemini_fc_acc):
                         if not started:
                             started = True
@@ -198,6 +227,8 @@ async def stream_candidates(
                         clear_model_cooldown(model)
                         yield ("model", model)
                     yield ("delta", text)
+            finally:
+                await stream_ctx.__aexit__(None, None, None)
             collected_tools = (
                 _finalize_collected_tool_calls(openai_tc_acc, gemini_fc_acc)
                 if collect_tool_calls
@@ -213,6 +244,16 @@ async def stream_candidates(
                 raise last_err
             mark_model_cooldown(model)
             yield ("fallback", f"{model}:empty")
+        except asyncio.TimeoutError:
+            last_err = GeminiError(504, f"[{label} • {model}] Timeout aguardando primeiro token.")
+            mark_model_cooldown(model)
+            if not allow_fallback:
+                raise last_err
+            yield ("fallback", f"{model}:ttft_timeout")
+        except (asyncio.CancelledError, GeneratorExit):
+            if not started and (time.monotonic() - t_cand0) >= 3.0:
+                mark_model_cooldown(model, ttl_sec=60.0)
+            raise
         except httpx.HTTPError as e:
             if started:
                 raise GeminiError(0, f"Conexão com o provedor interrompida: {e}")

@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional
 import httpx
 
-from app.core.config import MCP_MAX_TOOL_STEPS
+from app.core.config import LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC, MCP_MAX_TOOL_STEPS
 from app.db.memory_store import memory_store
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.emotion_service import (
@@ -16,7 +16,13 @@ from app.services.emotion_service import (
     infer_sentence_shift,
     parse_tags,
 )
-from app.services.llm.gemini import GeminiError, build_gemini_generation_config, is_gemini_retryable_400
+from app.services.llm.gemini import (
+    GeminiError,
+    build_gemini_generation_config,
+    clear_provider_cooldown,
+    is_gemini_retryable_400,
+    mark_provider_cooldown,
+)
 from app.services.llm.providers import (
     build_gemini_contents as _build_gemini_contents,
     build_openai_messages as _build_openai_messages,
@@ -130,6 +136,7 @@ class StreamOrchestratorMixin:
         recorded_metric = False
         model_discovery_ms = 0.0
         fallback_attempts = 0
+        fallback_hops: List[str] = []
         llm_ttft_ms: Optional[float] = None
         llm_first_sentence_ms: Optional[float] = None
         llm_total_ms: Optional[float] = None
@@ -216,6 +223,7 @@ class StreamOrchestratorMixin:
                 "rag_ms": rag_ms,
                 "model_discovery_ms": model_discovery_ms,
                 "llm_fallback_attempts": fallback_attempts,
+                "fallback_hops": list(fallback_hops),
                 "llm_ttft_ms": llm_ttft_ms,
                 "llm_first_sentence_ms": llm_first_sentence_ms,
                 "llm_total_ms": llm_total_ms,
@@ -343,12 +351,22 @@ class StreamOrchestratorMixin:
 
                             t_llm0 = time.perf_counter()
                             empty_retry_done = False
+                            enable_reasoning = bool(getattr(req, "enableReasoning", False))
+                            is_last_provider = (prov_idx + 1 >= len(active_keys))
+                            if not effective_allow_fb or enable_reasoning:
+                                first_tok_timeout: Optional[float] = None
+                                last_cand_timeout: Optional[float] = None
+                            elif require_vision:
+                                first_tok_timeout = 14.0
+                                last_cand_timeout = 30.0 if is_last_provider else 14.0
+                            else:
+                                first_tok_timeout = LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC
+                                last_cand_timeout = 22.0 if is_last_provider else LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC
                             for step in range(max_loop_steps + 2):
                                 include_tools = step < max_loop_steps
                                 step_candidates = [locked_raw_model] if locked_raw_model else candidates
                                 if is_groq or is_openrouter:
                                     from app.services.llm.providers import apply_groq_latency_params
-                                    enable_reasoning = bool(getattr(req, "enableReasoning", False))
 
                                     def make_openai_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
                                         req_body = {**body, "model": m}
@@ -365,10 +383,10 @@ class StreamOrchestratorMixin:
                                         client, lambda m: url, headers, make_openai_body,
                                         step_candidates, effective_allow_fb, retry, openai_delta, label,
                                         collect_tool_calls=include_tools,
+                                        first_token_timeout_sec=first_tok_timeout,
+                                        last_candidate_timeout_sec=last_cand_timeout,
                                     )
                                 else:
-                                    enable_reasoning = bool(getattr(req, "enableReasoning", False))
-
                                     def make_gemini_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
                                         req_body: Dict[str, Any] = {
                                             **payload,
@@ -386,6 +404,8 @@ class StreamOrchestratorMixin:
                                         make_gemini_body, step_candidates, effective_allow_fb, (503, 429, 404), gemini_delta, "GEMINI",
                                         collect_tool_calls=include_tools,
                                         retry_check=is_gemini_retryable_400,
+                                        first_token_timeout_sec=first_tok_timeout,
+                                        last_candidate_timeout_sec=last_cand_timeout,
                                     )
 
                                 step_raw = ""
@@ -393,16 +413,19 @@ class StreamOrchestratorMixin:
                                 async for kind, val in source:
                                     if kind == "fallback":
                                         fallback_attempts += 1
+                                        if len(fallback_hops) < 8:
+                                            fallback_hops.append(str(val))
                                         continue
                                     if kind == "model":
+                                        clear_provider_cooldown(provider)
                                         locked_raw_model = val
                                         final_locked_raw_model = val
                                         used_model = f"{val} (Groq LPU)" if is_groq else (
                                             f"{val.replace(':free', '')} (OpenRouter)" if is_openrouter else val)
                                         if not require_vision:
-                                            if is_groq:
+                                            if is_groq or is_openrouter:
                                                 self.model_cache[api_key[-8:]] = val
-                                            elif not is_openrouter:
+                                            else:
                                                 gemini_model = val
                                                 self.model_cache[api_key[-8:]] = val
                                         continue
@@ -499,7 +522,10 @@ class StreamOrchestratorMixin:
                                 and not tool_events
                                 and not pending_approvals
                             ):
+                                mark_provider_cooldown(provider)
                                 fallback_attempts += 1
+                                if len(fallback_hops) < 8:
+                                    fallback_hops.append(f"{provider}:http")
                                 logger.warning(
                                     "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
                                     provider,
@@ -516,7 +542,10 @@ class StreamOrchestratorMixin:
                                 and not pending_approvals
                                 and _is_provider_failover_error(prov_err)
                             ):
+                                mark_provider_cooldown(provider)
                                 fallback_attempts += 1
+                                if len(fallback_hops) < 8:
+                                    fallback_hops.append(f"{provider}:{prov_err.code or 'net'}")
                                 logger.warning(
                                     "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
                                     provider,
