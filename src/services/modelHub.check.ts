@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { filterHubItems, formatHubEta, formatHubProgressLine, formatHubStageLabel } from './modelHub.ts';
+import {
+  filterHubItems,
+  formatHubEta,
+  formatHubProgressLine,
+  formatHubStageLabel,
+  getHubItemBlockReason,
+  isHubItemLowVramWarning,
+} from './modelHub.ts';
 import type { ModelHubItem } from './backendService.ts';
 import { PT_UI_TEXT } from '../i18n/pt.ts';
 import { EN_UI_TEXT } from '../i18n/en.ts';
@@ -7,12 +14,51 @@ import { JA_UI_TEXT } from '../i18n/ja.ts';
 
 const sampleItems: ModelHubItem[] = [
   { id: 'kokoro_onnx', tier: 'tts', size_mb: 310, languages: ['pt', 'en', 'ja'], installed: true, recommended: true },
+  {
+    id: 'qwen3-tts-gpu',
+    tier: 'tts',
+    size_mb: 9500,
+    languages: ['pt', 'en', 'ja'],
+    installed: false,
+    recommended: false,
+    requires_gpu: true,
+    min_free_mb: 10240,
+    min_vram_mb: 4000,
+    recommended_vram_mb: 6000,
+  },
   { id: 'whisper_local', tier: 'stt', size_mb: 145, languages: ['pt', 'en', 'ja'], installed: false, recommended: true },
 ];
 
-assert.equal(filterHubItems(sampleItems, 'all').length, 2);
-assert.deepEqual(filterHubItems(sampleItems, 'tts').map((i) => i.id), ['kokoro_onnx']);
+assert.equal(filterHubItems(sampleItems, 'all').length, 3);
+assert.deepEqual(filterHubItems(sampleItems, 'tts').map((i) => i.id), ['kokoro_onnx', 'qwen3-tts-gpu']);
 assert.deepEqual(filterHubItems(sampleItems, 'stt').map((i) => i.id), ['whisper_local']);
+
+// GPU & disk gating checks for qwen3-tts-gpu
+const qwenItem = sampleItems[1];
+assert.equal(
+  getHubItemBlockReason(qwenItem, { available: false, name: null, vram_total_mb: 0, vram_free_mb: 0, driver_version: null }, 50000),
+  'no_nvidia_gpu',
+);
+assert.equal(
+  getHubItemBlockReason(qwenItem, { available: true, name: 'GTX 1650', vram_total_mb: 3500, vram_free_mb: 3000, driver_version: '560.70' }, 50000),
+  'vram_too_low',
+);
+assert.equal(
+  getHubItemBlockReason(qwenItem, { available: true, name: 'RTX 4060', vram_total_mb: 8192, vram_free_mb: 7500, driver_version: '560.70' }, 5000),
+  'low_disk',
+);
+assert.equal(
+  getHubItemBlockReason(qwenItem, { available: true, name: 'RTX 4060', vram_total_mb: 8192, vram_free_mb: 7500, driver_version: '560.70' }, 20000),
+  null,
+);
+assert.equal(
+  isHubItemLowVramWarning(qwenItem, { available: true, name: 'RTX 3050', vram_total_mb: 4096, vram_free_mb: 3800, driver_version: '560.70' }),
+  true,
+);
+assert.equal(
+  isHubItemLowVramWarning(qwenItem, { available: true, name: 'RTX 4060', vram_total_mb: 8192, vram_free_mb: 7500, driver_version: '560.70' }),
+  false,
+);
 
 assert.equal(formatHubEta(null), '');
 assert.equal(formatHubEta(0), '');
@@ -44,5 +90,10 @@ assert.deepEqual(ptStages, Object.keys(JA_UI_TEXT.settingsModal.modelHub.stages)
 const ptItems = Object.keys(PT_UI_TEXT.settingsModal.modelHub.items).sort();
 assert.deepEqual(ptItems, Object.keys(EN_UI_TEXT.settingsModal.modelHub.items).sort());
 assert.deepEqual(ptItems, Object.keys(JA_UI_TEXT.settingsModal.modelHub.items).sort());
+assert.ok(ptItems.includes('qwen3-tts-gpu'));
+
+const ptVoiceKeys = Object.keys(PT_UI_TEXT.settingsModal.voiceSec).sort();
+assert.deepEqual(ptVoiceKeys, Object.keys(EN_UI_TEXT.settingsModal.voiceSec).sort());
+assert.deepEqual(ptVoiceKeys, Object.keys(JA_UI_TEXT.settingsModal.voiceSec).sort());
 
 console.log('modelHub.check.ts OK');

@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Activity, AlertTriangle, Globe, Loader2, Radio } from 'lucide-react';
 import { AppLanguage, QwenWorkerStatus, TtsFallbackEngine, VoiceSettings } from '../../types/amadeus';
+import { BackendService, type ModelHubCatalogSnapshot } from '../../services/backendService';
 import { getBcp47Lang, getUiText } from '../../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../../hooks/usePersistedSettings';
 import { EngravedToggleRow } from './EngravedToggleRow';
@@ -52,7 +53,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   isTestingVoice,
   voiceTestError,
   onOpenStorage,
-}) => (
+}) => {
+  const [hubCatalog, setHubCatalog] = useState<ModelHubCatalogSnapshot | null>(null);
+  const qwenGpuItem = hubCatalog?.items.find((i) => i.id === 'qwen3-tts-gpu');
+  const hasNvidiaGpu = hubCatalog?.gpu ? Boolean(hubCatalog.gpu.available) : true;
+  const qwenLocalMissing = Boolean(qwenGpuItem && !qwenGpuItem.installed);
+
+  return (
   <div className="space-y-6">
     {/* Trilingual & Canonical Voice Settings */}
     <div className="p-4 border border-amber-900/60 bg-black/60 space-y-4">
@@ -152,8 +159,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       )}
     </div>
 
-    {/* 1-Click Local Model Hub (Kokoro ONNX Trilingual) */}
-    <ModelHubPanel t={t} filter="tts" onOpenStorage={onOpenStorage} />
+    {/* 1-Click Local Model Hub (Kokoro ONNX + optional Qwen3-TTS GPU) */}
+    <ModelHubPanel t={t} filter="tts" onOpenStorage={onOpenStorage} onCatalogUpdated={setHubCatalog} />
 
     {/* Primary Engine Row */}
     <div className="space-y-2">
@@ -181,7 +188,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             <button
               key={eng.id}
               type="button"
-              onClick={() => onSaveVoiceSettings({ ...voiceSettings, engine: eng.id })}
+              onClick={() => {
+                if ((voiceSettings.engine || 'qwen3') !== eng.id) {
+                  void BackendService.unloadUnusedVoiceEngines(eng.id, voiceSettings.qwenMode || 'remote');
+                }
+                onSaveVoiceSettings({ ...voiceSettings, engine: eng.id });
+              }}
               className={`p-3 border text-left transition-all ${
                 active
                   ? 'border-orange-400 bg-orange-500/15 text-amber-100 shadow-[0_0_16px_rgba(249,115,22,0.25)]'
@@ -210,6 +222,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           onChange={(isRemote) => {
             const nextMode = isRemote ? 'remote' : 'local';
             if ((voiceSettings.qwenMode || 'remote') !== nextMode) {
+              void BackendService.unloadUnusedVoiceEngines('qwen3', nextMode);
               onSaveVoiceSettings({ ...voiceSettings, qwenMode: nextMode });
             }
           }}
@@ -260,16 +273,29 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             </div>
           </div>
         ) : (
-          <div className="flex items-center justify-between pt-2 border-t border-amber-900/30 text-[11px]">
-            <span className="text-zinc-400">{t.voiceSec.loopbackLabel} <code className="text-amber-300">http://127.0.0.1:8005</code></span>
-            <button
-              type="button"
-              onClick={() => handlePingWorker('http://127.0.0.1:8005')}
-              className="text-orange-400 hover:underline flex items-center gap-1"
-            >
-              <Activity className="w-3.5 h-3.5" />
-              <span>{t.voiceSec.checkLocalWorkerBtn}</span>
-            </button>
+          <div className="space-y-2 pt-2 border-t border-amber-900/30 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-400">{t.voiceSec.loopbackLabel} <code className="text-amber-300">http://127.0.0.1:8005</code></span>
+              <button
+                type="button"
+                onClick={() => handlePingWorker('http://127.0.0.1:8005')}
+                className="text-orange-400 hover:underline flex items-center gap-1"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>{t.voiceSec.checkLocalWorkerBtn}</span>
+              </button>
+            </div>
+            {!hasNvidiaGpu ? (
+              <div className="flex items-start gap-2 p-2 border border-amber-500/40 bg-amber-950/25 text-amber-200 font-sans">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>{t.voiceSec.qwenLocalNoGpuNotice}</span>
+              </div>
+            ) : qwenLocalMissing ? (
+              <div className="flex items-start gap-2 p-2 border border-amber-500/40 bg-amber-950/25 text-amber-200 font-sans">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>{t.voiceSec.qwenLocalNotInstalledNotice}</span>
+              </div>
+            ) : null}
           </div>
         )}
 
@@ -565,4 +591,5 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       )}
     </div>
   </div>
-);
+  );
+};

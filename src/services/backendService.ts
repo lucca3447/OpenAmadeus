@@ -190,26 +190,60 @@ export interface BackupRestoreResult {
   restart_required: boolean;
 }
 
+export interface ModelHubGpuInfo {
+  available: boolean;
+  name: string | null;
+  vram_total_mb: number;
+  vram_free_mb: number;
+  driver_version: string | null;
+}
+
+export interface ModelHubReadyManifest {
+  torch_version?: string;
+  cuda_version?: string;
+  gpu_name?: string;
+  installed_at?: string;
+}
+
 export interface ModelHubItem {
-  id: 'kokoro_onnx' | 'whisper_local' | string;
+  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | string;
   tier: 'tts' | 'stt' | string;
   size_mb: number;
   languages: string[];
   installed: boolean;
   recommended: boolean;
+  requires_gpu?: boolean;
+  min_free_mb?: number;
+  min_vram_mb?: number | null;
+  recommended_vram_mb?: number | null;
+  gpu_compatible?: boolean;
+  ready_manifest?: ModelHubReadyManifest | null;
 }
 
 export interface ModelHubCatalogSnapshot {
   items: ModelHubItem[];
   recommended_voice_tier: string;
   weights_dir: SetupDiskInfo;
+  gpu?: ModelHubGpuInfo;
   uv_available: boolean;
 }
 
 export interface ModelHubJobEvent {
   job_id: string;
   item_id: string;
-  stage: 'queued' | 'installing_deps' | 'downloading' | 'done' | 'cancelled' | 'error' | string;
+  stage:
+    | 'queued'
+    | 'validating_hardware'
+    | 'creating_venv'
+    | 'installing_deps'
+    | 'installing_cuda_runtime'
+    | 'downloading'
+    | 'downloading_weights'
+    | 'verifying_cuda'
+    | 'done'
+    | 'cancelled'
+    | 'error'
+    | string;
   percent: number;
   downloaded_mb: number;
   total_mb: number;
@@ -1426,6 +1460,18 @@ export class BackendService {
       throw new Error(data?.detail || `Delete weights failed (HTTP ${res.status})`);
     }
     return (await res.json()) as { status: string; item_id: string; removed: boolean };
+  }
+
+  static async unloadUnusedVoiceEngines(targetEngine: string, qwenMode?: string): Promise<void> {
+    try {
+      await fetch(`${BACKEND_URL}/api/voice/unload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({ target_engine: targetEngine, qwen_mode: qwenMode || 'remote' }),
+      });
+    } catch {
+      // Non-blocking best-effort VRAM/RAM release
+    }
   }
 
   static subscribeModelHubJob(

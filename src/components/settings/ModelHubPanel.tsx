@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   Download,
   FolderOpen,
+  HardDrive,
   Loader2,
   Package,
   RefreshCw,
@@ -17,7 +19,13 @@ import {
   type ModelHubJobEvent,
 } from '../../services/backendService';
 import { SpeechService } from '../../services/speechService';
-import { filterHubItems, formatHubProgressLine, type ModelHubFilter } from '../../services/modelHub';
+import {
+  filterHubItems,
+  formatHubProgressLine,
+  getHubItemBlockReason,
+  isHubItemLowVramWarning,
+  type ModelHubFilter,
+} from '../../services/modelHub';
 import { formatMb } from '../../services/systemDoctor';
 import { getUiText } from '../../i18n';
 
@@ -232,6 +240,15 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             const isBusy = Boolean(isJobForItem && activeJob && !activeJob.done);
             const anyJobBusy = Boolean(activeJob && !activeJob.done);
             const isDeleting = deletingId === item.id;
+            const gpu = catalog?.gpu;
+            const freeDiskMb = catalog?.weights_dir?.free_mb;
+            const blockReason = getHubItemBlockReason(item, gpu, freeDiskMb);
+            const lowVramWarn = isHubItemLowVramWarning(item, gpu);
+            const minDiskMb = item.min_free_mb ?? item.size_mb + 150;
+            const removeBtnLabel = item.requires_gpu ? hub.uninstallBtn : hub.deleteBtn;
+            const confirmPrompt = (
+              item.requires_gpu ? hub.confirmUninstallPrompt : hub.confirmDeletePrompt
+            ).replace('{name}', title);
 
             return (
               <div
@@ -247,13 +264,26 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                       <span className="px-1.5 py-0.5 text-[9px] font-mono border border-zinc-700 bg-black/70 text-zinc-300">
                         ~{formatMb(item.size_mb)}
                       </span>
+                      {item.requires_gpu && (
+                        <span className="px-1.5 py-0.5 text-[9px] font-mono border border-zinc-700 bg-black/70 text-zinc-400 inline-flex items-center gap-1">
+                          <HardDrive className="w-2.5 h-2.5 text-orange-400" />
+                          <span>
+                            {hub.diskRequiredPrefix}: {formatMb(minDiskMb)}
+                          </span>
+                        </span>
+                      )}
                       {item.installed && (
                         <span className="px-1.5 py-0.5 text-[9px] font-mono border border-emerald-500/50 bg-emerald-950/40 text-emerald-300 inline-flex items-center gap-1">
                           <CheckCircle2 className="w-2.5 h-2.5" />
                           <span>{hub.installedBadge}</span>
                         </span>
                       )}
-                      {!item.installed && item.recommended && (
+                      {item.installed && item.ready_manifest?.torch_version && (
+                        <span className="px-1.5 py-0.5 text-[9px] font-mono border border-emerald-800/60 bg-black/70 text-emerald-200/90">
+                          PyTorch {item.ready_manifest.torch_version}
+                        </span>
+                      )}
+                      {!item.installed && item.recommended && !blockReason && (
                         <span className="px-1.5 py-0.5 text-[9px] font-mono border border-orange-500/50 bg-orange-950/40 text-orange-300">
                           {hub.recommendedBadge}
                         </span>
@@ -261,6 +291,21 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     </div>
                     {desc && (
                       <p className="text-[11px] font-sans text-zinc-400 leading-snug">{desc}</p>
+                    )}
+                    {item.requires_gpu && gpu?.available && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-zinc-300 pt-0.5">
+                        <Cpu className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <span className="text-emerald-300">{hub.gpuDetectedPrefix}:</span>
+                        <span>{gpu.name || 'NVIDIA'}</span>
+                        <span className="text-zinc-500">•</span>
+                        <span>{formatMb(gpu.vram_total_mb)} VRAM</span>
+                        {gpu.driver_version && (
+                          <>
+                            <span className="text-zinc-500">•</span>
+                            <span className="text-zinc-400">Driver {gpu.driver_version}</span>
+                          </>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -286,14 +331,14 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                         ) : (
                           <Trash2 className="w-3 h-3 text-rose-400" />
                         )}
-                        <span>{isDeleting ? hub.deletingBtn : hub.deleteBtn}</span>
+                        <span>{isDeleting ? hub.deletingBtn : removeBtnLabel}</span>
                       </button>
                     ) : (
                       <button
                         type="button"
-                        disabled={anyJobBusy || isDeleting}
+                        disabled={anyJobBusy || isDeleting || blockReason !== null}
                         onClick={() => void handleInstall(item)}
-                        className="copper-capsule px-3 py-1.5 text-[10px] font-mono font-bold text-amber-200 hover:text-white inline-flex items-center gap-1.5 disabled:opacity-40"
+                        className="copper-capsule px-3 py-1.5 text-[10px] font-mono font-bold text-amber-200 hover:text-white inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Download className="w-3 h-3 text-orange-400" />
                         <span>{hub.installBtn}</span>
@@ -302,15 +347,54 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   </div>
                 </div>
 
+                {!item.installed && blockReason === 'no_nvidia_gpu' && (
+                  <div className="flex items-start gap-2 p-2 border border-amber-500/40 bg-amber-950/25 text-amber-200 text-[11px] font-sans">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold">{hub.gpuMissingTitle}: </span>
+                      <span>{hub.gpuMissingDesc}</span>
+                    </div>
+                  </div>
+                )}
+
+                {!item.installed && blockReason === 'vram_too_low' && (
+                  <div className="flex items-start gap-2 p-2 border border-rose-500/40 bg-rose-950/25 text-rose-200 text-[11px] font-sans">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                    <span>
+                      {hub.gpuVramTooLowDesc
+                        .replace('{vram}', formatMb(gpu?.vram_total_mb))
+                        .replace('{min}', formatMb(item.min_vram_mb))}
+                    </span>
+                  </div>
+                )}
+
+                {!item.installed && blockReason === 'low_disk' && (
+                  <div className="flex items-start gap-2 p-2 border border-amber-500/40 bg-amber-950/25 text-amber-200 text-[11px] font-sans">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {hub.lowDiskWarn
+                        .replace('{free}', formatMb(freeDiskMb))
+                        .replace('{min}', formatMb(minDiskMb))}
+                    </span>
+                  </div>
+                )}
+
+                {!item.installed && blockReason === null && lowVramWarn && (
+                  <div className="flex items-start gap-2 p-2 border border-amber-500/40 bg-amber-950/20 text-amber-200 text-[11px] font-sans">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {hub.gpuLowVramWarn.replace('{vram}', formatMb(gpu?.vram_total_mb))}
+                    </span>
+                  </div>
+                )}
+
                 {confirmDeleteId === item.id && (
                   <div
                     role="alertdialog"
                     aria-label={hub.confirmDeleteBtn}
                     className="p-2 border border-amber-500/60 bg-amber-950/30 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono"
                   >
-                    <span className="text-amber-100">
-                      {hub.confirmDeletePrompt.replace('{name}', title)}
-                    </span>
+                    <span className="text-amber-100">{confirmPrompt}</span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
