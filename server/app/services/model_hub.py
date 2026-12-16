@@ -93,11 +93,11 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
     "whisper_local": HubCatalogItem(
         id="whisper_local",
         tier="stt",
-        size_mb=145,
+        size_mb=465,
         languages=("pt", "en", "ja"),
         weight_subdir="faster_whisper",
         core_pip_packages=("faster-whisper",),
-        whisper_model_size="base",
+        whisper_model_size="small",
     ),
 }
 

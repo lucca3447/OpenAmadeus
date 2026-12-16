@@ -1,7 +1,10 @@
 import asyncio
+import logging
 from typing import Optional
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+
+logger = logging.getLogger(__name__)
 from fastapi.responses import StreamingResponse
 from app.schemas.voice import (
     TTSRequest,
@@ -231,8 +234,9 @@ async def transcribe_local_audio(
     request: Request,
     lang: str = Query(default="pt"),
 ):
-    """Offline CPU speech-to-text via local faster-whisper."""
+    """Offline speech-to-text via local faster-whisper (CUDA float16 or CPU INT8)."""
     if not LocalSTTService.is_available():
+        logger.warning("[STT] /api/voice/transcribe rejected: local faster-whisper unavailable")
         raise HTTPException(
             status_code=503,
             detail="Whisper Local (faster-whisper) is not installed. Install it in Setup -> WHISPER.",
@@ -240,17 +244,21 @@ async def transcribe_local_audio(
     chunks = bytearray()
     async for chunk in request.stream():
         if len(chunks) + len(chunk) > MAX_STT_AUDIO_BYTES:
+            logger.warning("[STT] /api/voice/transcribe rejected: payload exceeds %d bytes", MAX_STT_AUDIO_BYTES)
             raise HTTPException(status_code=413, detail="Audio exceeds 10 MB limit.")
         chunks.extend(chunk)
     if not chunks:
+        logger.warning("[STT] /api/voice/transcribe rejected: empty audio payload")
         raise HTTPException(status_code=400, detail="Empty audio payload for transcription.")
 
     mime_type = request.headers.get("content-type", "audio/webm")
     try:
         return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type)
     except ValueError as exc:
+        logger.warning("[STT] /api/voice/transcribe bad audio (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
+        logger.warning("[STT] /api/voice/transcribe failed (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
         raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
 
 
