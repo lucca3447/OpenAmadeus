@@ -1,6 +1,6 @@
 // Self-check: node --experimental-strip-types src/services/vadGate.check.ts
 import assert from 'node:assert/strict';
-import { isVoiced, shouldCommitUtterance } from './vadGate.ts';
+import { getEffectiveMinSpeechMs, isVoiced, shouldCommitUtterance } from './vadGate.ts';
 
 const base = { prob: null, rms: 0.02, rmsThreshold: 0.03, sensitivity: 1, speaking: false, active: false };
 
@@ -23,5 +23,8 @@ assert.equal(isVoiced({ ...base, prob: 0.82, speaking: true, rms: 0.05, speakerp
 assert.equal(shouldCommitUtterance({ voicedDurationMs: 120, minSpeechMs: 350, sampleCount: 12000 }), false, 'drops short burst below minSpeechMs');
 assert.equal(shouldCommitUtterance({ voicedDurationMs: 420, minSpeechMs: 350, sampleCount: 12000 }), true, 'commits sustained speech');
 assert.equal(shouldCommitUtterance({ voicedDurationMs: 420, minSpeechMs: 350, sampleCount: 1000 }), false, 'drops insufficient PCM samples');
+assert.equal(getEffectiveMinSpeechMs(350, false), 120, 'normal mode caps effective min speech at 120ms for brief replies');
+assert.equal(getEffectiveMinSpeechMs(350, true), 350, 'speakerphone mode keeps full minSpeechMs');
+assert.equal(getEffectiveMinSpeechMs(100, false), 100, 'respects lower user minSpeechMs');
 
 console.log('vadGate: all checks passed');

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import gc
 import io
 import logging
@@ -76,6 +77,7 @@ _model_instance = None
 _loaded_device: Optional[str] = None
 _loaded_compute: Optional[str] = None
 _loaded_model_name: Optional[str] = None
+_cuda_runtime_disabled: bool = False
 _model_lock = threading.Lock()
 
 
@@ -121,10 +123,22 @@ def _normalize_lang(lang: str) -> str:
     return lc if lc in ("pt", "en", "ja") else "pt"
 
 
+def _has_cublas12() -> bool:
+    """Checks whether CUDA 12 cuBLAS runtime is loadable before spending seconds initializing CUDA."""
+    lib_name = "cublas64_12.dll" if os.name == "nt" else "libcublas.so.12"
+    try:
+        ctypes.CDLL(lib_name)
+        return True
+    except OSError:
+        return False
+
+
 def _can_use_cuda() -> Tuple[bool, str]:
     pref = (os.environ.get("AMADEUS_STT_DEVICE") or "auto").strip().lower()
     if pref == "cpu":
         return False, "env=cpu"
+    if _cuda_runtime_disabled and pref != "cuda":
+        return False, "cuda_runtime_disabled"
 
     try:
         import ctranslate2
@@ -138,6 +152,9 @@ def _can_use_cuda() -> Tuple[bool, str]:
 
     if pref == "cuda":
         return True, "env=cuda"
+
+    if not _has_cublas12():
+        return False, "missing_cublas12"
 
     gpu = probe_nvidia_gpu()
     free_mb = int(gpu.get("vram_free_mb") or 0)
@@ -416,9 +433,10 @@ class LocalSTTService:
         audio_input: Any,
         whisper_lang: str,
         duration_s: Optional[float],
+        use_vad: Optional[bool] = None,
     ) -> Tuple[List[Any], Any]:
         is_cuda = _loaded_device == "cuda"
-        use_vad = duration_s is None or duration_s > SHORT_CLIP_NO_VAD_SEC
+        vad_enabled = (duration_s is None or duration_s > SHORT_CLIP_NO_VAD_SEC) if use_vad is None else bool(use_vad)
         kwargs: Dict[str, Any] = {
             "language": whisper_lang,
             "beam_size": 5 if is_cuda else 3,
@@ -428,9 +446,9 @@ class LocalSTTService:
             "log_prob_threshold": -1.0,
             "compression_ratio_threshold": 2.4,
             "initial_prompt": _DOMAIN_PROMPTS.get(whisper_lang, _DOMAIN_PROMPTS["pt"]),
-            "vad_filter": use_vad,
+            "vad_filter": vad_enabled,
         }
-        if use_vad:
+        if vad_enabled:
             kwargs["vad_parameters"] = {
                 "threshold": 0.35,
                 "min_speech_duration_ms": 150,
@@ -497,10 +515,15 @@ class LocalSTTService:
                 audio_input = str(tmp_path)
 
             with _model_lock:
+                initial_vad = duration_s is None or duration_s > SHORT_CLIP_NO_VAD_SEC
                 try:
-                    segments, info = cls._run_model_transcribe(model, audio_input, whisper_lang, duration_s)
+                    segments, info = cls._run_model_transcribe(
+                        model, audio_input, whisper_lang, duration_s, use_vad=initial_vad
+                    )
                 except Exception as exc:
                     if _loaded_device == "cuda" and _is_cuda_runtime_error(exc):
+                        global _cuda_runtime_disabled
+                        _cuda_runtime_disabled = True
                         logger.warning("[STT] CUDA transcribe failed (%s); falling back to CPU INT8.", exc)
                         model = cls._load_model_locked(force_cpu=True)
                         if model is None:
@@ -508,9 +531,24 @@ class LocalSTTService:
                         device = _loaded_device or "cpu"
                         compute = _loaded_compute or "int8"
                         backend_id = "faster_whisper_cpu"
-                        segments, info = cls._run_model_transcribe(model, audio_input, whisper_lang, duration_s)
+                        segments, info = cls._run_model_transcribe(
+                            model, audio_input, whisper_lang, duration_s, use_vad=initial_vad
+                        )
                     else:
                         raise
+
+                # Frontend Silero already gated the clip (pre-roll + tail often > 1.2s); retry once without
+                # internal VAD if a short/medium voiced clip was stripped completely empty.
+                if (
+                    initial_vad
+                    and not segments
+                    and duration_s is not None
+                    and duration_s <= 6.0
+                    and ((rms is not None and rms >= 0.005) or (peak is not None and peak >= 0.03))
+                ):
+                    segments, info = cls._run_model_transcribe(
+                        model, audio_input, whisper_lang, duration_s, use_vad=False
+                    )
         finally:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)

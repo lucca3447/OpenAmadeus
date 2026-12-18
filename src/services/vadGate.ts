@@ -29,6 +29,12 @@ export function isVoiced(o: {
   return o.prob > thr && (!o.speaking || o.rms > rmsGate);
 }
 
+/** Returns minimum voiced duration required before committing an utterance. */
+export function getEffectiveMinSpeechMs(minSpeechMs: number, speakerphoneMode: boolean): number {
+  const safe = Math.max(0, Number.isFinite(minSpeechMs) ? minSpeechMs : 350);
+  return speakerphoneMode ? safe : Math.min(120, safe);
+}
+
 /** Rejects short transient bursts (clicks, coughs, speaker pops) before invoking STT. */
 export function shouldCommitUtterance(o: {
   voicedDurationMs: number;

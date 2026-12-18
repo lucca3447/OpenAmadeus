@@ -60,6 +60,7 @@ class _Info:
 class TestLocalSTTPipeline(unittest.TestCase):
     def tearDown(self):
         LocalSTTService.unload()
+        local_stt._cuda_runtime_disabled = False
 
     def test_model_dir_priority_prefers_higher_quality_over_alphabetical(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -199,6 +200,67 @@ class TestLocalSTTPipeline(unittest.TestCase):
             self.assertGreater(duration_s, 0.2)
             self.assertGreater(rms, 0.05)
             self.assertGreater(peak, 0.1)
+
+    def test_can_use_cuda_skips_when_cublas12_missing(self):
+        fake_ct2 = type("FakeCT2", (), {"get_cuda_device_count": staticmethod(lambda: 1)})
+        with patch.dict(sys.modules, {"ctranslate2": fake_ct2}), \
+             patch.object(local_stt, "_has_cublas12", return_value=False), \
+             patch.dict("os.environ", {"AMADEUS_STT_DEVICE": "auto"}):
+            ok, reason = local_stt._can_use_cuda()
+        self.assertFalse(ok)
+        self.assertEqual(reason, "missing_cublas12")
+
+    def test_cuda_runtime_error_disables_cuda_stickily_across_unloads(self):
+        voiced = _make_wav_bytes(duration_s=0.8, sample_rate=16000, amplitude=0.25)
+        load_devices = []
+
+        class _FailOnCudaModel:
+            def __init__(self, _model_dir, device="cpu", compute_type="int8"):
+                load_devices.append(device)
+                self.device = device
+
+            def transcribe(self, _audio, **_kwargs):
+                if self.device == "cuda":
+                    raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+                return [_Seg("oi kurisu")], _Info(language="pt", duration=0.8)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "faster_whisper" / "base"
+            mdir.mkdir(parents=True)
+            (mdir / "model.bin").write_bytes(b"ok")
+            fake_fw = type("FakeFW", (), {"WhisperModel": _FailOnCudaModel})
+            fake_ct2 = type("FakeCT2", (), {"get_cuda_device_count": staticmethod(lambda: 1)})
+
+            with patch.object(config, "get_weights_search_roots", return_value=[Path(tmp)]), \
+                 patch.object(local_stt, "_has_cublas12", return_value=True), \
+                 patch.object(local_stt, "probe_nvidia_gpu", return_value={"available": True, "vram_free_mb": 4096}), \
+                 patch.dict(sys.modules, {"faster_whisper": fake_fw, "ctranslate2": fake_ct2}):
+                res1 = asyncio.run(LocalSTTService.transcribe(voiced, lang="pt", mime_type="audio/wav"))
+                LocalSTTService.unload()
+                res2 = asyncio.run(LocalSTTService.transcribe(voiced, lang="pt", mime_type="audio/wav"))
+
+        self.assertEqual(res1["text"], "oi kurisu")
+        self.assertEqual(res2["text"], "oi kurisu")
+        self.assertTrue(local_stt._cuda_runtime_disabled)
+        # Second load after unload must skip CUDA directly and go straight to CPU
+        self.assertEqual(load_devices, ["cuda", "cpu", "cpu"])
+
+    def test_double_vad_retries_without_internal_vad_on_voiced_clip(self):
+        voiced_2s = _make_wav_bytes(duration_s=2.0, sample_rate=16000, amplitude=0.2)
+        vad_flags = []
+
+        class _OverAggressiveVadModel:
+            def transcribe(self, _audio, **kwargs):
+                vad_flags.append(bool(kwargs.get("vad_filter")))
+                if kwargs.get("vad_filter"):
+                    return [], _Info(language="pt", duration=2.0)
+                return [_Seg("tudo certo")], _Info(language="pt", duration=2.0)
+
+        with patch.object(LocalSTTService, "_get_model", return_value=_OverAggressiveVadModel()):
+            res = asyncio.run(LocalSTTService.transcribe(voiced_2s, lang="pt", mime_type="audio/wav"))
+
+        self.assertEqual(vad_flags, [True, False])
+        self.assertEqual(res["text"], "tudo certo")
 
 
 if __name__ == "__main__":
