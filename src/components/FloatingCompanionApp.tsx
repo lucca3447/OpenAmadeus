@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
@@ -16,6 +16,11 @@ import {
 } from 'lucide-react';
 import { EMOTION_LABELS, getUiText } from '../i18n';
 import { AvatarStage } from './AvatarStage';
+import {
+  computeObjectContainRect,
+  extractAlphaMaskFromImage,
+  sampleAlphaMask,
+} from '../services/companionAlphaMask';
 import {
   configureSpriteRuntime,
   normalizeEmotion,
@@ -52,6 +57,34 @@ export const FloatingCompanionApp: React.FC = () => {
   const [state, setState] = useState<DesktopCompanionState>(INITIAL_STATE);
   const [showQuickInput, setShowQuickInput] = useState(false);
   const [draft, setDraft] = useState('');
+  const quickInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 128x128 alpha hit-test mask & IPC drag refs (zero React re-renders on mousemove)
+  const spriteImgRef = useRef<HTMLImageElement | null>(null);
+  const alphaMaskRef = useRef<Uint8Array | null>(null);
+  const alphaMaskCacheRef = useRef<Map<string, Uint8Array>>(new Map());
+  const isDraggingRef = useRef(false);
+  const lastIgnoreMouseRef = useRef<boolean | null>(null);
+  const hitTestRafRef = useRef<number | null>(null);
+
+  const applyIgnoreMouse = useCallback(
+    (ignore: boolean) => {
+      if (!bridge?.setCompanionIgnoreMouseEvents) return;
+      if (lastIgnoreMouseRef.current === ignore) return;
+      lastIgnoreMouseRef.current = ignore;
+      bridge.setCompanionIgnoreMouseEvents(ignore);
+    },
+    [bridge],
+  );
+
+  const handleSpriteImageChange = useCallback((img: HTMLImageElement | null, url: string) => {
+    spriteImgRef.current = img;
+    if (!img || !url) {
+      alphaMaskRef.current = null;
+      return;
+    }
+    alphaMaskRef.current = extractAlphaMaskFromImage(img, url, alphaMaskCacheRef.current);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.add('companion-transparent');
@@ -59,6 +92,127 @@ export const FloatingCompanionApp: React.FC = () => {
       document.documentElement.classList.remove('companion-transparent');
     };
   }, []);
+
+  // Grant focus ONLY while Quick Input is active so overlay never steals focus from games/editors
+  useEffect(() => {
+    bridge?.setCompanionFocusable?.(showQuickInput);
+    if (showQuickInput) {
+      applyIgnoreMouse(false);
+      window.setTimeout(() => quickInputRef.current?.focus(), 20);
+    }
+    return () => {
+      if (showQuickInput) {
+        bridge?.setCompanionFocusable?.(false);
+      }
+    };
+  }, [bridge, showQuickInput, applyIgnoreMouse]);
+
+  // Click-through alpha hit-testing over transparent margins (throttled to 1 rAF)
+  useEffect(() => {
+    if (!bridge?.setCompanionIgnoreMouseEvents) return;
+
+    const evaluateHit = (clientX: number, clientY: number) => {
+      if (isDraggingRef.current || showQuickInput) {
+        applyIgnoreMouse(false);
+        return;
+      }
+
+      const el = document.elementFromPoint(clientX, clientY);
+      if (el?.closest('[data-companion-opaque="true"]')) {
+        applyIgnoreMouse(false);
+        return;
+      }
+
+      const img = spriteImgRef.current;
+      if (img && img.isConnected) {
+        const rect = img.getBoundingClientRect();
+        if (
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          const mask = alphaMaskRef.current;
+          if (!mask) {
+            // Tainted/unready fallback: treat rendered sprite box as opaque
+            applyIgnoreMouse(false);
+            return;
+          }
+          const contain = computeObjectContainRect(
+            rect.width,
+            rect.height,
+            img.naturalWidth,
+            img.naturalHeight,
+          );
+          if (contain.width > 0 && contain.height > 0) {
+            const normX = (clientX - rect.left - contain.x) / contain.width;
+            const normY = (clientY - rect.top - contain.y) / contain.height;
+            applyIgnoreMouse(!sampleAlphaMask(mask, normX, normY));
+            return;
+          }
+        }
+      }
+
+      applyIgnoreMouse(true);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const { clientX, clientY } = e;
+      if (hitTestRafRef.current !== null) return;
+      hitTestRafRef.current = window.requestAnimationFrame(() => {
+        hitTestRafRef.current = null;
+        evaluateHit(clientX, clientY);
+      });
+    };
+
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      if (hitTestRafRef.current !== null) {
+        window.cancelAnimationFrame(hitTestRafRef.current);
+        hitTestRafRef.current = null;
+      }
+      applyIgnoreMouse(false);
+    };
+  }, [bridge, showQuickInput, applyIgnoreMouse]);
+
+  const handleDragPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || !bridge?.startCompanionDrag) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, input, textarea, select, a, form')) return;
+      isDraggingRef.current = true;
+      applyIgnoreMouse(false);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors
+      }
+      bridge.startCompanionDrag();
+    },
+    [bridge, applyIgnoreMouse],
+  );
+
+  const handleDragPointerMove = useCallback(() => {
+    if (!isDraggingRef.current) return;
+    bridge?.moveCompanionDrag?.();
+  }, [bridge]);
+
+  const handleDragPointerEnd = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDraggingRef.current) return;
+      isDraggingRef.current = false;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      bridge?.endCompanionDrag?.();
+    },
+    [bridge],
+  );
 
   useEffect(() => {
     if (!bridge) return;
@@ -108,8 +262,15 @@ export const FloatingCompanionApp: React.FC = () => {
 
   return (
     <div className="w-screen h-[100dvh] flex flex-col justify-between p-2 sm:p-2.5 overflow-hidden select-none font-mono bg-transparent">
-      {/* Top Floating Control Pill (Draggable handle + High-Contrast Actions) */}
-      <div className="companion-drag flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full bg-[#09090b]/92 backdrop-blur-md border border-amber-500/50 shadow-[0_6px_22px_rgba(0,0,0,0.9)] min-w-0">
+      {/* Top Floating Control Pill (IPC Draggable handle + High-Contrast Actions) */}
+      <div
+        data-companion-opaque="true"
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={handleDragPointerEnd}
+        onPointerCancel={handleDragPointerEnd}
+        className="cursor-grab active:cursor-grabbing flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full bg-[#09090b]/92 backdrop-blur-md border border-amber-500/50 shadow-[0_6px_22px_rgba(0,0,0,0.9)] min-w-0"
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           <GripHorizontal className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
           <span
@@ -229,8 +390,14 @@ export const FloatingCompanionApp: React.FC = () => {
         </div>
       </div>
 
-      {/* Transparent Sprite Stage (via pluggable AvatarStageProps contract) */}
-      <div className="companion-drag flex-1 min-h-0 flex items-center justify-center overflow-hidden py-1">
+      {/* Transparent Sprite Stage (via pluggable AvatarStageProps + IPC drag + 128x128 alpha hit-test) */}
+      <div
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={handleDragPointerEnd}
+        onPointerCancel={handleDragPointerEnd}
+        className="cursor-grab active:cursor-grabbing flex-1 min-h-0 flex items-center justify-center overflow-hidden py-1"
+      >
         <AvatarStage
           variant="floating"
           personaName={state.personaName}
@@ -243,12 +410,16 @@ export const FloatingCompanionApp: React.FC = () => {
           isSpeaking={state.isSpeaking}
           isListening={state.isListening}
           isProcessing={state.isProcessing}
+          onSpriteImageChange={handleSpriteImageChange}
           lang={state.uiLang}
         />
       </div>
 
       {/* Bottom High-Contrast Subtitle & Quick Input Card */}
-      <div className="companion-no-drag rounded-lg bg-[#09090b]/92 backdrop-blur-md border border-orange-500/55 shadow-[0_10px_28px_rgba(0,0,0,0.94)] px-3 py-2.5 space-y-2">
+      <div
+        data-companion-opaque="true"
+        className="rounded-lg bg-[#09090b]/92 backdrop-blur-md border border-orange-500/55 shadow-[0_10px_28px_rgba(0,0,0,0.94)] px-3 py-2.5 space-y-2"
+      >
         {state.callState !== 'connected' ? (
           <button
             type="button"
@@ -313,9 +484,13 @@ export const FloatingCompanionApp: React.FC = () => {
             {showQuickInput && (
               <form onSubmit={handleSubmitDraft} className="flex items-center gap-1.5 pt-1 border-t border-amber-900/40">
                 <input
+                  ref={quickInputRef}
                   type="text"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
+                  onBlur={() => {
+                    if (!draft.trim()) setShowQuickInput(false);
+                  }}
                   disabled={state.isProcessing}
                   placeholder={tc.inputPlaceholder}
                   className="flex-1 min-w-0 h-8 px-2.5 rounded bg-black/90 border border-amber-900/60 focus:border-orange-400 text-xs text-zinc-100 placeholder-zinc-500 font-sans outline-none"

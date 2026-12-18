@@ -124,6 +124,11 @@ export interface AmadeusDesktopBridge {
   onCompanionState(listener: (state: DesktopCompanionState) => void): () => void;
   sendCompanionAction(action: DesktopCompanionAction): void;
   onCompanionAction(listener: (action: DesktopCompanionAction) => void): () => void;
+  setCompanionIgnoreMouseEvents?(ignore: boolean): void;
+  setCompanionFocusable?(focusable: boolean): void;
+  startCompanionDrag?(): void;
+  moveCompanionDrag?(): void;
+  endCompanionDrag?(): void;
 
   // Lightweight GitHub Releases update notifier
   getUpdateInfo(): Promise<DesktopUpdateInfo | null>;
