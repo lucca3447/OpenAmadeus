@@ -51,7 +51,7 @@
   <path d="M52 28 H28 V52 M1228 28 H1252 V52 M52 612 H28 V588 M1228 612 H1252 V588" stroke="#FFB000" stroke-width="2.5" fill="none"/>
 
   <text x="72" y="78" fill="#FFB000" font-family="Consolas, 'IBM Plex Mono', monospace" font-size="14" font-weight="600" letter-spacing="2.8">OPENAMADEUS</text>
-  <text x="1208" y="78" text-anchor="end" fill="#80868F" font-family="Consolas, 'IBM Plex Mono', monospace" font-size="14" letter-spacing="1.6">GPLV3 · JA / EN / PT-BR</text>
+  <text x="1208" y="78" text-anchor="end" fill="#80868F" font-family="Consolas, 'IBM Plex Mono', monospace" font-size="14" letter-spacing="1.6">AGPLV3 · JA / EN / PT-BR</text>
 
   <g transform="translate(241.81, 104.40) scale(5.45)">
     <path d="M4 56 L39 26 H47 V28.57 L15 56 H4 Z M52 14.86 L60 8 V56 H52 V46 H31.67 L38.67 40 H52 V14.86 Z" fill="#F4F0E8" filter="url(#phosphor_white)"/>

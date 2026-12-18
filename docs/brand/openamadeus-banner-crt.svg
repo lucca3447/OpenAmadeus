@@ -58,7 +58,7 @@
   <text x="1216" y="122" text-anchor="end" fill="#FFB000" font-family="Consolas, 'IBM Plex Mono', monospace" font-size="13" font-weight="600" letter-spacing="2.5">OPENAMADEUS</text>
   <text x="1216" y="158" text-anchor="end" fill="#F4F0E8" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="19" font-weight="600">Multimodal AI Companion Runtime</text>
   <text x="1216" y="190" text-anchor="end" fill="#9AA0A6" font-family="Consolas, 'IBM Plex Mono', monospace" font-size="13">Cognitive Core · private vision · neural voice</text>
-  <text x="1216" y="218" text-anchor="end" fill="#636973" font-family="Consolas, 'IBM Plex Mono', monospace" font-size="12">JA / EN / PT-BR · GPLv3</text>
+  <text x="1216" y="218" text-anchor="end" fill="#636973" font-family="Consolas, 'IBM Plex Mono', monospace" font-size="12">JA / EN / PT-BR · AGPLv3</text>
 
   <rect x="20" y="20" width="1240" height="280" fill="url(#crt_scanlines)"/>
   <rect x="20" y="20" width="1240" height="280" fill="url(#crt_grit)"/>
