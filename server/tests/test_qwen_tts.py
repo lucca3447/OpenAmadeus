@@ -283,6 +283,40 @@ class TestQwenTTS(unittest.TestCase):
         self.assertEqual(wav, b"RIFF....WAVE")
         self.assertEqual(seen, [("POST", "/synthesize")])
 
+    def test_dns_fallback_accepts_public_a_record_and_rejects_private_ip(self):
+        import socket
+        from app.services.qwen_tts.qwen_manager import _FallbackDnsNetworkBackend, _parse_dns_a_record
+
+        def _build_dns_reply(txid: bytes, ip_bytes: bytes) -> bytes:
+            # Minimal RFC 1035 response: 1 question (a.com), 1 A-record answer via pointer 0xC00C
+            qname = b"\x01a\x03com\x00"
+            header = txid + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
+            question = qname + b"\x00\x01\x00\x01"
+            answer = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip_bytes
+            return header + question + answer
+
+        txid = b"\x12\x34"
+        self.assertEqual(_parse_dns_a_record(_build_dns_reply(txid, socket.inet_aton("104.16.230.132")), txid), "104.16.230.132")
+        self.assertIsNone(_parse_dns_a_record(_build_dns_reply(txid, socket.inet_aton("127.0.0.1")), txid))
+        self.assertIsNone(_parse_dns_a_record(_build_dns_reply(txid, socket.inet_aton("192.168.1.5")), txid))
+
+        attempts = []
+
+        class _FakeInner:
+            async def connect_tcp(self, host, port, **_kw):
+                attempts.append((host, port))
+                if host == "fresh.trycloudflare.com":
+                    err = RuntimeError("getaddrinfo failed")
+                    err.__cause__ = socket.gaierror(11001, "getaddrinfo failed")
+                    raise err
+                return "connected-stream"
+
+        backend = _FallbackDnsNetworkBackend(_FakeInner())
+        with patch("app.services.qwen_tts.qwen_manager._resolve_public_ipv4_via_udp_dns", return_value="104.16.230.132"):
+            res = asyncio.run(backend.connect_tcp("fresh.trycloudflare.com", 443))
+        self.assertEqual(res, "connected-stream")
+        self.assertEqual(attempts, [("fresh.trycloudflare.com", 443), ("104.16.230.132", 443)])
+
 
 if __name__ == "__main__":
     unittest.main()
