@@ -174,7 +174,11 @@ class TestLocalSTTPipeline(unittest.TestCase):
             self.assertEqual(info["model"], "small")
 
     def test_webm_decode_falls_back_to_pyav_when_metadata_errors_unsupported(self):
-        import av
+        try:
+            import av
+            import faster_whisper  # noqa: F401
+        except ImportError as exc:
+            self.skipTest(f"Optional STT deps not installed: {exc}")
 
         with tempfile.TemporaryDirectory() as tmp:
             webm_path = Path(tmp) / "clip.webm"
