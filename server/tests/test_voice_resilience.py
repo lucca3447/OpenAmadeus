@@ -289,6 +289,33 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(edge_calls, 1)
                 self.assertTrue(r1["cached"] != r2["cached"])
 
+    def test_voice_status_and_ping_do_not_report_local_worker_as_remote_colab(self):
+        client = TestClient(app)
+        local_ready = {
+            "status": "ready",
+            "device": "cuda:0",
+            "vram_allocated_mb": 4200.0,
+            "ping_ms": 12.0,
+            "mode": "local",
+            "url": "http://127.0.0.1:8005",
+            "error": None,
+        }
+        with patch.dict("os.environ", {"QWEN_REMOTE_URL": ""}, clear=False), \
+             patch("app.services.qwen_tts.qwen_manager.QwenTTSManager.ping_worker", new_callable=AsyncMock, return_value=local_ready) as mock_ping:
+            res = client.get("/api/voice/status")
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertEqual(body["qwen_local"]["status"], "ready")
+            self.assertEqual(body["qwen_remote"]["status"], "offline")
+            self.assertEqual(body["qwen_remote"]["mode"], "remote")
+            self.assertEqual(mock_ping.call_count, 1)
+
+            ping_empty = client.post("/api/voice/ping", json={"remoteUrl": ""})
+            self.assertEqual(ping_empty.status_code, 200)
+            self.assertEqual(ping_empty.json()["status"], "offline")
+            self.assertEqual(ping_empty.json()["mode"], "remote")
+            self.assertEqual(mock_ping.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

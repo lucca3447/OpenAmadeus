@@ -172,6 +172,34 @@ class TestLocalSTTPipeline(unittest.TestCase):
             self.assertEqual(info["compute_type"], "int8")
             self.assertEqual(info["model"], "small")
 
+    def test_webm_decode_falls_back_to_pyav_when_metadata_errors_unsupported(self):
+        import av
+
+        with tempfile.TemporaryDirectory() as tmp:
+            webm_path = Path(tmp) / "clip.webm"
+            with av.open(str(webm_path), mode="w", format="webm") as out_c:
+                stream = out_c.add_stream("libopus", rate=48000)
+                stream.layout = "mono"
+                n = 960 * 15  # 300ms at 48 kHz
+                t = np.arange(n, dtype=np.float32) / 48000.0
+                pcm = (0.35 * np.sin(2.0 * math.pi * 440.0 * t) * 32767.0).astype(np.int16)
+                for i in range(0, n, 960):
+                    frame = av.AudioFrame.from_ndarray(pcm[i : i + 960].reshape(1, -1), format="s16", layout="mono")
+                    frame.sample_rate = 48000
+                    for pkt in stream.encode(frame):
+                        out_c.mux(pkt)
+                for pkt in stream.encode(None):
+                    out_c.mux(pkt)
+
+            raw = webm_path.read_bytes()
+            decoded = local_stt._decode_audio_to_16k_mono(raw, webm_path, ".webm")
+            self.assertIsNotNone(decoded)
+            samples, duration_s, rms, peak = decoded
+            self.assertEqual(samples.dtype, np.float32)
+            self.assertGreater(duration_s, 0.2)
+            self.assertGreater(rms, 0.05)
+            self.assertGreater(peak, 0.1)
+
 
 if __name__ == "__main__":
     unittest.main()

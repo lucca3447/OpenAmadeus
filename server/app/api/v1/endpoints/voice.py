@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from typing import Optional
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -78,6 +79,16 @@ async def ping_qwen_endpoint(req: QwenPingRequest):
     """
     Pings the Qwen-TTS worker (remote or local) and returns latency, status and hardware info.
     """
+    if req.remote_url is not None and not req.remote_url.strip():
+        return {
+            "status": "offline",
+            "device": None,
+            "vram_allocated_mb": None,
+            "ping_ms": None,
+            "url": None,
+            "mode": "remote",
+            "error": "Remote Colab URL not configured",
+        }
     return await QwenTTSManager.ping_worker(target_url=req.remote_url)
 
 
@@ -91,11 +102,21 @@ async def get_voice_status(remote_url: Optional[str] = None):
     - Kokoro-TTS local availability
     - RVC available models
     """
-    target_remote = (remote_url or await QwenTTSManager.resolve_target_url_async(qwen_mode="remote")).strip().rstrip("/")
+    explicit_remote = (remote_url or "").strip().rstrip("/")
+    env_remote = os.environ.get("QWEN_REMOTE_URL", "").strip().rstrip("/")
+    target_remote = explicit_remote or env_remote
     local_url = QWEN_LOCAL_URL
-    if target_remote == local_url:
+    if not target_remote or not QwenTTSManager.is_remote_url(target_remote):
         local_status = await QwenTTSManager.ping_worker(target_url=local_url)
-        remote_status = dict(local_status)
+        remote_status = {
+            "status": "offline",
+            "device": None,
+            "vram_allocated_mb": None,
+            "ping_ms": None,
+            "url": None,
+            "mode": "remote",
+            "error": "Remote Colab URL not configured",
+        }
     else:
         remote_status, local_status = await asyncio.gather(
             QwenTTSManager.ping_worker(target_url=target_remote),

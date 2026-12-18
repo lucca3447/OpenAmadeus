@@ -179,6 +179,45 @@ def _decode_wav_16k_mono(audio_bytes: bytes) -> Tuple[np.ndarray, float, float, 
     return samples, duration_s, rms, peak
 
 
+def _decode_audio_pyav(path: Path, sampling_rate: int = TARGET_SAMPLE_RATE) -> np.ndarray:
+    """PyAV 19+ safe audio decoder (av.open removed metadata_errors used by faster-whisper 1.2.x)."""
+    import av
+
+    resampler = av.audio.resampler.AudioResampler(
+        format="s16",
+        layout="mono",
+        rate=sampling_rate,
+    )
+    raw_buffer = io.BytesIO()
+    dtype = np.int16
+
+    with av.open(str(path), mode="r") as container:
+        if not container.streams.audio:
+            return np.zeros(0, dtype=np.float32)
+        for packet in container.demux(audio=0):
+            try:
+                decoded_frames = packet.decode()
+            except av.InvalidDataError:
+                continue
+            for frame in decoded_frames:
+                for resampled in resampler.resample(frame):
+                    arr = resampled.to_ndarray()
+                    dtype = arr.dtype
+                    raw_buffer.write(arr.tobytes())
+        for resampled in resampler.resample(None):
+            arr = resampled.to_ndarray()
+            dtype = arr.dtype
+            raw_buffer.write(arr.tobytes())
+
+    del resampler
+    gc.collect()
+
+    if raw_buffer.tell() == 0:
+        return np.zeros(0, dtype=np.float32)
+    audio = np.frombuffer(raw_buffer.getbuffer(), dtype=dtype)
+    return audio.astype(np.float32) / 32768.0
+
+
 def _decode_audio_to_16k_mono(
     audio_bytes: bytes,
     tmp_path: Path,
@@ -198,6 +237,13 @@ def _decode_audio_to_16k_mono(
 
     try:
         samples = decode_audio(str(tmp_path), sampling_rate=TARGET_SAMPLE_RATE)
+    except TypeError as exc:
+        if "metadata_errors" not in str(exc):
+            raise ValueError(f"Audio decode failed ({suffix}): {exc}") from exc
+        try:
+            samples = _decode_audio_pyav(tmp_path, sampling_rate=TARGET_SAMPLE_RATE)
+        except Exception as pyav_exc:
+            raise ValueError(f"Audio decode failed ({suffix}): {pyav_exc}") from pyav_exc
     except Exception as exc:
         raise ValueError(f"Audio decode failed ({suffix}): {exc}") from exc
 
