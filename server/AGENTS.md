@@ -1,6 +1,6 @@
 # Backend Rules (`server/`)
 
-- Runtime: FastAPI (`main.py`), Python 3.10+, native venv is primary:
+- Runtime: FastAPI (`main.py`), Python 3.12+, native venv is primary:
   - `server/.venv` (core FastAPI, ChromaDB, Edge/Kokoro, tests; legacy `server/rvc_env` still auto-detected).
   - `server/.venv-qwen` (optional local Qwen3-TTS GPU worker with `transformers==5.15.1`; override via `QWEN_PYTHON`).
   - `server/.venv-rvc` (optional isolated RVC worker; override via `RVC_PYTHON`).
