@@ -1,9 +1,9 @@
 /**
- * Stages a clean, relocatable CPython 3.10 standalone runtime + desktop dependencies
+ * Stages a clean, relocatable CPython 3.12 standalone runtime + desktop dependencies
  * into build/sidecar-runtime/python for electron-builder extraResources.
  *
  * Strategy:
- * - Uses Astral python-build-standalone (via `uv python find --managed-python 3.10`) so
+ * - Uses Astral python-build-standalone (via `uv python find --managed-python 3.12`) so
  *   there are zero hardcoded machine venv paths, SQLite FTS5 is enabled, MCP stdio
  *   subprocesses run natively, and Windows Defender false positives stay minimal.
  * - Installs only `server/requirements-desktop.txt` (no PyTorch/CUDA/Gradio bloat).
@@ -24,7 +24,7 @@ const STAGE_BIN_DIR = path.join(STAGE_ROOT, 'bin');
 const STAGE_UV_EXE = path.join(STAGE_BIN_DIR, process.platform === 'win32' ? 'uv.exe' : 'uv');
 const STAMP_FILE = path.join(STAGE_ROOT, '.build-stamp.json');
 
-const PYTHON_VERSION = process.env.AMADEUS_SIDECAR_PYTHON_VERSION || '3.10';
+const PYTHON_VERSION = process.env.AMADEUS_SIDECAR_PYTHON_VERSION || '3.12';
 const FORCE_REBUILD = process.argv.includes('--force') || process.env.AMADEUS_REBUILD_SIDECAR === '1';
 
 function runOrThrow(cmd, args, opts = {}) {

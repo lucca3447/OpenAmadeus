@@ -1,5 +1,13 @@
+[project]
+name = "openamadeus-server"
+version = "0.6.0"
+description = "OpenAmadeus Companion FastAPI backend runtime"
+readme = "../README.md"
+requires-python = ">=3.12"
+license = "AGPL-3.0-or-later"
+
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 line-length = 120
 exclude = [".venv*", "venv", "rvc_env", "qwen_env", "weights", "data", "kurisurvc", "rvc_assets", "training"]
 

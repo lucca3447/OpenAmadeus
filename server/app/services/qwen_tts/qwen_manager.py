@@ -98,15 +98,12 @@ class QwenTTSManager:
 
     @classmethod
     def get_managed_venv_python(cls) -> Optional[str]:
-        from app.core import config as app_config
+        from app.services import model_hub
 
-        venv_dir = app_config.DATA_DIR / "venvs" / "qwen3"
-        ready_manifest = venv_dir / ".ready.json"
-        py_rel = os.path.join("Scripts", "python.exe") if sys.platform == "win32" else os.path.join("bin", "python")
-        py_path = venv_dir / py_rel
-        if ready_manifest.is_file() and py_path.is_file():
-            return str(py_path)
-        return None
+        if model_hub.read_qwen_ready_manifest() is None:
+            return None
+        py_path = model_hub.get_qwen_venv_python()
+        return str(py_path) if py_path.is_file() else None
 
     @classmethod
     def get_python_executable(cls) -> Optional[str]:
@@ -163,6 +160,15 @@ class QwenTTSManager:
             )
         py_exe = cls.get_python_executable()
         if not py_exe:
+            from app.services import model_hub
+
+            state = model_hub.inspect_qwen_ready_state()
+            if state.get("needs_repair"):
+                return (
+                    False,
+                    "Ambiente Qwen3-TTS (GPU NVIDIA) está desatualizado ou inconsistente (.ready.json drift). "
+                    "Clique em Reparar (1-Click) em Configurações -> Voz -> Model Hub.",
+                )
             return (
                 False,
                 "Pacote Qwen3-TTS (GPU NVIDIA) não está instalado. Instale-o em Configurações -> Voz -> Model Hub (1-Click) ou use Kokoro / Edge-TTS.",

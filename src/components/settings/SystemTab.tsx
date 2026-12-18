@@ -408,12 +408,21 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                           }`}
                         />
                       )}
-                      <span className="text-zinc-300 truncate" title={detail}>
+                      <span className="text-zinc-300 truncate flex-1" title={detail}>
                         <strong className="text-amber-200 uppercase mr-1">
                           {formatDoctorCheckLabel(chk.id, doctorStrings)}:
                         </strong>
                         {detail}
                       </span>
+                      {chk.code === 'gpu_runtime_drift' && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveSection('voice')}
+                          className="px-2 py-0.5 border border-amber-500/60 bg-amber-950/40 text-amber-200 hover:text-white hover:border-orange-400 shrink-0"
+                        >
+                          {t.systemSec.doctorRepairActionBtn}
+                        </button>
+                      )}
                     </div>
                   );
                 })}

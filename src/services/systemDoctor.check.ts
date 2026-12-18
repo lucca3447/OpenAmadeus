@@ -25,6 +25,7 @@ const sampleStrings: DoctorLocaleStrings = {
     offline_voice_missing: 'No local weights',
     gpu_runtime_missing: 'GPU runtime missing',
     gpu_runtime_ready: 'GPU runtime ready',
+    gpu_runtime_drift: 'GPU runtime drift ({reasons})',
   },
   voiceTiers: {
     qwen3_local: 'Qwen3 Local',
@@ -64,6 +65,14 @@ assert.equal(
     sampleStrings,
   ),
   'Backend raw detail',
+);
+
+assert.equal(
+  formatDoctorCheckDetail(
+    { id: 'gpu_runtime', status: 'warn', code: 'gpu_runtime_drift', params: { reasons: 'requirements_changed' }, detail: 'fallback' },
+    sampleStrings,
+  ),
+  'GPU runtime drift (requirements_changed)',
 );
 
 assert.equal(formatVoiceTierLabel('qwen3_local', sampleStrings), 'Qwen3 Local');

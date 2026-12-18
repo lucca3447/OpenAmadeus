@@ -143,13 +143,18 @@ def probe_python_runtimes() -> Dict[str, Optional[str]]:
         "venv_core": ".venv",
     }
     found: Dict[str, Optional[str]] = {}
-    qwen_hub_dir = config.DATA_DIR / "venvs" / "qwen3"
-    qwen_hub_py = qwen_hub_dir / ("Scripts" if sys.platform == "win32" else "bin") / (
-        "python.exe" if sys.platform == "win32" else "python"
-    )
-    found["venv_qwen_hub"] = (
-        str(qwen_hub_py) if (qwen_hub_dir / ".ready.json").is_file() and qwen_hub_py.is_file() else None
-    )
+    qwen_hub_py_str: Optional[str] = None
+    try:
+        from app.services.model_hub import get_qwen_venv_python, inspect_qwen_ready_state
+
+        qwen_state = inspect_qwen_ready_state()
+        if qwen_state.get("installed"):
+            py_candidate = get_qwen_venv_python()
+            if py_candidate.is_file():
+                qwen_hub_py_str = str(py_candidate)
+    except Exception:
+        qwen_hub_py_str = None
+    found["venv_qwen_hub"] = qwen_hub_py_str
     for key, folder in names.items():
         match: Optional[str] = None
         for base in bases:
@@ -230,6 +235,7 @@ def _build_doctor_checks(
     weights_disk: Dict[str, Any],
     weights: Dict[str, bool],
     runtimes: Dict[str, Optional[str]],
+    qwen_drift_reasons: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     checks: List[Dict[str, Any]] = []
     if data_disk.get("writable"):
@@ -321,7 +327,16 @@ def _build_doctor_checks(
         or runtimes.get("venv_rvc")
         or runtimes.get("rvc_env")
     )
-    if gpu.get("available") and not has_gpu_venv:
+    if qwen_drift_reasons:
+        reasons_text = ", ".join(qwen_drift_reasons)
+        checks.append({
+            "id": "gpu_runtime",
+            "status": "warn",
+            "code": "gpu_runtime_drift",
+            "params": {"reasons": reasons_text},
+            "detail": f"GPU runtime drift detected ({reasons_text})",
+        })
+    elif gpu.get("available") and not has_gpu_venv:
         checks.append({
             "id": "gpu_runtime",
             "status": "warn",
@@ -355,7 +370,16 @@ def get_system_probe(force: bool = False) -> Dict[str, Any]:
     weights = probe_weights_inventory()
     uv_path = find_uv_executable()
     recommended = recommend_voice_tier(gpu, ram.get("total_mb"))
-    doctor = _build_doctor_checks(gpu, data_disk, weights_disk, weights, runtimes)
+    qwen_drift_reasons: List[str] = []
+    try:
+        from app.services.model_hub import inspect_qwen_ready_state
+
+        qwen_state = inspect_qwen_ready_state()
+        if qwen_state.get("needs_repair"):
+            qwen_drift_reasons = list(qwen_state.get("drift_reasons") or [])
+    except Exception:
+        qwen_drift_reasons = []
+    doctor = _build_doctor_checks(gpu, data_disk, weights_disk, weights, runtimes, qwen_drift_reasons=qwen_drift_reasons)
 
     result: Dict[str, Any] = {
         "os": platform.system(),

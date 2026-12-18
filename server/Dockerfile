@@ -1,5 +1,5 @@
 # Backend Dockerfile for Amadeus System (FastAPI + ChromaDB + Edge-TTS)
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \

@@ -28,6 +28,15 @@ async def install_voice_hub_item(item_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@router.post("/voice/hub/repair/{item_id}")
+async def repair_voice_hub_item(item_id: str) -> Dict[str, Any]:
+    try:
+        job_id = model_hub.start_repair_job(item_id)
+        return {"job_id": job_id, "item_id": item_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.post("/voice/hub/cancel/{job_id}")
 async def cancel_voice_hub_job(job_id: str) -> Dict[str, Any]:
     ok = model_hub.cancel_install_job(job_id)

@@ -12,6 +12,7 @@ export interface DoctorLocaleStrings {
     offline_voice_missing: string;
     gpu_runtime_missing: string;
     gpu_runtime_ready: string;
+    gpu_runtime_drift: string;
   };
   voiceTiers: Record<string, string>;
 }
