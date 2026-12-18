@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
@@ -15,16 +15,15 @@ import {
   Square,
 } from 'lucide-react';
 import { EMOTION_LABELS, getUiText } from '../i18n';
-import { OpenAmadeusMark } from './OpenAmadeusBrand';
+import { AvatarStage } from './AvatarStage';
 import {
   configureSpriteRuntime,
-  inferCameraFraming,
   normalizeEmotion,
-  resolveKurisuSprite,
   type CustomSpriteManifest,
 } from '../services/spriteCatalog';
 import type {
   CameraFraming,
+  CameraMode,
   CharacterPose,
   Emotion,
 } from '../types/amadeus';
@@ -51,12 +50,8 @@ const INITIAL_STATE: DesktopCompanionState = {
 export const FloatingCompanionApp: React.FC = () => {
   const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
   const [state, setState] = useState<DesktopCompanionState>(INITIAL_STATE);
-  const [isBlinking, setIsBlinking] = useState(false);
-  const [imageError, setImageError] = useState(false);
   const [showQuickInput, setShowQuickInput] = useState(false);
   const [draft, setDraft] = useState('');
-  const emotionRef = useRef(state.emotion);
-  emotionRef.current = state.emotion;
 
   useEffect(() => {
     document.documentElement.classList.add('companion-transparent');
@@ -80,42 +75,6 @@ export const FloatingCompanionApp: React.FC = () => {
     });
   }, [bridge]);
 
-  // Autonomous local blinking so Companion stays alive with zero idle IPC traffic
-  useEffect(() => {
-    let timer: number | null = null;
-    let cancelled = false;
-
-    const schedule = (fn: () => void, ms: number) => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        if (!cancelled) fn();
-      }, ms);
-    };
-
-    const nextBlink = () => {
-      const delay = Math.floor(Math.random() * 2400) + 3200;
-      schedule(() => {
-        const canonical = normalizeEmotion(emotionRef.current as Emotion);
-        if (canonical === 'eyes_closed' || canonical === 'wink') {
-          nextBlink();
-          return;
-        }
-        setIsBlinking(true);
-        schedule(() => {
-          setIsBlinking(false);
-          nextBlink();
-        }, 125);
-      }, delay);
-    };
-
-    nextBlink();
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, []);
-
   const emotion = (state.emotion || 'neutral') as Emotion;
   const canonicalEmotion = normalizeEmotion(emotion);
   const pose: CharacterPose =
@@ -124,22 +83,12 @@ export const FloatingCompanionApp: React.FC = () => {
       : state.pose === 'crossed_arms'
         ? 'crossed_arms'
         : 'default';
-  const activeCamera: CameraFraming =
+  const cameraMode: CameraMode =
     state.cameraMode === 'closeup' || state.cameraMode === 'medium' || state.cameraMode === 'full'
       ? state.cameraMode
-      : (state.camera as CameraFraming | undefined) || inferCameraFraming(emotion, pose);
-
-  const spriteUrl = resolveKurisuSprite(
-    emotion,
-    state.mouthState,
-    isBlinking && !state.isSpeaking,
-    pose,
-    activeCamera,
-  );
-
-  useEffect(() => {
-    setImageError(false);
-  }, [spriteUrl]);
+      : 'auto';
+  const camera = state.camera as CameraFraming | undefined;
+  const spriteRevision = state.spriteConfig?.revision ?? 1;
 
   const ui = getUiText(state.uiLang);
   const tc = ui.companionMode;
@@ -280,28 +229,22 @@ export const FloatingCompanionApp: React.FC = () => {
         </div>
       </div>
 
-      {/* Transparent Sprite Stage (Draggable body with dark halo for light/dark desktop contrast) */}
+      {/* Transparent Sprite Stage (via pluggable AvatarStageProps contract) */}
       <div className="companion-drag flex-1 min-h-0 flex items-center justify-center overflow-hidden py-1">
-        {spriteUrl && !imageError ? (
-          <img
-            src={spriteUrl}
-            alt={state.personaName}
-            draggable={false}
-            onError={() => setImageError(true)}
-            className="max-h-full max-w-full object-contain animate-amadeus-breathe"
-            style={{
-              filter:
-                'drop-shadow(0 6px 16px rgba(0, 0, 0, 0.92)) drop-shadow(0 0 12px rgba(249, 115, 22, 0.25))',
-            }}
-          />
-        ) : (
-          <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-full bg-[#09090b]/92 border-2 border-orange-400/90 shadow-[0_8px_28px_rgba(0,0,0,0.92)] flex flex-col items-center justify-center gap-1 text-center">
-            <OpenAmadeusMark showDockAccent className="w-12 h-12 sm:w-16 sm:h-16" title="OpenAmadeus" />
-            <span className="text-[9px] text-amber-200 uppercase tracking-widest">
-              {canonicalEmotion}
-            </span>
-          </div>
-        )}
+        <AvatarStage
+          variant="floating"
+          personaName={state.personaName}
+          emotion={emotion}
+          pose={pose}
+          camera={camera}
+          cameraMode={cameraMode}
+          spriteRevision={spriteRevision}
+          mouthState={state.mouthState}
+          isSpeaking={state.isSpeaking}
+          isListening={state.isListening}
+          isProcessing={state.isProcessing}
+          lang={state.uiLang}
+        />
       </div>
 
       {/* Bottom High-Contrast Subtitle & Quick Input Card */}

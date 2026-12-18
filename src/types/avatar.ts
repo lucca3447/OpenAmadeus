@@ -1,0 +1,28 @@
+import type { CameraFraming, CameraMode, CharacterPose, Emotion, MouthState } from './amadeus';
+
+export type AvatarRendererKind = 'sprite_2d';
+export type AvatarStageVariant = 'workbench' | 'floating';
+
+export interface AvatarStageProps {
+  emotion: Emotion;
+  pose?: CharacterPose;
+  camera?: CameraFraming;
+  cameraMode?: CameraMode;
+  onChangeCameraMode?: (mode: CameraMode) => void;
+  onOpenSpritesSetup?: () => void;
+  spriteRevision?: number;
+  personaName?: string;
+  isSpeaking: boolean;
+  isListening?: boolean;
+  isProcessing?: boolean;
+  /** Optional externally driven mouth state (used by Floating Companion IPC snapshots). */
+  mouthState?: MouthState;
+  memoryPulse?: number;
+  scanlines?: boolean;
+  /** Presentation mode: full framed workbench stage vs transparent floating overlay. */
+  variant?: AvatarStageVariant;
+  /** Invoked when the active sprite element loads, fails, or unmounts (used by alpha hit-testing). */
+  onSpriteImageChange?: (img: HTMLImageElement | null, url: string) => void;
+  className?: string;
+  lang?: string;
+}

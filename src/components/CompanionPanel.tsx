@@ -1,7 +1,7 @@
 ﻿import React from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { AffectState, CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
-import { AmadeusSpriteView } from './AmadeusSpriteView';
+import { AvatarStage } from './AvatarStage';
 import { AudioOscilloscope } from './AudioOscilloscope';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
 
@@ -69,7 +69,8 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
 
       {/* Center Precision Optical Stage Frame (Centered Sprite + Top Position Controls) */}
       <div className="relative flex-1 w-full flex items-center justify-center overflow-hidden my-3 border border-amber-900/55 bg-gradient-to-b from-[#120e0b]/90 via-[#080706]/95 to-[#050403] shadow-[inset_0_0_45px_rgba(0,0,0,0.95)]">
-        <AmadeusSpriteView
+        <AvatarStage
+          personaName={personaName}
           emotion={emotion}
           pose={pose}
           camera={camera}

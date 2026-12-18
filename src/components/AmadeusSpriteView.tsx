@@ -10,23 +10,8 @@ import {
 } from '../services/spriteCatalog';
 import { SpeechService } from '../services/speechService';
 import { Camera, ImagePlus, User } from 'lucide-react';
-
-interface AmadeusSpriteViewProps {
-  emotion: Emotion;
-  pose?: CharacterPose;
-  camera?: CameraFraming;
-  cameraMode?: CameraMode;
-  onChangeCameraMode?: (mode: CameraMode) => void;
-  onOpenSpritesSetup?: () => void;
-  spriteRevision?: number;
-  isSpeaking: boolean;
-  isListening?: boolean;
-  isProcessing?: boolean;
-  memoryPulse?: number;
-  scanlines?: boolean;
-  className?: string;
-  lang?: string;
-}
+import type { AvatarStageProps } from '../types/avatar';
+import { OpenAmadeusMark } from './OpenAmadeusBrand';
 
 const CAMERA_CYCLE: CameraMode[] = ['auto', 'closeup', 'medium', 'full'];
 const CAMERA_LABELS: Record<CameraFraming, string> = {
@@ -43,7 +28,7 @@ const POSE_LABELS: Record<'auto' | CharacterPose, string> = {
   backview: 'POSE: BACKVIEW',
 };
 
-export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
+export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
   emotion,
   pose = 'default',
   camera,
@@ -51,16 +36,22 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
   onChangeCameraMode,
   onOpenSpritesSetup,
   spriteRevision = 1,
+  personaName = 'OpenAmadeus Companion',
   isSpeaking,
   isListening = false,
   isProcessing = false,
+  mouthState: externalMouthState,
   memoryPulse = 0,
   scanlines = false,
+  variant = 'workbench',
+  onSpriteImageChange,
   className = '',
   lang,
 }) => {
+  const isFloating = variant === 'floating';
   const t = getUiText(lang).sprite;
-  const [mouthState, setMouthState] = useState<MouthState>('closed');
+  const [internalMouthState, setInternalMouthState] = useState<MouthState>('closed');
+  const mouthState = externalMouthState ?? internalMouthState;
   const [isBlinking, setIsBlinking] = useState(false);
   const [idleGazeOverride, setIdleGazeOverride] = useState<Emotion | null>(null);
 
@@ -227,14 +218,15 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
     };
   }, [emotion, effectivePose, isSpeaking, isProcessing, isListening]);
 
-  // Acoustic & Syllable 3-Stage Lip-Sync + Voice Amplitude Reactivity
+  // Acoustic & Syllable 3-Stage Lip-Sync + Voice Amplitude Reactivity (skipped when externally driven)
   useEffect(() => {
+    if (externalMouthState !== undefined) return;
     if (!isSpeaking) {
       if (lipFlapIntervalRef.current) {
         clearInterval(lipFlapIntervalRef.current);
         lipFlapIntervalRef.current = null;
       }
-      setMouthState('closed');
+      setInternalMouthState('closed');
       voiceAmpRef.current = 0;
       syncStageDom(false, isListening);
       return;
@@ -244,7 +236,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
 
     const unsubscribe = SpeechService.addLipSyncListener((isOpen, amplitude, formantMouth) => {
       if (!isSpeaking) {
-        setMouthState('closed');
+        setInternalMouthState('closed');
         voiceAmpRef.current = 0;
         syncStageDom(false, isListening);
         return;
@@ -256,13 +248,13 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
       syncStageDom(true, isListening);
 
       if (formantMouth) {
-        setMouthState(formantMouth);
+        setInternalMouthState(formantMouth);
       } else if (!isOpen) {
-        setMouthState('closed');
+        setInternalMouthState('closed');
       } else if (amplitude > 0.45) {
-        setMouthState('open');
+        setInternalMouthState('open');
       } else {
-        setMouthState('half');
+        setInternalMouthState('half');
       }
     });
 
@@ -273,7 +265,7 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
         flapStep = (flapStep + 1) % 4;
         const states: MouthState[] = ['closed', 'half', 'open', 'half'];
         const amps = [0.05, 0.3, 0.65, 0.25];
-        setMouthState(states[flapStep]);
+        setInternalMouthState(states[flapStep]);
         voiceAmpRef.current = amps[flapStep];
         syncStageDom(true, isListening);
       }
@@ -285,11 +277,11 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
         clearInterval(lipFlapIntervalRef.current);
         lipFlapIntervalRef.current = null;
       }
-      setMouthState('closed');
+      setInternalMouthState('closed');
       voiceAmpRef.current = 0;
       syncStageDom(false, isListening);
     };
-  }, [isSpeaking]);
+  }, [isSpeaking, externalMouthState]);
 
   const activeBlinking = isBlinking && !isSpeaking;
   const currentFrameUrl = resolveKurisuSprite(
@@ -354,6 +346,15 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
     setImageError(false);
   }, [currentFrameUrl]);
 
+  const onSpriteImageChangeRef = useRef(onSpriteImageChange);
+  onSpriteImageChangeRef.current = onSpriteImageChange;
+
+  useEffect(() => {
+    return () => {
+      onSpriteImageChangeRef.current?.(null, '');
+    };
+  }, []);
+
   const isAgitated =
     canonicalEmotion === 'blushing' ||
     canonicalEmotion === 'annoyed' ||
@@ -363,6 +364,45 @@ export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
     canonicalEmotion === 'holding_back_tears';
 
   const breatheClass = isAgitated ? 'animate-amadeus-breathe-fast' : 'animate-amadeus-breathe';
+
+  if (isFloating) {
+    return (
+      <div className={`w-full h-full flex items-center justify-center overflow-hidden select-none bg-transparent ${className}`}>
+        {currentFrameUrl && !imageError ? (
+          <img
+            ref={spriteImgRef}
+            src={currentFrameUrl}
+            alt={personaName}
+            crossOrigin="anonymous"
+            draggable={false}
+            onError={() => {
+              setImageError(true);
+              onSpriteImageChangeRef.current?.(null, '');
+            }}
+            onLoad={(e) => {
+              setImageError(false);
+              onSpriteImageChangeRef.current?.(e.currentTarget, currentFrameUrl);
+            }}
+            className={`max-h-full max-w-full object-contain ${breatheClass}`}
+            style={{
+              filter:
+                'drop-shadow(0 6px 16px rgba(0, 0, 0, 0.92)) drop-shadow(0 0 12px rgba(249, 115, 22, 0.25))',
+            }}
+          />
+        ) : (
+          <div
+            data-companion-opaque="true"
+            className="w-24 h-24 sm:w-32 sm:h-32 rounded-full bg-[#09090b]/92 border-2 border-orange-400/90 shadow-[0_8px_28px_rgba(0,0,0,0.92)] flex flex-col items-center justify-center gap-1 text-center"
+          >
+            <OpenAmadeusMark showDockAccent className="w-12 h-12 sm:w-16 sm:h-16" title="OpenAmadeus" />
+            <span className="text-[9px] text-amber-200 uppercase tracking-widest">
+              {canonicalEmotion}
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

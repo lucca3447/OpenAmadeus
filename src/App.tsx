@@ -22,7 +22,7 @@ import {
 } from './services/backendService';
 import { SpeechService } from './services/speechService';
 import { CallHeader } from './components/CallHeader';
-import { AmadeusSpriteView } from './components/AmadeusSpriteView';
+import { AvatarStage } from './components/AvatarStage';
 import { configureSpriteRuntime, preloadPrimarySprites } from './services/spriteCatalog';
 import { AudioOscilloscope } from './components/AudioOscilloscope';
 import { SubtitleBox } from './components/SubtitleBox';
@@ -1044,8 +1044,9 @@ export const App: React.FC = () => {
         ) : (
           <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between items-center relative overflow-hidden">
             <div className="relative flex-1 w-full min-h-0 overflow-hidden flex items-center justify-center">
-              <AmadeusSpriteView
+              <AvatarStage
                 lang={uiLang}
+                personaName={persona.name}
                 emotion={currentEmotion}
                 pose={currentPose}
                 camera={currentCamera}
