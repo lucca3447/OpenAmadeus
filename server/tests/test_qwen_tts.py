@@ -317,6 +317,63 @@ class TestQwenTTS(unittest.TestCase):
         self.assertEqual(res, "connected-stream")
         self.assertEqual(attempts, [("fresh.trycloudflare.com", 443), ("104.16.230.132", 443)])
 
+    def test_speakable_guard_inline_code_and_audio_circuit_breaker(self):
+        import json
+        import numpy as np
+        from app.services.voice_service import clean_speech_text, clean_text_for_tts
+        from app.services.qwen_tts.qwen_manager import estimate_qwen_max_new_tokens
+        from app.services.qwen_tts.qwen_worker import (
+            estimate_segment_max_tokens,
+            prepare_worker_segments,
+            sanitize_audio_chunk,
+            sanitize_for_qwen,
+            _to_pcm16,
+        )
+
+        # Punctuation-only / hesitation-only / symbol-dense inline code must never become bare "."
+        for non_speakable in ("...", ".", "?!", "`const fn = (x) => x?.a ?? {};` ..."):
+            self.assertEqual(clean_text_for_tts(non_speakable, lang="pt"), "", msg=non_speakable)
+            self.assertEqual(sanitize_for_qwen(non_speakable, language="Portuguese"), "", msg=non_speakable)
+            self.assertEqual(prepare_worker_segments(non_speakable, language="Japanese"), [], msg=non_speakable)
+        self.assertEqual(clean_text_for_tts("Hmm...", lang="pt"), "")
+        self.assertEqual(sanitize_for_qwen("Hmm...", language="Portuguese"), "")
+
+        # Short readable inline code is preserved cleanly
+        self.assertIn("for i in range", clean_speech_text("Vai começar? `for i in range` ..."))
+        self.assertIn("range 10", clean_text_for_tts("Use `range(10)` aqui.", lang="pt"))
+
+        # Dynamic max_new_tokens caps short sentences well below 2048
+        self.assertLess(estimate_qwen_max_new_tokens("for i in range", "Japanese"), 256)
+        self.assertLess(estimate_segment_max_tokens("それだけよ。", "Japanese"), 160)
+        self.assertLess(estimate_segment_max_tokens("Teste curto.", "Portuguese"), 160)
+
+        # Normal Kurisu emotional speech (RMS ~0.215) passes untouched
+        t = np.linspace(0, 0.5, 12000, dtype=np.float32)
+        normal_speech = 0.30 * np.sin(2 * np.pi * 320 * t)  # RMS ~0.212
+        safe_norm, corrupted_norm = sanitize_audio_chunk(normal_speech)
+        self.assertFalse(corrupted_norm)
+        self.assertEqual(safe_norm.shape, normal_speech.shape)
+
+        # NaN/Inf and sustained clipping blasts trip the circuit-breaker
+        nan_chunk = np.full(1000, np.nan, dtype=np.float32)
+        safe_nan, corrupted_nan = sanitize_audio_chunk(nan_chunk)
+        self.assertTrue(corrupted_nan)
+        self.assertTrue(np.isfinite(safe_nan).all())
+        self.assertEqual(len(_to_pcm16(nan_chunk)), 2000)
+
+        blast_chunk = np.ones(2400, dtype=np.float32) * 0.995
+        safe_blast, corrupted_blast = sanitize_audio_chunk(blast_chunk)
+        self.assertTrue(corrupted_blast)
+        self.assertLessEqual(float(np.max(np.abs(safe_blast))), 0.41)
+
+        # Colab notebook parity check: JSON valid and JA sanitizer preserves Japanese punctuation without trailing ASCII '.'
+        nb_path = SERVER_DIR.parent / "notebooks" / "Amadeus_Qwen3_TTS_Colab.ipynb"
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        step3_src = "".join(nb["cells"][3]["source"])
+        self.assertIn("def sanitize_for_qwen(text: str, language: str = \"Portuguese\")", step3_src)
+        self.assertIn("def sanitize_audio_chunk(chunk: np.ndarray):", step3_src)
+        self.assertIn("language=req.language or \"Portuguese\"", step3_src)
+
 
 if __name__ == "__main__":
     unittest.main()

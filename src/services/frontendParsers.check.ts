@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   splitSseBlocks,
   parseSseJsonBlock,
+  normalizeInlineCodeForSpeech,
   stripSpeechMarkdownAndBold,
   stripThinkingTagsText,
 } from './frontendParsers.ts';
+import { normalizeForSpeech } from './speechDsp.ts';
 
 // 1. SSE chunking across CRLF / LF boundaries & EOF flush
 const first = splitSseBlocks('data: {"event":"meta","emotion":"smile"}\r\n\r\ndata: {"event":"sen');
@@ -47,5 +49,15 @@ assert.equal(
   stripThinkingTagsText('Texto visível.<thought>cortado sem fechar'),
   'Texto visível.'
 );
+
+// 5. Inline code normalization & non-speakable punctuation guard
+assert.equal(normalizeInlineCodeForSpeech('for i in range'), 'for i in range');
+assert.equal(normalizeInlineCodeForSpeech('range(10)'), 'range 10');
+assert.equal(normalizeInlineCodeForSpeech('const fn = (x) => x?.a ?? {};'), '');
+assert.equal(normalizeInlineCodeForSpeech('C:\\Users\\foo\\bar.py'), '');
+const inlineSpoken = normalizeForSpeech('Hehe, vai começar um loop agora? `for i in range` ...', 'pt-BR');
+assert.ok(inlineSpoken.includes('for i in range'), 'short readable inline code preserved for speech');
+assert.equal(normalizeForSpeech('...', 'pt-BR'), '');
+assert.equal(normalizeForSpeech('`const x = () => {};` ...', 'pt-BR'), '');
 
 console.log('frontendParsers: all checks passed');

@@ -189,6 +189,16 @@ def kill_process_on_port(port: Optional[int] = None):
         pass
 
 
+def estimate_qwen_max_new_tokens(text: str, language: str = "Portuguese") -> int:
+    """Computes a bounded 12Hz codec token budget proportional to text length to prevent EOS runaways."""
+    clean = (text or "").strip()
+    norm_lang = (language or "Portuguese").strip().lower()
+    is_ja = norm_lang.startswith(("jap", "ja")) or any("\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9faf" for ch in clean)
+    if is_ja:
+        return min(768, max(96, len(clean) * 6 + 48))
+    return min(768, max(96, int(len(clean) * 2.2) + 48))
+
+
 class QwenTTSManager:
     @classmethod
     def get_client(cls) -> httpx.AsyncClient:
@@ -635,7 +645,7 @@ class QwenTTSManager:
                     "temperature": 0.75,
                     "top_p": 0.85,
                     "repetition_penalty": 1.05,
-                    "max_new_tokens": 2048,
+                    "max_new_tokens": estimate_qwen_max_new_tokens(text, language or "Portuguese"),
                 },
                 timeout=httpx.Timeout(90.0, connect=5.0, read=90.0),
             )

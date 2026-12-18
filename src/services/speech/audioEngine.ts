@@ -18,6 +18,7 @@ export class SpeechAudioEngine {
   private analyser: AnalyserNode | null = null;
   private makeUpGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private safetyLimiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
 
   readonly activeSources: Set<AudioBufferSourceNode> = new Set();
@@ -49,6 +50,14 @@ export class SpeechAudioEngine {
       this.compressor.attack.setValueAtTime(0.003, this.audioCtx.currentTime);
       this.compressor.release.setValueAtTime(0.25, this.audioCtx.currentTime);
 
+      // Brickwall ear-protection limiter (-2 dBFS ceiling) against unexpected neural TTS blasts
+      this.safetyLimiter = this.audioCtx.createDynamicsCompressor();
+      this.safetyLimiter.threshold.setValueAtTime(-2, this.audioCtx.currentTime);
+      this.safetyLimiter.knee.setValueAtTime(0, this.audioCtx.currentTime);
+      this.safetyLimiter.ratio.setValueAtTime(20, this.audioCtx.currentTime);
+      this.safetyLimiter.attack.setValueAtTime(0.001, this.audioCtx.currentTime);
+      this.safetyLimiter.release.setValueAtTime(0.05, this.audioCtx.currentTime);
+
       this.masterGain = this.audioCtx.createGain();
       this.masterGain.gain.value = 1.0;
 
@@ -58,7 +67,8 @@ export class SpeechAudioEngine {
 
       // Audio Graph routing
       this.makeUpGain.connect(this.compressor);
-      this.compressor.connect(this.masterGain);
+      this.compressor.connect(this.safetyLimiter);
+      this.safetyLimiter.connect(this.masterGain);
       this.masterGain.connect(this.analyser);
       this.analyser.connect(this.audioCtx.destination);
     }

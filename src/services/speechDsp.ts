@@ -112,6 +112,10 @@ export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): str
 
   text = text.replace(/\.{4,}/g, '...');
   text = text.replace(/\s+/g, ' ').trim();
+  // Never dispatch punctuation-only strings (e.g. "..." or ".") to neural TTS
+  if (!/[\p{L}\p{N}]/u.test(text)) {
+    return '';
+  }
   return text;
 }
 

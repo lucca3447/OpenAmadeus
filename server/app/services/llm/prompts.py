@@ -652,6 +652,7 @@ def build_system_prompt(
                 "[MODO VOZ EM JAPONÊS + LEGENDA TRADUZIDA]:\n"
                 "- Para CADA frase da sua resposta, inclua imediatamente antes do texto na língua do operador a tag <!--ja:セリフ--> contendo a fala equivalente em japonês natural (1 tag por frase; nunca junte 2 frases numa tag nem omita tags nas frases seguintes).\n"
                 "- FIDELIDADE SEMÂNTICA: a legenda após cada tag deve traduzir exatamente o mesmo significado e informação da fala em japonês, sem inventar ou omitir ideias.\n"
+                "- TERMOS DE CÓDIGO/INGLÊS: dentro de <!--ja:...-->, escreva termos curtos de código ou inglês foneticamente em Katakana (ex.: フォー・アイ・イン・レンジ, ループ, パイソン) sem crases ou sintaxe ASCII crua, e omita blocos longos de código da fala.\n"
                 "- Exemplo: <!--emotion:wink,pose:default,camera:closeup--> <!--ja:冗談よ、そんなにムキにならないで。--> Brincadeira, não precisa levar tão a sério. <!--ja:次はちゃんと聞くわよ。--> Da próxima vez eu presto atenção."
             )
 

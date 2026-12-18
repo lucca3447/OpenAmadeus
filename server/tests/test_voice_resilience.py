@@ -153,6 +153,51 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
             qwen_worker.model = orig_model
             qwen_worker.active_backend = orig_backend
 
+    async def test_tts_endpoint_returns_204_for_non_speakable_and_400_for_blank(self):
+        client = TestClient(app)
+        with patch("app.services.voice_service.QwenTTSManager.synthesize", new_callable=AsyncMock) as mock_synth:
+            res_blank = client.post("/api/tts", json={"text": "   ", "engine": "qwen3"})
+            self.assertEqual(res_blank.status_code, 400)
+
+            res_punct = client.post("/api/tts", json={"text": "...", "engine": "qwen3"})
+            self.assertEqual(res_punct.status_code, 204)
+
+            res_hes = client.post("/api/tts", json={"text": "Hmm...", "engine": "qwen3", "lang": "pt"})
+            self.assertEqual(res_hes.status_code, 204)
+            mock_synth.assert_not_called()
+
+    async def test_qwen_worker_aborts_segment_on_acoustic_blast(self):
+        import numpy as np
+        from app.services.qwen_tts import qwen_worker
+
+        class BlastModel:
+            def __init__(self):
+                self.yielded = 0
+
+            def generate_custom_voice_streaming(self, **kwargs):
+                self.yielded += 1
+                yield np.full(2400, 0.1, dtype=np.float32), 24000, None
+                self.yielded += 1
+                yield np.full(2400, 0.999, dtype=np.float32), 24000, None  # sustained blast
+                self.yielded += 1
+                yield np.full(2400, 0.999, dtype=np.float32), 24000, None  # must never be reached
+
+        mock_model = BlastModel()
+        orig_model = qwen_worker.model
+        orig_backend = qwen_worker.active_backend
+        try:
+            qwen_worker.model = mock_model
+            qwen_worker.active_backend = "faster"
+            req = qwen_worker.SynthesizeRequest(text="Teste de disjuntor acústico.")
+            resp = await qwen_worker.synthesize_stream(req)
+            chunks = [c async for c in resp.body_iterator]
+            self.assertEqual(mock_model.yielded, 2)
+            self.assertEqual(len(chunks), 2)  # 1 normal chunk + 1 short fade-out chunk
+            self.assertLess(len(chunks[1]), len(chunks[0]))
+        finally:
+            qwen_worker.model = orig_model
+            qwen_worker.active_backend = orig_backend
+
     async def test_voice_service_skips_kokoro_on_english_and_japanese(self):
         async def fake_edge_stream(*args, **kwargs):
             yield b"ID3mockmp3"

@@ -45,6 +45,58 @@ def _enter_torch_inference():
 
 RAMP_LEN = 120  # 5 ms @ 24 kHz for C0 amplitude continuity across chunk seams
 ramp_weights = np.linspace(1.0, 0.0, RAMP_LEN, dtype=np.float32)
+_DENSE_CODE_SYNTAX_RE = re.compile(r"://|[\\/]\S+[\\/]|[{};]|=>|::|&&|\|\||</|/>|==|!=|<=|>=|[$@\\]")
+
+
+def _has_speakable_text(text: str) -> bool:
+    return any(ch.isalnum() for ch in (text or ""))
+
+
+def _normalize_inline_code_for_speech(inner: str) -> str:
+    trimmed = (inner or "").strip()
+    if not trimmed or len(trimmed) > 48 or _DENSE_CODE_SYNTAX_RE.search(trimmed):
+        return ""
+    non_space = re.sub(r"\s+", "", trimmed)
+    if not non_space:
+        return ""
+    speakable = sum(1 for ch in non_space if ch.isalnum())
+    if speakable == 0 or (len(non_space) - speakable) / len(non_space) > 0.30:
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"[_()\[\]:,/\-.]+", " ", trimmed)).strip()
+
+
+def estimate_segment_max_tokens(seg_text: str, language: str = "Portuguese") -> int:
+    """Per-segment 12Hz codec token budget to stop missed-EOS hallucinations quickly."""
+    clean = (seg_text or "").strip()
+    norm_lang = (language or "Portuguese").strip().lower()
+    is_ja = norm_lang.startswith(("jap", "ja")) or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", clean))
+    if is_ja:
+        return min(512, max(96, len(clean) * 6 + 48))
+    return min(640, max(96, int(len(clean) * 2.2) + 48))
+
+
+def sanitize_audio_chunk(chunk: np.ndarray) -> tuple[np.ndarray, bool]:
+    """
+    Sanitizes NaN/Inf and detects neural codec explosions (sustained clipping / extreme RMS).
+    Returns (safe_chunk, is_corrupted). Normal Kurisu speech RMS is 0.033-0.215.
+    """
+    arr = np.asarray(chunk, dtype=np.float32).copy()
+    if arr.size == 0:
+        return arr, False
+    finite_mask = np.isfinite(arr)
+    non_finite_ratio = float(1.0 - np.mean(finite_mask))
+    if non_finite_ratio > 0.0:
+        arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+        if non_finite_ratio > 0.01:
+            return np.zeros_like(arr), True
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    clipped_ratio = float(np.mean(np.abs(arr) >= 0.98))
+    is_corrupted = (rms >= 0.55 and clipped_ratio >= 0.05) or rms >= 0.72 or clipped_ratio >= 0.20
+    if is_corrupted:
+        fade_len = min(240, arr.size)  # 10 ms fade-out at 24 kHz
+        fade_out = np.clip(arr[:fade_len], -0.4, 0.4) * np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+        return fade_out, True
+    return arr, False
 
 
 def apply_boundary_continuity(chunk: np.ndarray, prev_sample: Optional[float]) -> np.ndarray:
@@ -53,7 +105,7 @@ def apply_boundary_continuity(chunk: np.ndarray, prev_sample: Optional[float]) -
     based on the last sample of the previous chunk, eliminating amplitude jumps without
     attenuating volume to zero.
     """
-    if prev_sample is None or len(chunk) < RAMP_LEN:
+    if prev_sample is None or not np.isfinite(prev_sample) or abs(prev_sample) > 1.0 or len(chunk) < RAMP_LEN:
         return chunk
     smoothed = chunk.copy()
     delta = prev_sample - smoothed[0]
@@ -64,15 +116,23 @@ def apply_boundary_continuity(chunk: np.ndarray, prev_sample: Optional[float]) -
 def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
     """
     Worker-level safety sanitizer for starrydark/Makise_Kurisu_Qwen3_TTS:
-    - Strips HTML comments, markdown, and emotes
+    - Strips HTML comments, markdown, fenced code blocks, and emotes
+    - Preserves short readable inline code spans while skipping long/symbol-dense code
     - Converts interrobangs ('?!', '!?') to '?'
     - When language is Portuguese, converts exclamation marks ('!') to '.' to prevent Japanese glottal-stop clipping
     - Strips non-lexical hesitation vocables ('Hum', 'Hmm', 'U-um', 'Uhm') in Portuguese
     - De-stutters single-letter prefixes ('Q-quem' -> 'Quem')
     - Replaces mid-sentence ellipses ('...', '…') with ', ' to prevent 2-3s silent gaps
+    - Returns '' if no speakable alphanumeric/CJK character remains (never sends bare '.')
     - Ensures terminal punctuation ('.', '?', '!', '。', '？', '！') for clean EOS
     """
     s = re.sub(r"<!--[^>]*-->", "", text or "")
+    s = re.sub(r"```[\s\S]*?(?:```|$)", " ", s)
+    s = re.sub(
+        r"`([^`\n]+)`",
+        lambda m: f" {spoken} " if (spoken := _normalize_inline_code_for_speech(m.group(1))) else " ",
+        s,
+    )
     s = re.sub(r"\*[^*]+\*", "", s)
     s = re.sub(r'''[*_~`#"'«»]''', "", s)
     s = re.sub(r"[…‥]", "...", s)
@@ -102,6 +162,8 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
         # Drop ASCII spaces inserted when multiple Japanese tags are joined
         s = re.sub(r"(?<=[\u3000-\u30ff\u4e00-\u9faf\uff01-\uff60])\s+(?=[\u3000-\u30ff\u4e00-\u9faf\uff01-\uff60])", "", s)
         s = re.sub(r"\s+", " ", s).strip()
+        if not _has_speakable_text(s):
+            return ""
         tail_base = s.rstrip("」』）\"')］]")
         if tail_base and tail_base[-1] not in ".?!。？！":
             s += "。"
@@ -115,6 +177,8 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
     s = re.sub(r"^[,;:\s]+", "", s)
     s = re.sub(r"\s+([.,?!])", r"\1", s)
     s = re.sub(r"\s+", " ", s).strip()
+    if not _has_speakable_text(s):
+        return ""
     if s and s[0].islower():
         s = s[0].upper() + s[1:]
     term_chars = ".?" if is_pt else ".?!"
@@ -421,7 +485,8 @@ async def abort_active_generation():
 
 
 def _to_pcm16(chunk: np.ndarray) -> bytes:
-    return (np.clip(chunk, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
+    safe = np.nan_to_num(np.asarray(chunk, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    return (np.clip(safe, -0.98, 0.98) * 32767).astype(np.int16).tobytes()
 
 
 def _iter_audio(segments: list[str], req: SynthesizeRequest, is_cancelled):
@@ -430,7 +495,8 @@ def _iter_audio(segments: list[str], req: SynthesizeRequest, is_cancelled):
     eff_temp = 0.75 if (req.temperature is None or req.temperature <= 0.65) else float(req.temperature)
     eff_top_p = min(req.top_p if req.top_p is not None else 0.85, 0.95)
     eff_rep = max(req.repetition_penalty if req.repetition_penalty is not None else 1.05, 1.05)
-    eff_max_tokens = min(req.max_new_tokens if req.max_new_tokens is not None else 1024, 1024)
+    req_max_tokens = min(req.max_new_tokens if req.max_new_tokens is not None else 1024, 1024)
+    eff_lang = req.language or "Portuguese"
 
     prev_sample = None
     for seg_idx, seg_text in enumerate(segments):
@@ -441,26 +507,36 @@ def _iter_audio(segments: list[str], req: SynthesizeRequest, is_cancelled):
             prev_sample = float(pause_chunk[-1])
             yield pause_chunk, 24000
 
+        seg_max_tokens = min(req_max_tokens, estimate_segment_max_tokens(seg_text, eff_lang))
+        emitted_in_seg = False
         if active_backend == "faster" and hasattr(model, "generate_custom_voice_streaming"):
             stream_gen = model.generate_custom_voice_streaming(
                 text=seg_text,
                 speaker=req.speaker or "kurisu",
-                language=req.language or "Portuguese",
+                language=eff_lang,
                 instruct=effective_instruct,
                 chunk_size=8,
                 temperature=eff_temp,
                 top_p=eff_top_p,
                 repetition_penalty=eff_rep,
-                max_new_tokens=eff_max_tokens,
+                max_new_tokens=seg_max_tokens,
             )
             try:
                 for audio_chunk, sr, _ in stream_gen:
                     if is_cancelled():
                         break
-                    chunk = np.asarray(audio_chunk, dtype=np.float32).copy()
+                    chunk, corrupted = sanitize_audio_chunk(audio_chunk)
+                    if corrupted:
+                        print(f"[Qwen3 Worker] Acoustic blast/NaN guard tripped on segment {seg_idx}; aborting segment.")
+                        if emitted_in_seg and len(chunk) > 0:
+                            chunk = apply_boundary_continuity(chunk, prev_sample)
+                            prev_sample = float(chunk[-1])
+                            yield chunk, sr
+                        break
                     chunk = apply_boundary_continuity(chunk, prev_sample)
                     if len(chunk) > 0:
                         prev_sample = float(chunk[-1])
+                        emitted_in_seg = True
                     yield chunk, sr
             finally:
                 try:
@@ -471,22 +547,30 @@ def _iter_audio(segments: list[str], req: SynthesizeRequest, is_cancelled):
             wavs, sr = model.generate_custom_voice(
                 text=seg_text,
                 speaker=req.speaker or "kurisu",
-                language=req.language or "Portuguese",
+                language=eff_lang,
                 instruct=effective_instruct,
                 temperature=eff_temp,
                 top_p=eff_top_p,
                 repetition_penalty=eff_rep,
-                max_new_tokens=eff_max_tokens,
+                max_new_tokens=seg_max_tokens,
             )
             full_audio = np.asarray(wavs[0], dtype=np.float32)
             chunk_len = int(sr * 0.64)
             for i in range(0, len(full_audio), chunk_len):
                 if is_cancelled():
                     break
-                chunk = full_audio[i:i + chunk_len].copy()
+                chunk, corrupted = sanitize_audio_chunk(full_audio[i:i + chunk_len])
+                if corrupted:
+                    print(f"[Qwen3 Worker] Acoustic blast/NaN guard tripped on segment {seg_idx}; aborting segment.")
+                    if emitted_in_seg and len(chunk) > 0:
+                        chunk = apply_boundary_continuity(chunk, prev_sample)
+                        prev_sample = float(chunk[-1])
+                        yield chunk, sr
+                    break
                 chunk = apply_boundary_continuity(chunk, prev_sample)
                 if len(chunk) > 0:
                     prev_sample = float(chunk[-1])
+                    emitted_in_seg = True
                 yield chunk, sr
 
 
