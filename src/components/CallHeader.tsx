@@ -16,6 +16,8 @@ import {
   PictureInPicture2,
   ArrowUpCircle,
   MoreHorizontal,
+  Gamepad2,
+  Music,
   X,
 } from 'lucide-react';
 import type { DesktopUpdateInfo } from '../types/desktop';
@@ -53,6 +55,8 @@ interface CallHeaderProps {
   visionLive?: boolean;
   visionModeLabel?: string;
   onToggleCompanionMode?: () => void;
+  isGamePaused?: boolean;
+  nowPlaying?: string | null;
   updateInfo?: DesktopUpdateInfo | null;
   onOpenUpdateRelease?: () => void;
   onDismissUpdate?: () => void;
@@ -119,6 +123,8 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   visionLive = false,
   visionModeLabel,
   onToggleCompanionMode,
+  isGamePaused = false,
+  nowPlaying = null,
   updateInfo,
   onOpenUpdateRelease,
   onDismissUpdate,
@@ -249,6 +255,24 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
 
       {/* Right: Interactive Subsystem Status Pills & Workbench Controls */}
       <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
+        {isGamePaused && (
+          <span
+            title="Fullscreen game detected — proactive checks paused & local VRAM freed"
+            className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold uppercase tracking-wider"
+          >
+            <Gamepad2 className="w-3 h-3 shrink-0" />
+            <span>VRAM FREE</span>
+          </span>
+        )}
+        {!isGamePaused && nowPlaying && (
+          <span
+            title={nowPlaying}
+            className="hidden 2xl:inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-[170px]"
+          >
+            <Music className="w-3 h-3 text-orange-400 shrink-0" />
+            <span className="truncate">{nowPlaying}</span>
+          </span>
+        )}
         {/* LLM Subsystem Pill */}
         <button
           type="button"

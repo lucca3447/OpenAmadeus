@@ -65,6 +65,8 @@ export interface DesktopCompanionState {
   visionPaused?: boolean;
   proactiveMode?: 'off' | 'silent' | 'voice';
   proactiveChecking?: boolean;
+  isGamePaused?: boolean;
+  nowPlaying?: string | null;
   spriteConfig?: {
     backendBaseUrl: string;
     activePackId: string;

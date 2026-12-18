@@ -36,6 +36,8 @@ export const DEFAULT_LLM_SETTINGS: LLMFallbackSettings = {
   allowAutoOpenMedia: false,
   enableSubtext: false,
   enableReasoning: false,
+  autoPauseGames: true,
+  musicSensorEnabled: true,
 };
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {

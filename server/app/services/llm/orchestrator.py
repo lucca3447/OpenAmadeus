@@ -355,6 +355,11 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 if visual_parts["prompt_suffix"]
                 else base_msg
             )
+            raw_media = re.sub(r"[\x00-\x1f\x7f]+", " ", (getattr(req, "nowPlaying", None) or "")).strip()[:160]
+            if raw_media:
+                is_sens_media, _ = is_sensitive_window_title(raw_media)
+                if not is_sens_media:
+                    effective_user_prompt = f'{effective_user_prompt}\n[AMBIENT MEDIA: Listening to "{raw_media}"]'
 
         return (
             persona, session_id, history_turns, context_summary, system_event, is_system_event,

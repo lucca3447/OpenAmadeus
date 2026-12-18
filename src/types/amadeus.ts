@@ -47,6 +47,8 @@ export interface LLMFallbackSettings {
   allowAutoOpenMedia?: boolean;
   enableSubtext?: boolean;
   enableReasoning?: boolean;
+  autoPauseGames?: boolean;
+  musicSensorEnabled?: boolean;
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom';

@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   Eye,
   EyeOff,
+  Gamepad2,
   GripHorizontal,
   Loader2,
   Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Music,
   Phone,
   Send,
   Sparkles,
@@ -472,6 +474,24 @@ export const FloatingCompanionApp: React.FC = () => {
             {state.micError && (
               <div className="text-[11px] leading-snug text-rose-200 bg-rose-950/50 border border-rose-500/40 rounded px-2 py-1 font-sans break-words">
                 {state.micError}
+              </div>
+            )}
+
+            {(state.isGamePaused || state.nowPlaying) && (
+              <div className="flex items-center gap-1.5 text-[10px] text-amber-200/90 truncate">
+                {state.isGamePaused ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 font-bold uppercase">
+                    <Gamepad2 className="w-3 h-3 shrink-0" />
+                    <span>GAME · VRAM FREE</span>
+                  </span>
+                ) : (
+                  state.nowPlaying && (
+                    <span className="inline-flex items-center gap-1 text-amber-200/85 truncate" title={state.nowPlaying}>
+                      <Music className="w-3 h-3 text-orange-400 shrink-0" />
+                      <span className="truncate">{state.nowPlaying}</span>
+                    </span>
+                  )
+                )}
               </div>
             )}
 

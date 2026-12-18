@@ -747,6 +747,74 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                 <p className="text-[10px] text-zinc-400 font-sans leading-snug">
                   {t.systemSec.mcpAutoOpenDesc}
                 </p>
+
+                <div className="pt-2 mt-2 border-t border-zinc-800/70 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-amber-200/90 font-bold">
+                      {t.systemSec.autoPauseGamesLabel}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={llmSettings.autoPauseGames !== false}
+                        onClick={() =>
+                          onSaveLlmSettings({ ...llmSettings, autoPauseGames: true })
+                        }
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={llmSettings.autoPauseGames === false}
+                        onClick={() =>
+                          onSaveLlmSettings({ ...llmSettings, autoPauseGames: false })
+                        }
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+                    {t.systemSec.autoPauseGamesDesc}
+                  </p>
+                </div>
+
+                <div className="pt-2 mt-2 border-t border-zinc-800/70 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-amber-200/90 font-bold">
+                      {t.systemSec.musicSensorLabel}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={llmSettings.musicSensorEnabled !== false}
+                        onClick={() =>
+                          onSaveLlmSettings({ ...llmSettings, musicSensorEnabled: true })
+                        }
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        className="engraved-toggle"
+                        data-active={llmSettings.musicSensorEnabled === false}
+                        onClick={() =>
+                          onSaveLlmSettings({ ...llmSettings, musicSensorEnabled: false })
+                        }
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+                    {t.systemSec.musicSensorDesc}
+                  </p>
+                </div>
               </div>
             )}
           </div>

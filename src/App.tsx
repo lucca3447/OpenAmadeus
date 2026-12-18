@@ -44,6 +44,7 @@ import { useChatTurn } from './hooks/useChatTurn';
 import { useVision } from './hooks/useVision';
 import { useVisionCoPilot } from './hooks/useVisionCoPilot';
 import { useDesktopCompanion } from './hooks/useDesktopCompanion';
+import { useDesktopSensors } from './hooks/useDesktopSensors';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
 import { DesktopCapturePickerModal } from './components/vision/DesktopCapturePickerModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
@@ -527,6 +528,13 @@ export const App: React.FC = () => {
       Boolean(previewAttachment),
   });
 
+  const desktopSensors = useDesktopSensors({
+    callState,
+    backendHealth,
+    autoPauseGames: llmSettings.autoPauseGames !== false,
+    musicSensorEnabled: llmSettings.musicSensorEnabled !== false,
+  });
+
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
     sessionId,
     personaId: activePersonaId,
@@ -578,6 +586,7 @@ export const App: React.FC = () => {
     backendOfflineMsg: t.appNotices.backendOffline,
     hasPendingAttachments: vision.hasPendingAttachments,
     prepareTurnVisionPayload: vision.prepareTurnVisionPayload,
+    nowPlaying: desktopSensors.nowPlaying,
   });
 
   const handleAcceptCall = useCallback(() => {
@@ -646,7 +655,7 @@ export const App: React.FC = () => {
     isListening,
     isTranscribing,
     interimTranscript,
-    suppressForCoPilot: isCoPilotActive,
+    suppressForCoPilot: isCoPilotActive || desktopSensors.isGamePaused,
     setCurrentSubtitle,
     setCurrentEmotion,
     setCurrentPose,
@@ -679,7 +688,7 @@ export const App: React.FC = () => {
     effectiveCloudProvider: vision.effectiveCloudProvider,
     screenActive: vision.screenActive,
     cameraActive: vision.cameraActive,
-    isPaused: vision.isPaused,
+    isPaused: vision.isPaused || desktopSensors.isGamePaused,
     frameSource: vision.frameSource,
     buildVisionRequestConfig: vision.buildVisionRequestConfig,
     onFrameSent: vision.markFrameSent,
@@ -776,6 +785,8 @@ export const App: React.FC = () => {
     visionPaused: vision.isPaused,
     proactiveMode: vision.visionSettings.proactiveMode,
     proactiveChecking: proactiveStatus.state === 'checking',
+    isGamePaused: desktopSensors.isGamePaused,
+    nowPlaying: desktopSensors.nowPlaying,
     onAcceptCall: handleAcceptCall,
     onToggleMic: handleToggleMic,
     onStopSpeaking: handleStopSpeaking,
@@ -899,6 +910,8 @@ export const App: React.FC = () => {
               : 'AUTO'
         }
         onToggleCompanionMode={isDesktop ? handleToggleCompanionMode : undefined}
+        isGamePaused={desktopSensors.isGamePaused}
+        nowPlaying={desktopSensors.nowPlaying}
         updateInfo={visibleDesktopUpdate}
         onOpenUpdateRelease={handleOpenUpdateRelease}
         onDismissUpdate={handleDismissUpdate}
