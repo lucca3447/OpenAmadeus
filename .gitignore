@@ -66,6 +66,8 @@ CONTEXT.md
 
 #AI
 .agents/
+.private/
+
 
 # Silero VAD + onnxruntime assets (copied by scripts/copy-vad-assets.mjs on npm install)
 public/vad/
