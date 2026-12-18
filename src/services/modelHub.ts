@@ -4,8 +4,19 @@ import { formatMb } from './systemDoctor.ts';
 export type ModelHubFilter = 'tts' | 'stt' | 'all';
 export type ModelHubBlockReason = 'no_nvidia_gpu' | 'vram_too_low' | 'low_disk' | null;
 
+const REPAIR_PRESERVED_WEIGHTS_MIN_FREE_MB = 6144;
+
+export function getHubItemMinDiskMb(
+  item: Pick<ModelHubItem, 'min_free_mb' | 'size_mb' | 'needs_repair' | 'drift_details'>,
+): number {
+  if (item.needs_repair && item.drift_details?.weights_present) {
+    return REPAIR_PRESERVED_WEIGHTS_MIN_FREE_MB;
+  }
+  return item.min_free_mb ?? item.size_mb + 150;
+}
+
 export function getHubItemBlockReason(
-  item: Pick<ModelHubItem, 'requires_gpu' | 'min_vram_mb' | 'min_free_mb' | 'size_mb' | 'installed'>,
+  item: Pick<ModelHubItem, 'requires_gpu' | 'min_vram_mb' | 'min_free_mb' | 'size_mb' | 'installed' | 'needs_repair' | 'drift_details'>,
   gpu: ModelHubGpuInfo | null | undefined,
   freeDiskMb: number | null | undefined,
 ): ModelHubBlockReason {
@@ -17,11 +28,19 @@ export function getHubItemBlockReason(
       return 'vram_too_low';
     }
   }
-  const minFree = item.min_free_mb ?? item.size_mb + 150;
+  const minFree = getHubItemMinDiskMb(item);
   if (typeof freeDiskMb === 'number' && Number.isFinite(freeDiskMb) && freeDiskMb < minFree) {
     return 'low_disk';
   }
   return null;
+}
+
+export function formatHubDriftReasons(
+  reasons: string[] | null | undefined,
+  labels: Record<string, string>,
+): string {
+  if (!reasons || reasons.length === 0) return '';
+  return reasons.map((r) => labels[r] || r).join(' • ');
 }
 
 export function isHubItemLowVramWarning(

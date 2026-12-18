@@ -19,6 +19,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -51,6 +52,7 @@ _MAX_RETAINED_JOBS = 24
 QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 DEFAULT_QWEN_MODEL_ID = "lucca3447/Makise_Kurisu_Qwen3_TTS_PTBR_added"
 QWEN_MIN_FREE_MB = 10240
+QWEN_REPAIR_MIN_FREE_MB = 6144
 QWEN_MIN_VRAM_MB = 4000
 QWEN_RECOMMENDED_VRAM_MB = 6000
 _SAFE_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -221,32 +223,111 @@ def _dir_has_safetensors(path: Path) -> bool:
         return False
 
 
-def read_qwen_ready_manifest() -> Optional[Dict[str, Any]]:
-    """Returns parsed .ready.json only when venv python, requirements hash, and weights are intact."""
+def _extract_python_minor(version_str: Any) -> str:
+    raw = str(version_str or "").strip()
+    match = re.match(r"^(\d+)\.(\d+)", raw)
+    return f"{match.group(1)}.{match.group(2)}" if match else ""
+
+
+def get_expected_python_minor() -> str:
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def inspect_qwen_ready_state() -> Dict[str, Any]:
+    """Single source of truth for Qwen3 GPU venv readiness and SHA-256 / Python drift."""
     venv_dir = get_qwen_venv_dir()
     manifest_path = get_qwen_ready_manifest_path(venv_dir)
-    if not manifest_path.is_file():
-        return None
-    try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(data, dict) or data.get("item_id") != QWEN_GPU_ITEM_ID:
-        return None
     py_exe = get_qwen_venv_python(venv_dir)
-    if not py_exe.is_file():
-        return None
     expected_hash = get_qwen_requirements_hash()
-    saved_hash = str(data.get("requirements_sha256") or "")
-    if expected_hash and saved_hash != expected_hash:
-        return None
+    expected_py_minor = get_expected_python_minor()
+
+    manifest_data: Optional[Dict[str, Any]] = None
+    manifest_corrupt = False
+    manifest_exists = manifest_path.is_file()
+    if manifest_exists:
+        try:
+            parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and parsed.get("item_id") == QWEN_GPU_ITEM_ID:
+                manifest_data = parsed
+            else:
+                manifest_corrupt = True
+        except Exception:
+            manifest_corrupt = True
+
     weights_candidates = []
-    if data.get("weights_dir"):
-        weights_candidates.append(Path(str(data["weights_dir"])))
+    if manifest_data and manifest_data.get("weights_dir"):
+        weights_candidates.append(Path(str(manifest_data["weights_dir"])))
     weights_candidates.extend(root / "qwen3" for root in config.get_weights_search_roots())
-    if not any(_dir_has_safetensors(c) for c in weights_candidates):
-        return None
-    return data
+    weights_present = any(_dir_has_safetensors(c) for c in weights_candidates)
+
+    if not venv_dir.exists() and not manifest_exists and not weights_present:
+        return {
+            "status": "not_installed",
+            "installed": False,
+            "needs_repair": False,
+            "drift_reasons": [],
+            "weights_present": False,
+            "manifest": None,
+            "saved_requirements_sha256": "",
+            "expected_requirements_sha256": expected_hash,
+            "saved_python_version": "",
+            "expected_python_version": expected_py_minor,
+        }
+
+    drift_reasons: List[str] = []
+    saved_hash = ""
+    saved_py_raw = ""
+
+    if not manifest_exists:
+        drift_reasons.append("manifest_missing")
+    elif manifest_corrupt or manifest_data is None:
+        drift_reasons.append("manifest_corrupt")
+    else:
+        saved_hash = str(manifest_data.get("requirements_sha256") or "")
+        if expected_hash and saved_hash != expected_hash:
+            drift_reasons.append("requirements_changed")
+        saved_py_raw = str(manifest_data.get("python_version") or manifest_data.get("python_minor") or "")
+        saved_py_minor = _extract_python_minor(manifest_data.get("python_minor") or manifest_data.get("python_version"))
+        if not saved_py_minor or saved_py_minor != expected_py_minor:
+            drift_reasons.append("python_version_changed")
+
+    if not py_exe.is_file():
+        drift_reasons.append("venv_missing")
+    if not weights_present:
+        drift_reasons.append("weights_missing")
+
+    if not drift_reasons and manifest_data is not None:
+        return {
+            "status": "ready",
+            "installed": True,
+            "needs_repair": False,
+            "drift_reasons": [],
+            "weights_present": True,
+            "manifest": manifest_data,
+            "saved_requirements_sha256": saved_hash,
+            "expected_requirements_sha256": expected_hash,
+            "saved_python_version": saved_py_raw,
+            "expected_python_version": expected_py_minor,
+        }
+
+    return {
+        "status": "drift",
+        "installed": False,
+        "needs_repair": True,
+        "drift_reasons": drift_reasons,
+        "weights_present": weights_present,
+        "manifest": manifest_data,
+        "saved_requirements_sha256": saved_hash,
+        "expected_requirements_sha256": expected_hash,
+        "saved_python_version": saved_py_raw,
+        "expected_python_version": expected_py_minor,
+    }
+
+
+def read_qwen_ready_manifest() -> Optional[Dict[str, Any]]:
+    """Returns parsed .ready.json only when venv python, requirements hash, Python minor, and weights are intact."""
+    state = inspect_qwen_ready_state()
+    return state["manifest"] if state["installed"] else None
 
 
 def is_item_installed(item_id: str) -> bool:
@@ -272,12 +353,13 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
     }
     gpu_ok = bool(gpu.get("available"))
     gpu_vram = int(gpu.get("vram_total_mb") or 0)
-    qwen_manifest = read_qwen_ready_manifest()
+    qwen_state = inspect_qwen_ready_state()
+    qwen_manifest = qwen_state["manifest"] if qwen_state["installed"] else None
 
     items: List[Dict[str, Any]] = []
     for item in MODEL_HUB_CATALOG.values():
         installed = (
-            qwen_manifest is not None
+            bool(qwen_state["installed"])
             if item.id == QWEN_GPU_ITEM_ID
             else is_item_installed(item.id)
         )
@@ -301,13 +383,25 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
             "recommended_vram_mb": item.recommended_vram_mb,
             "gpu_compatible": gpu_compatible,
         }
-        if item.id == QWEN_GPU_ITEM_ID and qwen_manifest:
-            entry["ready_manifest"] = {
-                "torch_version": qwen_manifest.get("torch_version"),
-                "cuda_version": qwen_manifest.get("cuda_version"),
-                "gpu_name": qwen_manifest.get("gpu_name"),
-                "installed_at": qwen_manifest.get("installed_at"),
-            }
+        if item.id == QWEN_GPU_ITEM_ID:
+            entry["needs_repair"] = bool(qwen_state["needs_repair"])
+            entry["drift_reasons"] = list(qwen_state["drift_reasons"])
+            if qwen_manifest:
+                entry["ready_manifest"] = {
+                    "torch_version": qwen_manifest.get("torch_version"),
+                    "cuda_version": qwen_manifest.get("cuda_version"),
+                    "gpu_name": qwen_manifest.get("gpu_name"),
+                    "python_version": qwen_manifest.get("python_version") or qwen_manifest.get("python_minor"),
+                    "installed_at": qwen_manifest.get("installed_at"),
+                }
+            elif qwen_state["needs_repair"]:
+                entry["drift_details"] = {
+                    "saved_requirements_sha256": qwen_state["saved_requirements_sha256"],
+                    "expected_requirements_sha256": qwen_state["expected_requirements_sha256"],
+                    "saved_python_version": qwen_state["saved_python_version"],
+                    "expected_python_version": qwen_state["expected_python_version"],
+                    "weights_present": bool(qwen_state["weights_present"]),
+                }
         items.append(entry)
 
     return {
@@ -519,9 +613,10 @@ def _run_cancellable_subprocess(
             _kill_process_tree(proc)
 
 
-def _rollback_qwen_gpu(venv_dir: Path, weights_dir: Path) -> None:
-    """Removes partial venv, .ready.json, and partial weights after failure or cancellation."""
-    for target in (venv_dir, weights_dir):
+def _rollback_qwen_gpu(venv_dir: Path, weights_dir: Path, preserve_weights: bool = False) -> None:
+    """Removes partial venv and .ready.json (and partial weights unless preserving pre-existing weights)."""
+    targets = (venv_dir,) if preserve_weights else (venv_dir, weights_dir)
+    for target in targets:
         try:
             if target.exists():
                 shutil.rmtree(target, ignore_errors=True)
@@ -603,9 +698,10 @@ print("DOWNLOAD_OK", flush=True)
 """.strip()
 
 _QWEN_SELFTEST_SCRIPT = """
-import json, torch, faster_qwen3_tts, peft, soundfile, fastapi, uvicorn
+import json, platform, torch, faster_qwen3_tts, peft, soundfile, fastapi, uvicorn
 assert torch.cuda.is_available(), "torch.cuda.is_available() returned False (check NVIDIA driver >= 550)"
 print(json.dumps({
+    "python_version": platform.python_version(),
     "torch_version": getattr(torch, "__version__", ""),
     "cuda_version": getattr(torch.version, "cuda", "") or "",
     "gpu_name": torch.cuda.get_device_name(0),
@@ -613,7 +709,7 @@ print(json.dumps({
 """.strip()
 
 
-def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem) -> None:
+def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = False) -> None:
     from app.services.qwen_tts.qwen_manager import QwenTTSManager
 
     t_start = time.monotonic()
@@ -654,7 +750,11 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem) -> None:
     if not venv_dir.is_relative_to(data_root) or not weights_dir.is_relative_to(weights_root):
         raise ValueError("Invalid Qwen3 installation path.")
 
-    _check_qwen_disk_space(data_root, weights_root, item.min_free_mb or QWEN_MIN_FREE_MB)
+    # Preserve already-intact local weights during 1-click repair (skips multi-GB re-download and shields rollback)
+    weights_already_present = _dir_has_safetensors(weights_dir)
+    preserve_existing_weights = bool(repair and weights_already_present)
+    required_disk_mb = QWEN_REPAIR_MIN_FREE_MB if preserve_existing_weights else (item.min_free_mb or QWEN_MIN_FREE_MB)
+    _check_qwen_disk_space(data_root, weights_root, required_disk_mb)
 
     # Stop any active local Qwen worker before touching venv/weights
     QwenTTSManager.shutdown_sync()
@@ -724,45 +824,51 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem) -> None:
         if rc != 0:
             raise RuntimeError(f"PyTorch CUDA / Qwen3 dependency install failed: {' | '.join(tail[-6:])}")
 
-        # Phase 4: Download weights into WEIGHTS_DIR/qwen3
-        job.stage = "downloading_weights"
-        job.percent = 65
-        job.message = model_id
-        job.updated_at = time.monotonic()
-        weights_dir.mkdir(parents=True, exist_ok=True)
+        # Phase 4: Reuse intact local weights during repair, or download into WEIGHTS_DIR/qwen3
+        if preserve_existing_weights:
+            job.stage = "verifying_weights"
+            job.percent = 85
+            job.message = "Reusing local Qwen3-TTS weights"
+            job.updated_at = time.monotonic()
+        else:
+            job.stage = "downloading_weights"
+            job.percent = 65
+            job.message = model_id
+            job.updated_at = time.monotonic()
+            weights_dir.mkdir(parents=True, exist_ok=True)
 
-        dl_start = time.monotonic()
+            dl_start = time.monotonic()
 
-        def _on_dl_line(line: str) -> None:
-            if line.startswith("PROGRESS:"):
-                parts = line.split(":", 3)
-                if len(parts) == 4:
-                    try:
-                        done_b = int(parts[1])
-                        tot_b = int(parts[2])
-                        fname = parts[3]
-                        job.downloaded_mb = round(done_b / (1024 * 1024), 1)
-                        if tot_b > 0:
-                            job.total_mb = round(tot_b / (1024 * 1024), 1)
-                            frac = min(1.0, done_b / tot_b)
-                            job.percent = min(91, max(65, 65 + int(frac * 26)))
-                            elapsed = max(0.5, time.monotonic() - dl_start)
-                            rate = done_b / elapsed
-                            if rate > 0:
-                                job.eta_s = max(1, int((tot_b - done_b) / rate))
-                        job.message = fname[:80]
-                        job.updated_at = time.monotonic()
-                    except ValueError:
-                        pass
+            def _on_dl_line(line: str) -> None:
+                if line.startswith("PROGRESS:"):
+                    parts = line.split(":", 3)
+                    if len(parts) == 4:
+                        try:
+                            done_b = int(parts[1])
+                            tot_b = int(parts[2])
+                            fname = parts[3]
+                            job.downloaded_mb = round(done_b / (1024 * 1024), 1)
+                            if tot_b > 0:
+                                job.total_mb = round(tot_b / (1024 * 1024), 1)
+                                frac = min(1.0, done_b / tot_b)
+                                job.percent = min(91, max(65, 65 + int(frac * 26)))
+                                elapsed = max(0.5, time.monotonic() - dl_start)
+                                rate = done_b / elapsed
+                                if rate > 0:
+                                    job.eta_s = max(1, int((tot_b - done_b) / rate))
+                            job.message = fname[:80]
+                            job.updated_at = time.monotonic()
+                        except ValueError:
+                            pass
 
-        rc, tail = _run_cancellable_subprocess(
-            [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir)],
-            env=env,
-            cancel_event=job.cancel_event,
-            on_line=_on_dl_line,
-        )
-        if rc != 0 or not _dir_has_safetensors(weights_dir):
-            raise RuntimeError(f"Failed to download Qwen3-TTS weights ({model_id}): {' | '.join(tail[-5:])}")
+            rc, tail = _run_cancellable_subprocess(
+                [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir)],
+                env=env,
+                cancel_event=job.cancel_event,
+                on_line=_on_dl_line,
+            )
+            if rc != 0 or not _dir_has_safetensors(weights_dir):
+                raise RuntimeError(f"Failed to download Qwen3-TTS weights ({model_id}): {' | '.join(tail[-5:])}")
 
         # Phase 5: CUDA self-test inside the newly provisioned venv
         job.stage = "verifying_cuda"
@@ -787,10 +893,14 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem) -> None:
                 except Exception:
                     pass
 
+        py_version = str(probe_meta.get("python_version") or platform.python_version())
+        py_minor = _extract_python_minor(py_version) or get_expected_python_minor()
         manifest = {
             "item_id": QWEN_GPU_ITEM_ID,
-            "schema_version": 1,
+            "schema_version": 2,
             "requirements_sha256": req_hash,
+            "python_version": py_version,
+            "python_minor": py_minor,
             "model_id": model_id,
             "weights_dir": str(weights_dir),
             "python_exe": str(venv_py),
@@ -806,14 +916,14 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem) -> None:
         os.replace(tmp_manifest, manifest_path)
         invalidate_probe_cache()
     except BaseException:
-        _rollback_qwen_gpu(venv_dir, weights_dir)
+        _rollback_qwen_gpu(venv_dir, weights_dir, preserve_weights=preserve_existing_weights)
         invalidate_probe_cache()
         raise
 
 
-def _run_install_job(job: HubJob, item: HubCatalogItem) -> None:
+def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) -> None:
     if item.id == QWEN_GPU_ITEM_ID:
-        _install_qwen_gpu_job(job, item)
+        _install_qwen_gpu_job(job, item, repair=repair)
         return
 
     wdir = config.get_weights_dir().resolve()
@@ -894,7 +1004,7 @@ def _prune_finished_jobs_locked() -> None:
         _jobs.pop(jid, None)
 
 
-def start_install_job(item_id: str) -> str:
+def _start_job(item_id: str, repair: bool = False) -> str:
     if item_id not in MODEL_HUB_CATALOG:
         raise ValueError(f"Unknown Model Hub item: {item_id}")
     item = MODEL_HUB_CATALOG[item_id]
@@ -910,7 +1020,10 @@ def start_install_job(item_id: str) -> str:
 
     async def _runner() -> None:
         try:
-            await asyncio.to_thread(_run_install_job, job, item)
+            if repair:
+                await asyncio.to_thread(_run_install_job, job, item, True)
+            else:
+                await asyncio.to_thread(_run_install_job, job, item)
             job.stage = "done"
             job.percent = 100
             job.eta_s = 0
@@ -933,6 +1046,14 @@ def start_install_job(item_id: str) -> str:
 
     asyncio.create_task(_runner())
     return job_id
+
+
+def start_install_job(item_id: str) -> str:
+    return _start_job(item_id, repair=False)
+
+
+def start_repair_job(item_id: str) -> str:
+    return _start_job(item_id, repair=True)
 
 
 def cancel_install_job(job_id: str) -> bool:

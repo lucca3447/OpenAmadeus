@@ -406,8 +406,10 @@ class TestModelHubAndEngines(unittest.TestCase):
                 self.assertTrue(model_hub.is_item_installed(model_hub.QWEN_GPU_ITEM_ID))
                 manifest = model_hub.read_qwen_ready_manifest()
                 self.assertIsNotNone(manifest)
+                self.assertEqual(manifest["schema_version"], 2)
                 self.assertEqual(manifest["torch_version"], "2.6.0+cu124")
                 self.assertEqual(manifest["requirements_sha256"], model_hub.get_qwen_requirements_hash())
+                self.assertEqual(manifest["python_minor"], model_hub.get_expected_python_minor())
 
                 # Uninstall shuts down active worker and removes venv + weights
                 mock_shutdown.reset_mock()
@@ -507,13 +509,31 @@ class TestModelHubAndEngines(unittest.TestCase):
                 with patch.dict(os.environ, {"AMADEUS_QWEN_PYTHON": str(explicit_py), "QWEN_PYTHON": "", "AMADEUS_DESKTOP": "1"}):
                     self.assertEqual(QwenTTSManager.get_python_executable(), str(explicit_py))
 
-                # 2. Managed venv ignored without .ready.json -> falls through to dev venv
+                # 2. Managed venv ignored without .ready.json or with corrupt/drifted .ready.json -> falls through to dev venv
                 with patch.dict(os.environ, {"AMADEUS_QWEN_PYTHON": "", "QWEN_PYTHON": "", "AMADEUS_DESKTOP": "1"}):
                     self.assertEqual(QwenTTSManager.get_python_executable(), str(dev_py))
 
-                    # 3. Once .ready.json exists, managed Model Hub venv beats dev venv
                     (data_dir / "venvs" / "qwen3" / ".ready.json").write_text("{}", encoding="utf-8")
-                    self.assertEqual(QwenTTSManager.get_python_executable(), str(managed_py))
+                    self.assertEqual(QwenTTSManager.get_python_executable(), str(dev_py))
+
+                    # 3. Once a valid .ready.json (matching SHA-256 + Python minor + weights) exists, managed Model Hub venv beats dev venv
+                    weights_dir = data_dir / "weights"
+                    qweights = weights_dir / "qwen3"
+                    qweights.mkdir(parents=True, exist_ok=True)
+                    (qweights / "model.safetensors").write_bytes(b"weights")
+                    valid_manifest = {
+                        "item_id": model_hub.QWEN_GPU_ITEM_ID,
+                        "schema_version": 2,
+                        "requirements_sha256": model_hub.get_qwen_requirements_hash(),
+                        "python_version": f"{model_hub.get_expected_python_minor()}.0",
+                        "python_minor": model_hub.get_expected_python_minor(),
+                        "weights_dir": str(qweights),
+                    }
+                    (data_dir / "venvs" / "qwen3" / ".ready.json").write_text(
+                        json.dumps(valid_manifest), encoding="utf-8"
+                    )
+                    with patch.object(config, "get_weights_search_roots", return_value=[weights_dir]):
+                        self.assertEqual(QwenTTSManager.get_python_executable(), str(managed_py))
 
                 # 4. Actionable readiness error when no GPU or no package installed
                 with patch.object(system_probe, "probe_nvidia_gpu", return_value={"available": False, "name": None, "vram_total_mb": 0, "vram_free_mb": 0, "driver_version": None}):
@@ -540,6 +560,128 @@ class TestModelHubAndEngines(unittest.TestCase):
             self.assertEqual(set(res.json()["unloaded"]), {"qwen3_local", "kokoro"})
             mock_qwen_down.assert_called_once()
             mock_kokoro_down.assert_called_once()
+
+    def test_qwen_ready_manifest_drift_detection_and_one_click_repair(self):
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.QWEN_GPU_ITEM_ID]
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            weights_dir = data_dir / "weights"
+            qweights = weights_dir / "qwen3"
+            qweights.mkdir(parents=True, exist_ok=True)
+            (qweights / "model.safetensors").write_bytes(b"intact-weights")
+
+            venv_dir = data_dir / "venvs" / "qwen3"
+            py_exe = model_hub.get_qwen_venv_python(venv_dir)
+            py_exe.parent.mkdir(parents=True, exist_ok=True)
+            py_exe.write_bytes(b"py")
+
+            stale_manifest = {
+                "item_id": model_hub.QWEN_GPU_ITEM_ID,
+                "schema_version": 1,
+                "requirements_sha256": "deadbeef" * 8,
+                "python_version": "3.10.11",
+                "python_minor": "3.10",
+                "weights_dir": str(qweights),
+            }
+            (venv_dir / ".ready.json").write_text(json.dumps(stale_manifest), encoding="utf-8")
+            fake_usage = MagicMock(free=8 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+
+            with patch.object(config, "DATA_DIR", data_dir), \
+                 patch.object(config, "get_weights_dir", return_value=weights_dir), \
+                 patch.object(config, "get_weights_search_roots", return_value=[weights_dir]), \
+                 patch.object(system_probe, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000, "driver_version": "560.70"}), \
+                 patch.object(model_hub, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000, "driver_version": "560.70"}), \
+                 patch.object(model_hub, "find_uv_executable", return_value="uv.exe"), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(QwenTTSManager, "shutdown_sync", return_value=False):
+
+                # 1. Drift detection flags both SHA-256 and Python version drift
+                state = model_hub.inspect_qwen_ready_state()
+                self.assertEqual(state["status"], "drift")
+                self.assertFalse(state["installed"])
+                self.assertTrue(state["needs_repair"])
+                self.assertIn("requirements_changed", state["drift_reasons"])
+                if model_hub.get_expected_python_minor() != "3.10":
+                    self.assertIn("python_version_changed", state["drift_reasons"])
+                self.assertTrue(state["weights_present"])
+                self.assertIsNone(model_hub.read_qwen_ready_manifest())
+
+                # 2. Catalog + System Doctor + QwenTTSManager all surface drift consistently
+                catalog = model_hub.get_hub_catalog(force_probe=True)
+                qwen_entry = next(i for i in catalog["items"] if i["id"] == model_hub.QWEN_GPU_ITEM_ID)
+                self.assertFalse(qwen_entry["installed"])
+                self.assertTrue(qwen_entry["needs_repair"])
+                self.assertIn("requirements_changed", qwen_entry["drift_reasons"])
+                self.assertTrue(qwen_entry["drift_details"]["weights_present"])
+
+                probe = system_probe.get_system_probe(force=True)
+                self.assertIsNone(probe["runtimes"]["venv_qwen_hub"])
+                gpu_check = next(c for c in probe["doctor"] if c["id"] == "gpu_runtime")
+                self.assertEqual(gpu_check["code"], "gpu_runtime_drift")
+
+                with patch.object(QwenTTSManager, "get_python_executable", return_value=None):
+                    ok, msg = QwenTTSManager.check_local_readiness()
+                    self.assertFalse(ok)
+                    self.assertIn("Reparar", msg or "")
+
+                # 3. Failed repair rolls back venv WITHOUT deleting pre-existing intact weights
+                def _fail_repair(cmd, env, cancel_event=None, on_line=None):
+                    if repair_fail_job.stage == "creating_venv":
+                        py_exe.parent.mkdir(parents=True, exist_ok=True)
+                        py_exe.write_bytes(b"py-new")
+                        return 0, []
+                    if repair_fail_job.stage == "verifying_cuda":
+                        return 1, ["CUDA failed"]
+                    return 0, []
+
+                repair_fail_job = model_hub.HubJob(job_id="j_rep_fail", item_id=item.id)
+                with patch.object(model_hub, "_run_cancellable_subprocess", side_effect=_fail_repair):
+                    with self.assertRaises(RuntimeError):
+                        model_hub._run_install_job(repair_fail_job, item, repair=True)
+                self.assertFalse(venv_dir.exists())
+                self.assertTrue((qweights / "model.safetensors").is_file())
+
+                # 4. Successful 1-click repair rebuilds venv, SKIPS downloading weights, and writes schema v2 manifest
+                seen_stages = []
+
+                def _ok_repair(cmd, env, cancel_event=None, on_line=None):
+                    seen_stages.append(repair_ok_job.stage)
+                    if repair_ok_job.stage == "creating_venv":
+                        py_exe.parent.mkdir(parents=True, exist_ok=True)
+                        py_exe.write_bytes(b"py-repaired")
+                        return 0, []
+                    if repair_ok_job.stage == "verifying_cuda":
+                        return 0, [json.dumps({
+                            "python_version": f"{model_hub.get_expected_python_minor()}.15",
+                            "torch_version": "2.6.0+cu124",
+                            "cuda_version": "12.4",
+                            "gpu_name": "RTX 4070",
+                        })]
+                    return 0, []
+
+                repair_ok_job = model_hub.HubJob(job_id="j_rep_ok", item_id=item.id)
+                with patch.object(model_hub, "_run_cancellable_subprocess", side_effect=_ok_repair):
+                    model_hub._run_install_job(repair_ok_job, item, repair=True)
+
+                self.assertEqual(seen_stages, ["creating_venv", "installing_cuda_runtime", "verifying_cuda"])
+                self.assertTrue(model_hub.is_item_installed(model_hub.QWEN_GPU_ITEM_ID))
+                repaired_state = model_hub.inspect_qwen_ready_state()
+                self.assertEqual(repaired_state["status"], "ready")
+                self.assertFalse(repaired_state["needs_repair"])
+                self.assertEqual(repaired_state["manifest"]["schema_version"], 2)
+
+                # 5. FastAPI endpoint POST /api/voice/hub/repair/{item_id}
+                client = TestClient(server_main.app)
+                with patch.object(model_hub, "start_repair_job", return_value="rep_job_123") as mock_rep:
+                    res = client.post(
+                        f"/api/voice/hub/repair/{model_hub.QWEN_GPU_ITEM_ID}",
+                        headers={"X-Amadeus-Request": "1"},
+                    )
+                    self.assertEqual(res.status_code, 200)
+                    self.assertEqual(res.json(), {"job_id": "rep_job_123", "item_id": model_hub.QWEN_GPU_ITEM_ID})
+                    mock_rep.assert_called_once_with(model_hub.QWEN_GPU_ITEM_ID)
 
 
 if __name__ == "__main__":

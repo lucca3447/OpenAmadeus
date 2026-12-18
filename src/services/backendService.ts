@@ -204,7 +204,16 @@ export interface ModelHubReadyManifest {
   torch_version?: string;
   cuda_version?: string;
   gpu_name?: string;
+  python_version?: string;
   installed_at?: string;
+}
+
+export interface ModelHubDriftDetails {
+  saved_requirements_sha256?: string;
+  expected_requirements_sha256?: string;
+  saved_python_version?: string;
+  expected_python_version?: string;
+  weights_present?: boolean;
 }
 
 export interface ModelHubItem {
@@ -219,6 +228,9 @@ export interface ModelHubItem {
   min_vram_mb?: number | null;
   recommended_vram_mb?: number | null;
   gpu_compatible?: boolean;
+  needs_repair?: boolean;
+  drift_reasons?: string[];
+  drift_details?: ModelHubDriftDetails | null;
   ready_manifest?: ModelHubReadyManifest | null;
 }
 
@@ -241,6 +253,7 @@ export interface ModelHubJobEvent {
     | 'installing_cuda_runtime'
     | 'downloading'
     | 'downloading_weights'
+    | 'verifying_weights'
     | 'verifying_cuda'
     | 'done'
     | 'cancelled'
@@ -1445,6 +1458,18 @@ export class BackendService {
     if (!res.ok) {
       const data = await res.json().catch(() => null);
       throw new Error(data?.detail || `Install request failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { job_id: string; item_id: string };
+  }
+
+  static async repairModelHubItem(itemId: string): Promise<{ job_id: string; item_id: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/voice/hub/repair/${encodeURIComponent(itemId)}`, {
+      method: 'POST',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Repair request failed (HTTP ${res.status})`);
     }
     return (await res.json()) as { job_id: string; item_id: string };
   }

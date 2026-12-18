@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import {
   filterHubItems,
+  formatHubDriftReasons,
   formatHubEta,
   formatHubProgressLine,
   formatHubStageLabel,
   getHubItemBlockReason,
+  getHubItemMinDiskMb,
   isHubItemLowVramWarning,
 } from './modelHub.ts';
 import type { ModelHubItem } from './backendService.ts';
@@ -60,6 +62,27 @@ assert.equal(
   false,
 );
 
+// Drift repair with preserved local weights lowers disk gate from 10240 MB to 6144 MB
+const driftedQwen: ModelHubItem = {
+  ...qwenItem,
+  needs_repair: true,
+  drift_reasons: ['requirements_changed', 'python_version_changed'],
+  drift_details: { weights_present: true },
+};
+assert.equal(getHubItemMinDiskMb(driftedQwen), 6144);
+assert.equal(
+  getHubItemBlockReason(driftedQwen, { available: true, name: 'RTX 4060', vram_total_mb: 8192, vram_free_mb: 7500, driver_version: '560.70' }, 7000),
+  null,
+);
+assert.equal(
+  getHubItemBlockReason(driftedQwen, { available: true, name: 'RTX 4060', vram_total_mb: 8192, vram_free_mb: 7500, driver_version: '560.70' }, 5000),
+  'low_disk',
+);
+assert.equal(
+  formatHubDriftReasons(driftedQwen.drift_reasons, EN_UI_TEXT.settingsModal.modelHub.driftReasons),
+  'Requirements SHA-256 changed • Sidecar Python version upgraded',
+);
+
 assert.equal(formatHubEta(null), '');
 assert.equal(formatHubEta(0), '');
 assert.equal(formatHubEta(42), '42s');
@@ -86,6 +109,10 @@ assert.deepEqual(ptKeys, jaKeys);
 const ptStages = Object.keys(PT_UI_TEXT.settingsModal.modelHub.stages).sort();
 assert.deepEqual(ptStages, Object.keys(EN_UI_TEXT.settingsModal.modelHub.stages).sort());
 assert.deepEqual(ptStages, Object.keys(JA_UI_TEXT.settingsModal.modelHub.stages).sort());
+
+const ptDriftKeys = Object.keys(PT_UI_TEXT.settingsModal.modelHub.driftReasons).sort();
+assert.deepEqual(ptDriftKeys, Object.keys(EN_UI_TEXT.settingsModal.modelHub.driftReasons).sort());
+assert.deepEqual(ptDriftKeys, Object.keys(JA_UI_TEXT.settingsModal.modelHub.driftReasons).sort());
 
 const ptItems = Object.keys(PT_UI_TEXT.settingsModal.modelHub.items).sort();
 assert.deepEqual(ptItems, Object.keys(EN_UI_TEXT.settingsModal.modelHub.items).sort());

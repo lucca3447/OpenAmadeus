@@ -57,7 +57,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const [hubCatalog, setHubCatalog] = useState<ModelHubCatalogSnapshot | null>(null);
   const qwenGpuItem = hubCatalog?.items.find((i) => i.id === 'qwen3-tts-gpu');
   const hasNvidiaGpu = hubCatalog?.gpu ? Boolean(hubCatalog.gpu.available) : true;
-  const qwenLocalMissing = Boolean(qwenGpuItem && !qwenGpuItem.installed);
+  const qwenLocalDrift = Boolean(qwenGpuItem && qwenGpuItem.needs_repair && !qwenGpuItem.installed);
+  const qwenLocalMissing = Boolean(qwenGpuItem && !qwenGpuItem.installed && !qwenLocalDrift);
 
   return (
   <div className="space-y-6">
@@ -289,6 +290,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               <div className="flex items-start gap-2 p-2 border border-amber-500/40 bg-amber-950/25 text-amber-200 font-sans">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                 <span>{t.voiceSec.qwenLocalNoGpuNotice}</span>
+              </div>
+            ) : qwenLocalDrift ? (
+              <div className="flex items-start gap-2 p-2 border border-amber-500/50 bg-amber-950/30 text-amber-200 font-sans">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>{t.voiceSec.qwenLocalDriftNotice}</span>
               </div>
             ) : qwenLocalMissing ? (
               <div className="flex items-start gap-2 p-2 border border-amber-500/40 bg-amber-950/25 text-amber-200 font-sans">
