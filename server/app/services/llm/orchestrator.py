@@ -278,7 +278,14 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         context_summary = memory_store.get_session_context_summary(session_id)
         system_event = (req.systemEvent or "").strip()
         is_proactive_vision = system_event == "vision_proactive"
-        is_system_event = system_event in ("call_greeting", "idle_stage_1", "idle_stage_2", "vision_proactive")
+        is_system_event = system_event in (
+            "call_greeting",
+            "idle_stage_1",
+            "idle_stage_2",
+            "vision_proactive",
+            "pomodoro_break",
+            "pomodoro_focus_start",
+        )
 
         visual_parts = self._build_visual_prompt_parts(
             req, char_budget=char_budget, redact_secrets=redact_secrets
@@ -355,6 +362,11 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 if visual_parts["prompt_suffix"]
                 else base_msg
             )
+            raw_media = re.sub(r"[\x00-\x1f\x7f]+", " ", (getattr(req, "nowPlaying", None) or "")).strip()[:160]
+            if raw_media:
+                is_sens_media, _ = is_sensitive_window_title(raw_media)
+                if not is_sens_media:
+                    effective_user_prompt = f'{effective_user_prompt}\n[AMBIENT MEDIA: Listening to "{raw_media}"]'
 
         return (
             persona, session_id, history_turns, context_summary, system_event, is_system_event,

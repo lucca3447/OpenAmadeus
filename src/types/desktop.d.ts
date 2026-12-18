@@ -65,6 +65,13 @@ export interface DesktopCompanionState {
   visionPaused?: boolean;
   proactiveMode?: 'off' | 'silent' | 'voice';
   proactiveChecking?: boolean;
+  isGamePaused?: boolean;
+  nowPlaying?: string | null;
+  pomodoro?: {
+    phase: string;
+    clock: string;
+    isPaused: boolean;
+  } | null;
   spriteConfig?: {
     backendBaseUrl: string;
     activePackId: string;
@@ -124,6 +131,11 @@ export interface AmadeusDesktopBridge {
   onCompanionState(listener: (state: DesktopCompanionState) => void): () => void;
   sendCompanionAction(action: DesktopCompanionAction): void;
   onCompanionAction(listener: (action: DesktopCompanionAction) => void): () => void;
+  setCompanionIgnoreMouseEvents?(ignore: boolean): void;
+  setCompanionFocusable?(focusable: boolean): void;
+  startCompanionDrag?(): void;
+  moveCompanionDrag?(): void;
+  endCompanionDrag?(): void;
 
   // Lightweight GitHub Releases update notifier
   getUpdateInfo(): Promise<DesktopUpdateInfo | null>;

@@ -60,6 +60,11 @@ export function useVoiceInput({
       allowSttWebSpeechFallback: voiceSettings.allowSttWebSpeechFallback !== false,
       vadSensitivity: voiceSettings.vadSensitivity ?? 1.0,
       smartTurnEnabled: voiceSettings.smartTurnEnabled !== false,
+      speakerphoneMode: Boolean(voiceSettings.speakerphoneMode),
+      minSpeechMs: voiceSettings.minSpeechMs ?? 350,
+      wakeWordEnabled: Boolean(voiceSettings.wakeWordEnabled),
+      wakeWordPhrases: voiceSettings.wakeWordPhrases || 'amadeus, kurisu',
+      wakeWordWindowSec: voiceSettings.wakeWordWindowSec ?? 15,
       lang: getBcp47Lang(convLang),
     });
   }, [
@@ -72,6 +77,11 @@ export function useVoiceInput({
     voiceSettings.allowSttWebSpeechFallback,
     voiceSettings.vadSensitivity,
     voiceSettings.smartTurnEnabled,
+    voiceSettings.speakerphoneMode,
+    voiceSettings.minSpeechMs,
+    voiceSettings.wakeWordEnabled,
+    voiceSettings.wakeWordPhrases,
+    voiceSettings.wakeWordWindowSec,
     apiKey,
   ]);
 

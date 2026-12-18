@@ -1,10 +1,20 @@
 import type { MicVAD } from '@ricky0123/vad-web';
 import { BackendService } from '../backendService';
 import { encodePcm16Wav, isLowConfidenceWhisperOutput, normalizeTranscriptLore } from '../speechDsp';
-import { isVoiced } from '../vadGate';
+import { getEffectiveMinSpeechMs, isVoiced, shouldCommitUtterance } from '../vadGate';
 import type { SpeechAudioEngine } from './audioEngine';
 import { PcmCaptureBuffer, SMART_TURN_MIN_SAMPLES } from './pcmCaptureBuffer';
+import { DEFAULT_WAKE_WORD_PHRASES, matchWakeWord, parseWakeWordPhrases } from './wakeWord';
 import type { MicConfig, SpeechCallback, SpeechStateCallback } from './types';
+
+interface ChromiumAudioConstraints extends MediaTrackConstraints {
+  googEchoCancellation?: boolean;
+  googExperimentalEchoCancellation?: boolean;
+  googAutoGainControl?: boolean;
+  googAutoGainControl2?: boolean;
+  googNoiseSuppression?: boolean;
+  googHighpassFilter?: boolean;
+}
 
 /**
  * Manages microphone capture, Silero neural VAD, Smart Turn end-of-turn detection,
@@ -27,6 +37,13 @@ export class MicCaptureController {
   private localSttAvailable = false;
   private allowSttWebSpeechFallback = true;
   private vadSensitivity = 1.0;
+  private speakerphoneMode = false;
+  private minSpeechMs = 350;
+  private wakeWordEnabled = false;
+  private wakeWordPhrases: string[] = parseWakeWordPhrases(DEFAULT_WAKE_WORD_PHRASES);
+  private wakeWordWindowSec = 15;
+  private wakeWindowUntil = 0;
+  private voicedDurationMs = 0;
   private sttLang = 'pt-BR';
 
   // Microphone Web Audio & MediaRecorder VAD state
@@ -96,6 +113,7 @@ export class MicCaptureController {
   setMicConfig(config: MicConfig): void {
     const prevMode = this.micMode;
     const prevDeviceId = this.micDeviceId;
+    const prevSpeakerphone = this.speakerphoneMode;
     if (config.lang) {
       const l = config.lang.toLowerCase();
       this.sttLang = l.startsWith('ja') ? 'ja-JP' : l.startsWith('en') ? 'en-US' : 'pt-BR';
@@ -136,13 +154,80 @@ export class MicCaptureController {
     if (config.smartTurnEnabled !== undefined) {
       this.smartTurnEnabled = Boolean(config.smartTurnEnabled);
     }
+    if (config.speakerphoneMode !== undefined) {
+      this.speakerphoneMode = Boolean(config.speakerphoneMode);
+    }
+    if (typeof config.minSpeechMs === 'number' && !Number.isNaN(config.minSpeechMs)) {
+      this.minSpeechMs = Math.max(100, Math.min(1200, Math.round(config.minSpeechMs)));
+    }
+    if (config.wakeWordEnabled !== undefined) {
+      this.wakeWordEnabled = Boolean(config.wakeWordEnabled);
+      if (!this.wakeWordEnabled) this.wakeWindowUntil = 0;
+    }
+    if (config.wakeWordPhrases !== undefined) {
+      this.wakeWordPhrases = parseWakeWordPhrases(config.wakeWordPhrases);
+    }
+    if (typeof config.wakeWordWindowSec === 'number' && !Number.isNaN(config.wakeWordWindowSec)) {
+      this.wakeWordWindowSec = Math.max(5, Math.min(60, Math.round(config.wakeWordWindowSec)));
+    }
     if (config.apiKey !== undefined) {
       const trimmed = config.apiKey.trim();
       this.groqApiKey = trimmed.startsWith('gsk_') ? trimmed : '';
     }
-    if (this.isListening && (prevMode !== this.micMode || prevDeviceId !== this.micDeviceId)) {
+    const needsWhisperUpgrade =
+      this.isListening &&
+      !this.usingGroqRecorder &&
+      (this.localSttAvailable || Boolean(this.getEffectiveGroqKey()));
+    if (
+      this.isListening &&
+      (prevMode !== this.micMode ||
+        prevDeviceId !== this.micDeviceId ||
+        prevSpeakerphone !== this.speakerphoneMode ||
+        needsWhisperUpgrade)
+    ) {
       this.stopListening(true);
       void this.startListening();
+    }
+  }
+
+  /** Applies Silero-VAD-gated Wake Word filter in hands-free mode before invoking LLM turns. */
+  private deliverTranscript(cleaned: string): void {
+    if (!cleaned) return;
+    if (this.micMode !== 'hands_free' || !this.wakeWordEnabled) {
+      this.onResultCb?.(cleaned);
+      return;
+    }
+
+    const now = Date.now();
+    if (now < this.wakeWindowUntil) {
+      this.wakeWindowUntil = now + this.wakeWordWindowSec * 1000;
+      this.onResultCb?.(cleaned);
+      return;
+    }
+
+    const hit = matchWakeWord(cleaned, this.wakeWordPhrases);
+    if (!hit.matched) {
+      const standbyHint = this.sttLang.startsWith('ja')
+        ? `待機中 (「${this.wakeWordPhrases[0]}」と呼んでください)`
+        : this.sttLang.startsWith('en')
+          ? `Wake word standby (say "${this.wakeWordPhrases[0]}")`
+          : `Standby: diga "${this.wakeWordPhrases[0]}"...`;
+      this.onInterimCb?.(standbyHint);
+      window.setTimeout(() => this.onInterimCb?.(''), 1400);
+      return;
+    }
+
+    this.wakeWindowUntil = now + this.wakeWordWindowSec * 1000;
+    if (hit.remainder) {
+      this.onResultCb?.(hit.remainder);
+    } else {
+      const readyHint = this.sttLang.startsWith('ja')
+        ? 'はい、聞いてるよ…'
+        : this.sttLang.startsWith('en')
+          ? 'Listening...'
+          : 'Ouvindo você...';
+      this.onInterimCb?.(readyHint);
+      window.setTimeout(() => this.onInterimCb?.(''), 1800);
     }
   }
 
@@ -170,7 +255,14 @@ export class MicCaptureController {
   }
 
   setLocalSttAvailable(available: boolean): void {
-    this.localSttAvailable = Boolean(available);
+    const next = Boolean(available);
+    const prev = this.localSttAvailable;
+    this.localSttAvailable = next;
+    // Promote an active Web Speech fallback session as soon as local Whisper becomes ready
+    if (next && !prev && this.isListening && !this.usingGroqRecorder) {
+      this.stopListening(true);
+      void this.startListening();
+    }
   }
 
   isLocalSttAvailable(): boolean {
@@ -254,7 +346,7 @@ export class MicCaptureController {
             this.onInterimCb?.('');
             const cleaned = normalizeTranscriptLore(finalTranscript);
             if (cleaned) {
-              this.onResultCb?.(cleaned);
+              this.deliverTranscript(cleaned);
             }
           }
         };
@@ -306,13 +398,25 @@ export class MicCaptureController {
   private async setupMicAnalyser(): Promise<MediaStream | null> {
     if (!navigator.mediaDevices?.getUserMedia) return null;
     this.flushDeferredStreamStop();
-    const baseAudioConstraints: MediaTrackConstraints = {
+    const standardConstraints: MediaTrackConstraints = {
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       channelCount: { ideal: 1 },
       sampleRate: { ideal: 16000 },
     };
+    const baseAudioConstraints: ChromiumAudioConstraints = this.speakerphoneMode
+      ? {
+          ...standardConstraints,
+          // Request WebRTC AEC3 + AGC2 pipeline in Chromium/Electron for open-speaker rooms
+          googEchoCancellation: true,
+          googExperimentalEchoCancellation: true,
+          googAutoGainControl: true,
+          googAutoGainControl2: true,
+          googNoiseSuppression: true,
+          googHighpassFilter: true,
+        }
+      : standardConstraints;
     try {
       if (!this.micStream || !this.micStream.active) {
         const constraints: MediaStreamConstraints = {
@@ -412,49 +516,53 @@ export class MicCaptureController {
     }
   }
 
+  private async transcribeLocal(audioBlob: Blob, whisperLang: string): Promise<void> {
+    this.groqAbortCtrl?.abort();
+    const ctrl = new AbortController();
+    this.groqAbortCtrl = ctrl;
+
+    this.onUtteranceEndCb?.();
+    this.onTranscribingCb?.(true);
+    const interimLabel =
+      whisperLang === 'ja'
+        ? '音声を文字起こし中 (Whisper Local)...'
+        : whisperLang === 'en'
+          ? 'Transcribing speech (Local Whisper)...'
+          : 'Transcrevendo fala (Whisper Local)...';
+    this.onInterimCb?.(interimLabel);
+    try {
+      const tStt0 = performance.now();
+      const data = await BackendService.transcribeLocalAudio(audioBlob, whisperLang, ctrl.signal);
+      this.onInterimCb?.('');
+      if (ctrl.signal.aborted) return;
+      const rawText = (data?.text || '').trim();
+      const cleaned = normalizeTranscriptLore(rawText);
+      if (cleaned) {
+        this.lastSttMs = Math.round(performance.now() - tStt0);
+        this.deliverTranscript(cleaned);
+      } else if (rawText) {
+        console.warn(`[STT] Local Whisper output filtered by lore/hallucination guard: "${rawText.slice(0, 80)}"`);
+      }
+    } catch (err: any) {
+      this.onInterimCb?.('');
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+      console.warn('[SpeechService] Local Whisper STT failed:', err);
+      this.onErrorCb?.(`Local Whisper STT: ${err?.message || 'error'}`);
+    } finally {
+      if (this.groqAbortCtrl === ctrl) {
+        this.groqAbortCtrl = null;
+        this.onTranscribingCb?.(false);
+      }
+    }
+  }
+
   private async transcribeWithGroq(audioBlob: Blob): Promise<void> {
     const key = this.getEffectiveGroqKey();
     const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
     const useLocal = this.localSttAvailable && (this.preferLocalStt || !key);
 
     if (useLocal) {
-      this.groqAbortCtrl?.abort();
-      const ctrl = new AbortController();
-      this.groqAbortCtrl = ctrl;
-
-      this.onUtteranceEndCb?.();
-      this.onTranscribingCb?.(true);
-      const interimLabel =
-        whisperLang === 'ja'
-          ? '音声を文字起こし中 (Whisper Local)...'
-          : whisperLang === 'en'
-            ? 'Transcribing speech (Local Whisper)...'
-            : 'Transcrevendo fala (Whisper Local)...';
-      this.onInterimCb?.(interimLabel);
-      try {
-        const tStt0 = performance.now();
-        const data = await BackendService.transcribeLocalAudio(audioBlob, whisperLang, ctrl.signal);
-        this.onInterimCb?.('');
-        if (ctrl.signal.aborted) return;
-        const rawText = (data?.text || '').trim();
-        const cleaned = normalizeTranscriptLore(rawText);
-        if (cleaned) {
-          this.lastSttMs = Math.round(performance.now() - tStt0);
-          this.onResultCb?.(cleaned);
-        } else if (rawText) {
-          console.warn(`[STT] Local Whisper output filtered by lore/hallucination guard: "${rawText.slice(0, 80)}"`);
-        }
-      } catch (err: any) {
-        this.onInterimCb?.('');
-        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
-        console.warn('[SpeechService] Local Whisper STT failed:', err);
-        this.onErrorCb?.(`Local Whisper STT: ${err?.message || 'error'}`);
-      } finally {
-        if (this.groqAbortCtrl === ctrl) {
-          this.groqAbortCtrl = null;
-          this.onTranscribingCb?.(false);
-        }
-      }
+      await this.transcribeLocal(audioBlob, whisperLang);
       return;
     }
 
@@ -473,6 +581,7 @@ export class MicCaptureController {
           ? 'Transcribing speech (Whisper Turbo)...'
           : 'Transcrevendo fala (Whisper Turbo)...';
     this.onInterimCb?.(groqLabel);
+    let failoverToLocal = false;
     try {
       const ext = audioBlob.type.includes('wav')
         ? 'wav'
@@ -526,18 +635,29 @@ export class MicCaptureController {
       const cleaned = normalizeTranscriptLore(data?.text || '');
       if (cleaned) {
         this.lastSttMs = Math.round(performance.now() - tStt0);
-        this.onResultCb?.(cleaned);
+        this.deliverTranscript(cleaned);
       }
     } catch (err: any) {
       this.onInterimCb?.('');
       if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
-      console.warn('[SpeechService] Groq Whisper STT failed:', err);
-      this.onErrorCb?.(`Falha na transcrição de voz (${err?.message || 'erro de rede'}).`);
+      if (this.localSttAvailable) {
+        console.warn('[SpeechService] Groq Whisper STT failed, failing over to Local Whisper:', err);
+        failoverToLocal = true;
+      } else {
+        console.warn('[SpeechService] Groq Whisper STT failed:', err);
+        this.onErrorCb?.(`Falha na transcrição de voz (${err?.message || 'erro de rede'}).`);
+      }
     } finally {
       if (this.groqAbortCtrl === ctrl) {
         this.groqAbortCtrl = null;
-        this.onTranscribingCb?.(false);
+        if (!failoverToLocal) {
+          this.onTranscribingCb?.(false);
+        }
       }
+    }
+
+    if (failoverToLocal) {
+      await this.transcribeLocal(audioBlob, whisperLang);
     }
   }
 
@@ -563,21 +683,51 @@ export class MicCaptureController {
   private commitHandsFreeUtterance(): void {
     const sileroActive = this.silero !== null;
     const { chunks, sampleCount } = this.pcmBuffer.takeUtterance();
+    const activeSpeechMs = Math.round(this.voicedDurationMs);
+    const effectiveMinSpeechMs = getEffectiveMinSpeechMs(this.minSpeechMs, this.speakerphoneMode);
 
     this.hasVocalActivity = false;
+    this.voicedDurationMs = 0;
     this.lastVoiceTime = 0;
     this.resetTurnBuffer();
 
+    if (
+      !this.usingGroqRecorder &&
+      this.micMode === 'hands_free' &&
+      sileroActive &&
+      (this.localSttAvailable || Boolean(this.getEffectiveGroqKey()))
+    ) {
+      this.usingGroqRecorder = true;
+    }
+
     if (this.usingGroqRecorder && this.micMode === 'hands_free' && sileroActive) {
-      if (sampleCount >= 3600) {
+      if (
+        shouldCommitUtterance({
+          voicedDurationMs: activeSpeechMs,
+          minSpeechMs: effectiveMinSpeechMs,
+          sampleCount,
+        })
+      ) {
         const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
         void this.transcribeWithGroq(wavBlob);
+      } else {
+        this.onInterimCb?.('');
+        console.info(
+          `[STT] Skipped short utterance (voicedMs=${activeSpeechMs}, minSpeechMs=${effectiveMinSpeechMs}, samples=${sampleCount})`
+        );
       }
       return;
     }
 
-    if (this.usingGroqRecorder && this.micMode === 'hands_free' && this.mediaRecorder?.state === 'recording') {
-      this.shouldTranscribeOnStop = true;
+    if (
+      this.usingGroqRecorder &&
+      this.micMode === 'hands_free' &&
+      this.mediaRecorder?.state === 'recording'
+    ) {
+      this.shouldTranscribeOnStop = activeSpeechMs >= effectiveMinSpeechMs;
+      if (!this.shouldTranscribeOnStop) {
+        this.onInterimCb?.('');
+      }
       try {
         this.mediaRecorder.stop();
       } catch {}
@@ -585,6 +735,8 @@ export class MicCaptureController {
       try {
         this.recognition?.stop();
       } catch {}
+    } else {
+      this.onInterimCb?.('');
     }
   }
 
@@ -600,8 +752,10 @@ export class MicCaptureController {
     const timeData = new Uint8Array(this.micAnalyser?.fftSize || 256);
     this.voiceStartTime = 0;
     this.lastVoiceTime = 0;
+    this.voicedDurationMs = 0;
     this.wasEngineSpeaking = this.engine.isSpeakingAudio;
     let noiseFloor = 0.012;
+    let lastTickTime = Date.now();
 
     const checkVad = () => {
       if (!this.isListening || !this.micAnalyser) {
@@ -610,13 +764,18 @@ export class MicCaptureController {
       }
 
       const now = Date.now();
+      const dt = Math.min(120, Math.max(0, now - lastTickTime));
+      lastTickTime = now;
       const speakingNow = this.engine.isSpeakingAudio;
       if (speakingNow) {
         this.wasEngineSpeaking = true;
       } else if (this.wasEngineSpeaking) {
-        // Guard 400ms after TTS ends so speaker reverb cannot trigger a false echo turn
+        // Guard 400ms (or 650ms in speakerphone rooms) after TTS ends so speaker reverb cannot trigger echo turns
         this.wasEngineSpeaking = false;
-        this.ttsEchoGuardUntil = now + 400;
+        this.ttsEchoGuardUntil = now + (this.speakerphoneMode ? 650 : 400);
+        if (this.wakeWordEnabled && this.wakeWindowUntil > 0) {
+          this.wakeWindowUntil = Math.max(this.wakeWindowUntil, now + this.wakeWordWindowSec * 1000);
+        }
         if (!this.hasVocalActivity) {
           this.pcmBuffer.resetAll();
         }
@@ -655,10 +814,12 @@ export class MicCaptureController {
           sensitivity: this.vadSensitivity,
           speaking: isSpeaking,
           active: this.hasVocalActivity,
+          speakerphone: this.speakerphoneMode,
         })
       ) {
         if (!this.voiceStartTime) this.voiceStartTime = now;
         this.lastVoiceTime = now;
+        this.voicedDurationMs += dt;
         if (this.turnHoldUntil > 0 || this.turnCheckInFlight) {
           this.turnHoldUntil = 0;
           this.turnHoldUsed = false;
@@ -668,7 +829,13 @@ export class MicCaptureController {
           this.turnCheckAbortCtrl = null;
         }
 
-        const minHoldMs = isSpeaking ? 180 : 65;
+        const minHoldMs = this.speakerphoneMode
+          ? isSpeaking
+            ? 320
+            : 160
+          : isSpeaking
+            ? 180
+            : 65;
         if (now - this.voiceStartTime >= minHoldMs) {
           if (!this.hasVocalActivity) {
             this.hasVocalActivity = true;
@@ -689,6 +856,7 @@ export class MicCaptureController {
       } else {
         if (!this.hasVocalActivity && this.voiceStartTime > 0) {
           this.pcmBuffer.foldAbandonedOnsetToPreRoll();
+          this.voicedDurationMs = 0;
         }
         this.voiceStartTime = 0;
 
@@ -701,6 +869,11 @@ export class MicCaptureController {
               return;
             }
           } else {
+            const effectiveMinSpeechMs = getEffectiveMinSpeechMs(this.minSpeechMs, this.speakerphoneMode);
+            if (silenceMs >= 750 && this.voicedDurationMs < effectiveMinSpeechMs) {
+              this.commitHandsFreeUtterance();
+              return;
+            }
             const canSemanticCheck =
               this.smartTurnEnabled && this.silero !== null && this.pcmBuffer.speechSamples >= SMART_TURN_MIN_SAMPLES;
             if (!canSemanticCheck) {
@@ -826,11 +999,21 @@ export class MicCaptureController {
     const hasRecorderApi =
       typeof MediaRecorder !== 'undefined' && typeof navigator?.mediaDevices?.getUserMedia === 'function';
     const canUseGroq = Boolean(groqKey && hasRecorderApi);
-    const canUseLocalStt = Boolean(this.localSttAvailable && hasRecorderApi);
+    let canUseLocalStt = Boolean(this.localSttAvailable && hasRecorderApi);
 
     let stream: MediaStream | null = null;
     try {
-      stream = await this.setupMicAnalyser();
+      const [micStream, probedModels] = await Promise.all([
+        this.setupMicAnalyser(),
+        !canUseGroq && !canUseLocalStt && hasRecorderApi
+          ? BackendService.getVoiceModels().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      stream = micStream;
+      if (probedModels && typeof probedModels.local_stt_available === 'boolean') {
+        this.localSttAvailable = probedModels.local_stt_available;
+        canUseLocalStt = Boolean(this.localSttAvailable && hasRecorderApi);
+      }
     } finally {
       this.isStarting = false;
     }
@@ -919,6 +1102,7 @@ export class MicCaptureController {
     this.silero = null;
     this.sileroLoading = false;
     this.sileroProb = null;
+    this.voicedDurationMs = 0;
     this.pcmBuffer.resetAll();
 
     this.stopVadLoop();

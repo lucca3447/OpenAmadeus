@@ -119,10 +119,43 @@ def check_edge_tts_available() -> bool:
     return EDGE_TTS_AVAILABLE
 
 
+class EmptySpeakableTextError(ValueError):
+    """Raised when non-empty input yields no speakable alphanumeric/CJK content after sanitization."""
+
+
+_DENSE_CODE_SYNTAX_RE = re.compile(
+    r"://|[\\/]\S+[\\/]|[{};]|=>|::|&&|\|\||</|/>|==|!=|<=|>=|[$@\\]"
+)
+
+
+def has_speakable_text(text: str) -> bool:
+    return any(ch.isalnum() for ch in (text or ""))
+
+
+def normalize_inline_code_for_speech(inner: str) -> str:
+    """Keeps short, readable inline code spans while skipping long or symbol-dense snippets."""
+    trimmed = (inner or "").strip()
+    if not trimmed or len(trimmed) > 48 or _DENSE_CODE_SYNTAX_RE.search(trimmed):
+        return ""
+    non_space = re.sub(r"\s+", "", trimmed)
+    if not non_space:
+        return ""
+    speakable = sum(1 for ch in non_space if ch.isalnum())
+    if speakable == 0 or (len(non_space) - speakable) / len(non_space) > 0.30:
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"[_()\[\]:,/\-.]+", " ", trimmed)).strip()
+
+
 def clean_speech_text(text: str) -> str:
     clean_text = re.sub(r"<!--[\s\S]*?(?:-->|-+>|>+|$)", "", text, flags=re.IGNORECASE)
     clean_text = re.sub(r"<!--\s*remember:[^>]*-->", "", clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r"<!--\s*pose:[^>]*-->", "", clean_text, flags=re.IGNORECASE)
+    clean_text = re.sub(r"```[\s\S]*?(?:```|$)", " ", clean_text)
+    clean_text = re.sub(
+        r"`([^`\n]+)`",
+        lambda m: f" {spoken} " if (spoken := normalize_inline_code_for_speech(m.group(1))) else " ",
+        clean_text,
+    )
     clean_text = re.sub(r"\*\*([^*]+)\*\*", r"\1", clean_text)
     clean_text = re.sub(r"\*[^*]+\*", "", clean_text)
     clean_text = re.sub(r"[:;]-?[)(DPpOdD]", "", clean_text)
@@ -134,6 +167,8 @@ def clean_speech_text(text: str) -> str:
     # Ensure proper spacing around ellipses
     clean_text = re.sub(r"\s*\.\.\.\s*", "... ", clean_text)
     clean_text = re.sub(r"\s+", " ", clean_text).strip()
+    if not has_speakable_text(clean_text):
+        return ""
     return clean_text
 
 
@@ -181,7 +216,7 @@ def clean_text_for_tts(text: str, lang: str = "pt") -> str:
     if is_ja:
         # Preserve Japanese phrasing for qwen_worker.sanitize_for_qwen (converts ellipses to 。 / 、)
         clean_text = re.sub(r"\s+", " ", clean_text).strip()
-        return clean_text
+        return clean_text if has_speakable_text(clean_text) else ""
 
     # 5. Replace trailing ellipses with '.' and mid-sentence ellipses with ', '
     # to eliminate 2-3s silent gaps and breath hallucinations
@@ -199,7 +234,7 @@ def clean_text_for_tts(text: str, lang: str = "pt") -> str:
     if clean_text and clean_text[0].islower():
         clean_text = clean_text[0].upper() + clean_text[1:]
 
-    return clean_text
+    return clean_text if has_speakable_text(clean_text) else ""
 
 
 def resolve_qwen_language(lang: Optional[str] = "pt", text: str = "") -> str:
@@ -275,9 +310,11 @@ async def synthesize_speech(
     4. Edge-TTS (Neural cloud fallback if 'edge_rvc' allowed)
     """
     t0 = time.perf_counter()
+    if not (text or "").strip():
+        raise HTTPException(status_code=400, detail="Texto não pode ser vazio para síntese de voz.")
     clean_text = clean_speech_text(text)
     if not clean_text:
-        raise HTTPException(status_code=400, detail="Texto não pode ser vazio para síntese de voz.")
+        raise EmptySpeakableTextError("Texto sem conteúdo falável após sanitização.")
 
     requested_engine = (engine or "qwen3").lower()
     active_engine = requested_engine
@@ -350,7 +387,7 @@ async def synthesize_speech(
     if active_engine == "qwen3":
         qwen_text = clean_text_for_tts(text, lang=eff_lang_code)
         if not qwen_text:
-            _fail(400, "Texto não pode ser vazio para síntese de voz.", "qwen3", qwen_mode or "remote")
+            raise EmptySpeakableTextError("Texto sem conteúdo falável após sanitização.")
         primary_err = None
         eff_qwen_mode = qwen_mode or "remote"
         print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 Synthesis (lang: {qwen_lang}, mode: {qwen_mode}, stream: {stream}, strict: {not allow_fallback}) | Emotion: '{emotion or 'neutral'}'")

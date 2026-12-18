@@ -149,6 +149,9 @@ export class SpeechPlaybackController {
       throw err;
     }
 
+    if (res.status === 204) {
+      return null;
+    }
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
       const detail = errJson?.detail || `Erro HTTP ${res.status} no servidor de síntese vocal.`;
@@ -301,6 +304,7 @@ export class SpeechPlaybackController {
     let nextStartTime = 0;
     const JITTER_BUFFER_SEC = 0.24; // 240ms initial jitter buffer to protect against remote tunnel packet latency spikes
     let hasStarted = false;
+    let noisyChunkStreak = 0;
 
     try {
       while (true) {
@@ -336,9 +340,49 @@ export class SpeechPlaybackController {
         const numSamples = chunk.length / 2;
         const float32 = new Float32Array(numSamples);
         const dataView = new DataView(chunk.buffer, chunk.byteOffset, chunk.length);
+        let sumSq = 0;
+        let clipped = 0;
         for (let i = 0; i < numSamples; i++) {
           const sample = dataView.getInt16(i * 2, true);
-          float32[i] = sample < 0 ? sample / 32768 : sample / 32767;
+          const f = sample < 0 ? sample / 32768 : sample / 32767;
+          float32[i] = f;
+          sumSq += f * f;
+          if (Math.abs(f) >= 0.98) clipped += 1;
+        }
+
+        // Acoustic blast guard: cut corrupted neural noise/clipping streams before hurting ears
+        const rms = Math.sqrt(sumSq / numSamples);
+        const clippedRatio = clipped / numSamples;
+        const isSevereBlast = clippedRatio >= 0.25 || rms >= 0.78;
+        const isSustainedBlast = rms >= 0.58 && clippedRatio >= 0.06;
+        noisyChunkStreak = isSustainedBlast ? noisyChunkStreak + 1 : 0;
+        if (isSevereBlast || noisyChunkStreak >= 2) {
+          console.warn(
+            `[SpeechService] Aborted corrupted PCM stream (rms=${rms.toFixed(2)}, clipped=${(clippedRatio * 100).toFixed(1)}%)`
+          );
+          if (hasStarted) {
+            const fadeLen = Math.min(240, numSamples);
+            const fadeBuf = ctx.createBuffer(1, fadeLen, 24000);
+            const fadeOut = new Float32Array(fadeLen);
+            for (let i = 0; i < fadeLen; i++) {
+              fadeOut[i] = Math.max(-0.5, Math.min(0.5, float32[i])) * (1 - i / fadeLen);
+            }
+            fadeBuf.copyToChannel(fadeOut, 0);
+            const fadeSrc = ctx.createBufferSource();
+            fadeSrc.buffer = fadeBuf;
+            fadeSrc.connect(makeUpGain);
+            const startAt = Math.max(ctx.currentTime, nextStartTime);
+            fadeSrc.start(startAt);
+            this.engine.activeSources.add(fadeSrc);
+            fadeSrc.onended = () => this.engine.activeSources.delete(fadeSrc);
+            nextStartTime = startAt + fadeBuf.duration;
+            if (timeline) {
+              timeline.next = nextStartTime;
+              timeline.primed = true;
+            }
+          }
+          reader.cancel().catch(() => {});
+          break;
         }
 
         // 4. Create AudioBuffer (24kHz Mono)

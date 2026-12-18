@@ -79,6 +79,11 @@ let captureRequestSeq = 1;
 let companionModeActive = false;
 let savedCompanionBounds: Rectangle | null = null;
 let lastCompanionState: unknown = null;
+let companionDragState: {
+  cursorX: number;
+  cursorY: number;
+  bounds: Rectangle;
+} | null = null;
 
 // Lightweight update notifier state
 let latestUpdateInfo: DesktopUpdateInfo | null = null;
@@ -146,8 +151,12 @@ function showActiveWindow(): void {
   const win = getActiveWindow();
   if (!win) return;
   if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+  if (win === companionWindow) {
+    win.showInactive();
+  } else {
+    win.show();
+    win.focus();
+  }
   rebuildTrayMenu();
 }
 
@@ -158,8 +167,12 @@ function toggleActiveWindowVisibility(): void {
     win.hide();
   } else {
     if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+    if (win === companionWindow) {
+      win.showInactive();
+    } else {
+      win.show();
+      win.focus();
+    }
   }
   rebuildTrayMenu();
 }
@@ -242,11 +255,12 @@ function ensureCompanionWindow(): BrowserWindow | null {
     transparent: true,
     frame: false,
     alwaysOnTop: true,
+    focusable: false,
     hasShadow: false,
     resizable: true,
     minimizable: false,
     maximizable: false,
-    skipTaskbar: false,
+    skipTaskbar: true,
     backgroundColor: '#00000000',
     show: false,
     webPreferences: {
@@ -271,7 +285,10 @@ function ensureCompanionWindow(): BrowserWindow | null {
   win.on('move', rememberBounds);
   win.on('resize', rememberBounds);
   win.on('show', rebuildTrayMenu);
-  win.on('hide', rebuildTrayMenu);
+  win.on('hide', () => {
+    companionDragState = null;
+    rebuildTrayMenu();
+  });
 
   win.on('close', (event) => {
     if (!isQuitting && !isShuttingDown) {
@@ -281,6 +298,7 @@ function ensureCompanionWindow(): BrowserWindow | null {
   });
 
   win.on('closed', () => {
+    companionDragState = null;
     if (companionWindow === win) {
       companionWindow = null;
     }
@@ -319,8 +337,7 @@ function setCompanionMode(active: boolean): boolean {
   if (companionModeActive === active) {
     if (active && companionWindow && !companionWindow.isDestroyed()) {
       companionWindow.setAlwaysOnTop(true, 'floating');
-      companionWindow.show();
-      companionWindow.focus();
+      companionWindow.showInactive();
     }
     return companionModeActive;
   }
@@ -332,13 +349,16 @@ function setCompanionMode(active: boolean): boolean {
       mainWindow.hide();
     }
     if (cWin && !cWin.isDestroyed()) {
+      cWin.setFocusable(false);
+      cWin.setIgnoreMouseEvents(false);
       cWin.setAlwaysOnTop(true, 'floating');
-      cWin.show();
-      cWin.focus();
+      cWin.showInactive();
     }
     logger?.info('electron', 'Switched to Floating Companion Mode.');
   } else {
+    companionDragState = null;
     if (companionWindow && !companionWindow.isDestroyed()) {
+      companionWindow.setFocusable(false);
       savedCompanionBounds = companionWindow.getBounds();
       companionWindow.hide();
     }
@@ -701,6 +721,52 @@ function registerIpcHandlers(): void {
       return;
     }
     safeSend(mainWindow, 'amadeus:companion-action', action);
+  });
+
+  ipcMain.on('amadeus:companion-ignore-mouse', (_event, ignore: boolean) => {
+    if (!companionWindow || companionWindow.isDestroyed()) return;
+    // Always pass { forward: true } so renderer still receives mousemove to re-enable clicks over opaque pixels
+    companionWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  });
+
+  ipcMain.on('amadeus:companion-set-focusable', (_event, focusable: boolean) => {
+    if (!companionWindow || companionWindow.isDestroyed()) return;
+    const allow = Boolean(focusable);
+    companionWindow.setFocusable(allow);
+    if (allow) {
+      companionWindow.focus();
+    }
+  });
+
+  ipcMain.on('amadeus:companion-drag-start', () => {
+    if (!companionWindow || companionWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    companionDragState = {
+      cursorX: cursor.x,
+      cursorY: cursor.y,
+      bounds: companionWindow.getBounds(),
+    };
+  });
+
+  ipcMain.on('amadeus:companion-drag-move', () => {
+    if (!companionDragState || !companionWindow || companionWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const dx = cursor.x - companionDragState.cursorX;
+    const dy = cursor.y - companionDragState.cursorY;
+    // Use setBounds with fixed width/height to avoid Windows fractional-DPI window shrinkage on setPosition
+    companionWindow.setBounds({
+      x: Math.round(companionDragState.bounds.x + dx),
+      y: Math.round(companionDragState.bounds.y + dy),
+      width: companionDragState.bounds.width,
+      height: companionDragState.bounds.height,
+    });
+  });
+
+  ipcMain.on('amadeus:companion-drag-end', () => {
+    if (companionWindow && !companionWindow.isDestroyed()) {
+      savedCompanionBounds = companionWindow.getBounds();
+    }
+    companionDragState = null;
   });
 
   ipcMain.handle('amadeus:get-update-info', () => latestUpdateInfo);

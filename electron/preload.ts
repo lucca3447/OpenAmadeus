@@ -88,6 +88,21 @@ contextBridge.exposeInMainWorld('amadeusDesktop', {
   },
   onCompanionAction: (listener: (action: unknown) => void): (() => void) =>
     subscribeChannel('amadeus:companion-action', listener),
+  setCompanionIgnoreMouseEvents: (ignore: boolean) => {
+    ipcRenderer.send('amadeus:companion-ignore-mouse', Boolean(ignore));
+  },
+  setCompanionFocusable: (focusable: boolean) => {
+    ipcRenderer.send('amadeus:companion-set-focusable', Boolean(focusable));
+  },
+  startCompanionDrag: () => {
+    ipcRenderer.send('amadeus:companion-drag-start');
+  },
+  moveCompanionDrag: () => {
+    ipcRenderer.send('amadeus:companion-drag-move');
+  },
+  endCompanionDrag: () => {
+    ipcRenderer.send('amadeus:companion-drag-end');
+  },
 
   // Lightweight GitHub Releases update notifier
   getUpdateInfo: () => ipcRenderer.invoke('amadeus:get-update-info'),

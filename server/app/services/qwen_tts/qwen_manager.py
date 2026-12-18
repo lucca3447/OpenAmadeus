@@ -2,11 +2,12 @@ import os
 import sys
 import subprocess
 import asyncio
+import time
 from typing import Optional, Tuple, AsyncGenerator
 from urllib.parse import urlparse
 import httpx
 
-from app.core.ssrf import validate_ssrf_url
+from app.core.ssrf import _is_ip_allowed, parse_ip_literal, validate_ssrf_url
 from .emotion_mapper import resolve_acoustic_instruct
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,6 +46,114 @@ def _get_spawn_lock() -> asyncio.Lock:
         _spawn_lock = asyncio.Lock()
     return _spawn_lock
 _client: Optional[httpx.AsyncClient] = None
+_DNS_CACHE_TTL_SEC = 300.0
+_dns_fallback_cache: dict[str, Tuple[str, float]] = {}
+
+
+def _parse_dns_a_record(resp: bytes, txid: bytes) -> Optional[str]:
+    """Extracts the first public IPv4 A record from an RFC 1035 DNS response."""
+    if len(resp) < 12 or resp[:2] != txid:
+        return None
+    qdcount = int.from_bytes(resp[4:6], "big")
+    ancount = int.from_bytes(resp[6:8], "big")
+    offset = 12
+    for _ in range(qdcount):
+        while offset < len(resp) and resp[offset] != 0:
+            if (resp[offset] & 0xC0) == 0xC0:
+                offset += 2
+                break
+            offset += resp[offset] + 1
+        else:
+            offset += 1
+        offset += 4
+    for _ in range(ancount):
+        if offset >= len(resp):
+            break
+        if (resp[offset] & 0xC0) == 0xC0:
+            offset += 2
+        else:
+            while offset < len(resp) and resp[offset] != 0:
+                offset += resp[offset] + 1
+            offset += 1
+        if offset + 10 > len(resp):
+            break
+        rtype = int.from_bytes(resp[offset : offset + 2], "big")
+        rdlength = int.from_bytes(resp[offset + 8 : offset + 10], "big")
+        offset += 10
+        if rtype == 1 and rdlength == 4 and offset + 4 <= len(resp):
+            ip_str = socket.inet_ntoa(resp[offset : offset + 4])
+            parsed = parse_ip_literal(ip_str)
+            if parsed is not None and _is_ip_allowed(parsed, allow_local_bridge=False):
+                return ip_str
+        offset += rdlength
+    return None
+
+
+def _resolve_public_ipv4_via_udp_dns(
+    host: str,
+    servers: Tuple[str, ...] = ("1.1.1.1", "8.8.8.8"),
+    timeout: float = 2.0,
+) -> Optional[str]:
+    """Fallback A-record resolver via 1.1.1.1/8.8.8.8 when Windows/ISP DNS fails on fresh *.trycloudflare.com hosts."""
+    clean = (host or "").strip().lower().rstrip(".")
+    if not clean or clean in ("localhost", "127.0.0.1", "::1") or parse_ip_literal(clean) is not None:
+        return None
+    cached = _dns_fallback_cache.get(clean)
+    now = time.monotonic()
+    if cached and (now - cached[1]) < _DNS_CACHE_TTL_SEC:
+        return cached[0]
+
+    labels = clean.split(".")
+    if any(not lbl or len(lbl) > 63 for lbl in labels):
+        return None
+    try:
+        qname = b"".join(bytes([len(lbl)]) + lbl.encode("ascii") for lbl in labels) + b"\x00"
+    except UnicodeEncodeError:
+        return None
+
+    txid = os.urandom(2)
+    packet = txid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + qname + b"\x00\x01\x00\x01"
+    for server in servers:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(timeout)
+                sock.sendto(packet, (server, 53))
+                resp, _ = sock.recvfrom(512)
+            ip_str = _parse_dns_a_record(resp, txid)
+            if ip_str:
+                _dns_fallback_cache[clean] = (ip_str, now)
+                return ip_str
+        except OSError:
+            continue
+    return None
+
+
+class _FallbackDnsNetworkBackend:
+    """Wraps httpcore's AsyncNetworkBackend so OS gaierror retries via public UDP DNS while preserving TLS SNI."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        try:
+            return await self._inner.connect_tcp(
+                host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+            )
+        except Exception as exc:
+            if isinstance(exc.__cause__, socket.gaierror) or "getaddrinfo" in str(exc).lower():
+                fallback_ip = await asyncio.to_thread(_resolve_public_ipv4_via_udp_dns, host)
+                if fallback_ip:
+                    return await self._inner.connect_tcp(
+                        fallback_ip,
+                        port,
+                        timeout=timeout,
+                        local_address=local_address,
+                        socket_options=socket_options,
+                    )
+            raise
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
 
 
 def is_port_in_use(port: Optional[int] = None) -> bool:
@@ -80,14 +189,31 @@ def kill_process_on_port(port: Optional[int] = None):
         pass
 
 
+def estimate_qwen_max_new_tokens(text: str, language: str = "Portuguese") -> int:
+    """Computes a bounded 12Hz codec token budget proportional to text length to prevent EOS runaways."""
+    clean = (text or "").strip()
+    norm_lang = (language or "Portuguese").strip().lower()
+    is_ja = norm_lang.startswith(("jap", "ja")) or any("\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9faf" for ch in clean)
+    if is_ja:
+        return min(768, max(96, len(clean) * 6 + 48))
+    return min(768, max(96, int(len(clean) * 2.2) + 48))
+
+
 class QwenTTSManager:
     @classmethod
     def get_client(cls) -> httpx.AsyncClient:
         global _client
         if _client is None or _client.is_closed:
-            _client = httpx.AsyncClient(
-                timeout=httpx.Timeout(90.0, connect=5.0, read=90.0),
+            transport = httpx.AsyncHTTPTransport(
                 limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+            )
+            pool = getattr(transport, "_pool", None)
+            inner_backend = getattr(pool, "_network_backend", None)
+            if pool is not None and inner_backend is not None:
+                pool._network_backend = _FallbackDnsNetworkBackend(inner_backend)
+            _client = httpx.AsyncClient(
+                transport=transport,
+                timeout=httpx.Timeout(90.0, connect=5.0, read=90.0),
                 follow_redirects=False,
             )
         return _client
@@ -519,7 +645,7 @@ class QwenTTSManager:
                     "temperature": 0.75,
                     "top_p": 0.85,
                     "repetition_penalty": 1.05,
-                    "max_new_tokens": 2048,
+                    "max_new_tokens": estimate_qwen_max_new_tokens(text, language or "Portuguese"),
                 },
                 timeout=httpx.Timeout(90.0, connect=5.0, read=90.0),
             )

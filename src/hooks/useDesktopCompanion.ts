@@ -32,6 +32,9 @@ interface UseDesktopCompanionParams {
   visionPaused?: boolean;
   proactiveMode?: 'off' | 'silent' | 'voice';
   proactiveChecking?: boolean;
+  isGamePaused?: boolean;
+  nowPlaying?: string | null;
+  pomodoro?: { phase: string; clock: string; isPaused: boolean } | null;
   onAcceptCall: () => void;
   onToggleMic: () => void;
   onStopSpeaking: () => void;
@@ -61,6 +64,9 @@ export function useDesktopCompanion({
   visionPaused = false,
   proactiveMode = 'off',
   proactiveChecking = false,
+  isGamePaused = false,
+  nowPlaying = null,
+  pomodoro = null,
   onAcceptCall,
   onToggleMic,
   onStopSpeaking,
@@ -192,6 +198,9 @@ export function useDesktopCompanion({
       visionPaused,
       proactiveMode,
       proactiveChecking,
+      isGamePaused,
+      nowPlaying,
+      pomodoro,
       spriteConfig,
     });
   }, [
@@ -218,6 +227,9 @@ export function useDesktopCompanion({
     visionPaused,
     proactiveMode,
     proactiveChecking,
+    isGamePaused,
+    nowPlaying,
+    pomodoro,
   ]);
 
   const handleToggleCompanionMode = useCallback(() => {

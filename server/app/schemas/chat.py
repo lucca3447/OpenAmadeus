@@ -112,6 +112,7 @@ class ChatRequest(BaseModel):
     silentNoComment: bool = False
     proactiveStyle: Literal["companion", "focus"] = "focus"
     activeWindowTitle: Optional[str] = Field(default=None, max_length=200)
+    nowPlaying: Optional[str] = Field(default=None, max_length=180)
 
 
 class ChatResponse(BaseModel):

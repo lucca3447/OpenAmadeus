@@ -107,6 +107,26 @@ export interface VisionChatOptions {
   silentNoComment?: boolean;
   proactiveStyle?: VisionProactiveStyle;
   activeWindowTitle?: string;
+  nowPlaying?: string;
+}
+
+export interface DesktopSensorsSnapshot {
+  gameMode: {
+    supported: boolean;
+    active: boolean;
+    state: string;
+    stateCode: number;
+  };
+  media: {
+    supported: boolean;
+    source: string;
+    status: string;
+    title: string | null;
+    artist: string | null;
+    album: string | null;
+    app: string | null;
+  };
+  nowPlaying: string | null;
 }
 
 export interface VisionStatusSnapshot {
@@ -436,6 +456,7 @@ export class BackendService {
       ...(visionOpts?.silentNoComment ? { silentNoComment: true } : {}),
       ...(visionOpts?.proactiveStyle ? { proactiveStyle: visionOpts.proactiveStyle } : {}),
       ...(visionOpts?.activeWindowTitle ? { activeWindowTitle: visionOpts.activeWindowTitle } : {}),
+      ...(visionOpts?.nowPlaying ? { nowPlaying: visionOpts.nowPlaying } : {}),
     });
   }
 
@@ -1685,5 +1706,36 @@ export class BackendService {
 
   static getSpriteTemplateUrl(): string {
     return `${BACKEND_URL}/api/sprites/template`;
+  }
+
+  static async getSensorsContext(opts?: {
+    includeBusy?: boolean;
+    includeMedia?: boolean;
+  }): Promise<DesktopSensorsSnapshot | null> {
+    try {
+      const params = new URLSearchParams({
+        include_busy: String(opts?.includeBusy ?? true),
+        include_media: String(opts?.includeMedia ?? true),
+      });
+      const res = await fetch(`${BACKEND_URL}/api/sensors/context?${params.toString()}`);
+      if (!res.ok) return null;
+      return (await res.json()) as DesktopSensorsSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  static async releaseVramForGameMode(): Promise<string[]> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/sensors/release-vram`, {
+        method: 'POST',
+        headers: { 'X-Amadeus-Request': '1' },
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data?.unloaded) ? data.unloaded : [];
+    } catch {
+      return [];
+    }
   }
 }

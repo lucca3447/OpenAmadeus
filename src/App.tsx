@@ -22,7 +22,7 @@ import {
 } from './services/backendService';
 import { SpeechService } from './services/speechService';
 import { CallHeader } from './components/CallHeader';
-import { AmadeusSpriteView } from './components/AmadeusSpriteView';
+import { AvatarStage } from './components/AvatarStage';
 import { configureSpriteRuntime, preloadPrimarySprites } from './services/spriteCatalog';
 import { AudioOscilloscope } from './components/AudioOscilloscope';
 import { SubtitleBox } from './components/SubtitleBox';
@@ -44,6 +44,8 @@ import { useChatTurn } from './hooks/useChatTurn';
 import { useVision } from './hooks/useVision';
 import { useVisionCoPilot } from './hooks/useVisionCoPilot';
 import { useDesktopCompanion } from './hooks/useDesktopCompanion';
+import { useDesktopSensors } from './hooks/useDesktopSensors';
+import { usePomodoro } from './hooks/usePomodoro';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
 import { DesktopCapturePickerModal } from './components/vision/DesktopCapturePickerModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
@@ -527,6 +529,13 @@ export const App: React.FC = () => {
       Boolean(previewAttachment),
   });
 
+  const desktopSensors = useDesktopSensors({
+    callState,
+    backendHealth,
+    autoPauseGames: llmSettings.autoPauseGames !== false,
+    musicSensorEnabled: llmSettings.musicSensorEnabled !== false,
+  });
+
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
     sessionId,
     personaId: activePersonaId,
@@ -578,6 +587,7 @@ export const App: React.FC = () => {
     backendOfflineMsg: t.appNotices.backendOffline,
     hasPendingAttachments: vision.hasPendingAttachments,
     prepareTurnVisionPayload: vision.prepareTurnVisionPayload,
+    nowPlaying: desktopSensors.nowPlaying,
   });
 
   const handleAcceptCall = useCallback(() => {
@@ -626,6 +636,28 @@ export const App: React.FC = () => {
     vision.visionSettings.proactiveMode !== 'off' &&
     (vision.screenActive || (vision.visionSettings.proactiveIncludeCamera && vision.cameraActive));
 
+  const pomodoro = usePomodoro({
+    callState,
+    sessionId,
+    personaId: activePersonaId,
+    sessionIdRef,
+    mountedRef,
+    history,
+    backendHealth,
+    apiKey,
+    currentModel,
+    llmSettings,
+    langOpts,
+    setCurrentSubtitle,
+    setCurrentEmotion,
+    setCurrentPose,
+    setCurrentCamera,
+    setAffectState,
+    setHistory,
+    setSessions,
+    speak,
+  });
+
   useIdleInitiative({
     callState,
     sessionId,
@@ -646,7 +678,7 @@ export const App: React.FC = () => {
     isListening,
     isTranscribing,
     interimTranscript,
-    suppressForCoPilot: isCoPilotActive,
+    suppressForCoPilot: isCoPilotActive || desktopSensors.isGamePaused || pomodoro.isFocusActive,
     setCurrentSubtitle,
     setCurrentEmotion,
     setCurrentPose,
@@ -679,7 +711,7 @@ export const App: React.FC = () => {
     effectiveCloudProvider: vision.effectiveCloudProvider,
     screenActive: vision.screenActive,
     cameraActive: vision.cameraActive,
-    isPaused: vision.isPaused,
+    isPaused: vision.isPaused || desktopSensors.isGamePaused,
     frameSource: vision.frameSource,
     buildVisionRequestConfig: vision.buildVisionRequestConfig,
     onFrameSent: vision.markFrameSent,
@@ -776,6 +808,15 @@ export const App: React.FC = () => {
     visionPaused: vision.isPaused,
     proactiveMode: vision.visionSettings.proactiveMode,
     proactiveChecking: proactiveStatus.state === 'checking',
+    isGamePaused: desktopSensors.isGamePaused,
+    nowPlaying: desktopSensors.nowPlaying,
+    pomodoro: pomodoro.isActive
+      ? {
+          phase: pomodoro.state.phase,
+          clock: pomodoro.formattedClock,
+          isPaused: pomodoro.state.isPaused,
+        }
+      : null,
     onAcceptCall: handleAcceptCall,
     onToggleMic: handleToggleMic,
     onStopSpeaking: handleStopSpeaking,
@@ -899,6 +940,9 @@ export const App: React.FC = () => {
               : 'AUTO'
         }
         onToggleCompanionMode={isDesktop ? handleToggleCompanionMode : undefined}
+        isGamePaused={desktopSensors.isGamePaused}
+        nowPlaying={desktopSensors.nowPlaying}
+        pomodoro={pomodoro}
         updateInfo={visibleDesktopUpdate}
         onOpenUpdateRelease={handleOpenUpdateRelease}
         onDismissUpdate={handleDismissUpdate}
@@ -1044,8 +1088,9 @@ export const App: React.FC = () => {
         ) : (
           <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between items-center relative overflow-hidden">
             <div className="relative flex-1 w-full min-h-0 overflow-hidden flex items-center justify-center">
-              <AmadeusSpriteView
+              <AvatarStage
                 lang={uiLang}
+                personaName={persona.name}
                 emotion={currentEmotion}
                 pose={currentPose}
                 camera={currentCamera}

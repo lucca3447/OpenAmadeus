@@ -283,6 +283,97 @@ class TestQwenTTS(unittest.TestCase):
         self.assertEqual(wav, b"RIFF....WAVE")
         self.assertEqual(seen, [("POST", "/synthesize")])
 
+    def test_dns_fallback_accepts_public_a_record_and_rejects_private_ip(self):
+        import socket
+        from app.services.qwen_tts.qwen_manager import _FallbackDnsNetworkBackend, _parse_dns_a_record
+
+        def _build_dns_reply(txid: bytes, ip_bytes: bytes) -> bytes:
+            # Minimal RFC 1035 response: 1 question (a.com), 1 A-record answer via pointer 0xC00C
+            qname = b"\x01a\x03com\x00"
+            header = txid + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
+            question = qname + b"\x00\x01\x00\x01"
+            answer = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip_bytes
+            return header + question + answer
+
+        txid = b"\x12\x34"
+        self.assertEqual(_parse_dns_a_record(_build_dns_reply(txid, socket.inet_aton("104.16.230.132")), txid), "104.16.230.132")
+        self.assertIsNone(_parse_dns_a_record(_build_dns_reply(txid, socket.inet_aton("127.0.0.1")), txid))
+        self.assertIsNone(_parse_dns_a_record(_build_dns_reply(txid, socket.inet_aton("192.168.1.5")), txid))
+
+        attempts = []
+
+        class _FakeInner:
+            async def connect_tcp(self, host, port, **_kw):
+                attempts.append((host, port))
+                if host == "fresh.trycloudflare.com":
+                    err = RuntimeError("getaddrinfo failed")
+                    err.__cause__ = socket.gaierror(11001, "getaddrinfo failed")
+                    raise err
+                return "connected-stream"
+
+        backend = _FallbackDnsNetworkBackend(_FakeInner())
+        with patch("app.services.qwen_tts.qwen_manager._resolve_public_ipv4_via_udp_dns", return_value="104.16.230.132"):
+            res = asyncio.run(backend.connect_tcp("fresh.trycloudflare.com", 443))
+        self.assertEqual(res, "connected-stream")
+        self.assertEqual(attempts, [("fresh.trycloudflare.com", 443), ("104.16.230.132", 443)])
+
+    def test_speakable_guard_inline_code_and_audio_circuit_breaker(self):
+        import json
+        import numpy as np
+        from app.services.voice_service import clean_speech_text, clean_text_for_tts
+        from app.services.qwen_tts.qwen_manager import estimate_qwen_max_new_tokens
+        from app.services.qwen_tts.qwen_worker import (
+            estimate_segment_max_tokens,
+            prepare_worker_segments,
+            sanitize_audio_chunk,
+            sanitize_for_qwen,
+            _to_pcm16,
+        )
+
+        # Punctuation-only / hesitation-only / symbol-dense inline code must never become bare "."
+        for non_speakable in ("...", ".", "?!", "`const fn = (x) => x?.a ?? {};` ..."):
+            self.assertEqual(clean_text_for_tts(non_speakable, lang="pt"), "", msg=non_speakable)
+            self.assertEqual(sanitize_for_qwen(non_speakable, language="Portuguese"), "", msg=non_speakable)
+            self.assertEqual(prepare_worker_segments(non_speakable, language="Japanese"), [], msg=non_speakable)
+        self.assertEqual(clean_text_for_tts("Hmm...", lang="pt"), "")
+        self.assertEqual(sanitize_for_qwen("Hmm...", language="Portuguese"), "")
+
+        # Short readable inline code is preserved cleanly
+        self.assertIn("for i in range", clean_speech_text("Vai começar? `for i in range` ..."))
+        self.assertIn("range 10", clean_text_for_tts("Use `range(10)` aqui.", lang="pt"))
+
+        # Dynamic max_new_tokens caps short sentences well below 2048
+        self.assertLess(estimate_qwen_max_new_tokens("for i in range", "Japanese"), 256)
+        self.assertLess(estimate_segment_max_tokens("それだけよ。", "Japanese"), 160)
+        self.assertLess(estimate_segment_max_tokens("Teste curto.", "Portuguese"), 160)
+
+        # Normal Kurisu emotional speech (RMS ~0.215) passes untouched
+        t = np.linspace(0, 0.5, 12000, dtype=np.float32)
+        normal_speech = 0.30 * np.sin(2 * np.pi * 320 * t)  # RMS ~0.212
+        safe_norm, corrupted_norm = sanitize_audio_chunk(normal_speech)
+        self.assertFalse(corrupted_norm)
+        self.assertEqual(safe_norm.shape, normal_speech.shape)
+
+        # NaN/Inf and sustained clipping blasts trip the circuit-breaker
+        nan_chunk = np.full(1000, np.nan, dtype=np.float32)
+        safe_nan, corrupted_nan = sanitize_audio_chunk(nan_chunk)
+        self.assertTrue(corrupted_nan)
+        self.assertTrue(np.isfinite(safe_nan).all())
+        self.assertEqual(len(_to_pcm16(nan_chunk)), 2000)
+
+        blast_chunk = np.ones(2400, dtype=np.float32) * 0.995
+        safe_blast, corrupted_blast = sanitize_audio_chunk(blast_chunk)
+        self.assertTrue(corrupted_blast)
+        self.assertLessEqual(float(np.max(np.abs(safe_blast))), 0.41)
+
+        # Colab notebook parity check: JSON valid and JA sanitizer preserves Japanese punctuation without trailing ASCII '.'
+        nb_path = SERVER_DIR.parent / "notebooks" / "Amadeus_Qwen3_TTS_Colab.ipynb"
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        step3_src = "".join(nb["cells"][3]["source"])
+        self.assertIn("def sanitize_for_qwen(text: str, language: str = \"Portuguese\")", step3_src)
+        self.assertIn("def sanitize_audio_chunk(chunk: np.ndarray):", step3_src)
+        self.assertIn("language=req.language or \"Portuguese\"", step3_src)
+
 
 if __name__ == "__main__":
     unittest.main()

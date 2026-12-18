@@ -247,13 +247,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [voiceSettings.separateGroqSttKey]);
 
   const handlePingWorker = async (targetUrl?: string) => {
-    setIsPinging(true);
-    const url =
+    const url = (
       targetUrl !== undefined
         ? targetUrl
         : voiceSettings.qwenMode === 'local'
           ? 'http://127.0.0.1:8005'
-          : voiceSettings.qwenRemoteUrl;
+          : voiceSettings.qwenRemoteUrl || ''
+    ).trim();
+    if (!url) {
+      setQwenPingStatus({
+        status: 'offline',
+        mode: 'remote',
+        error: 'Remote Colab URL not configured',
+      });
+      return;
+    }
+    setIsPinging(true);
     const res = await BackendService.pingQwenWorker(url);
     if (!mountedRef.current) return;
     setQwenPingStatus(res);

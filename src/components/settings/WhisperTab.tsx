@@ -310,6 +310,60 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
         onSaveVoiceSettings({ ...voiceSettings, smartTurnEnabled })
       }
     />
+
+    {/* Speakerphone Mode (WebRTC AEC3 + AGC2 + Min Speech Duration) */}
+    <EngravedToggleRow
+      className="space-y-1.5 pt-3 border-t border-amber-900/30"
+      label={t.whisperSec.speakerphoneLabel}
+      description={t.whisperSec.speakerphoneDesc}
+      active={Boolean(voiceSettings.speakerphoneMode)}
+      onChange={(speakerphoneMode) =>
+        onSaveVoiceSettings({ ...voiceSettings, speakerphoneMode })
+      }
+    />
+
+    {voiceSettings.speakerphoneMode && (
+      <PlasmaMeter
+        label={t.whisperSec.minSpeechMsLabel}
+        displayValue={`${voiceSettings.minSpeechMs ?? 350} ms`}
+        min={150}
+        max={800}
+        step={50}
+        value={voiceSettings.minSpeechMs ?? 350}
+        onChange={(minSpeechMs) =>
+          onSaveVoiceSettings({ ...voiceSettings, minSpeechMs })
+        }
+      />
+    )}
+
+    {/* Wake Word (Silero VAD Gated in Hands-Free mode) */}
+    <div className="space-y-2 pt-3 border-t border-amber-900/30">
+      <EngravedToggleRow
+        label={t.whisperSec.wakeWordLabel}
+        description={t.whisperSec.wakeWordDesc}
+        active={Boolean(voiceSettings.wakeWordEnabled)}
+        onChange={(wakeWordEnabled) =>
+          onSaveVoiceSettings({ ...voiceSettings, wakeWordEnabled })
+        }
+      />
+      {voiceSettings.wakeWordEnabled && (
+        <div className="space-y-1.5">
+          <label htmlFor="setup-wake-word-phrases" className="engraved-label block">
+            {t.whisperSec.wakeWordPhrasesLabel}
+          </label>
+          <input
+            id="setup-wake-word-phrases"
+            type="text"
+            placeholder="amadeus, kurisu"
+            value={voiceSettings.wakeWordPhrases ?? 'amadeus, kurisu'}
+            onChange={(e) =>
+              onSaveVoiceSettings({ ...voiceSettings, wakeWordPhrases: e.target.value })
+            }
+            className="w-full h-9 bg-black/85 border border-amber-900/60 focus:border-orange-400 px-3 text-amber-100 font-mono text-xs outline-none shadow-inner"
+          />
+        </div>
+      )}
+    </div>
   </div>
   );
 };

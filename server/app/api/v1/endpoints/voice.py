@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from typing import Optional
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -16,7 +17,7 @@ from app.schemas.voice import (
     FillerWarmRequest,
 )
 from app.services.filler_service import get_cached_filler, warm_filler_cache
-from app.services.voice_service import synthesize_speech
+from app.services.voice_service import EmptySpeakableTextError, synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
 from app.services.local_stt import LocalSTTService, MAX_STT_AUDIO_BYTES
@@ -34,27 +35,30 @@ router = APIRouter()
 @router.post("/tts")
 async def text_to_speech(req: TTSRequest):
     tts_meta: dict = {}
-    content_type, audio_stream = await synthesize_speech(
-        text=req.text,
-        voice=req.voice or "pt-BR-FranciscaNeural",
-        rate=req.rate or "+5%",
-        pitch=req.pitch or "+15Hz",
-        use_rvc=bool(req.use_rvc),
-        rvc_model=req.rvc_model or "KurisuRVCv147",
-        rvc_pitch=req.rvc_pitch or 0,
-        rvc_index_rate=req.rvc_index_rate if req.rvc_index_rate is not None else 0.75,
-        rvc_protect=req.rvc_protect if req.rvc_protect is not None else 0.33,
-        engine=req.engine or "qwen3",
-        qwen_mode=req.qwen_mode or "remote",
-        qwen_remote_url=req.qwen_remote_url,
-        emotion=req.emotion,
-        instruct=req.instruct,
-        stream=bool(req.stream),
-        allow_fallback=req.allow_fallback if req.allow_fallback is not None else True,
-        allowed_fallbacks=req.allowed_fallbacks,
-        lang=req.lang or "pt",
-        metrics_out=tts_meta,
-    )
+    try:
+        content_type, audio_stream = await synthesize_speech(
+            text=req.text,
+            voice=req.voice or "pt-BR-FranciscaNeural",
+            rate=req.rate or "+5%",
+            pitch=req.pitch or "+15Hz",
+            use_rvc=bool(req.use_rvc),
+            rvc_model=req.rvc_model or "KurisuRVCv147",
+            rvc_pitch=req.rvc_pitch or 0,
+            rvc_index_rate=req.rvc_index_rate if req.rvc_index_rate is not None else 0.75,
+            rvc_protect=req.rvc_protect if req.rvc_protect is not None else 0.33,
+            engine=req.engine or "qwen3",
+            qwen_mode=req.qwen_mode or "remote",
+            qwen_remote_url=req.qwen_remote_url,
+            emotion=req.emotion,
+            instruct=req.instruct,
+            stream=bool(req.stream),
+            allow_fallback=req.allow_fallback if req.allow_fallback is not None else True,
+            allowed_fallbacks=req.allowed_fallbacks,
+            lang=req.lang or "pt",
+            metrics_out=tts_meta,
+        )
+    except EmptySpeakableTextError:
+        return Response(status_code=204, headers={"Cache-Control": "no-cache"})
     headers = {
         "X-Accel-Buffering": "no",
         "Cache-Control": "no-cache",
@@ -78,6 +82,16 @@ async def ping_qwen_endpoint(req: QwenPingRequest):
     """
     Pings the Qwen-TTS worker (remote or local) and returns latency, status and hardware info.
     """
+    if req.remote_url is not None and not req.remote_url.strip():
+        return {
+            "status": "offline",
+            "device": None,
+            "vram_allocated_mb": None,
+            "ping_ms": None,
+            "url": None,
+            "mode": "remote",
+            "error": "Remote Colab URL not configured",
+        }
     return await QwenTTSManager.ping_worker(target_url=req.remote_url)
 
 
@@ -91,11 +105,21 @@ async def get_voice_status(remote_url: Optional[str] = None):
     - Kokoro-TTS local availability
     - RVC available models
     """
-    target_remote = (remote_url or await QwenTTSManager.resolve_target_url_async(qwen_mode="remote")).strip().rstrip("/")
+    explicit_remote = (remote_url or "").strip().rstrip("/")
+    env_remote = os.environ.get("QWEN_REMOTE_URL", "").strip().rstrip("/")
+    target_remote = explicit_remote or env_remote
     local_url = QWEN_LOCAL_URL
-    if target_remote == local_url:
+    if not target_remote or not QwenTTSManager.is_remote_url(target_remote):
         local_status = await QwenTTSManager.ping_worker(target_url=local_url)
-        remote_status = dict(local_status)
+        remote_status = {
+            "status": "offline",
+            "device": None,
+            "vram_allocated_mb": None,
+            "ping_ms": None,
+            "url": None,
+            "mode": "remote",
+            "error": "Remote Colab URL not configured",
+        }
     else:
         remote_status, local_status = await asyncio.gather(
             QwenTTSManager.ping_worker(target_url=target_remote),

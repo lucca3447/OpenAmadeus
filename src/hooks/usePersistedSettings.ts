@@ -36,6 +36,8 @@ export const DEFAULT_LLM_SETTINGS: LLMFallbackSettings = {
   allowAutoOpenMedia: false,
   enableSubtext: false,
   enableReasoning: false,
+  autoPauseGames: true,
+  musicSensorEnabled: true,
 };
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
@@ -65,6 +67,11 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   prosodyFromAffect: false,
   smartTurnEnabled: true,
   microFillersEnabled: false,
+  speakerphoneMode: false,
+  minSpeechMs: 350,
+  wakeWordEnabled: false,
+  wakeWordPhrases: 'amadeus, kurisu',
+  wakeWordWindowSec: 15,
 };
 
 function safeGet(key: string): string | null {

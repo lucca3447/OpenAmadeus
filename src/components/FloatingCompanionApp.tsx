@@ -1,30 +1,37 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
   EyeOff,
+  Gamepad2,
   GripHorizontal,
   Loader2,
   Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Music,
   Phone,
   Send,
   Sparkles,
   Square,
+  Timer,
 } from 'lucide-react';
 import { EMOTION_LABELS, getUiText } from '../i18n';
-import { OpenAmadeusMark } from './OpenAmadeusBrand';
+import { AvatarStage } from './AvatarStage';
+import {
+  computeObjectContainRect,
+  extractAlphaMaskFromImage,
+  sampleAlphaMask,
+} from '../services/companionAlphaMask';
 import {
   configureSpriteRuntime,
-  inferCameraFraming,
   normalizeEmotion,
-  resolveKurisuSprite,
   type CustomSpriteManifest,
 } from '../services/spriteCatalog';
 import type {
   CameraFraming,
+  CameraMode,
   CharacterPose,
   Emotion,
 } from '../types/amadeus';
@@ -51,12 +58,36 @@ const INITIAL_STATE: DesktopCompanionState = {
 export const FloatingCompanionApp: React.FC = () => {
   const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
   const [state, setState] = useState<DesktopCompanionState>(INITIAL_STATE);
-  const [isBlinking, setIsBlinking] = useState(false);
-  const [imageError, setImageError] = useState(false);
   const [showQuickInput, setShowQuickInput] = useState(false);
   const [draft, setDraft] = useState('');
-  const emotionRef = useRef(state.emotion);
-  emotionRef.current = state.emotion;
+  const quickInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 128x128 alpha hit-test mask & IPC drag refs (zero React re-renders on mousemove)
+  const spriteImgRef = useRef<HTMLImageElement | null>(null);
+  const alphaMaskRef = useRef<Uint8Array | null>(null);
+  const alphaMaskCacheRef = useRef<Map<string, Uint8Array>>(new Map());
+  const isDraggingRef = useRef(false);
+  const lastIgnoreMouseRef = useRef<boolean | null>(null);
+  const hitTestRafRef = useRef<number | null>(null);
+
+  const applyIgnoreMouse = useCallback(
+    (ignore: boolean) => {
+      if (!bridge?.setCompanionIgnoreMouseEvents) return;
+      if (lastIgnoreMouseRef.current === ignore) return;
+      lastIgnoreMouseRef.current = ignore;
+      bridge.setCompanionIgnoreMouseEvents(ignore);
+    },
+    [bridge],
+  );
+
+  const handleSpriteImageChange = useCallback((img: HTMLImageElement | null, url: string) => {
+    spriteImgRef.current = img;
+    if (!img || !url) {
+      alphaMaskRef.current = null;
+      return;
+    }
+    alphaMaskRef.current = extractAlphaMaskFromImage(img, url, alphaMaskCacheRef.current);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.add('companion-transparent');
@@ -64,6 +95,127 @@ export const FloatingCompanionApp: React.FC = () => {
       document.documentElement.classList.remove('companion-transparent');
     };
   }, []);
+
+  // Grant focus ONLY while Quick Input is active so overlay never steals focus from games/editors
+  useEffect(() => {
+    bridge?.setCompanionFocusable?.(showQuickInput);
+    if (showQuickInput) {
+      applyIgnoreMouse(false);
+      window.setTimeout(() => quickInputRef.current?.focus(), 20);
+    }
+    return () => {
+      if (showQuickInput) {
+        bridge?.setCompanionFocusable?.(false);
+      }
+    };
+  }, [bridge, showQuickInput, applyIgnoreMouse]);
+
+  // Click-through alpha hit-testing over transparent margins (throttled to 1 rAF)
+  useEffect(() => {
+    if (!bridge?.setCompanionIgnoreMouseEvents) return;
+
+    const evaluateHit = (clientX: number, clientY: number) => {
+      if (isDraggingRef.current || showQuickInput) {
+        applyIgnoreMouse(false);
+        return;
+      }
+
+      const el = document.elementFromPoint(clientX, clientY);
+      if (el?.closest('[data-companion-opaque="true"]')) {
+        applyIgnoreMouse(false);
+        return;
+      }
+
+      const img = spriteImgRef.current;
+      if (img && img.isConnected) {
+        const rect = img.getBoundingClientRect();
+        if (
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          const mask = alphaMaskRef.current;
+          if (!mask) {
+            // Tainted/unready fallback: treat rendered sprite box as opaque
+            applyIgnoreMouse(false);
+            return;
+          }
+          const contain = computeObjectContainRect(
+            rect.width,
+            rect.height,
+            img.naturalWidth,
+            img.naturalHeight,
+          );
+          if (contain.width > 0 && contain.height > 0) {
+            const normX = (clientX - rect.left - contain.x) / contain.width;
+            const normY = (clientY - rect.top - contain.y) / contain.height;
+            applyIgnoreMouse(!sampleAlphaMask(mask, normX, normY));
+            return;
+          }
+        }
+      }
+
+      applyIgnoreMouse(true);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const { clientX, clientY } = e;
+      if (hitTestRafRef.current !== null) return;
+      hitTestRafRef.current = window.requestAnimationFrame(() => {
+        hitTestRafRef.current = null;
+        evaluateHit(clientX, clientY);
+      });
+    };
+
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      if (hitTestRafRef.current !== null) {
+        window.cancelAnimationFrame(hitTestRafRef.current);
+        hitTestRafRef.current = null;
+      }
+      applyIgnoreMouse(false);
+    };
+  }, [bridge, showQuickInput, applyIgnoreMouse]);
+
+  const handleDragPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || !bridge?.startCompanionDrag) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, input, textarea, select, a, form')) return;
+      isDraggingRef.current = true;
+      applyIgnoreMouse(false);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors
+      }
+      bridge.startCompanionDrag();
+    },
+    [bridge, applyIgnoreMouse],
+  );
+
+  const handleDragPointerMove = useCallback(() => {
+    if (!isDraggingRef.current) return;
+    bridge?.moveCompanionDrag?.();
+  }, [bridge]);
+
+  const handleDragPointerEnd = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDraggingRef.current) return;
+      isDraggingRef.current = false;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      bridge?.endCompanionDrag?.();
+    },
+    [bridge],
+  );
 
   useEffect(() => {
     if (!bridge) return;
@@ -80,42 +232,6 @@ export const FloatingCompanionApp: React.FC = () => {
     });
   }, [bridge]);
 
-  // Autonomous local blinking so Companion stays alive with zero idle IPC traffic
-  useEffect(() => {
-    let timer: number | null = null;
-    let cancelled = false;
-
-    const schedule = (fn: () => void, ms: number) => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        if (!cancelled) fn();
-      }, ms);
-    };
-
-    const nextBlink = () => {
-      const delay = Math.floor(Math.random() * 2400) + 3200;
-      schedule(() => {
-        const canonical = normalizeEmotion(emotionRef.current as Emotion);
-        if (canonical === 'eyes_closed' || canonical === 'wink') {
-          nextBlink();
-          return;
-        }
-        setIsBlinking(true);
-        schedule(() => {
-          setIsBlinking(false);
-          nextBlink();
-        }, 125);
-      }, delay);
-    };
-
-    nextBlink();
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, []);
-
   const emotion = (state.emotion || 'neutral') as Emotion;
   const canonicalEmotion = normalizeEmotion(emotion);
   const pose: CharacterPose =
@@ -124,22 +240,12 @@ export const FloatingCompanionApp: React.FC = () => {
       : state.pose === 'crossed_arms'
         ? 'crossed_arms'
         : 'default';
-  const activeCamera: CameraFraming =
+  const cameraMode: CameraMode =
     state.cameraMode === 'closeup' || state.cameraMode === 'medium' || state.cameraMode === 'full'
       ? state.cameraMode
-      : (state.camera as CameraFraming | undefined) || inferCameraFraming(emotion, pose);
-
-  const spriteUrl = resolveKurisuSprite(
-    emotion,
-    state.mouthState,
-    isBlinking && !state.isSpeaking,
-    pose,
-    activeCamera,
-  );
-
-  useEffect(() => {
-    setImageError(false);
-  }, [spriteUrl]);
+      : 'auto';
+  const camera = state.camera as CameraFraming | undefined;
+  const spriteRevision = state.spriteConfig?.revision ?? 1;
 
   const ui = getUiText(state.uiLang);
   const tc = ui.companionMode;
@@ -159,8 +265,15 @@ export const FloatingCompanionApp: React.FC = () => {
 
   return (
     <div className="w-screen h-[100dvh] flex flex-col justify-between p-2 sm:p-2.5 overflow-hidden select-none font-mono bg-transparent">
-      {/* Top Floating Control Pill (Draggable handle + High-Contrast Actions) */}
-      <div className="companion-drag flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full bg-[#09090b]/92 backdrop-blur-md border border-amber-500/50 shadow-[0_6px_22px_rgba(0,0,0,0.9)] min-w-0">
+      {/* Top Floating Control Pill (IPC Draggable handle + High-Contrast Actions) */}
+      <div
+        data-companion-opaque="true"
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={handleDragPointerEnd}
+        onPointerCancel={handleDragPointerEnd}
+        className="cursor-grab active:cursor-grabbing flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full bg-[#09090b]/92 backdrop-blur-md border border-amber-500/50 shadow-[0_6px_22px_rgba(0,0,0,0.9)] min-w-0"
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           <GripHorizontal className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
           <span
@@ -280,32 +393,36 @@ export const FloatingCompanionApp: React.FC = () => {
         </div>
       </div>
 
-      {/* Transparent Sprite Stage (Draggable body with dark halo for light/dark desktop contrast) */}
-      <div className="companion-drag flex-1 min-h-0 flex items-center justify-center overflow-hidden py-1">
-        {spriteUrl && !imageError ? (
-          <img
-            src={spriteUrl}
-            alt={state.personaName}
-            draggable={false}
-            onError={() => setImageError(true)}
-            className="max-h-full max-w-full object-contain animate-amadeus-breathe"
-            style={{
-              filter:
-                'drop-shadow(0 6px 16px rgba(0, 0, 0, 0.92)) drop-shadow(0 0 12px rgba(249, 115, 22, 0.25))',
-            }}
-          />
-        ) : (
-          <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-full bg-[#09090b]/92 border-2 border-orange-400/90 shadow-[0_8px_28px_rgba(0,0,0,0.92)] flex flex-col items-center justify-center gap-1 text-center">
-            <OpenAmadeusMark showDockAccent className="w-12 h-12 sm:w-16 sm:h-16" title="OpenAmadeus" />
-            <span className="text-[9px] text-amber-200 uppercase tracking-widest">
-              {canonicalEmotion}
-            </span>
-          </div>
-        )}
+      {/* Transparent Sprite Stage (via pluggable AvatarStageProps + IPC drag + 128x128 alpha hit-test) */}
+      <div
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={handleDragPointerEnd}
+        onPointerCancel={handleDragPointerEnd}
+        className="cursor-grab active:cursor-grabbing flex-1 min-h-0 flex items-center justify-center overflow-hidden py-1"
+      >
+        <AvatarStage
+          variant="floating"
+          personaName={state.personaName}
+          emotion={emotion}
+          pose={pose}
+          camera={camera}
+          cameraMode={cameraMode}
+          spriteRevision={spriteRevision}
+          mouthState={state.mouthState}
+          isSpeaking={state.isSpeaking}
+          isListening={state.isListening}
+          isProcessing={state.isProcessing}
+          onSpriteImageChange={handleSpriteImageChange}
+          lang={state.uiLang}
+        />
       </div>
 
       {/* Bottom High-Contrast Subtitle & Quick Input Card */}
-      <div className="companion-no-drag rounded-lg bg-[#09090b]/92 backdrop-blur-md border border-orange-500/55 shadow-[0_10px_28px_rgba(0,0,0,0.94)] px-3 py-2.5 space-y-2">
+      <div
+        data-companion-opaque="true"
+        className="rounded-lg bg-[#09090b]/92 backdrop-blur-md border border-orange-500/55 shadow-[0_10px_28px_rgba(0,0,0,0.94)] px-3 py-2.5 space-y-2"
+      >
         {state.callState !== 'connected' ? (
           <button
             type="button"
@@ -361,6 +478,39 @@ export const FloatingCompanionApp: React.FC = () => {
               </div>
             )}
 
+            {(state.isGamePaused || state.nowPlaying || state.pomodoro) && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-amber-200/90">
+                {state.pomodoro && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-bold uppercase ${
+                      state.pomodoro.phase === 'focus'
+                        ? 'bg-orange-950/70 border-orange-400/50 text-amber-200'
+                        : 'bg-emerald-950/70 border-emerald-400/50 text-emerald-200'
+                    }`}
+                  >
+                    <Timer className="w-3 h-3 shrink-0" />
+                    <span>
+                      {state.pomodoro.phase === 'focus' ? 'FOCUS' : 'BREAK'} {state.pomodoro.clock}
+                      {state.pomodoro.isPaused ? ' ⏸' : ''}
+                    </span>
+                  </span>
+                )}
+                {state.isGamePaused ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 font-bold uppercase">
+                    <Gamepad2 className="w-3 h-3 shrink-0" />
+                    <span>GAME · VRAM FREE</span>
+                  </span>
+                ) : (
+                  state.nowPlaying && (
+                    <span className="inline-flex items-center gap-1 text-amber-200/85 truncate max-w-full" title={state.nowPlaying}>
+                      <Music className="w-3 h-3 text-orange-400 shrink-0" />
+                      <span className="truncate">{state.nowPlaying}</span>
+                    </span>
+                  )
+                )}
+              </div>
+            )}
+
             <div className="text-xs leading-snug text-zinc-100 font-sans max-h-20 overflow-y-auto break-words">
               {state.interimTranscript
                 ? state.interimTranscript
@@ -370,9 +520,13 @@ export const FloatingCompanionApp: React.FC = () => {
             {showQuickInput && (
               <form onSubmit={handleSubmitDraft} className="flex items-center gap-1.5 pt-1 border-t border-amber-900/40">
                 <input
+                  ref={quickInputRef}
                   type="text"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
+                  onBlur={() => {
+                    if (!draft.trim()) setShowQuickInput(false);
+                  }}
                   disabled={state.isProcessing}
                   placeholder={tc.inputPlaceholder}
                   className="flex-1 min-w-0 h-8 px-2.5 rounded bg-black/90 border border-amber-900/60 focus:border-orange-400 text-xs text-zinc-100 placeholder-zinc-500 font-sans outline-none"

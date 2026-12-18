@@ -81,6 +81,7 @@ interface UseChatTurnParams {
   backendOfflineMsg: string;
   hasPendingAttachments?: boolean;
   prepareTurnVisionPayload?: (userText: string) => Promise<PreparedTurnVision>;
+  nowPlaying?: string | null;
 }
 
 export function useChatTurn(params: UseChatTurnParams) {
@@ -135,6 +136,7 @@ export function useChatTurn(params: UseChatTurnParams) {
     backendOfflineMsg,
     hasPendingAttachments = false,
     prepareTurnVisionPayload,
+    nowPlaying = null,
   } = params;
 
   const handleSendMessage = async (text: string) => {
@@ -299,7 +301,9 @@ export function useChatTurn(params: UseChatTurnParams) {
         selectedModel: currentModel,
         ...llmSettings,
         ...langOpts,
-        vision: preparedVision.visionOpts,
+        vision: nowPlaying
+          ? { ...(preparedVision.visionOpts || {}), nowPlaying }
+          : preparedVision.visionOpts,
         offlineMessage: backendOfflineMsg,
         stream: {
             onToolStatus: (ev) => {
