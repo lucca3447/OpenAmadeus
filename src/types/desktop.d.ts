@@ -67,6 +67,11 @@ export interface DesktopCompanionState {
   proactiveChecking?: boolean;
   isGamePaused?: boolean;
   nowPlaying?: string | null;
+  pomodoro?: {
+    phase: string;
+    clock: string;
+    isPaused: boolean;
+  } | null;
   spriteConfig?: {
     backendBaseUrl: string;
     activePackId: string;

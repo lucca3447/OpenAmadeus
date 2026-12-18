@@ -1,10 +1,20 @@
 import type { MicVAD } from '@ricky0123/vad-web';
 import { BackendService } from '../backendService';
 import { encodePcm16Wav, isLowConfidenceWhisperOutput, normalizeTranscriptLore } from '../speechDsp';
-import { isVoiced } from '../vadGate';
+import { isVoiced, shouldCommitUtterance } from '../vadGate';
 import type { SpeechAudioEngine } from './audioEngine';
 import { PcmCaptureBuffer, SMART_TURN_MIN_SAMPLES } from './pcmCaptureBuffer';
+import { DEFAULT_WAKE_WORD_PHRASES, matchWakeWord, parseWakeWordPhrases } from './wakeWord';
 import type { MicConfig, SpeechCallback, SpeechStateCallback } from './types';
+
+interface ChromiumAudioConstraints extends MediaTrackConstraints {
+  googEchoCancellation?: boolean;
+  googExperimentalEchoCancellation?: boolean;
+  googAutoGainControl?: boolean;
+  googAutoGainControl2?: boolean;
+  googNoiseSuppression?: boolean;
+  googHighpassFilter?: boolean;
+}
 
 /**
  * Manages microphone capture, Silero neural VAD, Smart Turn end-of-turn detection,
@@ -27,6 +37,13 @@ export class MicCaptureController {
   private localSttAvailable = false;
   private allowSttWebSpeechFallback = true;
   private vadSensitivity = 1.0;
+  private speakerphoneMode = false;
+  private minSpeechMs = 350;
+  private wakeWordEnabled = false;
+  private wakeWordPhrases: string[] = parseWakeWordPhrases(DEFAULT_WAKE_WORD_PHRASES);
+  private wakeWordWindowSec = 15;
+  private wakeWindowUntil = 0;
+  private voicedDurationMs = 0;
   private sttLang = 'pt-BR';
 
   // Microphone Web Audio & MediaRecorder VAD state
@@ -96,6 +113,7 @@ export class MicCaptureController {
   setMicConfig(config: MicConfig): void {
     const prevMode = this.micMode;
     const prevDeviceId = this.micDeviceId;
+    const prevSpeakerphone = this.speakerphoneMode;
     if (config.lang) {
       const l = config.lang.toLowerCase();
       this.sttLang = l.startsWith('ja') ? 'ja-JP' : l.startsWith('en') ? 'en-US' : 'pt-BR';
@@ -136,13 +154,75 @@ export class MicCaptureController {
     if (config.smartTurnEnabled !== undefined) {
       this.smartTurnEnabled = Boolean(config.smartTurnEnabled);
     }
+    if (config.speakerphoneMode !== undefined) {
+      this.speakerphoneMode = Boolean(config.speakerphoneMode);
+    }
+    if (typeof config.minSpeechMs === 'number' && !Number.isNaN(config.minSpeechMs)) {
+      this.minSpeechMs = Math.max(100, Math.min(1200, Math.round(config.minSpeechMs)));
+    }
+    if (config.wakeWordEnabled !== undefined) {
+      this.wakeWordEnabled = Boolean(config.wakeWordEnabled);
+      if (!this.wakeWordEnabled) this.wakeWindowUntil = 0;
+    }
+    if (config.wakeWordPhrases !== undefined) {
+      this.wakeWordPhrases = parseWakeWordPhrases(config.wakeWordPhrases);
+    }
+    if (typeof config.wakeWordWindowSec === 'number' && !Number.isNaN(config.wakeWordWindowSec)) {
+      this.wakeWordWindowSec = Math.max(5, Math.min(60, Math.round(config.wakeWordWindowSec)));
+    }
     if (config.apiKey !== undefined) {
       const trimmed = config.apiKey.trim();
       this.groqApiKey = trimmed.startsWith('gsk_') ? trimmed : '';
     }
-    if (this.isListening && (prevMode !== this.micMode || prevDeviceId !== this.micDeviceId)) {
+    if (
+      this.isListening &&
+      (prevMode !== this.micMode ||
+        prevDeviceId !== this.micDeviceId ||
+        prevSpeakerphone !== this.speakerphoneMode)
+    ) {
       this.stopListening(true);
       void this.startListening();
+    }
+  }
+
+  /** Applies Silero-VAD-gated Wake Word filter in hands-free mode before invoking LLM turns. */
+  private deliverTranscript(cleaned: string): void {
+    if (!cleaned) return;
+    if (this.micMode !== 'hands_free' || !this.wakeWordEnabled) {
+      this.onResultCb?.(cleaned);
+      return;
+    }
+
+    const now = Date.now();
+    if (now < this.wakeWindowUntil) {
+      this.wakeWindowUntil = now + this.wakeWordWindowSec * 1000;
+      this.onResultCb?.(cleaned);
+      return;
+    }
+
+    const hit = matchWakeWord(cleaned, this.wakeWordPhrases);
+    if (!hit.matched) {
+      const standbyHint = this.sttLang.startsWith('ja')
+        ? `待機中 (「${this.wakeWordPhrases[0]}」と呼んでください)`
+        : this.sttLang.startsWith('en')
+          ? `Wake word standby (say "${this.wakeWordPhrases[0]}")`
+          : `Standby: diga "${this.wakeWordPhrases[0]}"...`;
+      this.onInterimCb?.(standbyHint);
+      window.setTimeout(() => this.onInterimCb?.(''), 1400);
+      return;
+    }
+
+    this.wakeWindowUntil = now + this.wakeWordWindowSec * 1000;
+    if (hit.remainder) {
+      this.onResultCb?.(hit.remainder);
+    } else {
+      const readyHint = this.sttLang.startsWith('ja')
+        ? 'はい、聞いてるよ…'
+        : this.sttLang.startsWith('en')
+          ? 'Listening...'
+          : 'Ouvindo você...';
+      this.onInterimCb?.(readyHint);
+      window.setTimeout(() => this.onInterimCb?.(''), 1800);
     }
   }
 
@@ -254,7 +334,7 @@ export class MicCaptureController {
             this.onInterimCb?.('');
             const cleaned = normalizeTranscriptLore(finalTranscript);
             if (cleaned) {
-              this.onResultCb?.(cleaned);
+              this.deliverTranscript(cleaned);
             }
           }
         };
@@ -306,13 +386,25 @@ export class MicCaptureController {
   private async setupMicAnalyser(): Promise<MediaStream | null> {
     if (!navigator.mediaDevices?.getUserMedia) return null;
     this.flushDeferredStreamStop();
-    const baseAudioConstraints: MediaTrackConstraints = {
+    const standardConstraints: MediaTrackConstraints = {
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       channelCount: { ideal: 1 },
       sampleRate: { ideal: 16000 },
     };
+    const baseAudioConstraints: ChromiumAudioConstraints = this.speakerphoneMode
+      ? {
+          ...standardConstraints,
+          // Request WebRTC AEC3 + AGC2 pipeline in Chromium/Electron for open-speaker rooms
+          googEchoCancellation: true,
+          googExperimentalEchoCancellation: true,
+          googAutoGainControl: true,
+          googAutoGainControl2: true,
+          googNoiseSuppression: true,
+          googHighpassFilter: true,
+        }
+      : standardConstraints;
     try {
       if (!this.micStream || !this.micStream.active) {
         const constraints: MediaStreamConstraints = {
@@ -440,7 +532,7 @@ export class MicCaptureController {
         const cleaned = normalizeTranscriptLore(rawText);
         if (cleaned) {
           this.lastSttMs = Math.round(performance.now() - tStt0);
-          this.onResultCb?.(cleaned);
+          this.deliverTranscript(cleaned);
         } else if (rawText) {
           console.warn(`[STT] Local Whisper output filtered by lore/hallucination guard: "${rawText.slice(0, 80)}"`);
         }
@@ -526,7 +618,7 @@ export class MicCaptureController {
       const cleaned = normalizeTranscriptLore(data?.text || '');
       if (cleaned) {
         this.lastSttMs = Math.round(performance.now() - tStt0);
-        this.onResultCb?.(cleaned);
+        this.deliverTranscript(cleaned);
       }
     } catch (err: any) {
       this.onInterimCb?.('');
@@ -563,21 +655,34 @@ export class MicCaptureController {
   private commitHandsFreeUtterance(): void {
     const sileroActive = this.silero !== null;
     const { chunks, sampleCount } = this.pcmBuffer.takeUtterance();
+    const activeSpeechMs = this.voicedDurationMs;
+    const effectiveMinSpeechMs = this.speakerphoneMode ? this.minSpeechMs : Math.min(180, this.minSpeechMs);
 
     this.hasVocalActivity = false;
+    this.voicedDurationMs = 0;
     this.lastVoiceTime = 0;
     this.resetTurnBuffer();
 
     if (this.usingGroqRecorder && this.micMode === 'hands_free' && sileroActive) {
-      if (sampleCount >= 3600) {
+      if (
+        shouldCommitUtterance({
+          voicedDurationMs: activeSpeechMs,
+          minSpeechMs: effectiveMinSpeechMs,
+          sampleCount,
+        })
+      ) {
         const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
         void this.transcribeWithGroq(wavBlob);
       }
       return;
     }
 
-    if (this.usingGroqRecorder && this.micMode === 'hands_free' && this.mediaRecorder?.state === 'recording') {
-      this.shouldTranscribeOnStop = true;
+    if (
+      this.usingGroqRecorder &&
+      this.micMode === 'hands_free' &&
+      this.mediaRecorder?.state === 'recording'
+    ) {
+      this.shouldTranscribeOnStop = activeSpeechMs >= effectiveMinSpeechMs;
       try {
         this.mediaRecorder.stop();
       } catch {}
@@ -614,9 +719,12 @@ export class MicCaptureController {
       if (speakingNow) {
         this.wasEngineSpeaking = true;
       } else if (this.wasEngineSpeaking) {
-        // Guard 400ms after TTS ends so speaker reverb cannot trigger a false echo turn
+        // Guard 400ms (or 650ms in speakerphone rooms) after TTS ends so speaker reverb cannot trigger echo turns
         this.wasEngineSpeaking = false;
-        this.ttsEchoGuardUntil = now + 400;
+        this.ttsEchoGuardUntil = now + (this.speakerphoneMode ? 650 : 400);
+        if (this.wakeWordEnabled && this.wakeWindowUntil > 0) {
+          this.wakeWindowUntil = Math.max(this.wakeWindowUntil, now + this.wakeWordWindowSec * 1000);
+        }
         if (!this.hasVocalActivity) {
           this.pcmBuffer.resetAll();
         }
@@ -655,10 +763,12 @@ export class MicCaptureController {
           sensitivity: this.vadSensitivity,
           speaking: isSpeaking,
           active: this.hasVocalActivity,
+          speakerphone: this.speakerphoneMode,
         })
       ) {
         if (!this.voiceStartTime) this.voiceStartTime = now;
         this.lastVoiceTime = now;
+        this.voicedDurationMs += 30;
         if (this.turnHoldUntil > 0 || this.turnCheckInFlight) {
           this.turnHoldUntil = 0;
           this.turnHoldUsed = false;
@@ -668,7 +778,13 @@ export class MicCaptureController {
           this.turnCheckAbortCtrl = null;
         }
 
-        const minHoldMs = isSpeaking ? 180 : 65;
+        const minHoldMs = this.speakerphoneMode
+          ? isSpeaking
+            ? 320
+            : 160
+          : isSpeaking
+            ? 180
+            : 65;
         if (now - this.voiceStartTime >= minHoldMs) {
           if (!this.hasVocalActivity) {
             this.hasVocalActivity = true;
@@ -689,6 +805,7 @@ export class MicCaptureController {
       } else {
         if (!this.hasVocalActivity && this.voiceStartTime > 0) {
           this.pcmBuffer.foldAbandonedOnsetToPreRoll();
+          this.voicedDurationMs = 0;
         }
         this.voiceStartTime = 0;
 

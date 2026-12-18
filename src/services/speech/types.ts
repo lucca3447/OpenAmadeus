@@ -65,5 +65,10 @@ export interface MicConfig {
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   smartTurnEnabled?: boolean;
+  speakerphoneMode?: boolean;
+  minSpeechMs?: number;
+  wakeWordEnabled?: boolean;
+  wakeWordPhrases?: string;
+  wakeWordWindowSec?: number;
   lang?: string;
 }

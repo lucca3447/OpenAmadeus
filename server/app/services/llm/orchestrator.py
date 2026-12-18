@@ -278,7 +278,14 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         context_summary = memory_store.get_session_context_summary(session_id)
         system_event = (req.systemEvent or "").strip()
         is_proactive_vision = system_event == "vision_proactive"
-        is_system_event = system_event in ("call_greeting", "idle_stage_1", "idle_stage_2", "vision_proactive")
+        is_system_event = system_event in (
+            "call_greeting",
+            "idle_stage_1",
+            "idle_stage_2",
+            "vision_proactive",
+            "pomodoro_break",
+            "pomodoro_focus_start",
+        )
 
         visual_parts = self._build_visual_prompt_parts(
             req, char_budget=char_budget, redact_secrets=redact_secrets

@@ -45,6 +45,7 @@ import { useVision } from './hooks/useVision';
 import { useVisionCoPilot } from './hooks/useVisionCoPilot';
 import { useDesktopCompanion } from './hooks/useDesktopCompanion';
 import { useDesktopSensors } from './hooks/useDesktopSensors';
+import { usePomodoro } from './hooks/usePomodoro';
 import { CloudVisionConsentModal } from './components/vision/CloudVisionConsentModal';
 import { DesktopCapturePickerModal } from './components/vision/DesktopCapturePickerModal';
 import { VisionPipOverlay } from './components/vision/VisionPipOverlay';
@@ -635,6 +636,28 @@ export const App: React.FC = () => {
     vision.visionSettings.proactiveMode !== 'off' &&
     (vision.screenActive || (vision.visionSettings.proactiveIncludeCamera && vision.cameraActive));
 
+  const pomodoro = usePomodoro({
+    callState,
+    sessionId,
+    personaId: activePersonaId,
+    sessionIdRef,
+    mountedRef,
+    history,
+    backendHealth,
+    apiKey,
+    currentModel,
+    llmSettings,
+    langOpts,
+    setCurrentSubtitle,
+    setCurrentEmotion,
+    setCurrentPose,
+    setCurrentCamera,
+    setAffectState,
+    setHistory,
+    setSessions,
+    speak,
+  });
+
   useIdleInitiative({
     callState,
     sessionId,
@@ -655,7 +678,7 @@ export const App: React.FC = () => {
     isListening,
     isTranscribing,
     interimTranscript,
-    suppressForCoPilot: isCoPilotActive || desktopSensors.isGamePaused,
+    suppressForCoPilot: isCoPilotActive || desktopSensors.isGamePaused || pomodoro.isFocusActive,
     setCurrentSubtitle,
     setCurrentEmotion,
     setCurrentPose,
@@ -787,6 +810,13 @@ export const App: React.FC = () => {
     proactiveChecking: proactiveStatus.state === 'checking',
     isGamePaused: desktopSensors.isGamePaused,
     nowPlaying: desktopSensors.nowPlaying,
+    pomodoro: pomodoro.isActive
+      ? {
+          phase: pomodoro.state.phase,
+          clock: pomodoro.formattedClock,
+          isPaused: pomodoro.state.isPaused,
+        }
+      : null,
     onAcceptCall: handleAcceptCall,
     onToggleMic: handleToggleMic,
     onStopSpeaking: handleStopSpeaking,
@@ -912,6 +942,7 @@ export const App: React.FC = () => {
         onToggleCompanionMode={isDesktop ? handleToggleCompanionMode : undefined}
         isGamePaused={desktopSensors.isGamePaused}
         nowPlaying={desktopSensors.nowPlaying}
+        pomodoro={pomodoro}
         updateInfo={visibleDesktopUpdate}
         onOpenUpdateRelease={handleOpenUpdateRelease}
         onDismissUpdate={handleDismissUpdate}

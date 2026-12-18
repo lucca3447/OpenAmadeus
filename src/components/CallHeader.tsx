@@ -18,9 +18,15 @@ import {
   MoreHorizontal,
   Gamepad2,
   Music,
+  Timer,
+  Play,
+  Pause,
+  SkipForward,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import type { DesktopUpdateInfo } from '../types/desktop';
+import type { PomodoroPresetId, PomodoroState } from '../services/pomodoro';
 import { AIStatus } from '../services/llmCatalog';
 import { BackendHealth } from '../services/backendService';
 import { AppLanguage, ClientTurnTelemetry, LLMFallbackSettings, SettingsSectionId, VoiceSettings } from '../types/amadeus';
@@ -57,6 +63,15 @@ interface CallHeaderProps {
   onToggleCompanionMode?: () => void;
   isGamePaused?: boolean;
   nowPlaying?: string | null;
+  pomodoro?: {
+    state: PomodoroState;
+    formattedClock: string;
+    isActive: boolean;
+    togglePause: () => void;
+    skip: () => void;
+    reset: () => void;
+    selectPreset: (presetId: PomodoroPresetId) => void;
+  };
   updateInfo?: DesktopUpdateInfo | null;
   onOpenUpdateRelease?: () => void;
   onDismissUpdate?: () => void;
@@ -125,6 +140,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   onToggleCompanionMode,
   isGamePaused = false,
   nowPlaying = null,
+  pomodoro,
   updateInfo,
   onOpenUpdateRelease,
   onDismissUpdate,
@@ -134,17 +150,25 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   const t = getUiText(effectiveUiLang).header;
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [pomoOpen, setPomoOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const pomoRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!moreMenuOpen) return;
+    if (!moreMenuOpen && !pomoOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreMenuOpen(false);
+      }
+      if (pomoOpen && pomoRef.current && !pomoRef.current.contains(e.target as Node)) {
+        setPomoOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreMenuOpen(false);
+      if (e.key === 'Escape') {
+        setMoreMenuOpen(false);
+        setPomoOpen(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -152,7 +176,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [moreMenuOpen]);
+  }, [moreMenuOpen, pomoOpen]);
 
   useEffect(() => {
     if (!isCalling) {
@@ -272,6 +296,93 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             <Music className="w-3 h-3 text-orange-400 shrink-0" />
             <span className="truncate">{nowPlaying}</span>
           </span>
+        )}
+        {pomodoro && (
+          <div ref={pomoRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setPomoOpen((prev) => !prev)}
+              title="Pomodoro Timer"
+              className={`flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-mono font-bold transition-colors ${
+                pomodoro.isActive
+                  ? pomodoro.state.phase === 'focus'
+                    ? 'bg-orange-950/60 border-orange-400/60 text-amber-100'
+                    : 'bg-emerald-950/60 border-emerald-400/60 text-emerald-200'
+                  : 'bg-zinc-900/90 border-zinc-800 text-zinc-300 hover:border-orange-500/50 hover:text-amber-200'
+              }`}
+            >
+              <Timer className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <span>{pomodoro.isActive ? pomodoro.formattedClock : 'POMO'}</span>
+            </button>
+            {pomoOpen && (
+              <div className="absolute right-0 mt-1.5 w-52 rounded-lg bg-[#0d0c0e]/98 border border-amber-500/45 shadow-2xl p-2.5 z-50 space-y-2 text-[11px] font-mono">
+                <div className="flex items-center justify-between">
+                  <span className="text-amber-200 font-bold uppercase tracking-wider">
+                    {pomodoro.state.phase === 'focus'
+                      ? 'FOCUS'
+                      : pomodoro.state.phase === 'idle'
+                        ? 'POMODORO'
+                        : 'BREAK'}
+                  </span>
+                  <span className="text-zinc-400">#{pomodoro.state.completedFocusCycles}</span>
+                </div>
+                <div className="text-center text-lg font-bold text-amber-100 tracking-widest py-1 bg-black/70 rounded border border-amber-900/40">
+                  {pomodoro.formattedClock}
+                </div>
+                <div className="flex items-center justify-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={pomodoro.togglePause}
+                    className="flex-1 py-1 px-2 rounded border border-orange-500/60 bg-orange-950/50 text-amber-100 hover:text-white inline-flex items-center justify-center gap-1"
+                  >
+                    {pomodoro.isActive && !pomodoro.state.isPaused ? (
+                      <>
+                        <Pause className="w-3 h-3" />
+                        <span>PAUSE</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3" />
+                        <span>START</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={pomodoro.skip}
+                    title="Next phase"
+                    className="p-1.5 rounded border border-zinc-700 bg-zinc-900 text-zinc-300 hover:text-white"
+                  >
+                    <SkipForward className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={pomodoro.reset}
+                    title="Reset"
+                    className="p-1.5 rounded border border-zinc-700 bg-zinc-900 text-zinc-300 hover:text-white"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-1 pt-1 border-t border-zinc-800">
+                  {(['25/5', '50/10'] as PomodoroPresetId[]).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => pomodoro.selectPreset(preset)}
+                      className={`flex-1 py-0.5 rounded border text-[10px] ${
+                        pomodoro.state.presetId === preset
+                          ? 'border-orange-400 bg-orange-950/40 text-amber-100'
+                          : 'border-zinc-800 bg-black/60 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         )}
         {/* LLM Subsystem Pill */}
         <button

@@ -38,7 +38,13 @@ export type TtsFallbackEngine = 'qwen_local' | 'kokoro' | 'edge_rvc' | 'web_spee
 export type SettingsSectionId = 'cortex' | 'voice' | 'whisper' | 'vision' | 'display' | 'system';
 
 export type IdleInitiativeMode = 'off' | 'silent' | 'voice';
-export type AutonomousEventType = 'call_greeting' | 'idle_stage_1' | 'idle_stage_2' | 'vision_proactive';
+export type AutonomousEventType =
+  | 'call_greeting'
+  | 'idle_stage_1'
+  | 'idle_stage_2'
+  | 'vision_proactive'
+  | 'pomodoro_break'
+  | 'pomodoro_focus_start';
 
 export interface LLMFallbackSettings {
   allowModelFallback: boolean;
@@ -239,6 +245,11 @@ export interface VoiceSettings {
   prosodyFromAffect?: boolean;
   smartTurnEnabled?: boolean;
   microFillersEnabled?: boolean;
+  speakerphoneMode?: boolean;
+  minSpeechMs?: number;
+  wakeWordEnabled?: boolean;
+  wakeWordPhrases?: string;
+  wakeWordWindowSec?: number;
 }
 
 export interface QwenWorkerStatus {

@@ -249,6 +249,42 @@ def _build_system_event_prompt(
     curiosity = (diary.get("open_curiosities") or {}).get("content", "")
     reflection = (diary.get("last_reflection") or {}).get("content", "")
 
+    if system_event == "pomodoro_break":
+        if lc == "en":
+            ja_note = " Include <!--ja:セリフ--> before EACH spoken sentence." if canonical_voice else ""
+            return (
+                "[SYSTEM EVENT: POMODORO FOCUS COMPLETE] The operator just finished a Pomodoro focus block and entered break time. "
+                f"Congratulate them warmly in 1 to 2 natural sentences, reminding them to stretch, hydrate, or rest their eyes.{ja_note}"
+            )
+        if lc == "ja":
+            return (
+                "[システムイベント: ポモドーロ集中終了] オペレーターの集中ブロックが終わって休憩に入りました。"
+                "自然な口調で1〜2文、労いながら少し水分補給やストレッチをして休むよう声をかけてください。"
+            )
+        ja_note = " Inclua <!--ja:セリフ--> antes de CADA frase falada." if canonical_voice else ""
+        return (
+            "[EVENTO DO SISTEMA: FIM DO BLOCO POMODORO] O operador concluiu um bloco de foco Pomodoro e entrou na pausa. "
+            f"Parabenize com naturalidade em 1 a 2 frases, lembrando de beber água, alongar ou descansar os olhos.{ja_note}"
+        )
+
+    if system_event == "pomodoro_focus_start":
+        if lc == "en":
+            ja_note = " Include <!--ja:セリフ--> before EACH spoken sentence." if canonical_voice else ""
+            return (
+                "[SYSTEM EVENT: POMODORO BREAK OVER] The operator's Pomodoro break ended and the next focus block is starting. "
+                f"Encourage them in 1 concise, natural sentence to get back into focus.{ja_note}"
+            )
+        if lc == "ja":
+            return (
+                "[システムイベント: ポモドーロ休憩終了] 休憩が終わって次の集中ブロックが始まります。"
+                "自然な1文で軽く背中を押してください。"
+            )
+        ja_note = " Inclua <!--ja:セリフ--> antes de CADA frase falada." if canonical_voice else ""
+        return (
+            "[EVENTO DO SISTEMA: FIM DA PAUSA POMODORO] A pausa terminou e o próximo bloco de foco Pomodoro está começando. "
+            f"Dê um incentivo breve e natural em 1 frase para retomar o foco.{ja_note}"
+        )
+
     if lc == "en":
         ja_note = " Include <!--ja:セリフ--> before EACH spoken sentence." if canonical_voice else ""
         if system_event == "call_greeting":
@@ -354,6 +390,20 @@ def _offline_system_event_reply(
     h = datetime.now().hour
     lc = (lang or "pt").strip().lower()[:2]
     canon_scope = (persona or {}).get("canonScope") or "amadeus_sg0"
+
+    if system_event == "pomodoro_break":
+        if lc == "en":
+            return ("Focus block complete! Step away for a few minutes, stretch, and grab some water.", "happy")
+        if lc == "ja":
+            return ("集中ブロックお疲れさま！少し目を休めて、水分補給してね。", "happy")
+        return ("Bloco de foco concluído! Aproveite a pausa para beber água, alongar e descansar os olhos.", "happy")
+
+    if system_event == "pomodoro_focus_start":
+        if lc == "en":
+            return ("Break's over — ready to dive back into the next focus block?", "wink")
+        if lc == "ja":
+            return ("休憩終了だよ。次の集中ブロック、いっしょに始めよう。", "wink")
+        return ("Pausa encerrada — hora de voltar para o próximo bloco de foco.", "wink")
 
     if lc == "en":
         if system_event == "call_greeting":

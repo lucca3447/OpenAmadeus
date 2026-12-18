@@ -15,6 +15,7 @@ import {
   Send,
   Sparkles,
   Square,
+  Timer,
 } from 'lucide-react';
 import { EMOTION_LABELS, getUiText } from '../i18n';
 import { AvatarStage } from './AvatarStage';
@@ -477,8 +478,23 @@ export const FloatingCompanionApp: React.FC = () => {
               </div>
             )}
 
-            {(state.isGamePaused || state.nowPlaying) && (
-              <div className="flex items-center gap-1.5 text-[10px] text-amber-200/90 truncate">
+            {(state.isGamePaused || state.nowPlaying || state.pomodoro) && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-amber-200/90">
+                {state.pomodoro && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-bold uppercase ${
+                      state.pomodoro.phase === 'focus'
+                        ? 'bg-orange-950/70 border-orange-400/50 text-amber-200'
+                        : 'bg-emerald-950/70 border-emerald-400/50 text-emerald-200'
+                    }`}
+                  >
+                    <Timer className="w-3 h-3 shrink-0" />
+                    <span>
+                      {state.pomodoro.phase === 'focus' ? 'FOCUS' : 'BREAK'} {state.pomodoro.clock}
+                      {state.pomodoro.isPaused ? ' ⏸' : ''}
+                    </span>
+                  </span>
+                )}
                 {state.isGamePaused ? (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 font-bold uppercase">
                     <Gamepad2 className="w-3 h-3 shrink-0" />
@@ -486,7 +502,7 @@ export const FloatingCompanionApp: React.FC = () => {
                   </span>
                 ) : (
                   state.nowPlaying && (
-                    <span className="inline-flex items-center gap-1 text-amber-200/85 truncate" title={state.nowPlaying}>
+                    <span className="inline-flex items-center gap-1 text-amber-200/85 truncate max-w-full" title={state.nowPlaying}>
                       <Music className="w-3 h-3 text-orange-400 shrink-0" />
                       <span className="truncate">{state.nowPlaying}</span>
                     </span>
