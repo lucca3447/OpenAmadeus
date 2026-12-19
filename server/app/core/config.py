@@ -127,7 +127,7 @@ except OSError:
 
 # System Meta
 APP_TITLE = "Amadeus System Core API"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.3"
 APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, and neural speech synthesis for Amadeus."
 
 # LLM Config

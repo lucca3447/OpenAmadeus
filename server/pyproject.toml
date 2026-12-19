@@ -1,6 +1,6 @@
 [project]
 name = "openamadeus-server"
-version = "0.6.0"
+version = "0.6.3"
 description = "OpenAmadeus Companion FastAPI backend runtime"
 readme = "../README.md"
 requires-python = ">=3.12"
