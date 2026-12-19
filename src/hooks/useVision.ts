@@ -308,7 +308,7 @@ export function useVision({
               preset: snap.qualityPreset,
               redactSecrets: snap.redactSecrets && !isLocal,
               source: 'file',
-              extractPdf: (pdfFile, redact) => BackendService.extractPdf(pdfFile, redact),
+              extractDocument: (docFile, redact) => BackendService.extractDocument(docFile, redact),
             });
             if (image) {
               setPendingImages((prev) => [...prev.slice(-(MAX_PENDING_IMAGES - 1)), image]);

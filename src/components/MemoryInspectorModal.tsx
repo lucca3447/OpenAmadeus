@@ -37,7 +37,7 @@ interface MemoryInspectorModalProps {
 }
 
 const formatBackendDetails = (health: BackendHealth): string =>
-  `ChromaDB (${health.chromaCount}) + SQLite (${health.totalSessions})`;
+  `sqlite-vec (${health.vectorCount ?? health.chromaCount}) + SQLite (${health.totalSessions})`;
 
 export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   isOpen,

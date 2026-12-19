@@ -287,7 +287,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     ref={fileInputRef}
                     type="file"
                     multiple
-                    accept="image/png,image/jpeg,image/webp,.pdf,.py,.ts,.tsx,.js,.jsx,.json,.md,.txt,.rs,.go,.cpp,.c,.h,.html,.css,.sql,.yaml,.yml,.toml,.log,.csv"
+                    accept="image/png,image/jpeg,image/webp,.pdf,.docx,.pptx,.xlsx,.odt,.ods,.odp,.epub,.rtf,.py,.ts,.tsx,.js,.jsx,.json,.md,.txt,.rs,.go,.cpp,.c,.h,.html,.css,.sql,.yaml,.yml,.toml,.log,.csv"
                     className="hidden"
                     onChange={(e) => {
                       if (e.target.files && e.target.files.length > 0) {

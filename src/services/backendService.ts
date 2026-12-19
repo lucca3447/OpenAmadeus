@@ -63,6 +63,8 @@ export interface BackendHealth {
   system: string;
   database: string;
   vectorStore: string;
+  sqliteVecVersion?: string;
+  vectorCount?: number;
   chromaCount: number;
   totalMemories: number;
   totalSessions: number;
@@ -301,7 +303,10 @@ export interface DesktopSensorsSnapshot {
 
 export interface VisionStatusSnapshot {
   ok: boolean;
+  documentExtractor?: string;
+  documentExtractorAvailable?: boolean;
   pypdfAvailable: boolean;
+  supportedDocumentExtensions?: string[];
   windowSensorSupported: boolean;
   defaultLocalUrl: string;
   cloudVisionProviders: { gemini: boolean; groq: boolean; openrouter: boolean };
@@ -310,6 +315,7 @@ export interface VisionStatusSnapshot {
     maxImageBytes: number;
     maxTotalAttachmentChars: number;
     maxPdfBytes: number;
+    maxDocumentBytes?: number;
   };
 }
 
@@ -1613,21 +1619,25 @@ export class BackendService {
     return null;
   }
 
-  static async extractPdf(file: File, redact = true): Promise<PdfExtractionResult> {
+  static async extractDocument(file: File, redact = true): Promise<PdfExtractionResult> {
     const params = new URLSearchParams({
       filename: file.name || 'document.pdf',
       redact: redact ? 'true' : 'false',
     });
-    const res = await fetch(`${BACKEND_URL}/api/vision/extract-pdf?${params.toString()}`, {
+    const res = await fetch(`${BACKEND_URL}/api/vision/extract-document?${params.toString()}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/pdf' },
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
       body: file,
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.detail || `PDF extraction failed (HTTP ${res.status})`);
+      throw new Error(data?.detail || `Document extraction failed (HTTP ${res.status})`);
     }
     return (await res.json()) as PdfExtractionResult;
+  }
+
+  static async extractPdf(file: File, redact = true): Promise<PdfExtractionResult> {
+    return BackendService.extractDocument(file, redact);
   }
 
   static async getSetupStatus(force = false): Promise<SetupStatusSnapshot | null> {
