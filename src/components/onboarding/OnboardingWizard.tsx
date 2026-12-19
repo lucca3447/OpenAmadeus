@@ -15,8 +15,12 @@ import {
 } from 'lucide-react';
 import { useModalDialog } from '../../hooks/useModalDialog';
 import { getBcp47Lang, getUiText } from '../../i18n';
-import { testApiKeyConnection } from '../../services/llmCatalog';
-import type { SpritesStatusSnapshot } from '../../services/backendService';
+import {
+  BUILTIN_LLM_PRESETS,
+  createConnectionFromPreset,
+  suggestPresetFromKeyPrefix,
+} from '../../services/llmCatalog';
+import { BackendService, type SpritesStatusSnapshot } from '../../services/backendService';
 import type { AppLanguage, PersonaSummary, VoiceSettings } from '../../types/amadeus';
 import { ModelHubPanel } from '../settings/ModelHubPanel';
 import { SpritesSection } from '../settings/SpritesSection';
@@ -30,7 +34,7 @@ interface OnboardingWizardProps {
   voiceSettings: VoiceSettings;
   onSaveVoiceSettings: (settings: VoiceSettings) => void;
   apiKey: string;
-  onSaveApiKey: (key: string) => void;
+  onSaveApiKey: (key: string, presetId?: string) => void;
   personas: PersonaSummary[];
   activePersonaId: string;
   onSelectPersona: (id: string) => void;
@@ -58,6 +62,9 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const t = ui.onboarding;
   const [step, setStep] = useState(0);
   const [tempKey, setTempKey] = useState(apiKey);
+  const [selectedPreset, setSelectedPreset] = useState<string>(
+    () => suggestPresetFromKeyPrefix(apiKey) || 'groq'
+  );
   const [testingKey, setTestingKey] = useState(false);
   const [keyResult, setKeyResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
@@ -81,8 +88,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     } catch {
       // ignore storage errors
     }
-    if (tempKey.trim() !== apiKey) {
-      onSaveApiKey(tempKey.trim());
+    if (tempKey.trim() !== apiKey && tempKey.trim()) {
+      onSaveApiKey(tempKey.trim(), selectedPreset);
     }
     onClose();
   };
@@ -104,11 +111,21 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     setTestingKey(true);
     setKeyResult(null);
     try {
-      const res = await testApiKeyConnection(cleaned);
+      const conn = createConnectionFromPreset(selectedPreset, {
+        id: 'onboarding-test',
+        apiKey: cleaned,
+        enabled: true,
+      });
+      const res = await BackendService.testLlmConnection({ connection: conn });
       if (!mountedRef.current) return;
-      setKeyResult({ ok: res.ok, msg: res.message });
+      setKeyResult({
+        ok: res.ok,
+        msg: res.ok
+          ? `${conn.label}: ${res.model || 'OK'} (${res.latencyMs ?? 0} ms)`
+          : res.error || t.testKeyError,
+      });
       if (res.ok) {
-        onSaveApiKey(cleaned);
+        onSaveApiKey(cleaned, selectedPreset);
       }
     } catch (err: any) {
       if (mountedRef.current) {
@@ -239,11 +256,28 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  aria-label="Provider preset"
+                  value={selectedPreset}
+                  onChange={(e) => setSelectedPreset(e.target.value)}
+                  className="h-9 px-2.5 bg-black border border-amber-900/60 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none shrink-0"
+                >
+                  {BUILTIN_LLM_PRESETS.filter((p) => !p.isLocal && p.id !== 'custom').map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="password"
                   value={tempKey}
-                  onChange={(e) => setTempKey(e.target.value)}
-                  placeholder="gsk_... / AIza... / sk-or-..."
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTempKey(val);
+                    const hint = suggestPresetFromKeyPrefix(val);
+                    if (hint) setSelectedPreset(hint);
+                  }}
+                  placeholder="gsk_... / AIza... / AQ.... / sk-or-..."
                   className="flex-1 min-w-0 h-9 px-3 bg-black border border-amber-900/60 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none"
                 />
                 <button

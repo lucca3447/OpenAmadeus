@@ -207,8 +207,8 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   const isTtsStrict = voiceSettings?.allowTtsFallback === false;
   const isLlmStrict = llmSettings?.allowModelFallback === false;
   const isSttDedicated = voiceSettings?.sttKeyMode === 'separate';
-  const backupKeyCount = llmSettings?.backupApiKeys?.length || 0;
-  const llmModeTag = (llmSettings?.llmMode || 'auto').toUpperCase();
+  const enabledConnCount = (llmSettings?.connections || []).filter((c) => c.enabled).length;
+  const primaryConnLabel = (llmSettings?.connections || []).find((c) => c.enabled)?.label || null;
 
   const aiLabel =
     aiStatus.kind === 'online'
@@ -221,9 +221,9 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
 
   const llmPillTooltip = [
     t.openCortexTitle,
-    `Mode: ${llmModeTag}`,
+    primaryConnLabel ? `Primary: ${primaryConnLabel}` : null,
+    enabledConnCount > 0 ? `Connections: ${enabledConnCount}` : null,
     isLlmStrict ? 'Policy: FIXO (locked)' : 'Policy: CASCATA (failover)',
-    backupKeyCount > 0 ? `Backup keys: ${backupKeyCount}` : null,
     aiStatus.kind === 'error' && aiStatus.message ? `Last error: ${aiStatus.message}` : null,
   ]
     .filter(Boolean)

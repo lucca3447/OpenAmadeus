@@ -48,6 +48,57 @@ export type AutonomousEventType =
 
 export type LlmInferenceMode = 'auto' | 'cloud' | 'local' | 'openai_compat';
 export type VramProfileMode = 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+export type LlmCodec = 'openai' | 'gemini';
+export type LlmHealthStatus =
+  | 'ok'
+  | 'auth_error'
+  | 'rate_limited'
+  | 'model_not_found'
+  | 'no_models'
+  | 'unreachable'
+  | 'cooldown'
+  | 'unknown';
+
+export interface LlmCapabilities {
+  vision?: boolean;
+  tools?: boolean;
+  reasoning?: boolean;
+}
+
+export interface LlmConnectionHealth {
+  status: LlmHealthStatus;
+  code?: number | null;
+  message?: string | null;
+  checkedAt?: number | null;
+  cooldownRemainingSec?: number | null;
+  latencyMs?: number | null;
+  model?: string | null;
+}
+
+export interface LlmConnection {
+  id: string;
+  label: string;
+  presetId?: string | null;
+  codec: LlmCodec;
+  baseUrl: string;
+  apiKey?: string;
+  model?: string;
+  enabled: boolean;
+  extraHeaders?: Record<string, string>;
+  capabilities?: LlmCapabilities;
+  lastHealth?: LlmConnectionHealth | null;
+}
+
+export interface LlmPresetSpec {
+  id: string;
+  label: string;
+  codec: LlmCodec;
+  baseUrl: string;
+  isLocal: boolean;
+  requiresKey: boolean;
+  dialect: string;
+  defaultModel?: string | null;
+}
 
 export interface LLMFallbackSettings {
   allowModelFallback: boolean;
@@ -58,7 +109,11 @@ export interface LLMFallbackSettings {
   enableReasoning?: boolean;
   autoPauseGames?: boolean;
   musicSensorEnabled?: boolean;
-  // v0.7.0 Wave 1: Multi-Key Rotation, Local/OpenAI-Compat LLM & VRAM Guard (ADR-05)
+  // v0.7.0 Wave 1.5: Explicit Ordered Connection Registry
+  registryVersion?: number;
+  connections?: LlmConnection[];
+  selectedConnectionId?: string | null;
+  // Legacy v0.7.0 Wave 1 fields (kept optional for automatic one-time migration)
   backupApiKeys?: string[];
   llmMode?: LlmInferenceMode;
   localLlmBaseUrl?: string;

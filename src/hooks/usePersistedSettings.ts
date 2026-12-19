@@ -12,11 +12,14 @@ import {
   AIStatus,
   ModelOption,
   OFFLINE_MODEL_ID,
+  OFFLINE_MODEL_OPTION,
+  OFFLINE_ONLY_OPTION,
   clearModelCache,
-  detectCloudKeyFormat,
-  fetchLiveModelOptions,
-  getModelOptionsForKey,
+  createConnectionFromPreset,
+  findEnabledGroqKey,
   getModelOptionsForProvider,
+  migrateLegacyLlmSettings,
+  suggestPresetFromKeyPrefix,
 } from '../services/llmCatalog';
 import { BackendHealth, BackendService } from '../services/backendService';
 import { SpeechService, applyAffectProsody, type SpeakOptions } from '../services/speechService';
@@ -121,22 +124,33 @@ export function usePersistedSettings({
     return saved !== null ? saved === 'true' : true;
   });
 
-  const [apiKey, setApiKey] = useState<string>(() => safeGet('amadeus_gemini_key') || '');
-  const [aiStatus, setAiStatus] = useState<AIStatus>(() =>
-    safeGet('amadeus_gemini_key') ? { kind: 'pending' } : { kind: 'offline' }
-  );
-
   const [llmSettings, setLlmSettings] = useState<LLMFallbackSettings>(() => {
+    const legacyKey = safeGet('amadeus_gemini_key') || '';
+    let base: LLMFallbackSettings = { ...DEFAULT_LLM_SETTINGS };
     const raw = safeGet('amadeus_llm_settings');
     if (raw) {
       try {
-        return { ...DEFAULT_LLM_SETTINGS, ...JSON.parse(raw) };
+        base = { ...DEFAULT_LLM_SETTINGS, ...JSON.parse(raw) };
       } catch (e) {
         console.error(e);
       }
     }
-    return DEFAULT_LLM_SETTINGS;
+    const migrated = migrateLegacyLlmSettings(legacyKey, base);
+    if (migrated !== base) {
+      safeSet('amadeus_llm_settings', JSON.stringify(migrated));
+    }
+    return migrated;
   });
+
+  const connections = llmSettings.connections || [];
+  const enabledConnections = connections.filter((c) => c.enabled);
+  const firstCloudKey = enabledConnections.find((c) => Boolean(c.apiKey && c.apiKey.trim()))?.apiKey?.trim() || '';
+  const groqUnifiedKey = findEnabledGroqKey(connections);
+  const apiKey = groqUnifiedKey || firstCloudKey;
+
+  const [aiStatus, setAiStatus] = useState<AIStatus>(() =>
+    enabledConnections.length > 0 ? { kind: 'pending' } : { kind: 'offline' }
+  );
 
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => {
     const val = safeGet('amadeus_voice_settings');
@@ -185,59 +199,29 @@ export function usePersistedSettings({
   const langOpts = { lang: convLang, canonicalVoice: canonicalJp };
 
   const serverLlmProvider: AIProvider = backendHealth?.activeLlmProvider || 'offline';
-  const hasLocalLlmConfigured = Boolean(
-    llmSettings.llmMode === 'local' ||
-      llmSettings.llmMode === 'openai_compat' ||
-      (llmSettings.localLlmBaseUrl && llmSettings.localLlmBaseUrl.trim()) ||
-      (llmSettings.localLlmModel && llmSettings.localLlmModel.trim())
-  );
-  const primaryKeyFormat = detectCloudKeyFormat(apiKey);
-  const firstValidBackupKey = (llmSettings.backupApiKeys || []).find((k) => {
-    const fmt = detectCloudKeyFormat(k);
-    return fmt === 'groq' || fmt === 'openrouter' || fmt === 'gemini';
-  });
-  const firstValidBackupFormat = firstValidBackupKey ? detectCloudKeyFormat(firstValidBackupKey) : 'empty';
-  const effectiveCatalogKey =
-    primaryKeyFormat === 'groq' || primaryKeyFormat === 'openrouter' || primaryKeyFormat === 'gemini'
-      ? apiKey.trim()
-      : firstValidBackupKey || '';
+  const hasLlmKey = enabledConnections.length > 0 || serverLlmProvider !== 'offline';
+  const selectedConnectionId = llmSettings.selectedConnectionId || null;
 
-  const currentProvider: AIProvider =
-    llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat'
-      ? llmSettings.llmMode
-      : primaryKeyFormat === 'groq' || primaryKeyFormat === 'openrouter' || primaryKeyFormat === 'gemini'
-        ? primaryKeyFormat
-        : firstValidBackupFormat === 'groq' || firstValidBackupFormat === 'openrouter' || firstValidBackupFormat === 'gemini'
-          ? firstValidBackupFormat
-          : serverLlmProvider !== 'offline'
-            ? serverLlmProvider
-            : hasLocalLlmConfigured
-              ? 'local'
-              : 'offline';
-  const hasLlmKey =
-    Boolean(apiKey.trim()) ||
-    Boolean(llmSettings.backupApiKeys && llmSettings.backupApiKeys.length > 0) ||
-    serverLlmProvider !== 'offline' ||
-    hasLocalLlmConfigured;
+  // Stable signature of enabled connections to avoid redundant catalog fetches on health-only updates
+  const connectionsSig = enabledConnections
+    .map((c) => `${c.id}|${c.codec}|${c.baseUrl}|${c.apiKey || ''}|${c.model || ''}|${c.presetId || ''}`)
+    .join(';;');
 
   // Keep BackendService runtime LLM & VRAM Guard config in sync for all chat/voice callers
   useEffect(() => {
-    const mode = llmSettings.llmMode || 'auto';
-    BackendService.setActiveLlmConfig(llmSettings.backupApiKeys || [], {
-      mode,
-      baseUrl: llmSettings.localLlmBaseUrl?.trim() || null,
-      localModel: llmSettings.localLlmModel?.trim() || null,
-      customApiKey: llmSettings.localLlmApiKey?.trim() || null,
-      vramProfile: llmSettings.vramProfile || 'auto',
-      autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
-      autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
-    });
+    BackendService.setActiveLlmConfig(
+      connections,
+      {
+        vramProfile: llmSettings.vramProfile || 'auto',
+        autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
+        autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
+      },
+      selectedConnectionId
+    );
   }, [
-    llmSettings.backupApiKeys,
-    llmSettings.llmMode,
-    llmSettings.localLlmBaseUrl,
-    llmSettings.localLlmModel,
-    llmSettings.localLlmApiKey,
+    connectionsSig,
+    connections.length,
+    selectedConnectionId,
     llmSettings.vramProfile,
     llmSettings.autoOffloadLocalTts,
     llmSettings.autoOffloadLocalVision,
@@ -257,39 +241,20 @@ export function usePersistedSettings({
     llmSettings.autoOffloadLocalVision,
   ]);
 
-  const [modelOptions, setModelOptions] = useState<ModelOption[]>(() => getModelOptionsForKey(apiKey));
+  const [modelOptions, setModelOptions] = useState<ModelOption[]>(() =>
+    enabledConnections.length > 0 ? getModelOptionsForProvider('online') : [OFFLINE_ONLY_OPTION]
+  );
   const [modelNotice, setModelNotice] = useState<string | null>(null);
   const [currentModel, setCurrentModel] = useState<string>(() => {
     const saved = safeGet('amadeus_selected_model');
-    const initialOptions = getModelOptionsForKey(safeGet('amadeus_gemini_key') || '');
-    return initialOptions.some((m) => m.id === saved) ? (saved as string) : initialOptions[0].id;
+    if (saved) return saved;
+    const pinned = enabledConnections[0]?.model?.trim();
+    return pinned || OFFLINE_MODEL_ID;
   });
 
   useEffect(() => {
-    const mergeLocalOption = (opts: ModelOption[]): ModelOption[] => {
-      const localId = (llmSettings.localLlmModel || '').trim();
-      if (!localId) return opts;
-      const localOpt: ModelOption = {
-        id: localId,
-        label: `${localId} (Local)`,
-        provider: llmSettings.llmMode === 'openai_compat' ? 'openai_compat' : 'local',
-        isRecommended: llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat',
-      };
-      const filtered = opts.filter((o) => o.id !== localId && (o.id !== OFFLINE_MODEL_ID || opts.length > 1));
-      const base =
-        llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat'
-          ? [localOpt, ...filtered]
-          : [...filtered, localOpt];
-      if (!base.some((o) => o.id === OFFLINE_MODEL_ID)) {
-        base.push({ id: OFFLINE_MODEL_ID, label: 'Simulação Offline', provider: 'offline' });
-      }
-      return base;
-    };
-
-    const initial = mergeLocalOption(getModelOptionsForProvider(currentProvider));
-    setModelOptions(initial);
-
     if (!hasLlmKey) {
+      setModelOptions([OFFLINE_ONLY_OPTION]);
       setCurrentModel(OFFLINE_MODEL_ID);
       if (backendHealth !== null) {
         safeSet('amadeus_selected_model', OFFLINE_MODEL_ID);
@@ -297,33 +262,60 @@ export function usePersistedSettings({
       return;
     }
 
-    if (!effectiveCatalogKey) {
-      const saved = safeGet('amadeus_selected_model');
-      const localId = (llmSettings.localLlmModel || '').trim();
-      const nextModel =
-        (llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat') && localId
-          ? localId
-          : saved && saved !== OFFLINE_MODEL_ID && initial.some((m) => m.id === saved)
-            ? saved
-            : initial[0].id;
-      setCurrentModel(nextModel);
-      safeSet('amadeus_selected_model', nextModel);
-      setAiStatus((prev) => (prev.kind === 'offline' ? { kind: 'pending' } : prev));
-      return;
+    setAiStatus((prev) => (prev.kind === 'offline' ? { kind: 'pending' } : prev));
+
+    // Seed immediately from pinned connection models while backend catalog resolves
+    const pinnedSeed: ModelOption[] = enabledConnections
+      .filter((c) => Boolean(c.model && c.model.trim()))
+      .map((c, idx) => ({
+        id: c.model!.trim(),
+        label: c.model!.trim(),
+        provider: c.presetId || (c.codec === 'gemini' ? 'gemini' : 'openai_compat'),
+        connectionId: c.id,
+        connectionLabel: c.label,
+        codec: c.codec,
+        isRecommended: idx === 0,
+      }));
+    if (pinnedSeed.length > 0) {
+      setModelOptions((prev) => (prev.length <= 1 ? [...pinnedSeed, OFFLINE_MODEL_OPTION] : prev));
     }
 
+    if (!backendHealth) return;
+
     let isMounted = true;
-    fetchLiveModelOptions(effectiveCatalogKey)
-      .then((liveModels) => {
-        if (!isMounted || liveModels.length === 0) return;
-        const merged = mergeLocalOption(liveModels);
+    BackendService.fetchLlmCatalog(enabledConnections, false)
+      .then((snap) => {
+        if (!isMounted || !snap || !snap.ok) return;
+        const mapped: ModelOption[] = (snap.models || []).map((m) => ({
+          id: m.id,
+          label: m.label,
+          provider: m.presetId || (m.isLocal ? 'local' : m.codec === 'gemini' ? 'gemini' : 'openai_compat'),
+          connectionId: m.connectionId || null,
+          connectionLabel: m.connectionLabel || null,
+          codec: m.codec,
+          isLocal: m.isLocal,
+          isFree: m.isFree,
+          loaded: m.loaded,
+          estimatedVramMb: m.estimatedVramMb,
+          capabilities: m.capabilities,
+          isRecommended: m.isRecommended,
+        }));
+        const merged = mapped.length > 0 ? [...mapped, OFFLINE_MODEL_OPTION] : [...pinnedSeed, OFFLINE_MODEL_OPTION];
         setModelOptions(merged);
+        try {
+          localStorage.setItem('amadeus_cached_catalog_models', JSON.stringify(mapped));
+        } catch {}
         setCurrentModel((prevModel) => {
+          if (prevModel === OFFLINE_MODEL_ID && mapped.length > 0) {
+            const firstId = mapped[0].id;
+            safeSet('amadeus_selected_model', firstId);
+            return firstId;
+          }
           if (prevModel === OFFLINE_MODEL_ID) return prevModel;
           const exists = merged.some((m) => m.id === prevModel);
-          if (!exists) {
-            const fallbackId = merged[0]?.id || OFFLINE_MODEL_ID;
-            const fallbackLabel = merged[0]?.label || fallbackId;
+          if (!exists && mapped.length > 0) {
+            const fallbackId = mapped[0].id;
+            const fallbackLabel = mapped[0].label || fallbackId;
             setModelNotice(`${tRef.current.appNotices.modelMigratedPrefix} ${fallbackLabel}.`);
             safeSet('amadeus_selected_model', fallbackId);
             return fallbackId;
@@ -332,22 +324,13 @@ export function usePersistedSettings({
         });
       })
       .catch((err) => {
-        console.warn('[Amadeus] Background model fetch notice:', err);
+        console.warn('[Amadeus] Background catalog fetch notice:', err);
       });
 
     return () => {
       isMounted = false;
     };
-  }, [
-    apiKey,
-    effectiveCatalogKey,
-    currentProvider,
-    serverLlmProvider,
-    llmSettings.llmMode,
-    llmSettings.localLlmModel,
-    llmSettings.localLlmBaseUrl,
-    llmSettings.backupApiKeys,
-  ]);
+  }, [connectionsSig, hasLlmKey, backendHealth]);
 
   // Keyboard shortcut Ctrl+B for sidebar
   useEffect(() => {
@@ -372,14 +355,34 @@ export function usePersistedSettings({
   }, []);
 
   const handleSaveLlmSettings = useCallback((next: LLMFallbackSettings) => {
-    setLlmSettings(next);
-    safeSet('amadeus_llm_settings', JSON.stringify(next));
+    const normalized: LLMFallbackSettings = {
+      ...next,
+      registryVersion: 2,
+      connections: Array.isArray(next.connections) ? next.connections : [],
+    };
+    setLlmSettings(normalized);
+    safeSet('amadeus_llm_settings', JSON.stringify(normalized));
   }, []);
 
-  const handleSelectModel = useCallback((model: string) => {
-    setCurrentModel(model);
-    safeSet('amadeus_selected_model', model);
-  }, []);
+  const handleSelectModel = useCallback(
+    (model: string, connectionId?: string | null) => {
+      setCurrentModel(model);
+      safeSet('amadeus_selected_model', model);
+      const resolvedConnId =
+        connectionId !== undefined
+          ? connectionId
+          : model === OFFLINE_MODEL_ID
+            ? null
+            : modelOptions.find((m) => m.id === model)?.connectionId || null;
+      setLlmSettings((prev) => {
+        if ((prev.selectedConnectionId || null) === (resolvedConnId || null)) return prev;
+        const next = { ...prev, selectedConnectionId: resolvedConnId || null };
+        safeSet('amadeus_llm_settings', JSON.stringify(next));
+        return next;
+      });
+    },
+    [modelOptions]
+  );
 
   const handleSaveDefaultCamera = useCallback((cam: 'auto' | 'closeup' | 'medium' | 'full') => {
     setDefaultCamera(cam);
@@ -399,11 +402,25 @@ export function usePersistedSettings({
     });
   }, []);
 
-  const handleSaveApiKey = useCallback((key: string) => {
+  const handleSaveApiKey = useCallback((key: string, presetOverride?: string) => {
     const trimmed = key.trim();
-    setApiKey(trimmed);
-    safeSet('amadeus_gemini_key', trimmed);
     clearModelCache();
+    setLlmSettings((prev) => {
+      const list = [...(prev.connections || [])];
+      if (!trimmed) {
+        return prev;
+      }
+      const presetId = presetOverride || suggestPresetFromKeyPrefix(trimmed) || 'gemini';
+      const existingIdx = list.findIndex((c) => (c.apiKey || '').trim() === trimmed);
+      if (existingIdx >= 0) {
+        list[existingIdx] = { ...list[existingIdx], enabled: true };
+      } else {
+        list.unshift(createConnectionFromPreset(presetId, { apiKey: trimmed, enabled: true }));
+      }
+      const next: LLMFallbackSettings = { ...prev, registryVersion: 2, connections: list };
+      safeSet('amadeus_llm_settings', JSON.stringify(next));
+      return next;
+    });
     setAiStatus(trimmed ? { kind: 'pending' } : { kind: 'offline' });
   }, []);
 

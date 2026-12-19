@@ -35,7 +35,7 @@ interface PromptBarProps {
   isSpeaking?: boolean;
   onStopSpeaking?: () => void;
   currentModel: string;
-  onSelectModel: (model: string) => void;
+  onSelectModel: (model: string, connectionId?: string | null) => void;
   modelOptions?: ModelOption[];
   streamEnabled?: boolean;
   onToggleStream?: () => void;
@@ -192,15 +192,48 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               <div className="relative flex items-center min-w-0 max-w-full">
                 <select
                   value={currentModel}
-                  onChange={(e) => onSelectModel(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const opt = (modelOptions || []).find((m) => m.id === nextId);
+                    onSelectModel(nextId, opt?.connectionId ?? null);
+                  }}
                   disabled={disabled}
                   className="appearance-none w-full max-w-[175px] sm:max-w-[215px] truncate bg-[#0a0807] border border-amber-900/60 text-amber-100 text-[11px] font-mono rounded pl-2.5 pr-6 py-1 focus:outline-none focus:border-orange-400 cursor-pointer disabled:opacity-50 transition-colors"
                 >
-                  {(modelOptions && modelOptions.length > 0 ? modelOptions : MODEL_OPTIONS).map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {'isDecommissioned' in opt && opt.isDecommissioned ? `${t.modelDecommissionedBadge} ${opt.label}` : opt.label}
-                    </option>
-                  ))}
+                  {(() => {
+                    const list = modelOptions && modelOptions.length > 0 ? modelOptions : MODEL_OPTIONS;
+                    const groupNames = Array.from(
+                      new Set(list.map((m) => m.connectionLabel).filter(Boolean))
+                    ) as string[];
+                    if (groupNames.length <= 1) {
+                      return list.map((opt) => (
+                        <option key={`${opt.connectionId || ''}:${opt.id}`} value={opt.id}>
+                          {'isDecommissioned' in opt && opt.isDecommissioned
+                            ? `${t.modelDecommissionedBadge} ${opt.label}`
+                            : opt.label}
+                        </option>
+                      ));
+                    }
+                    const grouped = groupNames.map((group) => (
+                      <optgroup key={group} label={group}>
+                        {list
+                          .filter((m) => m.connectionLabel === group)
+                          .map((opt) => (
+                            <option key={`${opt.connectionId || ''}:${opt.id}`} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                      </optgroup>
+                    ));
+                    const ungrouped = list
+                      .filter((m) => !m.connectionLabel)
+                      .map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ));
+                    return [...grouped, ...ungrouped];
+                  })()}
                 </select>
                 <ChevronDown className="w-3 h-3 text-orange-400 absolute right-1.5 top-2 pointer-events-none" />
               </div>

@@ -19,6 +19,11 @@ import {
   ChatTurnMetrics,
   CoreMemorySnapshot,
   Emotion,
+  LlmCapabilities,
+  LlmCodec,
+  LlmConnection,
+  LlmConnectionHealth,
+  LlmPresetSpec,
   McpToolsSnapshot,
   MemoryItem,
   CallSession,
@@ -66,15 +71,71 @@ export interface BackendHealth {
     groq: boolean;
     openrouter: boolean;
     gemini: boolean;
+    deepseek?: boolean;
+    mistral?: boolean;
     local?: boolean;
   };
   configuredKeyCounts?: {
     gemini: number;
     groq: number;
     openrouter: number;
+    deepseek?: number;
+    mistral?: number;
   };
-  activeLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini' | 'local';
+  activeLlmProvider?: string;
   vramProfile?: string;
+}
+
+export interface EnvConnectionSummary {
+  id: string;
+  label: string;
+  presetId?: string | null;
+  codec: LlmCodec;
+  baseUrl: string;
+  model?: string | null;
+  isLocal: boolean;
+  hasKey: boolean;
+  enabled: boolean;
+}
+
+export interface CatalogModelPayload {
+  id: string;
+  label: string;
+  connectionId?: string | null;
+  connectionLabel?: string | null;
+  presetId?: string | null;
+  codec: LlmCodec;
+  isLocal: boolean;
+  isFree?: boolean | null;
+  isRecommended?: boolean;
+  loaded?: boolean;
+  sizeMb?: number | null;
+  vramMb?: number | null;
+  estimatedVramMb?: number | null;
+  visionLikely?: boolean;
+  capabilities?: LlmCapabilities;
+}
+
+export interface CatalogConnectionSummary {
+  id: string;
+  label: string;
+  presetId?: string | null;
+  codec: LlmCodec;
+  baseUrl: string;
+  isLocal: boolean;
+  runtime: string;
+  source: 'live' | 'cache' | 'pinned' | 'emergency_fallback' | 'error' | string;
+  ok: boolean;
+  health: LlmConnectionHealth;
+  error?: string | null;
+  models: CatalogModelPayload[];
+}
+
+export interface LlmCatalogSnapshot {
+  ok: boolean;
+  presets: LlmPresetSpec[];
+  connections: CatalogConnectionSummary[];
+  models: CatalogModelPayload[];
 }
 
 export interface LlmRequestConfigPayload {
@@ -112,12 +173,16 @@ export interface LocalLlmDiscoverResult {
 
 export interface LlmTestResult {
   ok: boolean;
+  connectionId?: string | null;
   provider?: string;
+  codec?: LlmCodec;
   runtime?: string;
   baseUrl?: string;
-  model?: string;
+  model?: string | null;
   reply?: string;
   latencyMs?: number | null;
+  health?: LlmConnectionHealth | null;
+  discoveredModels?: CatalogModelPayload[];
   error?: string | null;
 }
 
@@ -146,8 +211,24 @@ export interface VramPolicySnapshot {
 
 export interface LlmStatusSnapshot {
   ok: boolean;
-  configuredProviders: { gemini: boolean; groq: boolean; openrouter: boolean; local: boolean };
-  configuredKeyCounts: { gemini: number; groq: number; openrouter: number };
+  presets?: LlmPresetSpec[];
+  envConnections?: EnvConnectionSummary[];
+  connectionHealth?: Record<string, LlmConnectionHealth>;
+  configuredProviders: {
+    gemini: boolean;
+    groq: boolean;
+    openrouter: boolean;
+    deepseek?: boolean;
+    mistral?: boolean;
+    local: boolean;
+  };
+  configuredKeyCounts: {
+    gemini: number;
+    groq: number;
+    openrouter: number;
+    deepseek?: number;
+    mistral?: number;
+  };
   localDefaults: {
     ollama: string;
     lmstudio: string;
@@ -436,12 +517,18 @@ export interface ChatStreamHandlers {
 
 export class BackendService {
   private static chatStreamCtrl: AbortController | null = null;
-  private static activeBackupApiKeys: string[] = [];
+  private static activeConnections: LlmConnection[] = [];
+  private static activeSelectedConnectionId: string | null = null;
   private static activeLlmConfig: LlmRequestConfigPayload | null = null;
 
-  static setActiveLlmConfig(backupApiKeys: string[], llmConfig: LlmRequestConfigPayload | null): void {
-    this.activeBackupApiKeys = Array.isArray(backupApiKeys) ? backupApiKeys.filter((k) => Boolean(k && k.trim())) : [];
+  static setActiveLlmConfig(
+    connections: LlmConnection[],
+    llmConfig: LlmRequestConfigPayload | null,
+    selectedConnectionId?: string | null
+  ): void {
+    this.activeConnections = Array.isArray(connections) ? connections : [];
     this.activeLlmConfig = llmConfig;
+    this.activeSelectedConnectionId = selectedConnectionId?.trim() || null;
   }
 
   static getActiveVramVoiceConfig(): { vramProfile?: string; autoOffloadLocalTts?: boolean } {
@@ -546,8 +633,24 @@ export class BackendService {
       enableSubtext: Boolean(enableSubtext),
       enableReasoning: Boolean(enableReasoning),
       systemEvent: systemEvent || null,
-      apiKey: apiKey || null,
-      ...(this.activeBackupApiKeys.length > 0 ? { apiKeys: this.activeBackupApiKeys } : {}),
+      apiKey: this.activeConnections.length === 0 ? apiKey || null : null,
+      ...(this.activeConnections.length > 0
+        ? {
+            llmConnections: this.activeConnections.map((c) => ({
+              id: c.id,
+              label: c.label,
+              presetId: c.presetId || null,
+              codec: c.codec,
+              baseUrl: c.baseUrl,
+              apiKey: c.apiKey?.trim() || null,
+              model: c.model?.trim() || null,
+              enabled: c.enabled !== false,
+              ...(c.extraHeaders ? { extraHeaders: c.extraHeaders } : {}),
+              ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+            })),
+          }
+        : {}),
+      ...(this.activeSelectedConnectionId ? { selectedConnectionId: this.activeSelectedConnectionId } : {}),
       ...(this.activeLlmConfig ? { llmConfig: this.activeLlmConfig } : {}),
       history: formattedHistory,
       selectedModel: selectedModel || null,
@@ -1874,22 +1977,70 @@ export class BackendService {
     }
   }
 
+  static async fetchLlmCatalog(
+    connections: LlmConnection[] = [],
+    forceRefresh = false
+  ): Promise<LlmCatalogSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/catalog`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({
+          connections: connections.map((c) => ({
+            id: c.id,
+            label: c.label,
+            presetId: c.presetId || null,
+            codec: c.codec,
+            baseUrl: c.baseUrl,
+            apiKey: c.apiKey?.trim() || null,
+            model: c.model?.trim() || null,
+            enabled: c.enabled !== false,
+            ...(c.extraHeaders ? { extraHeaders: c.extraHeaders } : {}),
+            ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+          })),
+          forceRefresh,
+        }),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as LlmCatalogSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
   static async testLlmConnection(params: {
-    mode: 'cloud' | 'local' | 'openai_compat';
+    connection?: LlmConnection;
+    mode?: 'cloud' | 'local' | 'openai_compat';
     apiKey?: string;
     baseUrl?: string;
     model?: string;
   }): Promise<LlmTestResult> {
     try {
+      const payload = params.connection
+        ? {
+            connection: {
+              id: params.connection.id,
+              label: params.connection.label,
+              presetId: params.connection.presetId || null,
+              codec: params.connection.codec,
+              baseUrl: params.connection.baseUrl,
+              apiKey: params.connection.apiKey?.trim() || null,
+              model: params.connection.model?.trim() || null,
+              enabled: params.connection.enabled !== false,
+              ...(params.connection.extraHeaders ? { extraHeaders: params.connection.extraHeaders } : {}),
+              ...(params.connection.capabilities ? { capabilities: params.connection.capabilities } : {}),
+            },
+          }
+        : {
+            mode: params.mode,
+            apiKey: params.apiKey?.trim() || null,
+            baseUrl: params.baseUrl?.trim() || null,
+            model: params.model?.trim() || null,
+          };
       const res = await fetch(`${BACKEND_URL}/api/llm/test`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
-        body: JSON.stringify({
-          mode: params.mode,
-          apiKey: params.apiKey?.trim() || null,
-          baseUrl: params.baseUrl?.trim() || null,
-          model: params.model?.trim() || null,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         return { ok: false, error: `HTTP ${res.status}` };
