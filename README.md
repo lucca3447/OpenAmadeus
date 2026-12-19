@@ -15,7 +15,7 @@
 
 # OpenAmadeus Companion
 
-A local-first, **trilingual (Brazilian Portuguese / English / Japanese)** multimodal conversational AI runtime and Windows desktop companion inspired by the **Amadeus System** from *Steins;Gate 0*. It combines bitemporal hybrid memory, affective state modeling, privacy-first vision, approval-gated MCP tools, and a 4-stage neural voice pipeline that scales from CPU-only laptops to local NVIDIA GPUs and Google Colab workers.
+> **An open-source, non-commercial *Steins;Gate 0* fan tribute** that brings the **Amadeus System** to your desktop — a local-first, **trilingual (PT-BR / EN / JA)** voice-and-vision companion recreating **Makise Kurisu** with persistent bitemporal memory, emotional continuity, and synchronized audiovisual presence.
 
 <!-- TODO: add a demo video/GIF link and a GitHub Releases badge/download link once public installer releases are published -->
 
@@ -23,13 +23,29 @@ A local-first, **trilingual (Brazilian Portuguese / English / Japanese)** multim
 
 ## Overview
 
-**What problem it solves:** Most voice-and-vision AI companions lock users into paid cloud stacks, ignore persistent memory, or require heavy dedicated GPUs just to run. **OpenAmadeus** provides a modular, open-source runtime under a **3-tier hardware guarantee**:
+In *Steins;Gate 0*, **Amadeus** is Viktor Chondria University's experimental AI built from a digitized backup of **Makise Kurisu**'s memories. **OpenAmadeus Companion** is an independent, free fan project that asks: *what would it actually take to run a living, responsive Amadeus on an everyday PC?*
 
-- **Zero-VRAM / CPU laptops:** Works out of the box with the built-in procedural hologram, free-tier cloud LLMs (or an offline heuristic simulator), Edge-TTS, local Silero VAD, and optional offline `Kokoro ONNX` + `faster-whisper`.
-- **Local NVIDIA GPU:** Supports isolated local `Qwen3-TTS 1.7B` (CUDA Graphs), optional `RVC v2` timbre conversion, and local VLMs via Ollama or LM Studio.
-- **Remote Colab GPU:** Offloads `Qwen3-TTS` synthesis to a Google Colab notebook tunnel (`L4`/`A100`) while keeping the desktop client lightweight.
+Rather than wrapping a generic chatbot in a skin, OpenAmadeus pairs **canon-faithful personality design** with real multimodal engineering — episodic hybrid RAG, continuous **PAD + Rapport** emotional state, low-latency trilingual voice synthesis, lip-synced expressions, screen/camera perception, and approval-gated MCP tools. Because no copyrighted *Steins;Gate* sprites or voice weights are bundled in the repo, it runs out of the box with a procedural **Amadeus Hologram v2** and lets you optionally bring your own local Steam *STEINS;GATE 0* assets or community voice models.
 
-**Who it is for:** Desktop users who want a responsive, privacy-respecting AI companion with voice, vision, and focus tools, as well as developers and researchers exploring multimodal agents, hybrid RAG, and low-latency speech pipelines.
+### Three Isolated Personas
+
+Switch anytime with isolated memories, sessions, exemplars, and emotional continuity:
+
+| Persona | ID | Canon Scope & Baseline |
+| :--- | :--- | :--- |
+| **Amadeus \[Kurisu\]** | `amadeus_kurisu` | *Steins;Gate 0* AI built from Kurisu's **March 2010 synaptic backup** (pre-Akihabara, Viktor Chondria University — Lab 304). Knows she is software and builds rapport with you from scratch. |
+| **Makise Kurisu** | `makise_kurisu` | Human **LabMem 004** from *Steins;Gate* (Future Gadget Lab), carrying her full Akihabara, Okabe, Mayuri, Daru, and SERN memories — sharp, dry-witted, and deeply loyal. |
+| **OpenAmadeus** | `amadeus_real` | Grounded real-world mode that knows it is the open-source OpenAmadeus app running locally on your PC, treating *Steins;Gate* as fiction while keeping Kurisu's sharp intellect and dry humor. |
+
+### Built for Every Hardware Tier
+
+You shouldn't need a cloud subscription or a dedicated workstation GPU to talk to Amadeus:
+
+- **Zero-VRAM / CPU laptops:** Works out of the box with the procedural hologram, free-tier cloud LLMs (or an offline heuristic simulator), Edge-TTS, local Silero VAD, and optional offline `Kokoro ONNX` + `faster-whisper`.
+- **Local NVIDIA GPU:** Runs isolated local `Qwen3-TTS 1.7B` (CUDA Graphs), optional `RVC v2` timbre conversion, and local VLMs via Ollama or LM Studio.
+- **Remote Colab GPU:** Offloads `Qwen3-TTS` synthesis to a Google Colab tunnel (`L4`/`A100`) while keeping the desktop app lightweight.
+
+**Who it is for:** *Steins;Gate* fans who want an interactive, privacy-respecting Amadeus companion on their desktop, as well as developers and researchers exploring multimodal agents, hybrid memory, and low-latency speech pipelines.
 
 ### Interface Previews
 
