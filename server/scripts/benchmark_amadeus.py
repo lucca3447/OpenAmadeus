@@ -581,7 +581,7 @@ def format_markdown(report: Dict[str, Any]) -> str:
         s = checks["subsystems"]
         qp = s.get("qwen_ping") or {}
         lines.append("## Subsystems & Worker Probe")
-        lines.append(f"- **Backend `/api/health`:** `{s.get('health_ms')} ms` (`{s.get('system')}`, ChromaDB: `{s.get('chromaCount')}`)")
+        lines.append(f"- **Backend `/api/health`:** `{s.get('health_ms')} ms` (`{s.get('system')}`, sqlite-vec: `{s.get('vectorCount', s.get('chromaCount'))}`)")
         if qp:
             lines.append(
                 f"- **Qwen3 Worker:** status=`{qp.get('status')}` | ping=`{qp.get('ping_ms')} ms` "

@@ -77,29 +77,15 @@ def set_weights_dir(new_dir: Path) -> Path:
     return resolved
 
 
-def apply_pending_chroma_restore(data_dir: Path, chroma_dir: Path) -> bool:
-    """Applies a staged ChromaDB restore directory before PersistentClient opens file handles."""
-    pending = data_dir / "memory_db.pending_restore"
-    if not pending.is_dir():
-        return False
-    try:
-        if chroma_dir.is_dir():
-            shutil.rmtree(chroma_dir)
-        shutil.move(str(pending), str(chroma_dir))
-        logger.info("Applied pending ChromaDB restore into %s", chroma_dir)
-        return True
-    except OSError as exc:
-        logger.warning("Could not apply pending ChromaDB restore (%s): %s", pending, exc)
-        return False
-
-
 WEIGHTS_DIR = get_weights_dir()
 
 # Runtime Database Paths
 SQLITE_PATH = DATA_DIR / "amadeus.db"
+# Legacy ChromaDB directory (read-only one-time migration source; never written to in v0.7.1+)
 CHROMA_DIR = DATA_DIR / "memory_db"
+EMBEDDING_DIM: int = 384
 
-# Vector Retrieval Distance Thresholds (L2 squared in Chroma default space; lower = closer)
+# Vector Retrieval Distance Thresholds (L2 squared parity with sqlite-vec dist**2; lower = closer)
 MEMORY_MAX_DISTANCE: float = 1.00
 EXEMPLAR_MAX_DISTANCE: float = 0.65
 UPSERT_MAX_DISTANCE: float = 0.75
@@ -127,8 +113,8 @@ except OSError:
 
 # System Meta
 APP_TITLE = "Amadeus System Core API"
-APP_VERSION = "0.7.0"
-APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, and neural speech synthesis for Amadeus."
+APP_VERSION = "0.7.1"
+APP_DESCRIPTION = "Cognitive memory with unified SQLite WAL + FTS5 + sqlite-vec, persona simulation, and neural speech synthesis for Amadeus."
 
 # LLM Config
 API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
@@ -262,6 +248,7 @@ VISION_GEMINI_TOTAL_ATTACHMENT_CHARS: int = 24_000
 VISION_PROACTIVE_HISTORY_TURNS: int = 4
 VISION_PROACTIVE_MAX_TOKENS: int = 256
 VISION_MAX_PDF_UPLOAD_BYTES: int = 10 * 1024 * 1024
+VISION_MAX_DOCUMENT_UPLOAD_BYTES: int = VISION_MAX_PDF_UPLOAD_BYTES
 DEFAULT_LOCAL_VISION_URL: str = "http://127.0.0.1:11434/v1"
 
 

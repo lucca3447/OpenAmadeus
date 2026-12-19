@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from app.core import config
 from app.db.memory_store import memory_store
+from app.db.schema import load_sqlite_vec
 from app.services.system_probe import get_system_probe, invalidate_probe_cache
 
 logger = logging.getLogger(__name__)
@@ -94,18 +95,13 @@ def _create_backup_zip_bytes() -> bytes:
                     src.close()
                 zf.write(snap_db, arcname="amadeus.db")
 
-            if config.CHROMA_DIR.is_dir():
-                for file_path in config.CHROMA_DIR.rglob("*"):
-                    if file_path.is_file():
-                        rel = file_path.relative_to(config.DATA_DIR).as_posix()
-                        zf.write(file_path, arcname=rel)
-
             if config.STORAGE_CONFIG_PATH.is_file():
                 zf.write(config.STORAGE_CONFIG_PATH, arcname="storage_config.json")
 
             meta = {
                 "app": config.APP_TITLE,
                 "version": config.APP_VERSION,
+                "storage": "sqlite-vec",
                 "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
             zf.writestr("backup_meta.json", json.dumps(meta, indent=2))
@@ -119,6 +115,7 @@ def _verify_sqlite_integrity(db_path: Path) -> None:
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
+            load_sqlite_vec(conn)
             row = conn.execute("PRAGMA quick_check;").fetchone()
             if not row or str(row[0]).lower() != "ok":
                 raise HTTPException(status_code=400, detail="Invalid backup: SQLite integrity check failed.")
@@ -166,7 +163,7 @@ def _restore_backup_zip_bytes(
         _verify_sqlite_integrity(extracted_db)
 
         extracted_chroma = tmp_root / "memory_db"
-        chroma_src = extracted_chroma if extracted_chroma.is_dir() else None
+        legacy_chroma_src = extracted_chroma if extracted_chroma.is_dir() else None
 
         active_store = store if store is not None else memory_store
         if (
@@ -174,7 +171,7 @@ def _restore_backup_zip_bytes(
             and hasattr(active_store, "reload_after_restore")
             and Path(active_store.sqlite_path).resolve() == config.SQLITE_PATH.resolve()
         ):
-            result = active_store.reload_after_restore(extracted_db, chroma_src)
+            result = active_store.reload_after_restore(extracted_db, legacy_chroma=legacy_chroma_src)
             restored: List[str] = list(result["restored"])
             restart_required: bool = bool(result["restart_required"])
         else:
@@ -190,21 +187,6 @@ def _restore_backup_zip_bytes(
                     sidecar.unlink(missing_ok=True)
             shutil.copy2(extracted_db, config.SQLITE_PATH)
             restored.append("amadeus.db")
-
-            if chroma_src is not None:
-                try:
-                    if config.CHROMA_DIR.is_dir():
-                        shutil.rmtree(config.CHROMA_DIR)
-                    shutil.copytree(chroma_src, config.CHROMA_DIR, dirs_exist_ok=True)
-                    restored.append("memory_db/")
-                except OSError as exc:
-                    logger.warning("ChromaDB swap locked (%s); staging pending restore.", exc)
-                    pending = config.DATA_DIR / "memory_db.pending_restore"
-                    if pending.is_dir():
-                        shutil.rmtree(pending, ignore_errors=True)
-                    shutil.copytree(chroma_src, pending, dirs_exist_ok=True)
-                    restored.append("memory_db/ (pending restart)")
-                    restart_required = True
 
         extracted_cfg = tmp_root / "storage_config.json"
         if extracted_cfg.is_file():

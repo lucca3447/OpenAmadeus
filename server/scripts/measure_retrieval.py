@@ -312,9 +312,9 @@ def main() -> None:
         ex_rel = []
         ex_noise = []
         for etype, query in EXEMPLAR_QUERIES:
-            raw = store.exemplars_collection.query(query_texts=[query], n_results=1)
-            d1 = float(raw["distances"][0][0])
-            matched_u = raw["metadatas"][0][0].get("user", "")
+            rows = store._run_exemplar_query(query, None, 1, {})
+            d1 = float(rows[0]["distance"]) ** 2 if rows else 999.0
+            matched_u = str(rows[0].get("user_text", "")) if rows else ""
             if etype == "relevant_ex":
                 ex_rel.append(d1)
             else:
@@ -328,13 +328,13 @@ def main() -> None:
         print("\n# 3. Upsert Pair Distances (learned memory updates)")
         print("| Pair Type | Existing Fact | New Fact | Distance |")
         print("|---|---|---|---|")
+        import numpy as np
         same_dists = []
         diff_dists = []
         for ptype, t1, c1, t2, c2 in UPSERT_PAIRS:
-            tmp_col = store.chroma_client.create_collection(name=f"upsert_probe_{len(same_dists)+len(diff_dists)}")
-            tmp_col.upsert(ids=["m1"], documents=[f"{t1}: {c1}"])
-            q = tmp_col.query(query_texts=[f"{t2}: {c2}"], n_results=1)
-            dist = float(q["distances"][0][0])
+            v1 = np.asarray(store._embed_query(f"{t1}: {c1}"), dtype=np.float32)
+            v2 = np.asarray(store._embed_query(f"{t2}: {c2}"), dtype=np.float32)
+            dist = float(np.sum((v1 - v2) ** 2))
             if ptype == "same_topic":
                 same_dists.append(dist)
             else:

@@ -38,7 +38,7 @@ class TemporalMemoryBackend(Protocol):
 
 
 class SQLiteBitemporalBackend:
-    """Default 0-infra backend backed by SQLite Bitemporal + FTS5 + ChromaDB Hybrid RRF."""
+    """Default 0-infra backend backed by SQLite Bitemporal + FTS5 + sqlite-vec Hybrid RRF."""
 
     name = "sqlite"
 

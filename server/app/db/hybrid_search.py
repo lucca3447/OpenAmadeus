@@ -13,6 +13,7 @@ from app.core.config import (
     MEMORY_MAX_DISTANCE,
     RRF_K,
 )
+from app.db.embeddings import serialize_f32
 from app.services.affect_engine import compute_mood_congruence_boost
 from app.services.persona_service import resolve_persona_id
 
@@ -77,47 +78,84 @@ class HybridSearchMixin:
     def _query_memory_group(
         self,
         query: str,
-        where_filter: Dict[str, Any],
+        is_learned: bool,
         group_limit: int,
         max_distance: float,
+        persona_id: Optional[str] = None,
         query_embedding: Optional[List[float]] = None,
     ) -> List[Dict[str, Any]]:
         if group_limit <= 0:
             return []
 
-        q_kwargs: Dict[str, Any] = {
-            "n_results": group_limit,
-            "where": where_filter,
-        }
-        if query_embedding is not None:
-            q_kwargs["query_embeddings"] = [query_embedding]
+        vec = query_embedding if query_embedding is not None else self._embed_query(query)
+        if vec is None:
+            return []
+        vec_bytes = serialize_f32(vec)
+        learned_flag = 1 if is_learned else 0
+
+        if persona_id:
+            sql = """
+                WITH knn AS (
+                    SELECT memory_id, distance
+                    FROM memories_vec
+                    WHERE embedding MATCH ?
+                      AND k = ?
+                      AND is_learned = ?
+                      AND persona_id = ?
+                )
+                SELECT knn.memory_id, knn.distance,
+                       m.title, m.category, m.content, m.emotional_weight, m.source,
+                       m.confidence, m.valid_from, m.valid_to, m.access_count
+                FROM knn
+                JOIN memories m ON m.id = knn.memory_id
+                WHERE m.valid_to IS NULL
+                ORDER BY knn.distance ASC
+            """
+            params: Tuple[Any, ...] = (vec_bytes, int(group_limit), learned_flag, persona_id)
         else:
-            q_kwargs["query_texts"] = [query]
+            sql = """
+                WITH knn AS (
+                    SELECT memory_id, distance
+                    FROM memories_vec
+                    WHERE embedding MATCH ?
+                      AND k = ?
+                      AND is_learned = ?
+                )
+                SELECT knn.memory_id, knn.distance,
+                       m.title, m.category, m.content, m.emotional_weight, m.source,
+                       m.confidence, m.valid_from, m.valid_to, m.access_count
+                FROM knn
+                JOIN memories m ON m.id = knn.memory_id
+                WHERE m.valid_to IS NULL
+                ORDER BY knn.distance ASC
+            """
+            params = (vec_bytes, int(group_limit), learned_flag)
+
         try:
-            results = self.collection.query(**q_kwargs)
-        except Exception:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(sql, params).fetchall()
+        except sqlite3.Error:
             return []
 
         matched: List[Dict[str, Any]] = []
-        if results and results.get("ids") and len(results["ids"]) > 0:
-            ids = results["ids"][0]
-            metadatas = results["metadatas"][0] if results.get("metadatas") else []
-            distances = results["distances"][0] if results.get("distances") else []
-
-            for i, mem_id in enumerate(ids):
-                dist = distances[i] if i < len(distances) else 999.0
-                if dist > max_distance:
-                    continue
-                meta = metadatas[i] if i < len(metadatas) else {}
-                matched.append({
-                    "id": mem_id,
-                    "title": meta.get("title", ""),
-                    "category": meta.get("category", "biography"),
-                    "content": meta.get("raw_content", ""),
-                    "emotionalWeight": meta.get("emotional_weight", "Factual"),
-                    "source": meta.get("source", "canonical"),
-                    "distance": dist,
-                })
+        for r in rows:
+            # Square Euclidean L2 from sqlite-vec to match ChromaDB squared-L2 thresholds exactly
+            dist_sq = float(r["distance"]) ** 2
+            if dist_sq > max_distance:
+                continue
+            matched.append({
+                "id": r["memory_id"],
+                "title": r["title"] or "",
+                "category": r["category"] or "biography",
+                "content": r["content"] or "",
+                "emotionalWeight": r["emotional_weight"] or "Factual",
+                "source": r["source"] or "canonical",
+                "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
+                "validFrom": r["valid_from"],
+                "accessCount": int(r["access_count"] or 0),
+                "distance": dist_sq,
+            })
         return matched
 
     def _fts_search_group(
@@ -354,7 +392,7 @@ class HybridSearchMixin:
         persona_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Performs stratified Hybrid RRF search combining ChromaDB vector similarity,
+        Performs stratified Hybrid RRF search combining sqlite-vec vector similarity,
         SQLite FTS5 BM25 lexical matching, and ACT-R belief weighting (active memories only,
         or point-in-time snapshot when `as_of` is supplied), optionally scoped by `persona_id`.
         """
@@ -366,9 +404,6 @@ class HybridSearchMixin:
         if as_of is not None:
             return self._search_memories_as_of(query, max_kurisu, max_learned, float(as_of), persona_id=eff_pid)
 
-        if self.collection.count() == 0:
-            return []
-
         now = time.time()
         # Keep recall strictly read-only on hot path (access_count updates on reinforcement writes)
         query_vec = self._embed_query(query)
@@ -377,27 +412,23 @@ class HybridSearchMixin:
         vec_k_limit = max(max_kurisu, 4) if max_kurisu > 0 else 0
         vec_l_limit = max(max_learned, 4) if max_learned > 0 else 0
 
-        if eff_pid:
-            k_where: Dict[str, Any] = {"$and": [{"persona_id": eff_pid}, {"source": {"$ne": "learned"}}]}
-            l_where: Dict[str, Any] = {"$and": [{"persona_id": eff_pid}, {"source": "learned"}]}
-        else:
-            k_where = {"source": {"$ne": "learned"}}
-            l_where = {"source": "learned"}
+        with self.connection_scope():
+            if self.get_vector_count() == 0:
+                return []
 
-        kurisu_vec = self._query_memory_group(query, k_where, vec_k_limit, max_distance, query_embedding=query_vec)
-        learned_vec = self._query_memory_group(query, l_where, vec_l_limit, max_distance, query_embedding=query_vec)
+            kurisu_vec = self._query_memory_group(
+                query, is_learned=False, group_limit=vec_k_limit, max_distance=max_distance,
+                persona_id=eff_pid, query_embedding=query_vec,
+            )
+            learned_vec = self._query_memory_group(
+                query, is_learned=True, group_limit=vec_l_limit, max_distance=max_distance,
+                persona_id=eff_pid, query_embedding=query_vec,
+            )
+            kurisu_fts = self._fts_search_group(terms, is_learned=False, limit=max_kurisu, persona_id=eff_pid) if terms else []
+            learned_fts = self._fts_search_group(terms, is_learned=True, limit=max_learned, persona_id=eff_pid) if terms else []
 
-        vec_ids = list({m["id"] for m in (*kurisu_vec, *learned_vec)})
-        if terms or vec_ids:
-            with self.connection_scope():
-                kurisu_fts = self._fts_search_group(terms, is_learned=False, limit=max_kurisu, persona_id=eff_pid) if terms else []
-                learned_fts = self._fts_search_group(terms, is_learned=True, limit=max_learned, persona_id=eff_pid) if terms else []
-                meta_by_id = self._load_memory_meta_map(vec_ids)
-        else:
-            kurisu_fts, learned_fts, meta_by_id = [], [], {}
-
-        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_fts, max_kurisu, meta_by_id, now, affect_state=affect_state)
-        learned_fused = self._fuse_hybrid_group(learned_vec, learned_fts, max_learned, meta_by_id, now, affect_state=affect_state)
+        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_fts, max_kurisu, {}, now, affect_state=affect_state)
+        learned_fused = self._fuse_hybrid_group(learned_vec, learned_fts, max_learned, {}, now, affect_state=affect_state)
 
         combined = kurisu_fused + learned_fused
         combined.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))

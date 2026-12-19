@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from app.db.memory_store import memory_store
 from app.services.voice_service import check_edge_tts_available
 from app.services.metrics import metrics_registry
-from app.core.config import APP_VERSION, CHROMA_DIR, DATA_DIR, get_weights_dir
+from app.core.config import APP_VERSION, DATA_DIR, SQLITE_PATH, get_weights_dir
 from app.services.llm.registry import get_configured_key_counts, resolve_env_connections
 from app.services.vram_profile import vram_coordinator
 
@@ -27,15 +27,18 @@ def health():
         if first_conn
         else "offline"
     )
+    vector_count = memory_store.get_vector_count()
     return {
         "status": "online",
         "system": f"AMADEUS OS v{APP_VERSION}",
-        "database": "SQLite (amadeus.db)",
-        "vectorStore": f"ChromaDB ({CHROMA_DIR})",
+        "database": f"SQLite WAL ({SQLITE_PATH.name})",
+        "vectorStore": f"sqlite-vec ({SQLITE_PATH.name})",
+        "sqliteVecVersion": memory_store.get_sqlite_vec_version(),
         "dataDir": str(DATA_DIR),
         "weightsDir": str(get_weights_dir()),
-        "chromaCount": memory_store.collection.count(),
-        "exemplarsCount": memory_store.exemplars_collection.count(),
+        "vectorCount": vector_count,
+        "chromaCount": vector_count,
+        "exemplarsCount": memory_store.get_exemplar_count(),
         "totalMemories": total_memories,
         "totalSessions": total_sessions,
         "edgeTtsAvailable": check_edge_tts_available(),
