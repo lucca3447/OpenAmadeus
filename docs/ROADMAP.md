@@ -21,17 +21,11 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion designed to 
 - **v0.6.0:** Standalone Electron desktop app (full dashboard + floating desktop companion), Windows NSIS installer, portable Python sidecar, and isolated optional GPU acceleration via Model Hub.
 - **v0.6.1:** Proactive Co-Pilot & Natural Browsing fixes for smoother screen observation during everyday browsing.
 - **v0.6.2:** End-to-end TTFA & Voice latency optimization (streaming fail-fast with per-model/provider cooldowns, versioned fast-model priority, elimination of redundant stream-timeout retries, faster remote TTS, and expanded latency telemetry).
+- **v0.6.3:** Switched license to **AGPL-3.0-or-later**, upgraded the backend sidecar/CI/Docker runtime to **Python 3.12**, added Model Hub drift detection with 1-click repair, improved Floating Companion click-through/dragging/focus behavior, added zero-token music metadata and fullscreen game auto-pause with VRAM release, introduced Speakerphone mode, optional Wake Word gating, and a built-in Pomodoro timer, and fixed Qwen3-TTS, local Whisper, Silero VAD, and Colab tunnel issues.
 
 ---
 
 ## Upcoming Releases
-
-### v0.6.3 — AGPL-3.0 Transition, Runtime Modernization & Desktop Ergonomics
-- License transition to **AGPL-3.0-or-later** to keep OpenAmadeus and its network-hosted derivatives open for the community.
-- Modernized portable backend runtime and one-click environment repair.
-- Smoother floating companion behavior (non-intrusive focus, improved click-through and dragging).
-- Smarter OS-level awareness to stay out of the way during fullscreen games and media playback.
-- Better hands-free voice experience (speakerphone echo handling, refined wake-word gating) and built-in focus timer.
 
 ### v0.7.0 — Unified Multi-Provider & Local LLMs, Single-File Memory, Mobile Messaging & Living 2D
 - **Unified Multi-Provider & Local LLM Support:** Seamless routing and failover across major cloud providers, multiple API keys, and local LLM servers (Ollama, LM Studio, and OpenAI-compatible endpoints) with automatic local model discovery and smart VRAM profiles alongside local voice synthesis.
