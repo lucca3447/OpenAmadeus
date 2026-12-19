@@ -16,6 +16,13 @@ def clear_gemini_model_cache() -> None:
     _gemini_usable_cache.clear()
     _model_cooldown_until.clear()
     _provider_cooldown_until.clear()
+    try:
+        from app.services.llm.catalog import clear_discovery_cache
+        from app.services.llm.registry import connection_health
+        clear_discovery_cache()
+        connection_health.clear()
+    except Exception:
+        pass
 
 
 def mark_model_cooldown(model: str, ttl_sec: float = MODEL_COOLDOWN_SEC) -> None:

@@ -9,9 +9,9 @@ import httpx
 from app.core.config import (
     GROQ_VISION_FALLBACK_MODELS,
     LLM_MAX_CANDIDATES_PER_PROVIDER,
-    OPENROUTER_FREE_MODELS,
 )
 from app.services.emotion_service import is_scratchpad_or_reasoning, sanitize_repetitive_openers, strip_thinking_tags
+from app.services.llm.catalog import discover_connection_models, get_candidate_ids_for_turn
 from app.services.llm.codecs import (
     apply_groq_latency_params,
     gemini_complete_turn,
@@ -22,25 +22,19 @@ from app.services.llm.gemini import (
     build_gemini_generation_config,
     clear_model_cooldown,
     gemini_request,
-    get_candidate_models,
     is_gemini_retryable_400,
     is_provider_cooled,
     is_target_cooled,
     mark_model_cooldown,
     partition_cooled_models,
 )
-from app.services.llm.groq import get_groq_candidate_models
 from app.services.llm.targets import (
     ProviderTarget,
     build_cloud_target,
-    list_openai_compat_models,
     parse_api_key_list,
     resolve_env_api_keys,
     strip_local_model_prefix,
 )
-
-_LOCAL_MODELS_CACHE: Dict[str, Tuple[float, List[str]]] = {}
-_LOCAL_MODELS_TTL_SEC = 30.0
 
 ImageInput = Union[str, Dict[str, Any], Any]
 _NO_COMMENT_RE = re.compile(r"^\s*(?:<!--[\s\S]*?-->\s*)*(?:\[\s*NO_COMMENT\s*\]|NO_COMMENT)\s*$", re.I)
@@ -262,50 +256,37 @@ async def discover_candidates(
     strict_vision: bool = False,
     target: Optional[ProviderTarget] = None,
 ) -> Tuple[List[str], float]:
-    """Resolves ordered candidate models for the active provider/target, honoring vision requirements."""
-    eff_provider = target.provider if target is not None else provider
-    eff_key = target.api_key if target is not None else api_key
-    cache_fp = target.cache_fp if target is not None else (eff_key[-8:] if eff_key else eff_provider)
-    clean_preferred = strip_local_model_prefix(preferred) if eff_provider in ("local", "openai_compat") else preferred
+    """Resolves ordered candidate models via unified backend catalog.py, honoring vision & cooldowns."""
+    eff_target = target or build_cloud_target(api_key)
+    eff_provider = eff_target.provider
+    cache_fp = eff_target.cache_fp
+    clean_preferred = strip_local_model_prefix(preferred) if eff_target.is_local else (preferred or "").strip()
+    pinned_or_pref = clean_preferred or (eff_target.default_model or "").strip()
 
-    if not allow_fallback and clean_preferred:
-        if not require_vision or is_vision_capable_model(eff_provider, clean_preferred):
-            return [clean_preferred], 0.0
+    if not allow_fallback and pinned_or_pref:
+        if not require_vision or is_vision_capable_model(eff_provider, pinned_or_pref):
+            return [pinned_or_pref], 0.0
 
-    disc_ms = 0.0
-    if eff_provider == "groq":
-        t0 = time.perf_counter()
-        cands = await get_groq_candidate_models(client, eff_key)
-        disc_ms = (time.perf_counter() - t0) * 1000.0
-        cached = model_cache.get(cache_fp)
-        ordered = order_candidates(cands, cached, clean_preferred)
-    elif eff_provider == "openrouter":
-        cached = model_cache.get(cache_fp)
-        ordered = order_candidates(list(OPENROUTER_FREE_MODELS), cached, clean_preferred)
-    elif eff_provider in ("local", "openai_compat"):
-        base_url = target.base_url if target is not None else ""
-        default_local = target.default_model if target is not None else ""
-        now = time.monotonic()
-        cached_entry = _LOCAL_MODELS_CACHE.get(base_url)
-        if cached_entry and (now - cached_entry[0]) < _LOCAL_MODELS_TTL_SEC:
-            cands = list(cached_entry[1])
+    t0 = time.perf_counter()
+    disc = await discover_connection_models(
+        client,
+        eff_target,
+        force=False,
+        timeout_sec=3.0 if eff_target.is_local else 10.0,
+    )
+    disc_ms = disc.latency_ms if disc.latency_ms > 0 else (time.perf_counter() - t0) * 1000.0
+    cands = get_candidate_ids_for_turn(disc, eff_target, preferred=pinned_or_pref)
+    if not cands:
+        if pinned_or_pref:
+            cands = [pinned_or_pref]
         else:
-            t0 = time.perf_counter()
-            disc = await list_openai_compat_models(client, base_url, api_key=eff_key, timeout_sec=3.0)
-            disc_ms = (time.perf_counter() - t0) * 1000.0
-            cands = [m["id"] for m in disc.get("models") or [] if m.get("id")]
-            if cands:
-                _LOCAL_MODELS_CACHE[base_url] = (now, list(cands))
-            elif not (clean_preferred or default_local):
-                raise GeminiError(503, disc.get("error") or f"Nenhum modelo disponível em {base_url}.")
-        cached = model_cache.get(cache_fp)
-        pref = clean_preferred or default_local
-        ordered = order_candidates(cands, cached, pref)
-    else:
-        t0 = time.perf_counter()
-        cands = await get_candidate_models(client, eff_key, model_cache)
-        disc_ms = (time.perf_counter() - t0) * 1000.0
-        ordered = order_candidates(cands, None, clean_preferred)
+            raise GeminiError(
+                disc.error_code or 503,
+                disc.error or f"Nenhum modelo disponível em {eff_target.base_url}.",
+            )
+
+    cached = model_cache.get(cache_fp)
+    ordered = order_candidates(cands, cached, pinned_or_pref)
 
     vision_filtered = filter_vision_candidates(
         eff_provider, ordered, require_vision=require_vision, strict_vision=strict_vision
@@ -384,6 +365,8 @@ async def _complete_openai_compat(
             return clean_candidate, used, fallback_attempts, llm_total_ms
         except GeminiError as err:
             last_err = err
+            if is_auth_or_invalid_key_error(err):
+                raise
             if not allow_fallback:
                 raise GeminiError(err.code, f"[MODO FIXO {label} • {candidate}] {err.message}")
             err_low = (err.message or "").lower()
@@ -483,6 +466,7 @@ async def complete_chat(
                 max_output_tokens=gemini_max_tokens,
                 enable_reasoning=enable_reasoning,
                 timeout_sec=req_timeout,
+                base_url=target.base_url if target is not None else None,
             )
             raw_reply = (raw_reply or "").strip()
             if not raw_reply:
@@ -499,6 +483,8 @@ async def complete_chat(
             return raw_reply, candidate_model, candidate_model, fallback_attempts, llm_ms
         except GeminiError as e:
             last_err = e
+            if is_auth_or_invalid_key_error(e):
+                raise
             if allow_fallback and (e.code in (0, 503, 429, 404, 504) or is_gemini_retryable_400(e.code, e.message)):
                 mark_model_cooldown(candidate_model)
                 fallback_attempts += 1

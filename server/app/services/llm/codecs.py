@@ -50,7 +50,7 @@ def _build_openai_sync(client: httpx.AsyncClient, target: ProviderTarget) -> ope
     )
 
 _UNSUPPORTED_TOOLS_RE = re.compile(
-    r"(does not support tools|tools? (?:is|are) not supported|tool_choice|function calling is not supported|unknown field.*tools)",
+    r"(does not support tools|does not support function|tools? (?:is|are) not supported|tool_choice|tool use is not supported|no endpoints found that support tool use|function calling is not supported|unknown field.*tools|tools is not allowed)",
     re.I,
 )
 
@@ -105,14 +105,15 @@ def build_openai_completion_kwargs(
         "stream": stream,
     }
     extra_body: Dict[str, Any] = {}
-    if target.provider in ("groq", "openrouter"):
+    dialect = getattr(target, "dialect", None) or target.provider
+    if dialect in ("groq", "openrouter"):
         kwargs["presence_penalty"] = 0.4
         kwargs["frequency_penalty"] = 0.4
-    if target.provider == "groq":
+    if dialect == "groq":
         apply_groq_latency_params(extra_body, model, enable_reasoning=enable_reasoning)
-    elif target.provider == "openrouter":
+    elif dialect == "openrouter":
         extra_body["include_reasoning"] = bool(enable_reasoning)
-    elif target.runtime == "ollama" and not enable_reasoning:
+    elif dialect == "ollama" and not enable_reasoning:
         extra_body["think"] = False
     if tools:
         kwargs["tools"] = tools
@@ -316,10 +317,11 @@ async def openai_stream_turn(
                         slot["arguments"] += str(fn.arguments)
                 started = True
 
+            # Safely ignore provider-specific reasoning / reasoning_content chunks so hidden CoT never leaks into dialogue.
             content = getattr(delta, "content", None)
-            if content:
+            if isinstance(content, str) and content:
                 started = True
-                yield ("delta", str(content))
+                yield ("delta", content)
     finally:
         close_fn = getattr(stream, "close", None)
         if callable(close_fn):
@@ -359,18 +361,30 @@ async def openai_list_models(
 # ---------------------------------------------------------------------------
 
 
-def build_gemini_client(client: httpx.AsyncClient, api_key: str) -> genai.Client:
+def build_gemini_client(
+    client: httpx.AsyncClient,
+    api_key: str,
+    *,
+    base_url: Optional[str] = None,
+) -> genai.Client:
+    from app.core.config import API_BASE_GEMINI
+
     patched = httpx.AsyncClient
     if patched is not _REAL_ASYNC_CLIENT:
         httpx.AsyncClient = _REAL_ASYNC_CLIENT
     try:
+        http_opts_kwargs: Dict[str, Any] = {
+            "api_version": "v1beta",
+            "httpx_async_client": client,
+            "retry_options": genai_types.HttpRetryOptions(attempts=1),
+        }
+        clean_base = (base_url or "").strip().rstrip("/")
+        if clean_base and clean_base != API_BASE_GEMINI.rstrip("/"):
+            # Strip trailing /v1beta so google-genai appends api_version cleanly without duplicating
+            http_opts_kwargs["base_url"] = re.sub(r"/v1beta$", "", clean_base, flags=re.I)
         return genai.Client(
             api_key=api_key,
-            http_options=genai_types.HttpOptions(
-                api_version="v1beta",
-                httpx_async_client=client,
-                retry_options=genai_types.HttpRetryOptions(attempts=1),
-            ),
+            http_options=genai_types.HttpOptions(**http_opts_kwargs),
         )
     finally:
         if patched is not _REAL_ASYNC_CLIENT:
@@ -547,9 +561,10 @@ async def gemini_complete_turn(
     enable_reasoning: bool = False,
     gemini_tools: Optional[List[Dict[str, Any]]] = None,
     timeout_sec: float = 35.0,
+    base_url: Optional[str] = None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """Single non-streaming completion via google-genai SDK; returns (text, tool_calls)."""
-    sdk = build_gemini_client(client, api_key)
+    sdk = build_gemini_client(client, api_key, base_url=base_url)
     sdk_contents = _dict_contents_to_genai(contents)
     cfg = _build_genai_config(
         model,
@@ -581,9 +596,10 @@ async def gemini_stream_turn(
     enable_reasoning: bool = False,
     gemini_tools: Optional[List[Dict[str, Any]]] = None,
     ttft_budget: Optional[float] = None,
+    base_url: Optional[str] = None,
 ) -> AsyncIterator[Tuple[str, Any]]:
     """Streaming completion via google-genai SDK yielding ('delta', text) and ('tool_calls', calls)."""
-    sdk = build_gemini_client(client, api_key)
+    sdk = build_gemini_client(client, api_key, base_url=base_url)
     sdk_contents = _dict_contents_to_genai(contents)
     cfg = _build_genai_config(
         model,

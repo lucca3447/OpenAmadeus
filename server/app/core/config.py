@@ -134,15 +134,19 @@ APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, 
 API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 API_BASE_GROQ = "https://api.groq.com/openai/v1"
 API_BASE_OPENROUTER = "https://openrouter.ai/api/v1"
+API_BASE_DEEPSEEK = "https://api.deepseek.com/v1"
+API_BASE_MISTRAL = "https://api.mistral.ai/v1"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_LMSTUDIO_URL = "http://127.0.0.1:1234/v1"
 DEFAULT_LLAMACPP_URL = "http://127.0.0.1:8080/v1"
+OPENROUTER_DEFAULT_MODEL = "openrouter/free"
 MAX_HISTORY_MESSAGES = 20
 LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_LLM_TTFT_TIMEOUT_SEC") or "8.0")
 LLM_LOCAL_TTFT_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_LOCAL_LLM_TTFT_TIMEOUT_SEC") or "15.0")
 LLM_LOCAL_LAST_CANDIDATE_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_LOCAL_LLM_LAST_TIMEOUT_SEC") or "30.0")
 LLM_MAX_CANDIDATES_PER_PROVIDER: int = max(1, int(os.environ.get("AMADEUS_LLM_MAX_CANDIDATES") or "4"))
 
+# Emergency last-resort fallback lists (used ONLY when live /models discovery fails transiently)
 PREFERRED_GEMINI_MODELS: List[str] = [
     "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
@@ -154,14 +158,11 @@ PREFERRED_GEMINI_MODELS: List[str] = [
 ]
 
 OPENROUTER_FREE_MODELS: List[str] = [
+    OPENROUTER_DEFAULT_MODEL,
     "google/gemma-4-31b-it:free",
     "google/gemma-4-26b-a4b-it:free",
     "liquid/lfm-2.5-2.6b:free",
-    "poolside/laguna-s-2.1:free",
-    "dots-studio/dots-3-note-preview:free",
     "nvidia/nemotron-3.5-lightning:free",
-    "nvidia/nemotron-3-super-120b-a12b:free",
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
 ]
 
 GROQ_FALLBACK_MODELS: List[str] = [

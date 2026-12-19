@@ -301,8 +301,9 @@ async def stream_target_candidates(
     """Unified 2-codec SDK candidate loop with v0.6.2 TTFT fail-fast and model cooldowns."""
     from app.services.llm.codecs import gemini_stream_turn, openai_stream_turn
     from app.services.llm.gemini import is_gemini_retryable_400
+    from app.services.llm.registry import is_auth_error_code
 
-    retry_codes = (400, 404, 429, 502, 503, 504) if target.provider in ("groq", "local", "openai_compat") else (404, 429, 502, 503, 504)
+    retry_codes = (400, 404, 429, 502, 503, 504) if target.codec == "openai" and target.dialect != "openrouter" else (404, 429, 502, 503, 504)
     last_err: Optional[GeminiError] = None
     total_candidates = len(candidates)
 
@@ -326,6 +327,7 @@ async def stream_target_candidates(
                     enable_reasoning=enable_reasoning,
                     gemini_tools=gemini_tools,
                     ttft_budget=ttft_budget,
+                    base_url=target.base_url,
                 )
             else:
                 turn_iter = openai_stream_turn(
@@ -369,7 +371,7 @@ async def stream_target_candidates(
                 mark_model_cooldown(model, ttl_sec=60.0)
             raise
         except GeminiError as err:
-            if started:
+            if started or is_auth_error_code(err.code, err.message):
                 raise
             last_err = err
             is_retryable = (

@@ -38,6 +38,7 @@ from app.services.llm.providers import (
     order_candidates,
     resolve_api_keys as _resolve_api_keys,
 )
+from app.services.llm.registry import connection_health
 from app.services.llm.targets import (
     ProviderTarget,
     has_cross_provider_backups as _has_cross_provider_backups,
@@ -510,13 +511,26 @@ class StreamOrchestratorMixin:
                             llm_total_ms = (time.perf_counter() - t_llm0) * 1000.0
                             if not spoken:
                                 raise GeminiError(502, "Resposta vazia ou raciocínio interno sem diálogo.")
+                            connection_health.record_success(
+                                current_target.cooldown_key,
+                                model=used_model,
+                                latency_ms=llm_total_ms,
+                            )
                             if not current_target.is_local:
                                 vram_coordinator.clear_local_llm_active()
                             break
                         except httpx.HTTPError as http_err:
                             prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
+                            connection_health.record_failure(
+                                current_target.cooldown_key, 0, prov_err.message, is_local=current_target.is_local
+                            )
+                            same_endpoint_next = (
+                                prov_idx + 1 < len(active_targets)
+                                and current_target.codec == active_targets[prov_idx + 1].codec
+                                and current_target.base_url == active_targets[prov_idx + 1].base_url
+                            )
                             can_failover_next = prov_idx + 1 < len(active_targets) and (
-                                allow_fallback or current_target.provider == active_targets[prov_idx + 1].provider
+                                allow_fallback or same_endpoint_next
                             )
                             if (
                                 can_failover_next
@@ -534,15 +548,23 @@ class StreamOrchestratorMixin:
                                     type(http_err).__name__,
                                 )
                                 continue
-                            if not allow_fallback and _has_cross_provider_backups(req, current_target.provider):
+                            if not allow_fallback and _has_cross_provider_backups(req, current_target):
                                 raise GeminiError(
                                     prov_err.code,
                                     f"{prov_err.message} (Modo FIXO bloqueou failover para outros provedores configurados — ative Cascata em Setup > Córtex.)",
                                 )
                             raise prov_err
                         except GeminiError as prov_err:
+                            connection_health.record_failure(
+                                current_target.cooldown_key, prov_err.code, prov_err.message, is_local=current_target.is_local
+                            )
+                            same_endpoint_next = (
+                                prov_idx + 1 < len(active_targets)
+                                and current_target.codec == active_targets[prov_idx + 1].codec
+                                and current_target.base_url == active_targets[prov_idx + 1].base_url
+                            )
                             can_failover_next = prov_idx + 1 < len(active_targets) and (
-                                allow_fallback or current_target.provider == active_targets[prov_idx + 1].provider
+                                allow_fallback or same_endpoint_next
                             )
                             if (
                                 can_failover_next
@@ -551,7 +573,6 @@ class StreamOrchestratorMixin:
                                 and not pending_approvals
                                 and _is_provider_failover_error(prov_err)
                             ):
-                                mark_provider_cooldown(current_target.cooldown_key)
                                 fallback_attempts += 1
                                 if len(fallback_hops) < 8:
                                     fallback_hops.append(f"{provider}:{prov_err.code or 'net'}")
@@ -564,7 +585,7 @@ class StreamOrchestratorMixin:
                             if (
                                 not allow_fallback
                                 and _is_provider_failover_error(prov_err)
-                                and _has_cross_provider_backups(req, current_target.provider)
+                                and _has_cross_provider_backups(req, current_target)
                             ):
                                 raise GeminiError(
                                     prov_err.code,

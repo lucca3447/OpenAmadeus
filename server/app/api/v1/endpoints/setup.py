@@ -39,12 +39,11 @@ class StorageUpdateRequest(BaseModel):
 
 
 def _detect_server_llm_provider() -> str:
-    if (os.environ.get("GROQ_API_KEY") or "").strip():
-        return "groq"
-    if (os.environ.get("OPENROUTER_API_KEY") or "").strip():
-        return "openrouter"
-    if (os.environ.get("GEMINI_API_KEY") or "").strip():
-        return "gemini"
+    from app.services.llm.registry import resolve_env_connections
+
+    conns = resolve_env_connections()
+    if conns:
+        return conns[0].preset_id or "openai_compat"
     return "offline"
 
 

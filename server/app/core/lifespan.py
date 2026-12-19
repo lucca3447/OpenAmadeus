@@ -87,24 +87,27 @@ async def lifespan(app: FastAPI):
             print(f"[Amadeus Core] Embedding warmup skipped: {e}")
 
         try:
-            import os
             import httpx
-            from app.services.llm.orchestrator import orchestrator
-            from app.services.llm.providers import detect_provider, discover_candidates
+            from app.services.llm.catalog import discover_connection_models
+            from app.services.llm.registry import (
+                build_target_from_connection,
+                normalize_and_validate_base_url,
+                resolve_env_connections,
+            )
 
-            for env_name in ("GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"):
-                key = (os.environ.get(env_name) or "").strip()
-                if not key:
+            for conn in resolve_env_connections():
+                if not conn.enabled:
                     continue
-                provider = detect_provider(key)
-                if provider == "openrouter":
+                validated_url, _ = await normalize_and_validate_base_url(conn.base_url, codec=conn.codec)
+                if not validated_url:
                     continue
+                target = build_target_from_connection(conn, validated_url)
                 async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0)) as client:
-                    cands, disc_ms = await discover_candidates(
-                        client, provider, key, orchestrator.model_cache, True, ""
+                    disc = await discover_connection_models(client, target, timeout_sec=5.0)
+                if disc.models:
+                    print(
+                        f"[Amadeus Core] LLM discovery warm ({target.label}: {len(disc.models)} candidates in {round(disc.latency_ms, 1)} ms)."
                     )
-                if cands:
-                    print(f"[Amadeus Core] LLM discovery warm ({provider}: {len(cands)} candidates in {round(disc_ms, 1)} ms).")
                 break
         except Exception as e:
             print(f"[Amadeus Core] LLM discovery warmup skipped: {e}")

@@ -1,25 +1,45 @@
-"""Unified LLM status, local endpoint discovery, connectivity testing, and VRAM Guard endpoints."""
+"""Unified LLM status, catalog discovery, connection testing, local endpoint probe, and VRAM Guard endpoints."""
 
 from __future__ import annotations
 
 import os
 import time
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import httpx
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from app.core.config import DEFAULT_LLAMACPP_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL
+from app.core.config import (
+    DEFAULT_LLAMACPP_URL,
+    DEFAULT_LMSTUDIO_URL,
+    DEFAULT_OLLAMA_URL,
+    OPENROUTER_DEFAULT_MODEL,
+)
+from app.schemas.chat import LlmConnectionInput
+from app.services.llm.catalog import (
+    build_catalog_snapshot,
+    discover_connection_models,
+    get_candidate_ids_for_turn,
+)
 from app.services.llm.codecs import gemini_complete_turn, openai_complete_turn
 from app.services.llm.gemini import GeminiError, get_active_cooldowns
+from app.services.llm.registry import (
+    ConnectionSpec,
+    build_target_from_connection,
+    connection_health,
+    connection_spec_from_obj,
+    get_configured_key_counts,
+    get_env_connections_summary,
+    get_presets_payload,
+    is_auth_error_code,
+    is_local_host_url,
+    normalize_and_validate_base_url,
+    resolve_env_connections,
+)
 from app.services.llm.targets import (
     build_cloud_target,
-    build_local_target,
     discover_local_llm_endpoints,
-    get_configured_key_counts,
-    list_openai_compat_models,
-    validate_llm_base_url,
 )
 from app.services.vram_profile import vram_coordinator
 
@@ -31,11 +51,18 @@ class LocalDiscoverRequest(BaseModel):
     apiKey: Optional[str] = Field(default=None, max_length=256)
 
 
+class LlmCatalogRequest(BaseModel):
+    connections: List[LlmConnectionInput] = Field(default_factory=list, max_length=20)
+    forceRefresh: bool = False
+
+
 class LlmTestRequest(BaseModel):
-    mode: Literal["cloud", "local", "openai_compat"] = "local"
-    apiKey: Optional[str] = Field(default=None, max_length=256)
-    baseUrl: Optional[str] = Field(default=None, max_length=256)
-    model: Optional[str] = Field(default=None, max_length=160)
+    connection: Optional[LlmConnectionInput] = None
+    # Legacy fields kept for backward compatibility
+    mode: Optional[Literal["cloud", "local", "openai_compat"]] = None
+    apiKey: Optional[str] = Field(default=None, max_length=512)
+    baseUrl: Optional[str] = Field(default=None, max_length=320)
+    model: Optional[str] = Field(default=None, max_length=200)
 
 
 class VramProfileUpdateRequest(BaseModel):
@@ -51,10 +78,15 @@ async def llm_status() -> Dict[str, Any]:
     env_local_model = (os.environ.get("AMADEUS_LOCAL_LLM_MODEL") or "").strip()
     return {
         "ok": True,
+        "presets": get_presets_payload(),
+        "envConnections": get_env_connections_summary(),
+        "connectionHealth": connection_health.snapshot(),
         "configuredProviders": {
             "gemini": key_counts["gemini"] > 0,
             "groq": key_counts["groq"] > 0,
             "openrouter": key_counts["openrouter"] > 0,
+            "deepseek": key_counts["deepseek"] > 0,
+            "mistral": key_counts["mistral"] > 0,
             "local": bool(env_local_url),
         },
         "configuredKeyCounts": key_counts,
@@ -70,6 +102,58 @@ async def llm_status() -> Dict[str, Any]:
     }
 
 
+@router.post("/llm/catalog")
+async def llm_catalog(req: LlmCatalogRequest) -> Dict[str, Any]:
+    """Single backend source of truth for live model discovery, capabilities, and connection health."""
+    specs: List[ConnectionSpec] = []
+    if req.connections:
+        for idx, item in enumerate(req.connections):
+            spec = connection_spec_from_obj(item, fallback_id=f"conn-{idx + 1}")
+            if spec and spec.enabled:
+                specs.append(spec)
+    else:
+        specs = [c for c in resolve_env_connections() if c.enabled]
+
+    targets = []
+    invalid_entries: List[Dict[str, Any]] = []
+    for spec in specs:
+        validated_url, err = await normalize_and_validate_base_url(spec.base_url, codec=spec.codec)
+        if not validated_url:
+            invalid_entries.append(
+                {
+                    "id": spec.id,
+                    "label": spec.label,
+                    "presetId": spec.preset_id or None,
+                    "codec": spec.codec,
+                    "baseUrl": spec.base_url,
+                    "isLocal": is_local_host_url(spec.base_url),
+                    "runtime": "custom",
+                    "source": "error",
+                    "ok": False,
+                    "health": {
+                        "status": "unreachable",
+                        "code": None,
+                        "message": err or "URL bloqueada pela política SSRF.",
+                        "checkedAt": int(time.time() * 1000.0),
+                        "cooldownRemainingSec": None,
+                        "latencyMs": None,
+                        "model": None,
+                    },
+                    "error": err or "URL bloqueada pela política SSRF.",
+                    "models": [],
+                }
+            )
+            continue
+        targets.append(build_target_from_connection(spec, validated_url))
+
+    async with httpx.AsyncClient() as client:
+        snap = await build_catalog_snapshot(client, targets, force_refresh=req.forceRefresh)
+
+    if invalid_entries:
+        snap["connections"] = [*snap["connections"], *invalid_entries]
+    return snap
+
+
 @router.post("/llm/local/discover")
 async def llm_local_discover(req: LocalDiscoverRequest) -> Dict[str, Any]:
     async with httpx.AsyncClient() as client:
@@ -82,104 +166,172 @@ async def llm_local_discover(req: LocalDiscoverRequest) -> Dict[str, Any]:
 
 @router.post("/llm/test")
 async def llm_test_connection(req: LlmTestRequest) -> Dict[str, Any]:
+    """Tests an explicit LLM connection (or legacy payload) against its pinned or first live-discovered model."""
     t0 = time.perf_counter()
-    async with httpx.AsyncClient() as client:
-        if req.mode == "cloud":
-            key = (req.apiKey or "").strip()
-            if not key:
-                return {"ok": False, "error": "Informe uma API key para testar.", "latencyMs": None}
-            target = build_cloud_target(key)
-            model = (req.model or "").strip()
-            if not model:
-                if target.provider == "groq":
-                    model = "llama-3.1-8b-instant"
-                elif target.provider == "openrouter":
-                    model = "google/gemma-4-31b-it:free"
-                else:
-                    model = "gemini-2.5-flash-lite"
-            try:
-                if target.codec == "gemini":
-                    txt, _ = await gemini_complete_turn(
-                        client,
-                        target.api_key,
-                        model,
-                        "Reply briefly.",
-                        [{"role": "user", "parts": [{"text": "Reply with OK."}]}],
-                        max_output_tokens=16,
-                        timeout_sec=15.0,
-                    )
-                else:
-                    txt, _ = await openai_complete_turn(
-                        client,
-                        target,
-                        model,
-                        [{"role": "user", "content": "Reply with OK."}],
-                        max_tokens=16,
-                        timeout_sec=15.0,
-                    )
-                return {
-                    "ok": True,
-                    "provider": target.provider,
-                    "model": model,
-                    "reply": (txt or "").strip()[:120],
-                    "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
-                    "error": None,
-                }
-            except GeminiError as exc:
-                return {
-                    "ok": False,
-                    "provider": target.provider,
-                    "model": model,
-                    "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
-                    "error": exc.message[:260],
-                }
 
-        validated_url, err = await validate_llm_base_url(req.baseUrl or DEFAULT_OLLAMA_URL)
+    # Build ProviderTarget from explicit connection or legacy fields
+    spec: Optional[ConnectionSpec] = None
+    if req.connection is not None:
+        spec = connection_spec_from_obj(req.connection, fallback_id=req.connection.id or "test-conn")
+        if spec is None:
+            return {"ok": False, "error": "URL base da conexão está vazia.", "latencyMs": None}
+        validated_url, err = await normalize_and_validate_base_url(spec.base_url, codec=spec.codec)
         if not validated_url:
-            return {"ok": False, "provider": "local", "error": err, "latencyMs": None}
-
-        model = (req.model or "").strip()
-        if not model:
-            disc = await list_openai_compat_models(client, validated_url, api_key=req.apiKey or "", timeout_sec=3.0)
-            models = disc.get("models") or []
-            if not models:
-                return {
-                    "ok": False,
-                    "provider": "local",
-                    "baseUrl": validated_url,
-                    "error": disc.get("error") or "Nenhum modelo encontrado no servidor.",
-                    "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
-                }
-            model = str(models[0]["id"])
-
-        target = build_local_target(validated_url, api_key=req.apiKey or "", default_model=model)
-        try:
-            txt, _ = await openai_complete_turn(
-                client,
-                target,
-                model,
-                [{"role": "user", "content": "Reply with OK."}],
-                max_tokens=16,
-                timeout_sec=25.0,
+            health = connection_health.record_failure(
+                f"conn:{spec.id}", 0, err or "URL bloqueada pela política SSRF.", status_override="unreachable"
             )
             return {
+                "ok": False,
+                "connectionId": spec.id,
+                "codec": spec.codec,
+                "error": err,
+                "health": health.to_dict(),
+                "latencyMs": None,
+            }
+        target = build_target_from_connection(spec, validated_url)
+    elif req.mode == "cloud":
+        key = (req.apiKey or "").strip()
+        if not key:
+            return {"ok": False, "error": "Informe uma API key para testar.", "latencyMs": None}
+        target = build_cloud_target(key)
+        if (req.model or "").strip():
+            target = type(target)(**{**target.__dict__, "default_model": (req.model or "").strip()})
+    else:
+        validated_url, err = await normalize_and_validate_base_url(req.baseUrl or DEFAULT_OLLAMA_URL, codec="openai")
+        if not validated_url:
+            return {"ok": False, "provider": "local", "error": err, "latencyMs": None}
+        spec = ConnectionSpec(
+            id="legacy-test",
+            label="LOCAL",
+            codec="openai",
+            base_url=validated_url,
+            api_key=(req.apiKey or "").strip(),
+            model=(req.model or "").strip(),
+            enabled=True,
+        )
+        target = build_target_from_connection(spec, validated_url)
+
+    async with httpx.AsyncClient() as client:
+        model = (target.default_model or (req.model or "").strip()).strip()
+        discovered_models: List[Dict[str, Any]] = []
+
+        if not model:
+            disc = await discover_connection_models(
+                client,
+                target,
+                force=True,
+                timeout_sec=4.0 if target.is_local else 10.0,
+            )
+            discovered_models = [m.to_dict() for m in disc.models[:20]]
+            if not disc.ok and disc.error_code is not None and is_auth_error_code(disc.error_code, disc.error or ""):
+                lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                return {
+                    "ok": False,
+                    "connectionId": target.connection_id or None,
+                    "provider": target.provider,
+                    "codec": target.codec,
+                    "runtime": target.runtime,
+                    "baseUrl": target.base_url,
+                    "model": None,
+                    "latencyMs": lat,
+                    "health": (disc.health.to_dict() if disc.health else None),
+                    "error": (disc.error or f"HTTP {disc.error_code}")[:260],
+                }
+            try:
+                cands = get_candidate_ids_for_turn(disc, target)
+            except GeminiError as exc:
+                lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                health = connection_health.record_failure(
+                    target.cooldown_key, exc.code, exc.message, is_local=target.is_local, latency_ms=lat
+                )
+                return {
+                    "ok": False,
+                    "connectionId": target.connection_id or None,
+                    "provider": target.provider,
+                    "codec": target.codec,
+                    "runtime": target.runtime,
+                    "baseUrl": target.base_url,
+                    "model": None,
+                    "latencyMs": lat,
+                    "health": health.to_dict(),
+                    "error": exc.message[:260],
+                }
+            if cands:
+                model = cands[0]
+            elif target.dialect == "openrouter":
+                model = OPENROUTER_DEFAULT_MODEL
+            else:
+                lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                err_msg = disc.error or "Nenhum modelo encontrado. Informe o Model ID manualmente."
+                health = disc.health or connection_health.record_failure(
+                    target.cooldown_key, 404, err_msg, is_local=target.is_local, latency_ms=lat, status_override="no_models"
+                )
+                return {
+                    "ok": False,
+                    "connectionId": target.connection_id or None,
+                    "provider": target.provider,
+                    "codec": target.codec,
+                    "runtime": target.runtime,
+                    "baseUrl": target.base_url,
+                    "model": None,
+                    "latencyMs": lat,
+                    "health": health.to_dict(),
+                    "error": err_msg[:260],
+                }
+
+        try:
+            if target.codec == "gemini":
+                txt, _ = await gemini_complete_turn(
+                    client,
+                    target.api_key,
+                    model,
+                    "Reply briefly.",
+                    [{"role": "user", "parts": [{"text": "Reply with OK."}]}],
+                    max_output_tokens=16,
+                    timeout_sec=15.0,
+                    base_url=target.base_url,
+                )
+            else:
+                txt, _ = await openai_complete_turn(
+                    client,
+                    target,
+                    model,
+                    [{"role": "user", "content": "Reply with OK."}],
+                    max_tokens=16,
+                    timeout_sec=25.0 if target.is_local else 15.0,
+                )
+            lat = round((time.perf_counter() - t0) * 1000.0, 1)
+            health = connection_health.record_success(target.cooldown_key, model=model, latency_ms=lat)
+            return {
                 "ok": True,
+                "connectionId": target.connection_id or None,
                 "provider": target.provider,
+                "codec": target.codec,
                 "runtime": target.runtime,
-                "baseUrl": validated_url,
+                "baseUrl": target.base_url,
                 "model": model,
                 "reply": (txt or "").strip()[:120],
-                "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
+                "latencyMs": lat,
+                "health": health.to_dict(),
+                "discoveredModels": discovered_models,
                 "error": None,
             }
         except GeminiError as exc:
+            lat = round((time.perf_counter() - t0) * 1000.0, 1)
+            health = connection_health.record_failure(
+                target.cooldown_key, exc.code, exc.message, is_local=target.is_local, model=model, latency_ms=lat
+            )
             return {
                 "ok": False,
+                "connectionId": target.connection_id or None,
                 "provider": target.provider,
+                "codec": target.codec,
                 "runtime": target.runtime,
-                "baseUrl": validated_url,
+                "baseUrl": target.base_url,
                 "model": model,
-                "latencyMs": round((time.perf_counter() - t0) * 1000.0, 1),
+                "latencyMs": lat,
+                "health": health.to_dict(),
+                "discoveredModels": discovered_models,
                 "error": exc.message[:260],
             }
 

@@ -17,7 +17,7 @@ from app.core.config import (
     API_BASE_GROQ,
     API_BASE_OPENROUTER,
     GROQ_BG_MODELS,
-    OPENROUTER_FREE_MODELS,
+    OPENROUTER_DEFAULT_MODEL,
     PREFERRED_BG_GEMINI_MODELS,
 )
 from app.services.llm.gemini import get_candidate_models
@@ -230,7 +230,7 @@ def _build_candidates() -> List[Tuple[str, str, str]]:
 
     gemini_models = [gemini_override] if gemini_override else list(PREFERRED_BG_GEMINI_MODELS)
     groq_models = [groq_override] if groq_override else list(GROQ_BG_MODELS)
-    openrouter_models = [openrouter_override] if openrouter_override else list(OPENROUTER_FREE_MODELS[:3])
+    openrouter_models = [openrouter_override] if openrouter_override else [OPENROUTER_DEFAULT_MODEL]
 
     candidates: List[Tuple[str, str, str]] = []
     if pref in ("auto", "gemini") and gemini_keys:
