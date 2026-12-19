@@ -2,6 +2,23 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.7.1] - 2026-12-19
+
+### Added
+- **Unified `sqlite-vec` Vector Storage:** Consolidated memory and dialogue exemplar embeddings into the existing bitemporal SQLite WAL/FTS5 database (`amadeus.db`) via `sqlite-vec==0.1.9` (`memories_vec`, `exemplars`, `exemplars_vec`, `schema_meta`), giving text, FTS5, bitemporal beliefs, and 384-dim vectors true single-file ACID transactions.
+- **Standalone Persistent `ONNXMiniLM_L6_V2` Embedder:** Runs directly on CPU `onnxruntime` + `tokenizers` + `numpy` (zero ChromaDB, zero PyTorch), preserving the unpadded single-query fast path, SHA-256 verification of cached `model.onnx`/`tokenizer.json`, and automatic fallback downloads to `WEIGHTS_DIR/embeddings/all-MiniLM-L6-v2`.
+- **Idempotent Legacy ChromaDB Migration:** Automatically migrates existing active memories and any orphan rows from legacy `memory_db/chroma.sqlite3` via read-only stdlib `sqlite3` on first boot (zero `chromadb` dependency), leaving `memory_db/` untouched on disk as a fallback.
+- **Async `Kreuzberg` Document Ingestion (`POST /api/vision/extract-document`):** Replaced `pypdf` with pinned `kreuzberg==4.10.4` (MIT, CPU-only Rust core, zero PyTorch) supporting tabular and encrypted PDFs (`X-Document-Password` header), DOCX with Office Math/OMML to LaTeX, PPTX, XLSX, ODT, ODS, ODP, EPUB, and RTF while preserving 10 MB streaming caps, 12k char bounding, and secret redaction.
+- **Expanded Attachment Intake:** Updated `ControlBar`, `PromptBar`, and frontend file intake to accept `.docx`, `.pptx`, `.xlsx`, `.odt`, `.ods`, `.odp`, `.epub`, and `.rtf` alongside `.pdf`, code, text, and images.
+
+### Changed
+- **Single-File `.zip` Backup & Live Restore:** `/api/setup/backup` now exports a single ACID `amadeus.db` snapshot (plus `storage_config.json` and `backup_meta.json`) with no `memory_db/` folder; `/api/setup/restore` reloads live without Windows ChromaDB file-lock restarts (`restart_required: false`) and transparently migrates pre-v0.7.1 backups.
+- **Health, Status & UI Badges:** Updated `/api/health`, `/api/vision/status`, sidebar/header/inspector badges, and trilingual i18n strings (`pt`, `en`, `ja`) to report `sqlite-vec` and `Kreuzberg`, while keeping `chromaCount`, `pypdfAvailable`, and `/api/vision/extract-pdf` as backwards-compatible aliases.
+- **Dependencies & Portable Sidecar:** Removed `chromadb`, `pypdf`, and the `tokenizers<1.0.0` cap from `server/requirements.txt` and `server/requirements-desktop.txt`. Hardened `scripts/build-sidecar.mjs` to wipe staged `Lib/site-packages` before `uv pip install` and assert that `sqlite-vec` (`vec0`) + `kreuzberg` load cleanly with zero `torch` or `chromadb` present.
+
+### Fixed
+- **Sidecar Packaging Isolation:** Prevented leftover host packages in managed CPython `site-packages` from leaking into `build/sidecar-runtime/python` during desktop sidecar builds.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added
