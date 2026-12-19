@@ -2,6 +2,33 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.7.0] - 2026-12-19
+
+### Added
+- **Explicit Ordered Connection Registry:** Replaced the legacy "1 primary key + backup keys + separate local block" setup with a single priority-ordered list of provider connections, supporting enable/disable toggles, drag-and-drop / up-down priority reordering, and multiple connections per provider (multi-key rotation).
+- **Declarative Provider Presets:** Built-in presets for **Google Gemini**, **Groq Cloud**, **OpenRouter**, **DeepSeek**, **Mistral AI**, **Ollama Local**, **LM Studio**, **llama.cpp Server**, and **Custom OpenAI-Compatible** — adding new OpenAI-compatible providers requires zero code changes.
+- **Unified Backend Discovery & Catalog (`POST /api/llm/catalog`):** Consolidated live model discovery, capability inference (`vision`, `tools`, `reasoning`), and TTL caching (600s cloud / 30s local) in the backend as the single source of truth.
+- **Local LLM Auto-Detection:** Probes Ollama (`/api/tags` & `/api/ps`), LM Studio (`/api/v0/models`), and llama.cpp in one click, filtering out non-chat models.
+- **Automatic VRAM Guard (ADR-05):** Coordinates local LLMs/VLMs, fullscreen game mode, and local Qwen3-TTS across five profiles (`auto`, `balanced_8gb`, `gpu_abundant`, `cloud_cpu`, `manual`) with configurable offload toggles.
+- **Per-Connection Health & Self-Healing States:** Separates transient failures (`429`, `5xx`, TTFT timeouts → temporary cooldown) from config/auth failures (`401`/`403`, invalid-key `400`, `404`, `no_models`) without poisoning healthy connections.
+- **Manual Model ID Override & Safe Base URL Normalization:** Supports custom `model` IDs for gateways without `/v1/models` and safely normalizes OpenAI-compatible base URLs while preserving custom proxy paths.
+- **Redesigned Cortex UI & Grouped Model Picker:** `Setup → Córtex` shows the ordered connection list, "+ Add Provider" preset picker, live route preview, Cascade vs. Strict conflict warning, inline status badges, and 1-click Test / Refresh Models; `PromptBar` groups models by connection. Full trilingual UI strings (`pt`, `en`, `ja`).
+
+### Changed
+- **Official 2-Codec SDK Adapter:** Standardized LLM execution on the official `openai` and `google-genai` SDKs (`max_retries=0` / `attempts=1`), preserving Gemini 3 `thought_signature`, v0.6.2 TTFT fail-fast budgets, and granular cooldowns.
+- **OpenRouter Resilience:** Live `/api/v1/models` discovery preferring `:free` zero-cost models (paid models remain selectable when pinned) and `openrouter/free` as the default auto-routing fallback. Auth errors surface immediately without emergency fallback masking.
+- **Connectivity Testing (`POST /api/llm/test`):** Validates against the pinned model or first live-discovered model instead of hardcoded IDs.
+- **Key Prefix Handling:** Removed provider-identity inference from routing logic; prefix checks remain strictly as non-binding UI hints (including Gemini `AQ.*` keys and custom tokens).
+- **Seamless Migration:** Auto-migrates legacy `localStorage` settings (`apiKey`, `backupApiKeys`, `localLlm*`, `llmMode`) and `.env` variables into ordered connections.
+
+### Fixed
+- **Graceful Capability Degradation:** Auto-retries without `tools` on unsupported-tool HTTP 400 responses, and ignores `reasoning` / `reasoning_content` stream deltas so hidden chain-of-thought never leaks into dialogue.
+- **Gemini `AQ.*` Keys & Auth Failover Isolation:** Properly recognizes `AQ.*` keys in UI hints and immediately fails over on invalid-key/auth errors without retrying remaining models on the broken connection.
+
+### Security
+- Enforced SSRF validation on all non-loopback custom endpoint URLs (`AMADEUS_LLM_ALLOWED_HOSTS` allowlist for LAN hosts).
+- Ensured API keys are never echoed in logs, `/api/health`, `/api/llm/status`, `/api/llm/catalog`, or error responses.
+
 ## [0.6.3] - 2026-12-18
 
 ### Added
