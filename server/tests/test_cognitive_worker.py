@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -11,16 +12,20 @@ from unittest.mock import patch
 SERVER_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SERVER_DIR))
 
+import httpx
 from fastapi.testclient import TestClient
 
 from main import app
 from app.db.memory_store import MemoryStore, memory_store
-from app.schemas.chat import ChatRequest
+from app.schemas.chat import ChatRequest, LlmConnectionInput
 from app.schemas.cognitive import CoreMemoryPatch, ExtractedFact, SleepTimeConsolidation
 from app.services.cognitive_worker import CognitiveWorker, cognitive_worker
 from app.services.llm import background as bg_module
 from app.services.llm import orchestrator as orch_module
+from app.services.llm.registry import runtime_connections
 from app.services.metrics import MetricsRegistry, metrics_registry
+
+REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
 class TestCognitiveCoreAndWorker(unittest.IsolatedAsyncioTestCase):
@@ -31,8 +36,10 @@ class TestCognitiveCoreAndWorker(unittest.IsolatedAsyncioTestCase):
         self.chroma_dir = tmp_path / "chroma"
         self.store = MemoryStore(sqlite_path=self.sqlite_path, chroma_dir=self.chroma_dir)
         self.metrics = MetricsRegistry(maxlen=20)
+        runtime_connections.clear()
 
     def tearDown(self):
+        runtime_connections.clear()
         self._tmp.cleanup()
 
     def test_01_core_memory_ram_cache_persistence_sanitization_and_preservation(self):
@@ -326,6 +333,159 @@ class TestCognitiveCoreAndWorker(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(worker._is_circuit_open())
         idle_ev = await worker.process_session("s_boom_1", reason="idle")
         self.assertEqual(idle_ev["provider"], "circuit_open")
+        health = worker.health_snapshot()
+        self.assertTrue(health["circuitOpen"])
+        self.assertEqual(health["lastStatus"], "noop")
+        self.assertEqual(health["lastErrorCode"], "circuit_open")
+        self.assertIsNotNone(health["circuitCooldownRemainingSec"])
+
+    async def test_06_e2e_chat_turn_ui_registry_think_json_to_learned_memory_and_health(self):
+        secret_key = "sk-ui-e2e-secret-987654"
+        bg_json = json.dumps({
+            "session_summary": "Operador compartilhou preferencia por espresso duplo sem acucar.",
+            "core_memory_updates": {"preferences": "Prefere espresso duplo sem acucar durante o trabalho."},
+            "persona_memory_updates": {"last_reflection": "Ele realmente depende de cafeina forte."},
+            "facts": [
+                {
+                    "title": "Cafe Espresso Duplo",
+                    "content": "O operador prefere espresso duplo sem acucar enquanto programa.",
+                    "category": "user",
+                    "confidence": 0.93,
+                    "emotional_weight": "Factual",
+                }
+            ],
+        })
+        call_count = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal call_count
+            call_count += 1
+            body = json.loads(request.content)
+            msgs = body.get("messages") or []
+            is_bg = any("cognitive memory consolidator" in str(m.get("content", "")).lower() for m in msgs)
+            if is_bg:
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": f"<think>Analyzing operator transcript carefully...</think>\n```json\n{bg_json}\n```",
+                                }
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "<!--emotion:smile--> Espresso duplo sem acucar? Pelo menos voce tem bom gosto para cafeina.",
+                            }
+                        }
+                    ]
+                },
+            )
+
+        def client_factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        empty_env = {
+            "AMADEUS_BG_PROVIDER": "auto",
+            "GEMINI_API_KEY": "",
+            "GEMINI_API_KEYS": "",
+            "GROQ_API_KEY": "",
+            "GROQ_API_KEYS": "",
+            "OPENROUTER_API_KEY": "",
+            "OPENROUTER_API_KEYS": "",
+            "DEEPSEEK_API_KEY": "",
+            "MISTRAL_API_KEY": "",
+            "AMADEUS_LOCAL_LLM_URL": "",
+            "AMADEUS_LOCAL_LLM_MODEL": "",
+        }
+        orch = orch_module.LLMOrchestrator()
+        worker = CognitiveWorker(
+            store=self.store,
+            metrics=self.metrics,
+            complete_fn=bg_module.complete_background,
+        )
+
+        with patch.dict(os.environ, empty_env, clear=False), \
+             patch.object(orch_module, "memory_store", self.store), \
+             patch.object(orch_module.httpx, "AsyncClient", client_factory), \
+             patch.object(bg_module.httpx, "AsyncClient", client_factory):
+            chat_req = ChatRequest(
+                message="Meu cafe favorito e espresso duplo sem acucar enquanto programo.",
+                personaId="amadeus_kurisu",
+                lang="pt",
+                llmConnections=[
+                    LlmConnectionInput(
+                        id="ui-deepseek-e2e",
+                        label="DeepSeek UI",
+                        presetId="deepseek",
+                        codec="openai",
+                        baseUrl="https://api.deepseek.com/v1",
+                        apiKey=secret_key,
+                        model="deepseek-chat",
+                        enabled=True,
+                    )
+                ],
+            )
+            chat_res = await orch.handle_chat(chat_req)
+            self.assertIsNone(chat_res.error)
+            self.assertTrue(chat_res.sessionId)
+
+            ev = await worker.process_session(chat_res.sessionId, reason="hangup")
+
+        self.assertGreaterEqual(call_count, 2)
+        self.assertEqual(ev["status"], "ok")
+        self.assertEqual(ev["provider"], "deepseek")
+        self.assertEqual(ev["facts_saved"], 1)
+
+        # Visible in hybrid retrieval (sqlite-vec + FTS5)
+        recalled = self.store.search_memories(
+            "qual e o cafe espresso favorito do operador",
+            max_kurisu=0,
+            max_learned=3,
+            persona_id="amadeus_kurisu",
+        )
+        self.assertTrue(any(m["source"] == "learned" and m["title"] == "Cafe Espresso Duplo" for m in recalled))
+
+        # Visible in MemoryInspectorModal backing query (/api/memories) & health endpoints without key leaks
+        from app.api.v1.endpoints import health as health_ep, llm as llm_ep, memory as memory_ep
+
+        with patch.object(memory_ep, "memory_store", self.store), \
+             patch.object(health_ep, "cognitive_worker", worker), \
+             patch.object(llm_ep, "cognitive_worker", worker):
+            with TestClient(app) as client:
+                mem_res = client.get("/api/memories", params={"persona_id": "amadeus_kurisu"})
+                self.assertEqual(mem_res.status_code, 200)
+                learned_items = [m for m in mem_res.json() if m["source"] == "learned"]
+                self.assertEqual(len(learned_items), 1)
+                self.assertEqual(learned_items[0]["title"], "Cafe Espresso Duplo")
+
+                h_res = client.get("/api/health")
+                self.assertEqual(h_res.status_code, 200)
+                h_body = h_res.json()
+                self.assertNotIn(secret_key, h_res.text)
+                self.assertEqual(h_body["cognitiveWorker"]["lastStatus"], "ok")
+                self.assertEqual(h_body["cognitiveWorker"]["lastFactsSaved"], 1)
+                self.assertFalse(h_body["cognitiveWorker"]["circuitOpen"])
+                self.assertGreaterEqual(h_body["cognitiveWorker"]["activeBgTargetsCount"], 1)
+
+                s_res = client.get("/api/llm/status")
+                self.assertEqual(s_res.status_code, 200)
+                s_body = s_res.json()
+                self.assertNotIn(secret_key, s_res.text)
+                self.assertEqual(s_body["backgroundWorker"]["lastStatus"], "ok")
+                self.assertEqual(len(s_body["runtimeConnections"]), 1)
+                self.assertEqual(s_body["runtimeConnections"][0]["id"], "ui-deepseek-e2e")
+                self.assertTrue(s_body["runtimeConnections"][0]["hasKey"])
 
 
 class TestPromptOrderingAndEndpoints(unittest.TestCase):

@@ -21,6 +21,8 @@ from app.services.llm.background import _build_candidates, complete_background
 from app.services.llm.codecs import openai_complete_turn
 from app.services.llm.gemini import clear_gemini_model_cache, is_provider_cooled, mark_provider_cooldown
 from app.services.llm.orchestrator import LLMOrchestrator
+from app.services.llm.registry import runtime_connections
+from app.services.vram_profile import vram_coordinator
 from app.services.llm.targets import (
     build_cloud_target,
     build_local_target,
@@ -39,10 +41,14 @@ class _DummyBgOut(BaseModel):
 class TestUnifiedLlmAndLocal(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         clear_gemini_model_cache()
+        runtime_connections.clear()
+        vram_coordinator.reset_for_tests()
         LLMOrchestrator().model_cache.clear()
 
     def tearDown(self) -> None:
         clear_gemini_model_cache()
+        runtime_connections.clear()
+        vram_coordinator.reset_for_tests()
 
     async def test_01_multi_key_parsing_and_same_provider_429_rotation(self) -> None:
         keys = parse_api_key_list("gsk_first_key_1111, gsk_second_key_2222\ngsk_first_key_1111")

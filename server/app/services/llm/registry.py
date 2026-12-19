@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -459,6 +460,74 @@ class ConnectionHealthRegistry:
 connection_health = ConnectionHealthRegistry()
 
 
+class RuntimeConnectionRegistry:
+    """In-memory snapshot of SSRF-validated UI LLM connections for background tasks (never persisted to disk)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._targets: List[ProviderTarget] = []
+        self._working_models: Dict[str, str] = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._targets = []
+            self._working_models.clear()
+
+    def remember(self, targets: Sequence[ProviderTarget]) -> None:
+        deduped: List[ProviderTarget] = []
+        seen: set[Tuple[str, str, str]] = set()
+        for t in targets or ():
+            key = (t.codec, t.base_url.rstrip("/"), t.api_key)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(t)
+        if not deduped:
+            return
+        with self._lock:
+            self._targets = deduped
+
+    def record_working_model(self, target: ProviderTarget, model: str) -> None:
+        clean = (model or "").strip()
+        if not clean or not target or not target.cache_fp:
+            return
+        with self._lock:
+            self._working_models[target.cache_fp] = clean
+
+    def get_targets(self) -> List[ProviderTarget]:
+        with self._lock:
+            return list(self._targets)
+
+    def get_working_model(self, target: ProviderTarget) -> str:
+        if not target or not target.cache_fp:
+            return ""
+        with self._lock:
+            return self._working_models.get(target.cache_fp, "")
+
+    def summary(self) -> List[Dict[str, Any]]:
+        """Returns keyless metadata of active runtime UI connections for /api/llm/status and /api/health."""
+        with self._lock:
+            targets = list(self._targets)
+            models = dict(self._working_models)
+        return [
+            {
+                "id": t.connection_id or t.cooldown_key,
+                "label": t.label,
+                "presetId": t.preset_id or None,
+                "codec": t.codec,
+                "baseUrl": t.base_url,
+                "model": (t.default_model or models.get(t.cache_fp) or None),
+                "isLocal": t.is_local,
+                "hasKey": bool(t.api_key),
+                "enabled": True,
+            }
+            for t in targets
+        ]
+
+
+runtime_connections = RuntimeConnectionRegistry()
+
+
 def resolve_env_api_keys(provider: str) -> List[str]:
     mapping = {
         "groq": ("GROQ_API_KEY", "GROQ_API_KEYS"),
@@ -856,7 +925,11 @@ def migrate_legacy_request_to_connections(req: Any) -> Tuple[List[ConnectionSpec
     return ordered, True
 
 
-async def resolve_connection_targets(req: Any) -> List[ProviderTarget]:
+async def resolve_connection_targets(
+    req: Any,
+    *,
+    remember_runtime: bool = False,
+) -> List[ProviderTarget]:
     """Resolves ordered, SSRF-validated ProviderTargets from explicit connections, legacy fields, or .env."""
     sel = (getattr(req, "selectedModel", None) or "").strip()
     if sel.lower() == "offline":
@@ -868,6 +941,7 @@ async def resolve_connection_targets(req: Any) -> List[ProviderTarget]:
     raw_conns = getattr(req, "llmConnections", None) or []
     specs: List[ConnectionSpec] = []
     used_explicit_registry = False
+    used_legacy_payload = False
 
     if raw_conns:
         used_explicit_registry = True
@@ -876,8 +950,8 @@ async def resolve_connection_targets(req: Any) -> List[ProviderTarget]:
             if spec and spec.enabled:
                 specs.append(spec)
     else:
-        legacy_specs, used_legacy = migrate_legacy_request_to_connections(req)
-        if used_legacy:
+        legacy_specs, used_legacy_payload = migrate_legacy_request_to_connections(req)
+        if used_legacy_payload:
             specs = legacy_specs
         else:
             specs = [c for c in resolve_env_connections() if c.enabled]
@@ -918,6 +992,10 @@ async def resolve_connection_targets(req: Any) -> List[ProviderTarget]:
         if picked:
             others = [t for t in targets if t.connection_id != selected_conn_id]
             targets = picked + others
+
+    # Remember full validated UI/legacy targets (before strict-mode truncation) for background compute
+    if remember_runtime and targets and (used_explicit_registry or used_legacy_payload):
+        runtime_connections.remember(targets)
 
     # Strict mode locks to the primary endpoint/codec while still permitting same-endpoint key rotation
     if not allow_fallback and targets:

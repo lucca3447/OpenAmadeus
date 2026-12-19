@@ -31,6 +31,7 @@ from app.services.llm.registry import (
     parse_api_key_list,
     resolve_connection_targets,
     resolve_env_api_keys,
+    runtime_connections,
 )
 
 LOCAL_PRESETS: Tuple[Tuple[str, str], ...] = (
@@ -195,9 +196,13 @@ async def discover_local_llm_endpoints(
     }
 
 
-async def resolve_provider_targets(req: Any) -> List[ProviderTarget]:
+async def resolve_provider_targets(
+    req: Any,
+    *,
+    remember_runtime: bool = False,
+) -> List[ProviderTarget]:
     """Delegates to the unified Connection Registry target resolver."""
-    return await resolve_connection_targets(req)
+    return await resolve_connection_targets(req, remember_runtime=remember_runtime)
 
 
 def has_cross_provider_backups(req: Any, primary_or_provider: Any) -> bool:

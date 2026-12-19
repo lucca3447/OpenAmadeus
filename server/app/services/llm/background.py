@@ -1,4 +1,4 @@
-"""Background structured-output LLM runner with Gemini schema sanitization and Groq failover."""
+"""Background structured-output LLM runner with Connection Registry inheritance, JSON extraction, and VRAM guard."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -20,20 +20,39 @@ from app.core.config import (
     OPENROUTER_DEFAULT_MODEL,
     PREFERRED_BG_GEMINI_MODELS,
 )
+from app.services.llm.catalog import discover_connection_models, get_candidate_ids_for_turn
+from app.services.llm.codecs import apply_groq_latency_params
 from app.services.llm.gemini import get_candidate_models
 from app.services.llm.groq import get_groq_candidate_models
-from app.services.llm.targets import (
-    build_cloud_target,
-    build_local_target,
+from app.services.llm.registry import (
+    PRESETS_BY_ID,
+    ConnectionSpec,
+    ProviderTarget,
+    _sanitize_error_message,
+    build_target_from_connection,
+    connection_health,
+    infer_local_runtime,
+    is_local_host_url,
     resolve_env_api_keys,
-    validate_llm_base_url,
+    runtime_connections,
 )
+from app.services.llm.targets import validate_llm_base_url
+from app.services.vram_profile import vram_coordinator
 
 T = TypeVar("T", bound=BaseModel)
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
-_GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+_GROQ_CHAT_URL = f"{API_BASE_GROQ}/chat/completions"
 _MD_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
+_FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_CLOSED_THINK_RE = re.compile(
+    r"<(think|thought|reasoning|reflection|internal|scratchpad)\b[^>]*>[\s\S]*?</\1>",
+    re.IGNORECASE,
+)
+_UNCLOSED_THINK_RE = re.compile(
+    r"<(think|thought|reasoning|reflection|internal|scratchpad)\b[^>]*>[\s\S]*$",
+    re.IGNORECASE,
+)
 
 _GEMINI_ALLOWED_KEYS = frozenset(
     {"type", "description", "enum", "nullable", "items", "properties", "required"}
@@ -63,6 +82,7 @@ class BackgroundResult(Generic[T]):
     schema_retries: int
     failovers: int
     error: Optional[str] = None
+    error_code: Optional[str] = None
 
 
 def _resolve_ref(ref: str, defs: Dict[str, Any]) -> Dict[str, Any]:
@@ -172,8 +192,50 @@ def sanitize_gemini_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
     return _sanitize_node(schema, defs, set())
 
 
+def _find_first_json_object(text: str) -> Optional[str]:
+    decoder = json.JSONDecoder()
+    pos = 0
+    length = len(text)
+    while pos < length:
+        brace = text.find("{", pos)
+        if brace == -1:
+            return None
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict):
+                return text[brace:end].strip()
+            pos = end
+        except json.JSONDecodeError:
+            pos = brace + 1
+    return None
+
+
+def _extract_json_payload(raw: str) -> str:
+    """Strips <think>/<thought> blocks, markdown fences, and surrounding prose to isolate a JSON object."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    text = _CLOSED_THINK_RE.sub("", text)
+    text = _UNCLOSED_THINK_RE.sub("", text).strip()
+    if not text:
+        return ""
+
+    for match in _FENCED_BLOCK_RE.finditer(text):
+        inner = match.group(1).strip()
+        if not inner:
+            continue
+        found = _find_first_json_object(inner)
+        if found:
+            return found
+
+    cleaned = _MD_FENCE_RE.sub("", text).strip()
+    found = _find_first_json_object(cleaned)
+    return found if found is not None else cleaned
+
+
 def _strip_json_fences(raw: str) -> str:
-    return _MD_FENCE_RE.sub("", (raw or "").strip()).strip()
+    """Backwards-compatible alias for _extract_json_payload()."""
+    return _extract_json_payload(raw)
 
 
 @asynccontextmanager
@@ -215,63 +277,178 @@ async def aclose_background_client() -> None:
     _bg_client_timeout = 0.0
 
 
-def _build_candidates() -> List[Tuple[str, str, str]]:
-    pref = (os.environ.get("AMADEUS_BG_PROVIDER") or "auto").strip().lower()
-    if pref == "off":
-        return []
+def _matches_bg_pref(target: ProviderTarget, pref: str) -> bool:
+    if pref == "auto":
+        return True
+    if pref == "local":
+        return target.is_local
+    if pref == "gemini":
+        return target.codec == "gemini"
+    return pref in (target.provider, target.dialect, target.preset_id)
 
-    gemini_keys = resolve_env_api_keys("gemini")
-    groq_keys = resolve_env_api_keys("groq")
-    openrouter_keys = resolve_env_api_keys("openrouter")
 
-    gemini_override = (os.environ.get("AMADEUS_BG_GEMINI_MODEL") or "").strip()
-    groq_override = (os.environ.get("AMADEUS_BG_GROQ_MODEL") or "").strip()
-    openrouter_override = (os.environ.get("AMADEUS_BG_OPENROUTER_MODEL") or "").strip()
+def _models_for_target(target: ProviderTarget) -> List[str]:
+    if target.codec == "gemini":
+        override = (os.environ.get("AMADEUS_BG_GEMINI_MODEL") or "").strip()
+        if override:
+            return [override]
+        raw = [target.default_model, runtime_connections.get_working_model(target), *PREFERRED_BG_GEMINI_MODELS]
+    elif target.dialect == "groq":
+        override = (os.environ.get("AMADEUS_BG_GROQ_MODEL") or "").strip()
+        if override:
+            return [override]
+        raw = [target.default_model, runtime_connections.get_working_model(target), *GROQ_BG_MODELS]
+    elif target.dialect == "openrouter":
+        override = (os.environ.get("AMADEUS_BG_OPENROUTER_MODEL") or "").strip()
+        if override:
+            return [override]
+        raw = [target.default_model, runtime_connections.get_working_model(target), OPENROUTER_DEFAULT_MODEL]
+    elif target.is_local:
+        override = (os.environ.get("AMADEUS_BG_LOCAL_MODEL") or "").strip()
+        if override:
+            return [override]
+        raw = [target.default_model, runtime_connections.get_working_model(target)]
+    else:
+        raw = [target.default_model, runtime_connections.get_working_model(target)]
 
-    gemini_models = [gemini_override] if gemini_override else list(PREFERRED_BG_GEMINI_MODELS)
-    groq_models = [groq_override] if groq_override else list(GROQ_BG_MODELS)
-    openrouter_models = [openrouter_override] if openrouter_override else [OPENROUTER_DEFAULT_MODEL]
+    out: List[str] = []
+    seen: Set[str] = set()
+    for m in raw:
+        clean = (m or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
 
-    candidates: List[Tuple[str, str, str]] = []
-    if pref in ("auto", "gemini") and gemini_keys:
-        for k in gemini_keys:
-            for m in gemini_models:
-                candidates.append(("gemini", k, m))
-    if pref in ("auto", "groq") and groq_keys:
-        for k in groq_keys:
-            for m in groq_models:
-                candidates.append(("groq", k, m))
-    if pref in ("auto", "openrouter") and openrouter_keys:
-        for k in openrouter_keys:
-            for m in openrouter_models:
-                candidates.append(("openrouter", k, m))
 
-    # Cloud-first in auto mode: only use Local LLM in background when 100% offline (no cloud keys) or explicit AMADEUS_BG_PROVIDER=local.
+def _build_env_bg_targets(pref: str, has_cloud_already: bool) -> List[ProviderTarget]:
+    """Builds .env-sourced background targets in Gemini -> Groq -> OpenRouter -> DeepSeek -> Mistral -> Custom -> Local order."""
+    targets: List[ProviderTarget] = []
+    for pid in ("gemini", "groq", "openrouter", "deepseek", "mistral"):
+        preset = PRESETS_BY_ID[pid]
+        for idx, key in enumerate(resolve_env_api_keys(pid)):
+            spec = ConnectionSpec(
+                id=f"env-bg-{pid}-{idx + 1}",
+                label=preset.label,
+                codec=preset.codec,
+                base_url=preset.base_url,
+                api_key=key,
+                model="",
+                enabled=True,
+                preset_id=pid,
+                extra_headers=dict(preset.extra_headers),
+            )
+            t = build_target_from_connection(spec, preset.base_url)
+            if _matches_bg_pref(t, pref):
+                targets.append(t)
+
+    compat_url = (os.environ.get("OPENAI_COMPAT_BASE_URL") or "").strip()
+    compat_model = (os.environ.get("OPENAI_COMPAT_MODEL") or "").strip()
+    compat_key = (os.environ.get("OPENAI_COMPAT_API_KEY") or "").strip()
+    if compat_url and not is_local_host_url(compat_url):
+        spec = ConnectionSpec(
+            id="env-bg-compat-1",
+            label="Custom OpenAI-Compat",
+            codec="openai",
+            base_url=compat_url,
+            api_key=compat_key,
+            model=compat_model,
+            enabled=True,
+            preset_id="custom",
+        )
+        t = build_target_from_connection(spec, compat_url.rstrip("/"))
+        if _matches_bg_pref(t, pref):
+            targets.append(t)
+
     local_url = (os.environ.get("AMADEUS_LOCAL_LLM_URL") or "").strip()
     local_model = (
         (os.environ.get("AMADEUS_BG_LOCAL_MODEL") or "").strip()
         or (os.environ.get("AMADEUS_LOCAL_LLM_MODEL") or "").strip()
     )
-    if local_url and local_model and (pref == "local" or (pref == "auto" and not candidates)):
-        local_key = (os.environ.get("OPENAI_COMPAT_API_KEY") or "").strip()
-        candidates.append(("local", f"{local_url}|{local_key}", local_model))
-    return candidates
+    has_any_cloud = has_cloud_already or any(not t.is_local for t in targets)
+    if local_url and local_model and (pref == "local" or (pref == "auto" and not has_any_cloud)):
+        rt = infer_local_runtime(local_url) if is_local_host_url(local_url) else "custom"
+        pid = rt if rt in ("ollama", "lmstudio", "llamacpp") else "custom"
+        spec = ConnectionSpec(
+            id="env-bg-local-1",
+            label=PRESETS_BY_ID[pid].label,
+            codec="openai",
+            base_url=local_url,
+            api_key=compat_key,
+            model=local_model,
+            enabled=True,
+            preset_id=pid,
+        )
+        t = build_target_from_connection(spec, local_url.rstrip("/"))
+        if _matches_bg_pref(t, pref):
+            targets.append(t)
+
+    return targets
+
+
+def _build_bg_targets() -> List[Tuple[ProviderTarget, List[str]]]:
+    pref = (os.environ.get("AMADEUS_BG_PROVIDER") or "auto").strip().lower()
+    if pref == "off":
+        return []
+
+    ui_targets = [t for t in runtime_connections.get_targets() if _matches_bg_pref(t, pref)]
+    ui_cloud = [t for t in ui_targets if not t.is_local]
+    ui_local = [t for t in ui_targets if t.is_local]
+    env_targets = _build_env_bg_targets(pref, has_cloud_already=bool(ui_cloud))
+
+    # Cloud-first in auto mode: UI cloud -> .env cloud -> UI local failover -> .env local (if offline)
+    env_cloud = [t for t in env_targets if not t.is_local]
+    env_local = [t for t in env_targets if t.is_local]
+    if pref == "local":
+        ordered = ui_local + env_local
+    else:
+        ordered = ui_cloud + env_cloud + ui_local + env_local
+
+    deduped: List[ProviderTarget] = []
+    seen: Set[Tuple[str, str, str]] = set()
+    for t in ordered:
+        key = (t.codec, t.base_url.rstrip("/"), t.api_key)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(t)
+
+    if len(deduped) > 1:
+        healthy = [t for t in deduped if not connection_health.is_degraded(t.cooldown_key, t.provider)]
+        degraded = [t for t in deduped if connection_health.is_degraded(t.cooldown_key, t.provider)]
+        deduped = healthy + degraded
+
+    return [(t, _models_for_target(t)) for t in deduped]
+
+
+def get_active_bg_target_count() -> int:
+    """Returns count of currently resolvable background LLM targets (runtime UI + .env)."""
+    return len(_build_bg_targets())
+
+
+def _build_candidates() -> List[Tuple[str, str, str]]:
+    """Compatibility adapter returning (provider, key_or_url_token, model) tuples."""
+    out: List[Tuple[str, str, str]] = []
+    for target, models in _build_bg_targets():
+        key_val = f"{target.base_url}|{target.api_key}" if target.is_local else target.api_key
+        for model in models:
+            out.append((target.provider, key_val, model))
+    return out
 
 
 async def _discover_bg_fallback_models(
     http_client: httpx.AsyncClient,
-    provider: str,
-    api_key: str,
+    target: ProviderTarget,
     tried: Set[str],
 ) -> List[str]:
     try:
-        if provider == "gemini":
-            discovered = await get_candidate_models(http_client, api_key, {})
+        if target.codec == "gemini":
+            discovered = await get_candidate_models(http_client, target.api_key, {})
             extra = [m for m in discovered if m not in tried]
             extra.sort(key=lambda m: ("lite" not in m, "flash" not in m))
             return extra[:2]
-        if provider == "groq":
-            discovered = await get_groq_candidate_models(http_client, api_key)
+        if target.dialect == "groq":
+            discovered = await get_groq_candidate_models(http_client, target.api_key)
             extra = [
                 m
                 for m in discovered
@@ -280,9 +457,15 @@ async def _discover_bg_fallback_models(
             ]
             extra.sort(key=lambda m: ("20b" not in m and "8b" not in m, "27b" not in m))
             return extra[:2]
+        disc = await discover_connection_models(
+            http_client,
+            target,
+            timeout_sec=4.0 if target.is_local else 8.0,
+        )
+        cands = get_candidate_ids_for_turn(disc, target)
+        return [m for m in cands if m not in tried][:2]
     except Exception:
         return []
-    return []
 
 
 async def _call_gemini(
@@ -293,8 +476,10 @@ async def _call_gemini(
     contents: List[Dict[str, Any]],
     gemini_schema: Dict[str, Any],
     timeout_sec: float,
+    *,
+    base_url: str = API_BASE_GEMINI,
 ) -> Tuple[int, str, str]:
-    url = f"{API_BASE_GEMINI}/models/{model}:generateContent"
+    url = f"{(base_url or API_BASE_GEMINI).rstrip('/')}/models/{model}:generateContent"
     headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
     payload: Dict[str, Any] = {
         "contents": contents,
@@ -327,29 +512,22 @@ async def _call_gemini(
 
 async def _call_openai_compat_bg(
     client: httpx.AsyncClient,
-    provider: str,
-    api_key: str,
+    target: ProviderTarget,
     model: str,
     messages: List[Dict[str, str]],
     timeout_sec: float,
 ) -> Tuple[int, str, str]:
-    headers: Dict[str, str] = {"Content-Type": "application/json"}
-    if provider == "groq":
-        url = _GROQ_CHAT_URL
-        headers["Authorization"] = f"Bearer {api_key}"
-    elif provider == "openrouter":
-        url = f"{API_BASE_OPENROUTER}/chat/completions"
-        headers["Authorization"] = f"Bearer {api_key}"
-        headers["HTTP-Referer"] = "http://localhost:5173"
-        headers["X-Title"] = "OpenAmadeus"
-    else:
-        raw_url, _, token = api_key.partition("|")
-        validated_url, err = await validate_llm_base_url(raw_url)
+    base_url = target.base_url.rstrip("/")
+    if target.is_local or not base_url.startswith("https://"):
+        validated_url, err = await validate_llm_base_url(base_url, codec="openai")
         if not validated_url:
-            return 400, "", err or "Local LLM URL rejected by SSRF guard"
-        url = f"{validated_url}/chat/completions"
-        if token.strip():
-            headers["Authorization"] = f"Bearer {token.strip()}"
+            return 400, "", err or "LLM URL rejected by SSRF guard"
+        base_url = validated_url.rstrip("/")
+
+    url = f"{base_url}/chat/completions"
+    headers: Dict[str, str] = {"Content-Type": "application/json", **target.extra_headers}
+    if target.api_key:
+        headers["Authorization"] = f"Bearer {target.api_key}"
 
     payload: Dict[str, Any] = {
         "model": model,
@@ -358,11 +536,23 @@ async def _call_openai_compat_bg(
         "max_tokens": 2048,
         "response_format": {"type": "json_object"},
     }
+    if target.dialect == "groq":
+        apply_groq_latency_params(payload, model, enable_reasoning=False)
+    elif target.dialect == "openrouter":
+        payload["include_reasoning"] = False
+    elif target.dialect == "ollama":
+        payload["think"] = False
+
     res = await client.post(url, headers=headers, json=payload, timeout=timeout_sec)
-    if res.status_code == 400 and provider == "local":
-        # Some local models reject response_format json_object; retry once without it.
-        payload.pop("response_format", None)
-        res = await client.post(url, headers=headers, json=payload, timeout=timeout_sec)
+    if res.status_code == 400:
+        # Some OpenAI-compat/local/reasoning models reject response_format or dialect reasoning flags; retry plain.
+        retry_payload = {
+            k: v
+            for k, v in payload.items()
+            if k not in ("response_format", "reasoning_effort", "include_reasoning", "think")
+        }
+        if retry_payload != payload:
+            res = await client.post(url, headers=headers, json=retry_payload, timeout=timeout_sec)
     if res.status_code != 200:
         return res.status_code, "", res.text[:300]
 
@@ -374,16 +564,6 @@ async def _call_openai_compat_bg(
     return 200, str(content), ""
 
 
-async def _call_groq(
-    client: httpx.AsyncClient,
-    api_key: str,
-    model: str,
-    messages: List[Dict[str, str]],
-    timeout_sec: float,
-) -> Tuple[int, str, str]:
-    return await _call_openai_compat_bg(client, "groq", api_key, model, messages, timeout_sec)
-
-
 async def complete_background(
     prompt: str,
     response_model: Type[T],
@@ -393,10 +573,10 @@ async def complete_background(
     max_retries: int = 1,
     client: Optional[httpx.AsyncClient] = None,
 ) -> BackgroundResult[T]:
-    """Executes a low-priority structured-output call with validation retry and provider failover."""
+    """Executes a low-priority structured-output call with validation retry, provider failover, and VRAM guard."""
     t0 = time.perf_counter()
-    candidates = _build_candidates()
-    if not candidates:
+    target_entries = _build_bg_targets()
+    if not target_entries:
         return BackgroundResult(
             data=None,
             provider="offline",
@@ -405,113 +585,173 @@ async def complete_background(
             schema_retries=0,
             failovers=0,
             error="no_bg_provider",
+            error_code="no_bg_provider",
         )
 
     raw_schema = response_model.model_json_schema()
     gemini_schema = sanitize_gemini_schema(raw_schema)
     compact_schema_str = json.dumps(gemini_schema, ensure_ascii=False, separators=(",", ":"))
-    groq_system = (
+    openai_system = (
         f"{system_prompt}\n\n" if system_prompt else ""
     ) + f"Return ONLY a valid JSON object matching this schema:\n{compact_schema_str}"
 
     schema_retries = 0
     failovers = 0
     last_error = "unknown"
-    last_provider = candidates[0][0]
-    last_model = candidates[0][2]
-    tried_by_provider: Dict[str, Set[str]] = {}
-    discovered_providers: Set[str] = set()
+    last_error_code = "unknown"
+    last_provider = target_entries[0][0].provider
+    last_model = target_entries[0][1][0] if target_entries[0][1] else ""
+    vram_deferred_only = True
+    attempted_any = False
 
     async with _bg_http_client(timeout_sec, client) as http_client:
-        idx = 0
-        while idx < len(candidates):
-            provider, api_key, model = candidates[idx]
-            tried_by_provider.setdefault(provider, set()).add(model)
-            last_provider = provider
-            last_model = model
+        for t_idx, (target, initial_models) in enumerate(target_entries):
+            if target.is_local:
+                vram_dec = vram_coordinator.evaluate()
+                if vram_dec.game_mode_active:
+                    last_provider = target.provider
+                    last_model = initial_models[0] if initial_models else ""
+                    last_error = "Local background consolidation deferred during fullscreen game mode."
+                    last_error_code = "vram_guard_game_mode"
+                    continue
 
-            gemini_contents: List[Dict[str, Any]] = [
-                {"role": "user", "parts": [{"text": prompt}]}
-            ]
-            groq_messages: List[Dict[str, str]] = [
-                {"role": "system", "content": groq_system},
-                {"role": "user", "content": prompt},
-            ]
+            vram_deferred_only = False
+            models = list(initial_models)
+            tried_models: Set[str] = set()
+            discovered_fallback = False
 
-            http_failed_code: Optional[int] = None
-            provider_done = False
+            if not models:
+                discovered_fallback = True
+                models = await _discover_bg_fallback_models(http_client, target, tried_models)
+                if not models:
+                    last_provider = target.provider
+                    last_model = ""
+                    last_error = f"{target.provider}: no models available for background consolidation"
+                    last_error_code = "no_models"
+                    if t_idx + 1 < len(target_entries):
+                        failovers += 1
+                    continue
 
-            for attempt in range(max_retries + 1):
-                try:
-                    if provider == "gemini":
-                        status, raw_text, err_body = await _call_gemini(
-                            http_client, api_key, model, system_prompt,
-                            gemini_contents, gemini_schema, timeout_sec,
-                        )
-                    else:
-                        status, raw_text, err_body = await _call_openai_compat_bg(
-                            http_client, provider, api_key, model, groq_messages, timeout_sec,
-                        )
-                except Exception as exc:
-                    last_error = f"{provider}:{model} request error: {exc}"
-                    http_failed_code = 0
-                    break
-
-                if status != 200:
-                    last_error = f"{provider}:{model} HTTP {status}: {err_body}"
-                    http_failed_code = status
-                    break
-
-                cleaned = _strip_json_fences(raw_text)
-                try:
-                    parsed = response_model.model_validate_json(cleaned)
-                    return BackgroundResult(
-                        data=parsed,
-                        provider=provider,
-                        model=model,
-                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-                        schema_retries=schema_retries,
-                        failovers=failovers,
-                    )
-                except (ValidationError, json.JSONDecodeError, ValueError) as exc:
-                    err_summary = str(exc).replace("\n", " ")[:280]
-                    last_error = f"{provider}:{model} schema validation failed: {err_summary}"
-                    if attempt < max_retries:
-                        schema_retries += 1
-                        feedback = (
-                            f"Your previous JSON failed validation ({err_summary}). "
-                            "Return ONLY corrected valid JSON matching the required schema."
-                        )
-                        if provider == "gemini":
-                            gemini_contents.append({"role": "model", "parts": [{"text": cleaned or "{}"}]})
-                            gemini_contents.append({"role": "user", "parts": [{"text": feedback}]})
-                        else:
-                            groq_messages.append({"role": "assistant", "content": cleaned or "{}"})
-                            groq_messages.append({"role": "user", "content": feedback})
-                    else:
-                        provider_done = True
-
-            # Decide next candidate: on model-specific 400/404 try remaining provider models or discover fallbacks;
-            # on quota/network/server failures jump directly to next provider
-            next_idx = idx + 1
-            if (http_failed_code is not None and http_failed_code not in (400, 404)) or provider_done:
-                while next_idx < len(candidates) and candidates[next_idx][0] == provider and candidates[next_idx][1] == api_key:
-                    next_idx += 1
-            elif (
-                http_failed_code in (400, 404)
-                and provider not in discovered_providers
-                and (next_idx >= len(candidates) or candidates[next_idx][0] != provider)
-            ):
-                discovered_providers.add(provider)
-                extra_models = await _discover_bg_fallback_models(
-                    http_client, provider, api_key, tried_by_provider.get(provider, set())
-                )
-                for offset, extra_model in enumerate(extra_models):
-                    candidates.insert(idx + 1 + offset, (provider, api_key, extra_model))
-
-            if next_idx < len(candidates):
+            if attempted_any:
                 failovers += 1
-            idx = next_idx
+            attempted_any = True
+
+            m_idx = 0
+            while m_idx < len(models):
+                model = models[m_idx]
+                tried_models.add(model)
+                last_provider = target.provider
+                last_model = model
+
+                if target.is_local:
+                    await vram_coordinator.prepare_for_local_llm(
+                        model=model,
+                        base_url=target.base_url,
+                    )
+
+                gemini_contents: List[Dict[str, Any]] = [
+                    {"role": "user", "parts": [{"text": prompt}]}
+                ]
+                openai_messages: List[Dict[str, str]] = [
+                    {"role": "system", "content": openai_system},
+                    {"role": "user", "content": prompt},
+                ]
+
+                http_failed_code: Optional[int] = None
+                schema_exhausted = False
+                eff_timeout = max(timeout_sec, 30.0) if target.is_local else timeout_sec
+
+                for attempt in range(max_retries + 1):
+                    try:
+                        if target.codec == "gemini":
+                            status, raw_text, err_body = await _call_gemini(
+                                http_client,
+                                target.api_key,
+                                model,
+                                system_prompt,
+                                gemini_contents,
+                                gemini_schema,
+                                eff_timeout,
+                                base_url=target.base_url,
+                            )
+                        else:
+                            status, raw_text, err_body = await _call_openai_compat_bg(
+                                http_client,
+                                target,
+                                model,
+                                openai_messages,
+                                eff_timeout,
+                            )
+                    except Exception as exc:
+                        last_error = _sanitize_error_message(f"{target.provider}:{model} request error: {exc}")
+                        last_error_code = "request_error"
+                        http_failed_code = 0
+                        break
+
+                    if status != 200:
+                        last_error = _sanitize_error_message(f"{target.provider}:{model} HTTP {status}: {err_body}")
+                        last_error_code = f"http_{status}"
+                        http_failed_code = status
+                        break
+
+                    cleaned = _extract_json_payload(raw_text)
+                    try:
+                        parsed = response_model.model_validate_json(cleaned)
+                        runtime_connections.record_working_model(target, model)
+                        return BackgroundResult(
+                            data=parsed,
+                            provider=target.provider,
+                            model=model,
+                            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                            schema_retries=schema_retries,
+                            failovers=failovers,
+                        )
+                    except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+                        err_summary = str(exc).replace("\n", " ")[:280]
+                        last_error = _sanitize_error_message(
+                            f"{target.provider}:{model} schema validation failed: {err_summary}"
+                        )
+                        last_error_code = "schema_validation_failed"
+                        if attempt < max_retries:
+                            schema_retries += 1
+                            feedback = (
+                                f"Your previous JSON failed validation ({err_summary}). "
+                                "Return ONLY corrected valid JSON matching the required schema."
+                            )
+                            if target.codec == "gemini":
+                                gemini_contents.append({"role": "model", "parts": [{"text": cleaned or "{}"}]})
+                                gemini_contents.append({"role": "user", "parts": [{"text": feedback}]})
+                            else:
+                                openai_messages.append({"role": "assistant", "content": cleaned or "{}"})
+                                openai_messages.append({"role": "user", "content": feedback})
+                        else:
+                            schema_exhausted = True
+
+                # On quota/network/server failures or schema exhaustion, jump straight to next target.
+                if (http_failed_code is not None and http_failed_code not in (400, 404)) or schema_exhausted:
+                    break
+
+                # On model-specific 400/404, try remaining models or discover fallbacks on this target.
+                if http_failed_code in (400, 404) and not discovered_fallback and m_idx + 1 >= len(models):
+                    discovered_fallback = True
+                    extra_models = await _discover_bg_fallback_models(http_client, target, tried_models)
+                    models.extend(extra_models)
+
+                if m_idx + 1 < len(models):
+                    failovers += 1
+                m_idx += 1
+
+    if vram_deferred_only and not attempted_any:
+        return BackgroundResult(
+            data=None,
+            provider="offline",
+            model=last_model,
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            schema_retries=schema_retries,
+            failovers=failovers,
+            error=last_error,
+            error_code=last_error_code,
+        )
 
     return BackgroundResult(
         data=None,
@@ -521,4 +761,5 @@ async def complete_background(
         schema_retries=schema_retries,
         failovers=failovers,
         error=last_error,
+        error_code=last_error_code,
     )

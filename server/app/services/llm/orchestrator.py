@@ -74,7 +74,7 @@ from app.services.llm.providers import (
     resolve_api_key as _resolve_api_key,
     resolve_api_keys as _resolve_api_keys,
 )
-from app.services.llm.registry import connection_health
+from app.services.llm.registry import connection_health, runtime_connections
 from app.services.llm.targets import (
     ProviderTarget,
     build_cloud_target,
@@ -586,7 +586,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         allow_model_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
         allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
         lcfg = getattr(req, "llmConfig", None)
-        base_targets = await _resolve_provider_targets(req)
+        base_targets = await _resolve_provider_targets(req, remember_runtime=True)
         vroute = self._resolve_vision_route(req, base_targets, allow_model_fallback)
         active_targets: List[ProviderTarget] = list(vroute["effective_targets"])
         is_local_vision = vroute["is_local_vision"]
@@ -869,6 +869,9 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                             model=used_model,
                             latency_ms=llm_total_ms,
                         )
+                        raw_ok_model = selected_gemini_model or (used_model.split(" ")[0] if used_model else "")
+                        if raw_ok_model:
+                            runtime_connections.record_working_model(current_target, raw_ok_model)
                         if not current_target.is_local:
                             vram_coordinator.clear_local_llm_active()
                         break
