@@ -74,10 +74,10 @@ export function resolveEffectiveVisionCloudProvider(
   if (settings.engineMode === 'local') return null;
   if (settings.engineMode === 'dedicated_cloud' && settings.dedicatedCloudKey.trim()) {
     const p = getProviderFromKey(settings.dedicatedCloudKey);
-    return p === 'offline' ? null : p;
+    return p === 'groq' || p === 'openrouter' || p === 'gemini' ? p : null;
   }
   const active = apiKey.trim() ? getProviderFromKey(apiKey) : serverLlmProvider;
-  return active === 'offline' ? null : active;
+  return active === 'groq' || active === 'openrouter' || active === 'gemini' ? active : null;
 }
 
 export function useVision({

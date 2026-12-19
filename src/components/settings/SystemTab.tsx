@@ -64,7 +64,7 @@ interface SystemTabProps {
   affectResetNotice: string | null;
   tempApiKey: string;
   tempSttKey: string;
-  effectiveServerProvider: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  effectiveServerProvider: 'offline' | 'groq' | 'openrouter' | 'gemini' | 'local';
   setActiveSection: (sec: SettingsSectionId) => void;
   onReopenOnboarding?: () => void;
 }

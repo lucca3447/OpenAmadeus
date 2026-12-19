@@ -26,7 +26,36 @@ const MODEL_CACHE_FINGERPRINT = 'amadeus_model_key_fp';
 /** Sentinel model ID selected in the UI to route turns to the backend's local offline simulator. */
 export const OFFLINE_MODEL_ID = 'offline';
 
-export type AIProvider = 'offline' | 'groq' | 'openrouter' | 'gemini';
+export type AIProvider = 'offline' | 'groq' | 'openrouter' | 'gemini' | 'local' | 'openai_compat';
+
+export function parseMultiApiKeys(raw: string | string[] | undefined | null): string[] {
+  const parts: string[] = [];
+  if (typeof raw === 'string') {
+    for (const piece of raw.split(/[\r\n,;]+/)) {
+      const clean = piece.trim();
+      if (clean) parts.push(clean);
+    }
+  } else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        parts.push(...parseMultiApiKeys(item));
+      }
+    }
+  }
+  const seen = new Set<string>();
+  return parts.filter((k) => {
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+export function maskApiKey(key: string): string {
+  const clean = (key || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 10) return `${clean.slice(0, 3)}•••`;
+  return `${clean.slice(0, 6)}••••${clean.slice(-4)}`;
+}
 
 export interface ModelOption {
   id: string;
@@ -132,6 +161,21 @@ export function isGroqKey(key: string): boolean {
   return key.trim().startsWith('gsk_');
 }
 
+export function isGeminiKey(key: string): boolean {
+  return key.trim().startsWith('AIza');
+}
+
+export type CloudKeyFormat = 'empty' | 'groq' | 'openrouter' | 'gemini' | 'unknown';
+
+export function detectCloudKeyFormat(key?: string | null): CloudKeyFormat {
+  const trimmed = (key || '').trim();
+  if (!trimmed) return 'empty';
+  if (isGroqKey(trimmed)) return 'groq';
+  if (isOpenRouterKey(trimmed)) return 'openrouter';
+  if (isGeminiKey(trimmed)) return 'gemini';
+  return 'unknown';
+}
+
 export function getProviderFromKey(key?: string | null): AIProvider {
   if (!key || !key.trim()) return 'offline';
   const trimmed = key.trim();
@@ -172,6 +216,15 @@ export function formatModelOptionLabel(id: string, provider: AIProvider): string
     if (id === 'gemini-1.5-flash') return 'Gemini 1.5 Flash';
     if (id === 'gemini-1.5-pro') return 'Gemini 1.5 Pro';
     return id;
+  }
+
+  if (provider === 'local') {
+    const clean = id.replace(/^(local:|ollama:|lmstudio:|llamacpp:)/i, '');
+    return `${clean} (Local)`;
+  }
+
+  if (provider === 'openai_compat') {
+    return `${id} (OpenAI-Compat)`;
   }
 
   return id;

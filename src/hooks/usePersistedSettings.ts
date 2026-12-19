@@ -13,12 +13,12 @@ import {
   ModelOption,
   OFFLINE_MODEL_ID,
   clearModelCache,
+  detectCloudKeyFormat,
   fetchLiveModelOptions,
-  getProviderFromKey,
   getModelOptionsForKey,
   getModelOptionsForProvider,
 } from '../services/llmCatalog';
-import { BackendHealth } from '../services/backendService';
+import { BackendHealth, BackendService } from '../services/backendService';
 import { SpeechService, applyAffectProsody, type SpeakOptions } from '../services/speechService';
 import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 
@@ -185,10 +185,77 @@ export function usePersistedSettings({
   const langOpts = { lang: convLang, canonicalVoice: canonicalJp };
 
   const serverLlmProvider: AIProvider = backendHealth?.activeLlmProvider || 'offline';
-  const currentProvider: AIProvider = apiKey.trim()
-    ? getProviderFromKey(apiKey)
-    : serverLlmProvider;
-  const hasLlmKey = Boolean(apiKey.trim()) || serverLlmProvider !== 'offline';
+  const hasLocalLlmConfigured = Boolean(
+    llmSettings.llmMode === 'local' ||
+      llmSettings.llmMode === 'openai_compat' ||
+      (llmSettings.localLlmBaseUrl && llmSettings.localLlmBaseUrl.trim()) ||
+      (llmSettings.localLlmModel && llmSettings.localLlmModel.trim())
+  );
+  const primaryKeyFormat = detectCloudKeyFormat(apiKey);
+  const firstValidBackupKey = (llmSettings.backupApiKeys || []).find((k) => {
+    const fmt = detectCloudKeyFormat(k);
+    return fmt === 'groq' || fmt === 'openrouter' || fmt === 'gemini';
+  });
+  const firstValidBackupFormat = firstValidBackupKey ? detectCloudKeyFormat(firstValidBackupKey) : 'empty';
+  const effectiveCatalogKey =
+    primaryKeyFormat === 'groq' || primaryKeyFormat === 'openrouter' || primaryKeyFormat === 'gemini'
+      ? apiKey.trim()
+      : firstValidBackupKey || '';
+
+  const currentProvider: AIProvider =
+    llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat'
+      ? llmSettings.llmMode
+      : primaryKeyFormat === 'groq' || primaryKeyFormat === 'openrouter' || primaryKeyFormat === 'gemini'
+        ? primaryKeyFormat
+        : firstValidBackupFormat === 'groq' || firstValidBackupFormat === 'openrouter' || firstValidBackupFormat === 'gemini'
+          ? firstValidBackupFormat
+          : serverLlmProvider !== 'offline'
+            ? serverLlmProvider
+            : hasLocalLlmConfigured
+              ? 'local'
+              : 'offline';
+  const hasLlmKey =
+    Boolean(apiKey.trim()) ||
+    Boolean(llmSettings.backupApiKeys && llmSettings.backupApiKeys.length > 0) ||
+    serverLlmProvider !== 'offline' ||
+    hasLocalLlmConfigured;
+
+  // Keep BackendService runtime LLM & VRAM Guard config in sync for all chat/voice callers
+  useEffect(() => {
+    const mode = llmSettings.llmMode || 'auto';
+    BackendService.setActiveLlmConfig(llmSettings.backupApiKeys || [], {
+      mode,
+      baseUrl: llmSettings.localLlmBaseUrl?.trim() || null,
+      localModel: llmSettings.localLlmModel?.trim() || null,
+      customApiKey: llmSettings.localLlmApiKey?.trim() || null,
+      vramProfile: llmSettings.vramProfile || 'auto',
+      autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
+      autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
+    });
+  }, [
+    llmSettings.backupApiKeys,
+    llmSettings.llmMode,
+    llmSettings.localLlmBaseUrl,
+    llmSettings.localLlmModel,
+    llmSettings.localLlmApiKey,
+    llmSettings.vramProfile,
+    llmSettings.autoOffloadLocalTts,
+    llmSettings.autoOffloadLocalVision,
+  ]);
+
+  useEffect(() => {
+    if (!backendHealth) return;
+    void BackendService.updateVramProfile({
+      profile: llmSettings.vramProfile || 'auto',
+      autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
+      autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
+    });
+  }, [
+    backendHealth,
+    llmSettings.vramProfile,
+    llmSettings.autoOffloadLocalTts,
+    llmSettings.autoOffloadLocalVision,
+  ]);
 
   const [modelOptions, setModelOptions] = useState<ModelOption[]>(() => getModelOptionsForKey(apiKey));
   const [modelNotice, setModelNotice] = useState<string | null>(null);
@@ -199,7 +266,27 @@ export function usePersistedSettings({
   });
 
   useEffect(() => {
-    const initial = getModelOptionsForProvider(currentProvider);
+    const mergeLocalOption = (opts: ModelOption[]): ModelOption[] => {
+      const localId = (llmSettings.localLlmModel || '').trim();
+      if (!localId) return opts;
+      const localOpt: ModelOption = {
+        id: localId,
+        label: `${localId} (Local)`,
+        provider: llmSettings.llmMode === 'openai_compat' ? 'openai_compat' : 'local',
+        isRecommended: llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat',
+      };
+      const filtered = opts.filter((o) => o.id !== localId && (o.id !== OFFLINE_MODEL_ID || opts.length > 1));
+      const base =
+        llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat'
+          ? [localOpt, ...filtered]
+          : [...filtered, localOpt];
+      if (!base.some((o) => o.id === OFFLINE_MODEL_ID)) {
+        base.push({ id: OFFLINE_MODEL_ID, label: 'Simulação Offline', provider: 'offline' });
+      }
+      return base;
+    };
+
+    const initial = mergeLocalOption(getModelOptionsForProvider(currentProvider));
     setModelOptions(initial);
 
     if (!hasLlmKey) {
@@ -210,12 +297,15 @@ export function usePersistedSettings({
       return;
     }
 
-    if (!apiKey.trim()) {
+    if (!effectiveCatalogKey) {
       const saved = safeGet('amadeus_selected_model');
+      const localId = (llmSettings.localLlmModel || '').trim();
       const nextModel =
-        saved && saved !== OFFLINE_MODEL_ID && initial.some((m) => m.id === saved)
-          ? saved
-          : initial[0].id;
+        (llmSettings.llmMode === 'local' || llmSettings.llmMode === 'openai_compat') && localId
+          ? localId
+          : saved && saved !== OFFLINE_MODEL_ID && initial.some((m) => m.id === saved)
+            ? saved
+            : initial[0].id;
       setCurrentModel(nextModel);
       safeSet('amadeus_selected_model', nextModel);
       setAiStatus((prev) => (prev.kind === 'offline' ? { kind: 'pending' } : prev));
@@ -223,16 +313,17 @@ export function usePersistedSettings({
     }
 
     let isMounted = true;
-    fetchLiveModelOptions(apiKey)
+    fetchLiveModelOptions(effectiveCatalogKey)
       .then((liveModels) => {
         if (!isMounted || liveModels.length === 0) return;
-        setModelOptions(liveModels);
+        const merged = mergeLocalOption(liveModels);
+        setModelOptions(merged);
         setCurrentModel((prevModel) => {
           if (prevModel === OFFLINE_MODEL_ID) return prevModel;
-          const exists = liveModels.some((m) => m.id === prevModel);
+          const exists = merged.some((m) => m.id === prevModel);
           if (!exists) {
-            const fallbackId = liveModels[0]?.id || OFFLINE_MODEL_ID;
-            const fallbackLabel = liveModels[0]?.label || fallbackId;
+            const fallbackId = merged[0]?.id || OFFLINE_MODEL_ID;
+            const fallbackLabel = merged[0]?.label || fallbackId;
             setModelNotice(`${tRef.current.appNotices.modelMigratedPrefix} ${fallbackLabel}.`);
             safeSet('amadeus_selected_model', fallbackId);
             return fallbackId;
@@ -247,7 +338,16 @@ export function usePersistedSettings({
     return () => {
       isMounted = false;
     };
-  }, [apiKey, serverLlmProvider]);
+  }, [
+    apiKey,
+    effectiveCatalogKey,
+    currentProvider,
+    serverLlmProvider,
+    llmSettings.llmMode,
+    llmSettings.localLlmModel,
+    llmSettings.localLlmBaseUrl,
+    llmSettings.backupApiKeys,
+  ]);
 
   // Keyboard shortcut Ctrl+B for sidebar
   useEffect(() => {

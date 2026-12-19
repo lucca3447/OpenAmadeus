@@ -46,6 +46,9 @@ export type AutonomousEventType =
   | 'pomodoro_break'
   | 'pomodoro_focus_start';
 
+export type LlmInferenceMode = 'auto' | 'cloud' | 'local' | 'openai_compat';
+export type VramProfileMode = 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+
 export interface LLMFallbackSettings {
   allowModelFallback: boolean;
   allowOfflineSimulatorFallback: boolean;
@@ -55,6 +58,15 @@ export interface LLMFallbackSettings {
   enableReasoning?: boolean;
   autoPauseGames?: boolean;
   musicSensorEnabled?: boolean;
+  // v0.7.0 Wave 1: Multi-Key Rotation, Local/OpenAI-Compat LLM & VRAM Guard (ADR-05)
+  backupApiKeys?: string[];
+  llmMode?: LlmInferenceMode;
+  localLlmBaseUrl?: string;
+  localLlmModel?: string;
+  localLlmApiKey?: string;
+  vramProfile?: VramProfileMode;
+  autoOffloadLocalTts?: boolean;
+  autoOffloadLocalVision?: boolean;
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom';

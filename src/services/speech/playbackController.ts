@@ -116,6 +116,7 @@ export class SpeechPlaybackController {
     const tReq0 = performance.now();
 
     let res: Response;
+    const vramVoiceCfg = BackendService.getActiveVramVoiceConfig();
     try {
       res = await fetch(`${BACKEND_URL}/api/tts`, {
         method: 'POST',
@@ -140,6 +141,10 @@ export class SpeechPlaybackController {
           rvcProtect: options.rvcProtect ?? 0.33,
           allowTtsFallback: options.allowTtsFallback !== false,
           allowedTtsFallbacks: options.allowedTtsFallbacks || ['qwen_local', 'kokoro', 'edge_rvc'],
+          ...(vramVoiceCfg.vramProfile ? { vramProfile: vramVoiceCfg.vramProfile } : {}),
+          ...(typeof vramVoiceCfg.autoOffloadLocalTts === 'boolean'
+            ? { autoOffloadLocalTts: vramVoiceCfg.autoOffloadLocalTts }
+            : {}),
         }),
       });
     } catch (err: any) {

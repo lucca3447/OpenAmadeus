@@ -65,7 +65,7 @@ interface SettingsModalProps {
   onChangeUiLang?: (lang: AppLanguage) => void;
   lastTurnTelemetry?: ClientTurnTelemetry | null;
   turnTelemetryHistory?: ClientTurnTelemetry[];
-  serverLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  serverLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini' | 'local';
   affectState?: AffectState | null;
   onAffectReset?: (next: AffectState) => void;
   visionSettings?: VisionSettings;
@@ -554,6 +554,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onSelectPersona={onSelectPersona}
                 tempApiKey={tempApiKey}
                 setTempApiKey={setTempApiKey}
+                onSavePrimaryKey={(nextKey) => {
+                  setTempApiKey(nextKey);
+                  onSaveApiKey(nextKey.trim());
+                  setTestResult(null);
+                }}
                 effectiveServerProvider={effectiveServerProvider}
                 commitKeys={commitKeys}
                 handleTestConnection={handleTestConnection}

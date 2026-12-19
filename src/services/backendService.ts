@@ -66,8 +66,97 @@ export interface BackendHealth {
     groq: boolean;
     openrouter: boolean;
     gemini: boolean;
+    local?: boolean;
   };
-  activeLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  configuredKeyCounts?: {
+    gemini: number;
+    groq: number;
+    openrouter: number;
+  };
+  activeLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini' | 'local';
+  vramProfile?: string;
+}
+
+export interface LlmRequestConfigPayload {
+  mode?: 'auto' | 'cloud' | 'local' | 'openai_compat';
+  baseUrl?: string | null;
+  localModel?: string | null;
+  customApiKey?: string | null;
+  vramProfile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+  autoOffloadLocalTts?: boolean;
+  autoOffloadLocalVision?: boolean;
+}
+
+export interface LocalLlmModelEntry {
+  id: string;
+  visionLikely: boolean;
+  loaded: boolean;
+  sizeMb: number | null;
+  vramMb: number | null;
+  estimatedVramMb: number;
+}
+
+export interface LocalLlmDiscoverResult {
+  ok: boolean;
+  baseUrl: string;
+  runtime: string;
+  models: LocalLlmModelEntry[];
+  endpoints?: Array<{
+    ok: boolean;
+    baseUrl: string;
+    runtime: string;
+    models: LocalLlmModelEntry[];
+  }>;
+  error?: string | null;
+}
+
+export interface LlmTestResult {
+  ok: boolean;
+  provider?: string;
+  runtime?: string;
+  baseUrl?: string;
+  model?: string;
+  reply?: string;
+  latencyMs?: number | null;
+  error?: string | null;
+}
+
+export interface VramPolicySnapshot {
+  profile_requested: string;
+  effective_profile: string;
+  allow_local_qwen_tts: boolean;
+  allow_local_vision: boolean;
+  recommended_tts_route: string;
+  recommended_vision_route: string;
+  reason_code: string;
+  gpu: {
+    available: boolean;
+    name: string | null;
+    vram_total_mb: number | null;
+    vram_free_mb: number | null;
+  };
+  local_llm_active: boolean;
+  local_llm_model: string;
+  estimated_local_llm_mb: number;
+  game_mode_active: boolean;
+  qwen_local_running: boolean;
+  auto_offload_local_tts: boolean;
+  auto_offload_local_vision: boolean;
+}
+
+export interface LlmStatusSnapshot {
+  ok: boolean;
+  configuredProviders: { gemini: boolean; groq: boolean; openrouter: boolean; local: boolean };
+  configuredKeyCounts: { gemini: number; groq: number; openrouter: number };
+  localDefaults: {
+    ollama: string;
+    lmstudio: string;
+    llamacpp: string;
+    envUrl: string | null;
+    envModel: string | null;
+  };
+  cooldowns: { models: Record<string, number>; providers: Record<string, number> };
+  vram: VramPolicySnapshot;
 }
 
 export interface BackendChatResponse {
@@ -347,6 +436,21 @@ export interface ChatStreamHandlers {
 
 export class BackendService {
   private static chatStreamCtrl: AbortController | null = null;
+  private static activeBackupApiKeys: string[] = [];
+  private static activeLlmConfig: LlmRequestConfigPayload | null = null;
+
+  static setActiveLlmConfig(backupApiKeys: string[], llmConfig: LlmRequestConfigPayload | null): void {
+    this.activeBackupApiKeys = Array.isArray(backupApiKeys) ? backupApiKeys.filter((k) => Boolean(k && k.trim())) : [];
+    this.activeLlmConfig = llmConfig;
+  }
+
+  static getActiveVramVoiceConfig(): { vramProfile?: string; autoOffloadLocalTts?: boolean } {
+    if (!this.activeLlmConfig) return {};
+    return {
+      vramProfile: this.activeLlmConfig.vramProfile,
+      autoOffloadLocalTts: this.activeLlmConfig.autoOffloadLocalTts,
+    };
+  }
   private static isAvailable: boolean | null = null;
   private static cachedHealth: BackendHealth | null = null;
   private static inflightHealthCheck: Promise<BackendHealth | null> | null = null;
@@ -443,6 +547,8 @@ export class BackendService {
       enableReasoning: Boolean(enableReasoning),
       systemEvent: systemEvent || null,
       apiKey: apiKey || null,
+      ...(this.activeBackupApiKeys.length > 0 ? { apiKeys: this.activeBackupApiKeys } : {}),
+      ...(this.activeLlmConfig ? { llmConfig: this.activeLlmConfig } : {}),
       history: formattedHistory,
       selectedModel: selectedModel || null,
       allowModelFallback,
@@ -1736,6 +1842,79 @@ export class BackendService {
       return Array.isArray(data?.unloaded) ? data.unloaded : [];
     } catch {
       return [];
+    }
+  }
+
+  static async getLlmStatus(): Promise<LlmStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/status`);
+      if (!res.ok) return null;
+      return (await res.json()) as LlmStatusSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  static async discoverLocalLlms(baseUrl?: string, apiKey?: string): Promise<LocalLlmDiscoverResult> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/local/discover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({
+          baseUrl: baseUrl?.trim() || null,
+          apiKey: apiKey?.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        return { ok: false, baseUrl: baseUrl || '', runtime: 'none', models: [], error: `HTTP ${res.status}` };
+      }
+      return (await res.json()) as LocalLlmDiscoverResult;
+    } catch {
+      return { ok: false, baseUrl: baseUrl || '', runtime: 'none', models: [], error: 'Backend offline' };
+    }
+  }
+
+  static async testLlmConnection(params: {
+    mode: 'cloud' | 'local' | 'openai_compat';
+    apiKey?: string;
+    baseUrl?: string;
+    model?: string;
+  }): Promise<LlmTestResult> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({
+          mode: params.mode,
+          apiKey: params.apiKey?.trim() || null,
+          baseUrl: params.baseUrl?.trim() || null,
+          model: params.model?.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        return { ok: false, error: `HTTP ${res.status}` };
+      }
+      return (await res.json()) as LlmTestResult;
+    } catch {
+      return { ok: false, error: 'Backend offline' };
+    }
+  }
+
+  static async updateVramProfile(params: {
+    profile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+    autoOffloadLocalTts?: boolean;
+    autoOffloadLocalVision?: boolean;
+  }): Promise<{ ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot } | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/vram-profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify(params),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as { ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot };
+    } catch {
+      return null;
     }
   }
 }
