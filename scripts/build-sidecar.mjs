@@ -12,6 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -149,14 +150,18 @@ function stageUvBinary() {
 }
 
 function verifyStagedRuntime(pythonExe) {
+  const serverDir = path.join(REPO_ROOT, 'server');
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amadeus-sidecar-check-'));
   const checkCode = [
     'import sqlite3, sys',
     "c = sqlite3.connect(':memory:')",
     "c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')",
-    'import fastapi, uvicorn, pydantic, edge_tts, httpx, dotenv',
+    'import fastapi, uvicorn, pydantic, edge_tts, httpx, openai, google.genai, dotenv',
     'import chromadb, onnxruntime, jsonschema, numpy, pypdf, PIL.Image',
     'import kokoro_onnx, espeakng_loader, faster_whisper, ctranslate2, av, soundfile',
-    "print('SIDECAR_SELF_CHECK_OK', sys.version.split()[0], 'sqlite', sqlite3.sqlite_version)",
+    `sys.path.insert(0, ${JSON.stringify(serverDir)})`,
+    'import main',
+    "print('SIDECAR_SELF_CHECK_OK', sys.version.split()[0], 'sqlite', sqlite3.sqlite_version, 'app', main.app.version)",
   ].join('; ');
 
   const cleanEnv = { ...process.env };
@@ -165,9 +170,14 @@ function verifyStagedRuntime(pythonExe) {
   cleanEnv.PYTHONNOUSERSITE = '1';
   cleanEnv.PYTHONDONTWRITEBYTECODE = '1';
   cleanEnv.PYTHONUTF8 = '1';
+  cleanEnv.AMADEUS_DATA_DIR = tmpDataDir;
 
-  const res = runOrThrow(pythonExe, ['-I', '-c', checkCode], { capture: true, env: cleanEnv });
-  console.log(`[build-sidecar] ${res.stdout.trim()}`);
+  try {
+    const res = runOrThrow(pythonExe, ['-I', '-c', checkCode], { capture: true, env: cleanEnv });
+    console.log(`[build-sidecar] ${res.stdout.trim()}`);
+  } finally {
+    rmIfExists(tmpDataDir);
+  }
 }
 
 function measureDirMb(dir) {

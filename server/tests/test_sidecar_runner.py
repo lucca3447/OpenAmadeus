@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,27 @@ def _is_pid_alive(pid: int) -> bool:
 
 
 class TestSidecarRunner(unittest.TestCase):
+    def test_desktop_requirements_include_all_core_requirements(self):
+        def _parse_pkg_names(req_path: Path) -> set[str]:
+            names: set[str] = set()
+            for raw in req_path.read_text(encoding="utf-8").splitlines():
+                line = raw.split("#", 1)[0].strip()
+                if not line or line.startswith("-"):
+                    continue
+                match = re.match(r"^([A-Za-z0-9._-]+)", line)
+                if match:
+                    names.add(re.sub(r"[-_.]+", "-", match.group(1)).lower())
+            return names
+
+        core_pkgs = _parse_pkg_names(SERVER_DIR / "requirements.txt")
+        desktop_pkgs = _parse_pkg_names(SERVER_DIR / "requirements-desktop.txt")
+        missing = sorted(core_pkgs - desktop_pkgs)
+        self.assertEqual(
+            missing,
+            [],
+            f"server/requirements-desktop.txt is missing core packages: {missing}",
+        )
+
     def test_default_cors_origins_has_no_tauri_and_includes_electron_prod(self):
         with tempfile.TemporaryDirectory(prefix="amadeus_cors_test_") as tmp_dir:
             env = os.environ.copy()
