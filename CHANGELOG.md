@@ -29,6 +29,9 @@ All notable changes to OpenAmadeus are documented in this file.
 - Enforced SSRF validation on all non-loopback custom endpoint URLs (`AMADEUS_LLM_ALLOWED_HOSTS` allowlist for LAN hosts).
 - Ensured API keys are never echoed in logs, `/api/health`, `/api/llm/status`, `/api/llm/catalog`, or error responses.
 
+### Notes & Caveats
+- **Small / very weak models warning:** Very small local models (e.g. 1B–4B) or heavily constrained free-tier models can degrade OpenAmadeus's experience — expect weaker persona consistency, missing or malformed emotion/pose/camera and `<ja>` TTS tags, unreliable MCP tool calls or JSON memory consolidation, occasional scratchpad/reasoning leakage, or slower/timed-out responses (especially on CPU). For best results, keep a capable model at priority `#1` (e.g., Gemini Flash / Flash-Lite, Groq 70B+/120B, or 7B–14B+ local models with tool/vision support) and use smaller or free models as cascade backups.
+
 ## [0.6.3] - 2026-12-18
 
 ### Added
