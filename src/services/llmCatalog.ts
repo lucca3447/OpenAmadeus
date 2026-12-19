@@ -162,7 +162,8 @@ export function isGroqKey(key: string): boolean {
 }
 
 export function isGeminiKey(key: string): boolean {
-  return key.trim().startsWith('AIza');
+  const trimmed = key.trim();
+  return trimmed.startsWith('AIza') || trimmed.startsWith('AQ.');
 }
 
 export type CloudKeyFormat = 'empty' | 'groq' | 'openrouter' | 'gemini' | 'unknown';

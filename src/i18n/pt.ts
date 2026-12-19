@@ -364,7 +364,7 @@ export const PT_UI_TEXT = {
     },
     cortexSec: {
       primaryKeyLabel: 'Chave Primária do Córtex (Groq / Gemini / OpenRouter)',
-      keyProvidersDesc: 'Suporta chaves Groq Cloud (gsk_...), Google Gemini (AIzaSy...) ou OpenRouter (sk-or-...).',
+      keyProvidersDesc: 'Suporta chaves Groq Cloud (gsk_...), Google Gemini (AIza... / AQ....) ou OpenRouter (sk-or-...).',
       keyPlaceholder: 'Insira sua chave (gsk_... / AIzaSy... / sk-or-...)',
       testConnBtn: 'TESTAR CONEXÃO',
       testingBtn: 'TESTANDO...',
@@ -445,7 +445,7 @@ export const PT_UI_TEXT = {
       serverEnvOverridden: 'sobrescrito pela chave primária do navegador',
       activeCooldownsLabel: 'Em cooldown:',
       invalidKeyFormatBadge: 'FORMATO INVÁLIDO',
-      invalidKeyFormatHint: 'Prefixo não reconhecido. Esperado gsk_... (Groq), AIza... (Gemini) ou sk-or-... (OpenRouter).',
+      invalidKeyFormatHint: 'Prefixo não reconhecido. Esperado gsk_... (Groq), AIza... / AQ.... (Gemini) ou sk-or-... (OpenRouter).',
       noCloudKeyBadge: 'SEM CHAVE CLOUD',
       strictConflictWarning: 'Modo FIXO ativo: o failover para chaves de outros provedores ou LLM Local está bloqueado. Apenas chaves reservas do mesmo provedor rotacionam mantendo o modelo travado.',
       enableCascadeBtn: 'ATIVAR CASCATA',

@@ -44,6 +44,7 @@ assert.equal(detectCloudKeyFormat(''), 'empty');
 assert.equal(detectCloudKeyFormat('gsk_123'), 'groq');
 assert.equal(detectCloudKeyFormat('sk-or-v1-123'), 'openrouter');
 assert.equal(detectCloudKeyFormat('AIzaSy123'), 'gemini');
+assert.equal(detectCloudKeyFormat('AQ.Ab8RN6testKey'), 'gemini');
 assert.equal(detectCloudKeyFormat('qualquer_coisa'), 'unknown');
 
 console.log('llmCatalog.check: all checks passed');

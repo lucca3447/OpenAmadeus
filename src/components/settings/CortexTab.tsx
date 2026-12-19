@@ -153,7 +153,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
 
   const primaryTrimmed = tempApiKey.trim();
   const primaryFmt = detectCloudKeyFormat(primaryTrimmed);
-  const primaryIsInvalid = primaryFmt === 'unknown';
+  const primaryIsInvalid = primaryFmt === 'unknown' && !testResult?.ok;
   const localConfigured = Boolean(
     (llmSettings.localLlmBaseUrl || '').trim() ||
       (llmSettings.localLlmModel || '').trim() ||
@@ -199,10 +199,9 @@ export const CortexTab: React.FC<CortexTabProps> = ({
   const handlePromoteBackupKey = (keyToPromote: string) => {
     const prevPrimary = tempApiKey.trim();
     const remaining = backupKeys.filter((k) => k !== keyToPromote);
-    const nextBackups =
-      prevPrimary && detectCloudKeyFormat(prevPrimary) !== 'unknown'
-        ? parseMultiApiKeys([prevPrimary, ...remaining])
-        : remaining;
+    const nextBackups = prevPrimary
+      ? parseMultiApiKeys([prevPrimary, ...remaining])
+      : remaining;
     if (onSavePrimaryKey) {
       onSavePrimaryKey(keyToPromote);
     } else {

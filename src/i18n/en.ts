@@ -364,7 +364,7 @@ export const EN_UI_TEXT = {
     },
     cortexSec: {
       primaryKeyLabel: 'Primary Cortex Key (Groq / Gemini / OpenRouter)',
-      keyProvidersDesc: 'Supports Groq Cloud (gsk_...), Google Gemini (AIzaSy...), or OpenRouter (sk-or-...) keys.',
+      keyProvidersDesc: 'Supports Groq Cloud (gsk_...), Google Gemini (AIza... / AQ....), or OpenRouter (sk-or-...) keys.',
       keyPlaceholder: 'Enter your API key (gsk_... / AIzaSy... / sk-or-...)',
       testConnBtn: 'TEST CONNECTION',
       testingBtn: 'TESTING...',
@@ -445,7 +445,7 @@ export const EN_UI_TEXT = {
       serverEnvOverridden: 'overridden by browser primary key',
       activeCooldownsLabel: 'In cooldown:',
       invalidKeyFormatBadge: 'INVALID FORMAT',
-      invalidKeyFormatHint: 'Unrecognized prefix. Expected gsk_... (Groq), AIza... (Gemini), or sk-or-... (OpenRouter).',
+      invalidKeyFormatHint: 'Unrecognized prefix. Expected gsk_... (Groq), AIza... / AQ.... (Gemini), or sk-or-... (OpenRouter).',
       noCloudKeyBadge: 'NO CLOUD KEY',
       strictConflictWarning: 'Strict mode is ON: failover to other providers or Local LLM is blocked. Only backup keys for the same provider will rotate while keeping the locked model.',
       enableCascadeBtn: 'ENABLE CASCADE',

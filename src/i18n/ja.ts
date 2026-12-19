@@ -364,7 +364,7 @@ export const JA_UI_TEXT = {
     },
     cortexSec: {
       primaryKeyLabel: 'コルテックス・プライマリキー (Groq / Gemini / OpenRouter)',
-      keyProvidersDesc: 'Groq Cloud (gsk_...)、Google Gemini (AIzaSy...)、OpenRouter (sk-or-...) に対応。',
+      keyProvidersDesc: 'Groq Cloud (gsk_...)、Google Gemini (AIza... / AQ....)、OpenRouter (sk-or-...) に対応。',
       keyPlaceholder: 'APIキーを入力 (gsk_... / AIzaSy... / sk-or-...)',
       testConnBtn: '接続テスト',
       testingBtn: 'テスト中...',
@@ -445,7 +445,7 @@ export const JA_UI_TEXT = {
       serverEnvOverridden: 'ブラウザのプライマリキーで上書き中',
       activeCooldownsLabel: 'クールダウン中:',
       invalidKeyFormatBadge: '形式エラー',
-      invalidKeyFormatHint: '接頭辞が不明です。gsk_... (Groq)、AIza... (Gemini)、sk-or-... (OpenRouter) を入力してください。',
+      invalidKeyFormatHint: '接頭辞が不明です。gsk_... (Groq)、AIza... / AQ.... (Gemini)、sk-or-... (OpenRouter) を入力してください。',
       noCloudKeyBadge: 'クラウドキー未設定',
       strictConflictWarning: '固定モードONのため、別プロバイダーの予備キーやローカルLLMへのフェイルオーバーが停止しています。同一プロバイダーの予備キーのみ切り替わります。',
       enableCascadeBtn: 'カスケードを有効化',
