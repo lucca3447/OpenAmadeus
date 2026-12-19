@@ -86,6 +86,22 @@ export interface BackendHealth {
   };
   activeLlmProvider?: string;
   vramProfile?: string;
+  cognitiveWorker?: {
+    workerRunning: boolean;
+    queueDepth: number;
+    circuitOpen: boolean;
+    circuitCooldownRemainingSec: number | null;
+    consecutiveFailures: number;
+    activeBgTargetsCount: number;
+    lastStatus: string | null;
+    lastErrorCode: string | null;
+    lastError: string | null;
+    lastProvider: string | null;
+    lastModel: string | null;
+    lastRunAt: number | null;
+    lastFactsSaved: number;
+    coreMemoryBlocks: number;
+  };
 }
 
 export interface EnvConnectionSummary {

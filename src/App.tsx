@@ -330,6 +330,11 @@ export const App: React.FC = () => {
     [activePersonaId]
   );
 
+  const handleOpenMemoryModal = useCallback(() => {
+    setIsMemoryModalOpen(true);
+    void refreshPersonaMemories(backendHealth ?? undefined, activePersonaId);
+  }, [refreshPersonaMemories, backendHealth, activePersonaId]);
+
   const handleRetryBackend = useCallback(async () => {
     if (bootRetryTimerRef.current !== null) {
       window.clearTimeout(bootRetryTimerRef.current);
@@ -999,7 +1004,7 @@ export const App: React.FC = () => {
               onSelectSession={handleSelectSession}
               onNewSession={() => handleNewSession()}
               onDeleteSession={handleDeleteSession}
-              onOpenMemory={() => setIsMemoryModalOpen(true)}
+              onOpenMemory={handleOpenMemoryModal}
               onOpenSettings={() => handleOpenSettingsWithSection('cortex')}
               backendHealth={backendHealth}
         backendChecked={backendChecked}
@@ -1164,7 +1169,7 @@ export const App: React.FC = () => {
                 streamEnabled={Boolean(voiceSettings.stream)}
                 onToggleStream={handleToggleStream}
                 isQwen={(voiceSettings.engine || 'qwen3') === 'qwen3'}
-                onOpenMemory={() => setIsMemoryModalOpen(true)}
+                onOpenMemory={handleOpenMemoryModal}
                 onOpenSettings={() => handleOpenSettingsWithSection('cortex')}
                 onEndCall={handleEndCall}
                 disabled={isProcessing}
