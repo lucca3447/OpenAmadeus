@@ -11,12 +11,14 @@ from app.core.media_policy import validate_allowed_media_url
 from app.db.memory_store import memory_store
 from app.schemas.tools import ToolCallRequest, ToolExecutionEvent
 from app.services.emotion_service import is_scratchpad_or_reasoning, strip_thinking_tags
+from app.services.llm.codecs import gemini_complete_turn, openai_complete_turn
 from app.services.llm.gemini import (
     GeminiError,
     build_gemini_generation_config,
     gemini_request,
     is_gemini_retryable_400,
 )
+from app.services.llm.targets import ProviderTarget, build_cloud_target
 from app.services.mcp.approval_copy import (  # noqa: F401 - re-exported for callers/tests
     build_approval_prompt_reply,
     build_approval_resolution_reply,
@@ -322,10 +324,12 @@ async def run_non_streaming_tool_loop(
     registry: MCPRegistry = mcp_registry,
     store: Any = memory_store,
     metrics: MetricsRegistry = metrics_registry,
+    target: Optional[ProviderTarget] = None,
 ) -> Tuple[str, str, str, int, float, float, List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Runs bounded tool-calling loop for /api/chat across Groq, OpenRouter, and Gemini."""
-    is_groq = provider == "groq"
-    is_openrouter = provider == "openrouter"
+    """Runs bounded tool-calling loop for /api/chat across Groq, OpenRouter, Local/OpenAI-compat, and Gemini."""
+    eff_target = target or build_cloud_target(api_key)
+    is_openai_codec = eff_target.codec == "openai"
+    is_groq = eff_target.provider == "groq"
     openai_tools = registry.to_openai_tools()
     gemini_decls = registry.to_gemini_declarations()
 
@@ -346,69 +350,18 @@ async def run_non_streaming_tool_loop(
 
         for candidate in step_candidates:
             try:
-                if is_groq or is_openrouter:
-                    url = (
-                        "https://api.groq.com/openai/v1/chat/completions"
-                        if is_groq
-                        else "https://openrouter.ai/api/v1/chat/completions"
+                if is_openai_codec:
+                    raw_str, parsed_calls = await openai_complete_turn(
+                        client,
+                        eff_target,
+                        candidate,
+                        messages_or_contents,
+                        max_tokens=2048,
+                        enable_reasoning=False,
+                        tools=(openai_tools if include_tools and openai_tools else None),
+                        timeout_sec=45.0 if eff_target.is_local else 35.0,
                     )
-                    headers = {
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                    }
-                    if is_openrouter:
-                        headers["HTTP-Referer"] = "http://localhost:5173"
-                        headers["X-Title"] = "OpenAmadeus"
-                    body: Dict[str, Any] = {
-                        "model": candidate,
-                        "messages": messages_or_contents,
-                        "temperature": 0.85,
-                        "max_tokens": 2048,
-                        "presence_penalty": 0.4,
-                        "frequency_penalty": 0.4,
-                    }
-                    if is_openrouter:
-                        body["include_reasoning"] = False
-                    if include_tools and openai_tools:
-                        body["tools"] = openai_tools
-                        body["tool_choice"] = "auto"
-
-                    try:
-                        res = await client.post(url, headers=headers, json=body)
-                    except httpx.HTTPError as http_err:
-                        last_err = GeminiError(0, f"Erro de conexão ({candidate}): {type(http_err).__name__}: {http_err}")
-                        if allow_fallback:
-                            fallback_attempts += 1
-                            continue
-                        raise last_err
-                    if res.status_code != 200:
-                        err_body = res.text
-                        if not allow_fallback:
-                            raise GeminiError(res.status_code, f"[MODO FIXO • {candidate}] {err_body}")
-                        is_retryable = (
-                            res.status_code in (400, 404, 429, 502, 503)
-                            or "decommissioned" in err_body.lower()
-                            or "rate_limit" in err_body.lower()
-                            or "rate limit" in err_body.lower()
-                        )
-                        if is_retryable:
-                            fallback_attempts += 1
-                            last_err = GeminiError(res.status_code, err_body)
-                            continue
-                        raise GeminiError(res.status_code, err_body)
-
-                    try:
-                        data = res.json()
-                    except ValueError as json_err:
-                        last_err = GeminiError(502, f"JSON inválido ({candidate}): {json_err}")
-                        if allow_fallback:
-                            fallback_attempts += 1
-                            continue
-                        raise last_err
-                    choice_msg = (data.get("choices") or [{}])[0].get("message") or {}
-                    step_tool_calls = _extract_openai_tool_calls(choice_msg) if include_tools else []
-                    raw_content = choice_msg.get("content")
-                    raw_str = raw_content if isinstance(raw_content, str) else ""
+                    step_tool_calls = parsed_calls if include_tools else []
                     if include_tools and not step_tool_calls and raw_str:
                         step_tool_calls = extract_leaked_text_tool_calls(raw_str, registry)
                     step_text = strip_thinking_tags(strip_leaked_text_tool_calls(raw_str))
@@ -421,36 +374,24 @@ async def run_non_streaming_tool_loop(
                         continue
 
                     locked_candidate = candidate
-                    used_model = f"{candidate} (Groq LPU)" if is_groq else f"{candidate.replace(':free', '')} (OpenRouter)"
+                    clean_name = candidate if (is_groq or eff_target.is_local) else candidate.replace(":free", "")
+                    used_model = f"{clean_name} {eff_target.suffix}".strip()
                     last_err = None
                     break
                 else:
-                    payload: Dict[str, Any] = {
-                        "contents": messages_or_contents,
-                        "systemInstruction": {"parts": [{"text": system_prompt}]},
-                        "generationConfig": build_gemini_generation_config(candidate),
-                    }
-                    if include_tools and gemini_decls:
-                        payload["tools"] = [{"functionDeclarations": gemini_decls}]
-                    try:
-                        data = await gemini_request(
-                            client, "POST", f"models/{candidate}:generateContent", api_key, payload
-                        )
-                    except GeminiError as exc:
-                        last_err = exc
-                        if allow_fallback and (
-                            exc.code in (0, 404, 429, 503) or is_gemini_retryable_400(exc.code, exc.message)
-                        ):
-                            fallback_attempts += 1
-                            continue
-                        raise
-
-                    cand = (data.get("candidates") or [{}])[0]
-                    parts = (cand.get("content") or {}).get("parts") or []
-                    step_tool_calls = _extract_gemini_function_calls(parts) if include_tools else []
-                    raw_gemini_text = "".join(
-                        p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
-                    ).strip()
+                    gemini_tools = [{"functionDeclarations": gemini_decls}] if (include_tools and gemini_decls) else None
+                    raw_gemini_text, parsed_calls = await gemini_complete_turn(
+                        client,
+                        eff_target.api_key,
+                        candidate,
+                        system_prompt,
+                        messages_or_contents,
+                        max_output_tokens=4096,
+                        enable_reasoning=False,
+                        gemini_tools=gemini_tools,
+                    )
+                    step_tool_calls = parsed_calls if include_tools else []
+                    raw_gemini_text = (raw_gemini_text or "").strip()
                     if include_tools and not step_tool_calls and raw_gemini_text:
                         step_tool_calls = extract_leaked_text_tool_calls(raw_gemini_text, registry)
                     step_text = strip_leaked_text_tool_calls(raw_gemini_text)
@@ -468,8 +409,8 @@ async def run_non_streaming_tool_loop(
                     break
             except GeminiError as exc:
                 last_err = exc
-                is_retryable_err = exc.code in (0, 404, 429, 502, 503) or (
-                    exc.code == 400 if (is_groq or is_openrouter) else is_gemini_retryable_400(exc.code, exc.message)
+                is_retryable_err = exc.code in (0, 404, 429, 502, 503, 504) or (
+                    exc.code == 400 if is_openai_codec else is_gemini_retryable_400(exc.code, exc.message)
                 )
                 if allow_fallback and is_retryable_err:
                     fallback_attempts += 1
@@ -518,7 +459,7 @@ async def run_non_streaming_tool_loop(
                 pending_approvals,
             )
 
-        if is_groq or is_openrouter:
+        if is_openai_codec:
             append_openai_tool_exchange(messages_or_contents, step_text, step_tool_calls, llm_results)
         else:
             append_gemini_tool_exchange(messages_or_contents, step_text, step_tool_calls, llm_results)

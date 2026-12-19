@@ -14,11 +14,20 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.config import (
     API_BASE_GEMINI,
+    API_BASE_GROQ,
+    API_BASE_OPENROUTER,
     GROQ_BG_MODELS,
+    OPENROUTER_FREE_MODELS,
     PREFERRED_BG_GEMINI_MODELS,
 )
 from app.services.llm.gemini import get_candidate_models
 from app.services.llm.groq import get_groq_candidate_models
+from app.services.llm.targets import (
+    build_cloud_target,
+    build_local_target,
+    resolve_env_api_keys,
+    validate_llm_base_url,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -211,21 +220,41 @@ def _build_candidates() -> List[Tuple[str, str, str]]:
     if pref == "off":
         return []
 
-    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    groq_key = (os.environ.get("GROQ_API_KEY") or "").strip()
+    gemini_keys = resolve_env_api_keys("gemini")
+    groq_keys = resolve_env_api_keys("groq")
+    openrouter_keys = resolve_env_api_keys("openrouter")
+
     gemini_override = (os.environ.get("AMADEUS_BG_GEMINI_MODEL") or "").strip()
     groq_override = (os.environ.get("AMADEUS_BG_GROQ_MODEL") or "").strip()
+    openrouter_override = (os.environ.get("AMADEUS_BG_OPENROUTER_MODEL") or "").strip()
 
     gemini_models = [gemini_override] if gemini_override else list(PREFERRED_BG_GEMINI_MODELS)
     groq_models = [groq_override] if groq_override else list(GROQ_BG_MODELS)
+    openrouter_models = [openrouter_override] if openrouter_override else list(OPENROUTER_FREE_MODELS[:3])
 
     candidates: List[Tuple[str, str, str]] = []
-    if pref in ("auto", "gemini") and gemini_key:
-        for m in gemini_models:
-            candidates.append(("gemini", gemini_key, m))
-    if pref in ("auto", "groq") and groq_key:
-        for m in groq_models:
-            candidates.append(("groq", groq_key, m))
+    if pref in ("auto", "gemini") and gemini_keys:
+        for k in gemini_keys:
+            for m in gemini_models:
+                candidates.append(("gemini", k, m))
+    if pref in ("auto", "groq") and groq_keys:
+        for k in groq_keys:
+            for m in groq_models:
+                candidates.append(("groq", k, m))
+    if pref in ("auto", "openrouter") and openrouter_keys:
+        for k in openrouter_keys:
+            for m in openrouter_models:
+                candidates.append(("openrouter", k, m))
+
+    # Cloud-first in auto mode: only use Local LLM in background when 100% offline (no cloud keys) or explicit AMADEUS_BG_PROVIDER=local.
+    local_url = (os.environ.get("AMADEUS_LOCAL_LLM_URL") or "").strip()
+    local_model = (
+        (os.environ.get("AMADEUS_BG_LOCAL_MODEL") or "").strip()
+        or (os.environ.get("AMADEUS_LOCAL_LLM_MODEL") or "").strip()
+    )
+    if local_url and local_model and (pref == "local" or (pref == "auto" and not candidates)):
+        local_key = (os.environ.get("OPENAI_COMPAT_API_KEY") or "").strip()
+        candidates.append(("local", f"{local_url}|{local_key}", local_model))
     return candidates
 
 
@@ -296,22 +325,44 @@ async def _call_gemini(
     return 200, text, ""
 
 
-async def _call_groq(
+async def _call_openai_compat_bg(
     client: httpx.AsyncClient,
+    provider: str,
     api_key: str,
     model: str,
     messages: List[Dict[str, str]],
     timeout_sec: float,
 ) -> Tuple[int, str, str]:
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    payload = {
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    if provider == "groq":
+        url = _GROQ_CHAT_URL
+        headers["Authorization"] = f"Bearer {api_key}"
+    elif provider == "openrouter":
+        url = f"{API_BASE_OPENROUTER}/chat/completions"
+        headers["Authorization"] = f"Bearer {api_key}"
+        headers["HTTP-Referer"] = "http://localhost:5173"
+        headers["X-Title"] = "OpenAmadeus"
+    else:
+        raw_url, _, token = api_key.partition("|")
+        validated_url, err = await validate_llm_base_url(raw_url)
+        if not validated_url:
+            return 400, "", err or "Local LLM URL rejected by SSRF guard"
+        url = f"{validated_url}/chat/completions"
+        if token.strip():
+            headers["Authorization"] = f"Bearer {token.strip()}"
+
+    payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": 2048,
         "response_format": {"type": "json_object"},
     }
-    res = await client.post(_GROQ_CHAT_URL, headers=headers, json=payload, timeout=timeout_sec)
+    res = await client.post(url, headers=headers, json=payload, timeout=timeout_sec)
+    if res.status_code == 400 and provider == "local":
+        # Some local models reject response_format json_object; retry once without it.
+        payload.pop("response_format", None)
+        res = await client.post(url, headers=headers, json=payload, timeout=timeout_sec)
     if res.status_code != 200:
         return res.status_code, "", res.text[:300]
 
@@ -321,6 +372,16 @@ async def _call_groq(
         return 502, "", "Invalid JSON response"
     content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
     return 200, str(content), ""
+
+
+async def _call_groq(
+    client: httpx.AsyncClient,
+    api_key: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    timeout_sec: float,
+) -> Tuple[int, str, str]:
+    return await _call_openai_compat_bg(client, "groq", api_key, model, messages, timeout_sec)
 
 
 async def complete_background(
@@ -388,8 +449,8 @@ async def complete_background(
                             gemini_contents, gemini_schema, timeout_sec,
                         )
                     else:
-                        status, raw_text, err_body = await _call_groq(
-                            http_client, api_key, model, groq_messages, timeout_sec,
+                        status, raw_text, err_body = await _call_openai_compat_bg(
+                            http_client, provider, api_key, model, groq_messages, timeout_sec,
                         )
                 except Exception as exc:
                     last_error = f"{provider}:{model} request error: {exc}"
@@ -434,7 +495,7 @@ async def complete_background(
             # on quota/network/server failures jump directly to next provider
             next_idx = idx + 1
             if (http_failed_code is not None and http_failed_code not in (400, 404)) or provider_done:
-                while next_idx < len(candidates) and candidates[next_idx][0] == provider:
+                while next_idx < len(candidates) and candidates[next_idx][0] == provider and candidates[next_idx][1] == api_key:
                     next_idx += 1
             elif (
                 http_failed_code in (400, 404)

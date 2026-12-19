@@ -55,6 +55,8 @@ async def text_to_speech(req: TTSRequest):
             allow_fallback=req.allow_fallback if req.allow_fallback is not None else True,
             allowed_fallbacks=req.allowed_fallbacks,
             lang=req.lang or "pt",
+            vram_profile=req.vram_profile,
+            auto_offload_local_tts=req.auto_offload_local_tts,
             metrics_out=tts_meta,
         )
     except EmptySpeakableTextError:
@@ -69,6 +71,8 @@ async def text_to_speech(req: TTSRequest):
         headers["X-TTS-Mode"] = str(tts_meta.get("mode", "unknown"))
         if tts_meta.get("handshake_ms") is not None:
             headers["X-TTS-Handshake-Ms"] = str(tts_meta["handshake_ms"])
+        if tts_meta.get("vram_action"):
+            headers["X-TTS-VRAM-Action"] = str(tts_meta["vram_action"])
     if "L16" in content_type:
         headers["X-Audio-Format"] = "pcm_s16le"
         headers["X-Sample-Rate"] = "24000"

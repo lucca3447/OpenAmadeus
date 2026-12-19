@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 import httpx
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
@@ -74,6 +74,13 @@ from app.services.llm.providers import (
     resolve_api_key as _resolve_api_key,
     resolve_api_keys as _resolve_api_keys,
 )
+from app.services.llm.targets import (
+    ProviderTarget,
+    build_cloud_target,
+    has_cross_provider_backups as _has_cross_provider_backups,
+    resolve_provider_targets as _resolve_provider_targets,
+)
+from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import complete_local_vlm
 from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
 from app.services.llm.sentence_stream import extract_ja_tts
@@ -145,27 +152,57 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             for t in (client_history or [])[-MAX_HISTORY_MESSAGES:]
         ]
 
-    def _resolve_vision_route(self, req: ChatRequest, api_keys: List[str], allow_fallback: bool) -> Dict[str, Any]:
+    def _resolve_vision_route(
+        self,
+        req: ChatRequest,
+        targets_or_keys: Sequence[Any],
+        allow_fallback: bool,
+    ) -> Dict[str, Any]:
         images = list(getattr(req, "images", None) or [])
         text_atts = list(getattr(req, "textAttachments", None) or [])
         vcfg = getattr(req, "visionConfig", None)
+        lcfg = getattr(req, "llmConfig", None)
         require_vision = bool(getattr(req, "requireVision", False)) or bool(images)
         mode = getattr(vcfg, "mode", "auto") if vcfg else "auto"
         is_local_vision = require_vision and mode == "local"
         dedicated_key = (getattr(vcfg, "dedicatedApiKey", None) or "").strip() if vcfg else ""
         is_dedicated_cloud = require_vision and mode == "dedicated_cloud" and bool(dedicated_key)
 
-        if is_dedicated_cloud:
-            effective_keys = [dedicated_key]
-            if allow_fallback:
-                effective_keys.extend(k for k in api_keys if k != dedicated_key)
-        else:
-            effective_keys = list(api_keys)
+        base_targets: List[ProviderTarget] = [
+            t if isinstance(t, ProviderTarget) else build_cloud_target(str(t))
+            for t in (targets_or_keys or [])
+            if t
+        ]
 
+        vram_vision_offloaded = False
+        vram_vision_paused = False
+        if is_local_vision:
+            offload_vis, _ = vram_coordinator.should_offload_local_vision(
+                profile_override=getattr(lcfg, "vramProfile", None) if lcfg else None,
+                auto_offload_local_vision_override=getattr(lcfg, "autoOffloadLocalVision", None) if lcfg else None,
+            )
+            if offload_vis:
+                cloud_targets = [t for t in base_targets if not t.is_local]
+                if cloud_targets:
+                    is_local_vision = False
+                    vram_vision_offloaded = True
+                    base_targets = cloud_targets + [t for t in base_targets if t.is_local]
+                else:
+                    vram_vision_paused = True
+
+        if is_dedicated_cloud:
+            ded_target = build_cloud_target(dedicated_key)
+            effective_targets = [ded_target]
+            if allow_fallback:
+                effective_targets.extend(t for t in base_targets if t.api_key != dedicated_key)
+        else:
+            effective_targets = list(base_targets)
+
+        effective_keys = [t.api_key for t in effective_targets if t.api_key]
         is_gemini_target = (
             not is_local_vision
-            and bool(effective_keys)
-            and detect_provider(effective_keys[0]) == "gemini"
+            and bool(effective_targets)
+            and effective_targets[0].provider == "gemini"
         )
         char_budget = (
             VISION_GEMINI_TOTAL_ATTACHMENT_CHARS
@@ -181,7 +218,10 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             "mode": mode,
             "is_local_vision": is_local_vision,
             "is_dedicated_cloud": is_dedicated_cloud,
+            "effective_targets": effective_targets,
             "effective_keys": effective_keys,
+            "vram_vision_offloaded": vram_vision_offloaded,
+            "vram_vision_paused": vram_vision_paused,
             "char_budget": char_budget,
             "redact_secrets": redact_secrets,
         }
@@ -544,16 +584,16 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         t_start = time.perf_counter()
         allow_model_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
         allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
-        base_api_keys = _resolve_api_keys(req)
-        vroute = self._resolve_vision_route(req, base_api_keys, allow_model_fallback)
-        api_keys = vroute["effective_keys"]
-        api_key = api_keys[0] if api_keys else ""
+        lcfg = getattr(req, "llmConfig", None)
+        base_targets = await _resolve_provider_targets(req)
+        vroute = self._resolve_vision_route(req, base_targets, allow_model_fallback)
+        active_targets: List[ProviderTarget] = list(vroute["effective_targets"])
         is_local_vision = vroute["is_local_vision"]
         t_rag0 = time.perf_counter()
         ctx, system_prompt = await asyncio.to_thread(
             self._prepare_turn_context,
             req,
-            bool(api_key) or is_local_vision,
+            bool(active_targets) or is_local_vision,
             char_budget=vroute["char_budget"],
             redact_secrets=vroute["redact_secrets"],
         )
@@ -572,7 +612,16 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         silent_no_comment = bool(getattr(req, "silentNoComment", False)) or is_proactive_vision
         secrets_redacted = int(visual_parts["secrets_redacted"])
 
-        if not api_key and not is_local_vision:
+        if vroute.get("vram_vision_paused") and is_proactive_vision:
+            return ChatResponse(
+                response="",
+                emotion="neutral",
+                recalledMemories=[],
+                sessionId=session_id,
+                noComment=True,
+            )
+
+        if not active_targets and not is_local_vision:
             if is_proactive_vision:
                 return ChatResponse(
                     response="",
@@ -656,12 +705,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 affectState=affect_snapshot,
             )
 
-        active_keys = api_keys if allow_model_fallback else api_keys[:1]
-        provider = "local_vlm" if is_local_vision else detect_provider(api_key)
+        first_target = active_targets[0] if active_targets else None
+        provider = "local_vlm" if is_local_vision else (first_target.provider if first_target else "offline")
         cold_start = (
             False
-            if is_local_vision
-            else metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+            if (is_local_vision or first_target is None)
+            else metrics_registry.mark_llm_cold_start(first_target.cooldown_key)
         )
         model_discovery_ms = 0.0
         fallback_attempts = 0
@@ -679,6 +728,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
 
             if is_local_vision:
                 vcfg = vroute["vcfg"]
+                await vram_coordinator.prepare_for_local_llm(
+                    model=getattr(vcfg, "localModel", None) or "",
+                    base_url=getattr(vcfg, "localBaseUrl", None) or "",
+                    profile_override=getattr(lcfg, "vramProfile", None) if lcfg else None,
+                    auto_offload_local_tts_override=getattr(lcfg, "autoOffloadLocalTts", None) if lcfg else None,
+                )
                 async with self._llm_client(60.0) as client:
                     raw_reply, used_model, llm_total_ms = await complete_local_vlm(
                         client,
@@ -693,25 +748,29 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                         silent_no_comment=silent_no_comment,
                     )
             else:
-                is_groq = provider == "groq"
-                is_openrouter = provider == "openrouter"
-
-                for prov_idx, current_key in enumerate(active_keys):
-                    api_key = current_key
-                    provider = detect_provider(api_key)
-                    is_groq = provider == "groq"
-                    is_openrouter = provider == "openrouter"
+                for prov_idx, current_target in enumerate(active_targets):
+                    provider = current_target.provider
+                    api_key = current_target.api_key
                     if prov_idx > 0:
-                        cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+                        cold_start = metrics_registry.mark_llm_cold_start(current_target.cooldown_key)
+                    same_provider_rotation = prov_idx > 0 and current_target.provider == active_targets[0].provider
                     effective_preferred = (
                         ""
-                        if (prov_idx > 0 or vroute["is_dedicated_cloud"])
+                        if ((prov_idx > 0 and not same_provider_rotation) or vroute["is_dedicated_cloud"])
                         else preferred_model
                     )
                     if require_vision and effective_preferred and not is_vision_capable_model(provider, effective_preferred):
                         # Auto-promote only this visual turn without mutating the user's text model preference.
                         effective_preferred = ""
                     effective_allow_fb = allow_model_fallback or (require_vision and not effective_preferred)
+
+                    if current_target.is_local:
+                        await vram_coordinator.prepare_for_local_llm(
+                            model=effective_preferred or current_target.default_model,
+                            base_url=current_target.base_url,
+                            profile_override=getattr(lcfg, "vramProfile", None) if lcfg else None,
+                            auto_offload_local_tts_override=getattr(lcfg, "autoOffloadLocalTts", None) if lcfg else None,
+                        )
 
                     try:
                         raw_reply = ""
@@ -720,7 +779,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                         tool_events = []
                         pending_approvals = []
 
-                        async with self._llm_client(45.0 if require_vision else 35.0) as client:
+                        req_timeout = 60.0 if current_target.is_local else (45.0 if require_vision else 35.0)
+                        async with self._llm_client(req_timeout) as client:
                             candidates, disc_ms = await discover_candidates(
                                 client,
                                 provider,
@@ -730,6 +790,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                 effective_preferred,
                                 require_vision=require_vision,
                                 strict_vision=require_vision,
+                                target=current_target,
                             )
                             if disc_ms > 0:
                                 model_discovery_ms = disc_ms
@@ -739,7 +800,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     400,
                                     f"[VISÃO] Nenhum modelo com suporte a imagem disponível em '{provider}'.",
                                 )
-                                if allow_model_fallback and prov_idx + 1 < len(active_keys):
+                                if allow_model_fallback and prov_idx + 1 < len(active_targets):
                                     fallback_attempts += 1
                                     continue
                                 raise no_vis_err
@@ -747,7 +808,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                             if tools_active:
                                 msgs_or_contents = (
                                     _build_openai_messages(system_prompt or "", history_turns, effective_user_prompt, images=images)
-                                    if provider in ("groq", "openrouter")
+                                    if current_target.codec == "openai"
                                     else _build_gemini_contents(history_turns, effective_user_prompt, images=images)
                                 )
                                 (
@@ -772,13 +833,14 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     model_discovery_ms=model_discovery_ms,
                                     allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
                                     canonical_voice=bool(getattr(req, "canonicalVoice", False)),
+                                    target=current_target,
                                 )
                                 fallback_attempts += loop_fallbacks
                                 if not require_vision:
-                                    if is_groq and used_model:
-                                        self.model_cache[api_key[-8:]] = used_model.split(" ")[0]
+                                    if current_target.codec == "openai" and used_model:
+                                        self.model_cache[current_target.cache_fp] = used_model.split(" ")[0]
                                     elif selected_gemini_model:
-                                        self.model_cache[api_key[-8:]] = selected_gemini_model
+                                        self.model_cache[current_target.cache_fp] = selected_gemini_model
                             else:
                                 raw_reply, used_model, selected_gemini_model, comp_fallbacks, llm_total_ms = await complete_chat(
                                     client,
@@ -791,45 +853,68 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     effective_allow_fb,
                                     self.model_cache,
                                     images=images,
-                                    timeout_sec=45.0 if require_vision else 35.0,
+                                    timeout_sec=req_timeout,
                                     silent_no_comment=silent_no_comment,
                                     max_tokens=req_max_tokens,
                                     enable_reasoning=bool(getattr(req, "enableReasoning", False)),
                                     fallback_hops_out=fallback_hops,
+                                    target=current_target,
                                 )
                                 fallback_attempts += comp_fallbacks
+                        clear_provider_cooldown(current_target.cooldown_key)
                         clear_provider_cooldown(provider)
+                        if not current_target.is_local:
+                            vram_coordinator.clear_local_llm_active()
                         break
                     except httpx.HTTPError as http_err:
                         prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
-                        if allow_model_fallback and prov_idx + 1 < len(active_keys):
-                            mark_provider_cooldown(provider)
+                        can_failover_next = prov_idx + 1 < len(active_targets) and (
+                            allow_model_fallback or current_target.provider == active_targets[prov_idx + 1].provider
+                        )
+                        if can_failover_next:
+                            mark_provider_cooldown(current_target.cooldown_key)
                             fallback_attempts += 1
                             if len(fallback_hops) < 8:
                                 fallback_hops.append(f"{provider}:http")
                             logger.warning(
-                                "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
-                                provider,
+                                "[OpenAmadeus Core] Target '%s' HTTP error (%s); failing over...",
+                                current_target.cooldown_key,
                                 type(http_err).__name__,
                             )
                             continue
+                        if not allow_model_fallback and _has_cross_provider_backups(req, current_target.provider):
+                            raise GeminiError(
+                                prov_err.code,
+                                f"{prov_err.message} (Modo FIXO bloqueou failover para outros provedores configurados — ative Cascata em Setup > Córtex.)",
+                            )
                         raise prov_err
                     except GeminiError as prov_err:
+                        can_failover_next = prov_idx + 1 < len(active_targets) and (
+                            allow_model_fallback or current_target.provider == active_targets[prov_idx + 1].provider
+                        )
                         if (
-                            allow_model_fallback
-                            and prov_idx + 1 < len(active_keys)
+                            can_failover_next
                             and _is_provider_failover_error(prov_err)
                         ):
-                            mark_provider_cooldown(provider)
+                            mark_provider_cooldown(current_target.cooldown_key)
                             fallback_attempts += 1
                             if len(fallback_hops) < 8:
                                 fallback_hops.append(f"{provider}:{prov_err.code or 'net'}")
                             logger.warning(
-                                "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
-                                provider,
+                                "[OpenAmadeus Core] Target '%s' exhausted (%s); failing over to next target...",
+                                current_target.cooldown_key,
                                 prov_err.code,
                             )
                             continue
+                        if (
+                            not allow_model_fallback
+                            and _is_provider_failover_error(prov_err)
+                            and _has_cross_provider_backups(req, current_target.provider)
+                        ):
+                            raise GeminiError(
+                                prov_err.code,
+                                f"{prov_err.message} (Modo FIXO bloqueou failover para outros provedores configurados — ative Cascata em Setup > Córtex.)",
+                            )
                         raise
 
             has_vision_activity = bool(images) or visual_parts["file_attachments"] > 0 or is_proactive_vision or secrets_redacted > 0

@@ -8,7 +8,12 @@ import time
 from typing import Any, Dict, List, Optional
 import httpx
 
-from app.core.config import LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC, MCP_MAX_TOOL_STEPS
+from app.core.config import (
+    LLM_LOCAL_LAST_CANDIDATE_TIMEOUT_SEC,
+    LLM_LOCAL_TTFT_TIMEOUT_SEC,
+    LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC,
+    MCP_MAX_TOOL_STEPS,
+)
 from app.db.memory_store import memory_store
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.emotion_service import (
@@ -33,9 +38,21 @@ from app.services.llm.providers import (
     order_candidates,
     resolve_api_keys as _resolve_api_keys,
 )
+from app.services.llm.targets import (
+    ProviderTarget,
+    has_cross_provider_backups as _has_cross_provider_backups,
+    resolve_provider_targets as _resolve_provider_targets,
+)
+from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import stream_local_vlm
 from app.services.llm.sentence_stream import SentenceStream
-from app.services.llm.streaming import gemini_delta, gemini_stream_url, openai_delta, stream_candidates
+from app.services.llm.streaming import (
+    gemini_delta,
+    gemini_stream_url,
+    openai_delta,
+    stream_candidates,
+    stream_target_candidates,
+)
 from app.services.mcp.mcp_client import mcp_registry
 from app.services.mcp.tool_runner import (
     append_gemini_tool_exchange,
@@ -72,16 +89,16 @@ class StreamOrchestratorMixin:
         Offline / autonomous system events reuse handle_chat and emit a single sentence.
         """
         allow_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
-        base_api_keys = _resolve_api_keys(req)
-        vroute = self._resolve_vision_route(req, base_api_keys, allow_fallback)
-        api_keys = vroute["effective_keys"]
-        api_key = api_keys[0] if api_keys else ""
+        lcfg = getattr(req, "llmConfig", None)
+        base_targets = await _resolve_provider_targets(req)
+        vroute = self._resolve_vision_route(req, base_targets, allow_fallback)
+        active_targets: List[ProviderTarget] = list(vroute["effective_targets"])
         is_local_vision = vroute["is_local_vision"]
         system_event = (req.systemEvent or "").strip()
         user_ctx = None if system_event else req.message
 
         if (
-            (not api_key and not is_local_vision)
+            (not active_targets and not is_local_vision)
             or system_event in ("call_greeting", "idle_stage_1", "idle_stage_2", "vision_proactive")
             or bool(getattr(req, "silentNoComment", False))
         ):
@@ -112,13 +129,13 @@ class StreamOrchestratorMixin:
         rag_ms = (time.perf_counter() - t_rag0) * 1000.0
         req_lang = (req.lang or "pt").strip().lower()[:2]
 
-        provider = "local_vlm" if is_local_vision else detect_provider(api_key)
+        first_target = active_targets[0] if active_targets else None
+        provider = "local_vlm" if is_local_vision else (first_target.provider if first_target else "offline")
         cold_start = (
             False
-            if is_local_vision
-            else metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+            if (is_local_vision or first_target is None)
+            else metrics_registry.mark_llm_cold_start(first_target.cooldown_key)
         )
-        active_keys = api_keys if allow_fallback else api_keys[:1]
         preferred = (req.selectedModel or "").strip() if req.selectedModel and req.selectedModel != "offline" else ""
         images = vroute["images"]
         require_vision = vroute["require_vision"]
@@ -245,6 +262,12 @@ class StreamOrchestratorMixin:
 
             if is_local_vision:
                 vcfg = vroute["vcfg"]
+                await vram_coordinator.prepare_for_local_llm(
+                    model=getattr(vcfg, "localModel", None) or "",
+                    base_url=getattr(vcfg, "localBaseUrl", None) or "",
+                    profile_override=getattr(lcfg, "vramProfile", None) if lcfg else None,
+                    auto_offload_local_tts_override=getattr(lcfg, "autoOffloadLocalTts", None) if lcfg else None,
+                )
                 async with self._llm_client(60.0) as client:
                     t_llm0 = time.perf_counter()
                     source = stream_local_vlm(
@@ -276,26 +299,37 @@ class StreamOrchestratorMixin:
                     if not spoken:
                         raise GeminiError(502, "[LOCAL VLM] Resposta vazia ou raciocínio interno sem diálogo.")
             else:
-                async with self._llm_client(45.0 if require_vision else 35.0) as client:
-                    for prov_idx, current_key in enumerate(active_keys):
+                has_any_local = any(t.is_local for t in active_targets)
+                async with self._llm_client(60.0 if has_any_local else (45.0 if require_vision else 35.0)) as client:
+                    for prov_idx, current_target in enumerate(active_targets):
                         _reset_stream_state()
-                        api_key = current_key
-                        provider = detect_provider(api_key)
+                        provider = current_target.provider
+                        api_key = current_target.api_key
+                        is_openai_codec = current_target.codec == "openai"
                         is_groq = provider == "groq"
                         is_openrouter = provider == "openrouter"
                         if prov_idx > 0:
-                            cold_start = metrics_registry.mark_llm_cold_start(f"{provider}:{api_key[-8:]}")
+                            cold_start = metrics_registry.mark_llm_cold_start(current_target.cooldown_key)
+                        same_provider_rotation = prov_idx > 0 and current_target.provider == active_targets[0].provider
                         effective_preferred = (
                             ""
-                            if (prov_idx > 0 or vroute["is_dedicated_cloud"])
+                            if ((prov_idx > 0 and not same_provider_rotation) or vroute["is_dedicated_cloud"])
                             else preferred
                         )
                         if require_vision and effective_preferred and not is_vision_capable_model(provider, effective_preferred):
                             effective_preferred = ""
                         effective_allow_fb = allow_fallback or (require_vision and not effective_preferred)
 
-                        openai_tools = mcp_registry.to_openai_tools() if tools_active and (is_groq or is_openrouter) else []
-                        gemini_decls = mcp_registry.to_gemini_declarations() if tools_active and not (is_groq or is_openrouter) else []
+                        if current_target.is_local:
+                            await vram_coordinator.prepare_for_local_llm(
+                                model=effective_preferred or current_target.default_model,
+                                base_url=current_target.base_url,
+                                profile_override=getattr(lcfg, "vramProfile", None) if lcfg else None,
+                                auto_offload_local_tts_override=getattr(lcfg, "autoOffloadLocalTts", None) if lcfg else None,
+                            )
+
+                        openai_tools = mcp_registry.to_openai_tools() if tools_active and is_openai_codec else []
+                        gemini_decls = mcp_registry.to_gemini_declarations() if tools_active and not is_openai_codec else []
                         locked_raw_model: Optional[str] = None
 
                         try:
@@ -308,6 +342,7 @@ class StreamOrchestratorMixin:
                                 effective_preferred,
                                 require_vision=require_vision,
                                 strict_vision=require_vision,
+                                target=current_target,
                             )
                             if disc_ms > 0:
                                 model_discovery_ms = disc_ms
@@ -317,96 +352,57 @@ class StreamOrchestratorMixin:
                                     400,
                                     f"[VISÃO] Nenhum modelo com suporte a imagem disponível em '{provider}'.",
                                 )
-                                if allow_fallback and prov_idx + 1 < len(active_keys):
+                                if allow_fallback and prov_idx + 1 < len(active_targets):
                                     fallback_attempts += 1
                                     continue
                                 raise no_vis_err
 
-                            if is_groq or is_openrouter:
+                            messages: List[Dict[str, Any]] = []
+                            contents: List[Dict[str, Any]] = []
+                            if is_openai_codec:
                                 messages = _build_openai_messages(system_prompt or "", history_turns, effective_user_prompt, images=images)
-                                body: Dict[str, Any] = {
-                                    "messages": messages, "temperature": 0.85, "max_tokens": 2048,
-                                    "presence_penalty": 0.4, "frequency_penalty": 0.4, "stream": True,
-                                }
-                                if is_groq:
-                                    label, url = "GROQ", "https://api.groq.com/openai/v1/chat/completions"
-                                    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-                                    retry = (400, 404, 429, 502, 503)
-                                else:
-                                    label, url = "OPENROUTER", "https://openrouter.ai/api/v1/chat/completions"
-                                    headers = {
-                                        "Authorization": f"Bearer {api_key}",
-                                        "Content-Type": "application/json",
-                                        "HTTP-Referer": "http://localhost:5173",
-                                        "X-Title": "OpenAmadeus",
-                                    }
-                                    retry = (404, 429, 502, 503)
-                                    body["include_reasoning"] = False
                             else:
                                 contents = _build_gemini_contents(history_turns, effective_user_prompt, images=images)
-                                payload: Dict[str, Any] = {
-                                    "contents": contents,
-                                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                                }
 
                             t_llm0 = time.perf_counter()
                             empty_retry_done = False
                             enable_reasoning = bool(getattr(req, "enableReasoning", False))
-                            is_last_provider = (prov_idx + 1 >= len(active_keys))
+                            is_last_provider = (prov_idx + 1 >= len(active_targets))
                             if not effective_allow_fb or enable_reasoning:
                                 first_tok_timeout: Optional[float] = None
                                 last_cand_timeout: Optional[float] = None
+                            elif current_target.is_local:
+                                first_tok_timeout = LLM_LOCAL_TTFT_TIMEOUT_SEC
+                                last_cand_timeout = LLM_LOCAL_LAST_CANDIDATE_TIMEOUT_SEC if is_last_provider else LLM_LOCAL_TTFT_TIMEOUT_SEC
                             elif require_vision:
                                 first_tok_timeout = 14.0
                                 last_cand_timeout = 30.0 if is_last_provider else 14.0
                             else:
                                 first_tok_timeout = LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC
                                 last_cand_timeout = 22.0 if is_last_provider else LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC
+
                             for step in range(max_loop_steps + 2):
                                 include_tools = step < max_loop_steps
                                 step_candidates = [locked_raw_model] if locked_raw_model else candidates
-                                if is_groq or is_openrouter:
-                                    from app.services.llm.providers import apply_groq_latency_params
-
-                                    def make_openai_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
-                                        req_body = {**body, "model": m}
-                                        if is_groq:
-                                            apply_groq_latency_params(req_body, m, enable_reasoning=enable_reasoning)
-                                        else:
-                                            req_body["include_reasoning"] = enable_reasoning
-                                        if inc and openai_tools:
-                                            req_body["tools"] = openai_tools
-                                            req_body["tool_choice"] = "auto"
-                                        return req_body
-
-                                    source = stream_candidates(
-                                        client, lambda m: url, headers, make_openai_body,
-                                        step_candidates, effective_allow_fb, retry, openai_delta, label,
-                                        collect_tool_calls=include_tools,
-                                        first_token_timeout_sec=first_tok_timeout,
-                                        last_candidate_timeout_sec=last_cand_timeout,
-                                    )
-                                else:
-                                    def make_gemini_body(m: str, inc: bool = include_tools) -> Dict[str, Any]:
-                                        req_body: Dict[str, Any] = {
-                                            **payload,
-                                            "generationConfig": build_gemini_generation_config(
-                                                m, enable_reasoning=enable_reasoning
-                                            ),
-                                        }
-                                        if inc and gemini_decls:
-                                            req_body["tools"] = [{"functionDeclarations": gemini_decls}]
-                                        return req_body
-
-                                    source = stream_candidates(
-                                        client, gemini_stream_url,
-                                        {"Content-Type": "application/json", "x-goog-api-key": api_key},
-                                        make_gemini_body, step_candidates, effective_allow_fb, (503, 429, 404), gemini_delta, "GEMINI",
-                                        collect_tool_calls=include_tools,
-                                        retry_check=is_gemini_retryable_400,
-                                        first_token_timeout_sec=first_tok_timeout,
-                                        last_candidate_timeout_sec=last_cand_timeout,
-                                    )
+                                source = stream_target_candidates(
+                                    client,
+                                    current_target,
+                                    step_candidates,
+                                    effective_allow_fb,
+                                    messages=messages if is_openai_codec else None,
+                                    system_prompt=system_prompt or "",
+                                    gemini_contents=contents if not is_openai_codec else None,
+                                    tools=(openai_tools if include_tools and openai_tools else None),
+                                    gemini_tools=(
+                                        [{"functionDeclarations": gemini_decls}]
+                                        if include_tools and gemini_decls
+                                        else None
+                                    ),
+                                    max_tokens=2048,
+                                    enable_reasoning=enable_reasoning,
+                                    first_token_timeout_sec=first_tok_timeout,
+                                    last_candidate_timeout_sec=last_cand_timeout,
+                                )
 
                                 step_raw = ""
                                 step_tool_calls: Optional[List[Dict[str, Any]]] = None
@@ -417,17 +413,19 @@ class StreamOrchestratorMixin:
                                             fallback_hops.append(str(val))
                                         continue
                                     if kind == "model":
+                                        clear_provider_cooldown(current_target.cooldown_key)
                                         clear_provider_cooldown(provider)
                                         locked_raw_model = val
                                         final_locked_raw_model = val
-                                        used_model = f"{val} (Groq LPU)" if is_groq else (
-                                            f"{val.replace(':free', '')} (OpenRouter)" if is_openrouter else val)
+                                        if is_openai_codec:
+                                            clean_name = val if (is_groq or current_target.is_local) else val.replace(":free", "")
+                                            used_model = f"{clean_name} {current_target.suffix}".strip()
+                                        else:
+                                            used_model = val
                                         if not require_vision:
-                                            if is_groq or is_openrouter:
-                                                self.model_cache[api_key[-8:]] = val
-                                            else:
+                                            if not is_openai_codec:
                                                 gemini_model = val
-                                                self.model_cache[api_key[-8:]] = val
+                                            self.model_cache[current_target.cache_fp] = val
                                         continue
                                     if kind == "tool_calls":
                                         step_tool_calls = val
@@ -501,7 +499,7 @@ class StreamOrchestratorMixin:
                                     pending_ja_queue.clear()
                                     break
 
-                                if is_groq or is_openrouter:
+                                if is_openai_codec:
                                     append_openai_tool_exchange(messages, clean_step_raw, step_tool_calls, llm_results)
                                 else:
                                     append_gemini_tool_exchange(contents, clean_step_raw, step_tool_calls, llm_results)
@@ -512,46 +510,66 @@ class StreamOrchestratorMixin:
                             llm_total_ms = (time.perf_counter() - t_llm0) * 1000.0
                             if not spoken:
                                 raise GeminiError(502, "Resposta vazia ou raciocínio interno sem diálogo.")
+                            if not current_target.is_local:
+                                vram_coordinator.clear_local_llm_active()
                             break
                         except httpx.HTTPError as http_err:
                             prov_err = GeminiError(0, f"Erro de conexão ({provider}): {type(http_err).__name__}: {http_err}")
+                            can_failover_next = prov_idx + 1 < len(active_targets) and (
+                                allow_fallback or current_target.provider == active_targets[prov_idx + 1].provider
+                            )
                             if (
-                                allow_fallback
-                                and prov_idx + 1 < len(active_keys)
+                                can_failover_next
                                 and not spoken
                                 and not tool_events
                                 and not pending_approvals
                             ):
-                                mark_provider_cooldown(provider)
+                                mark_provider_cooldown(current_target.cooldown_key)
                                 fallback_attempts += 1
                                 if len(fallback_hops) < 8:
                                     fallback_hops.append(f"{provider}:http")
                                 logger.warning(
-                                    "[OpenAmadeus Core] Provider '%s' HTTP error (%s); failing over...",
-                                    provider,
+                                    "[OpenAmadeus Core] Target '%s' HTTP error (%s); failing over...",
+                                    current_target.cooldown_key,
                                     type(http_err).__name__,
                                 )
                                 continue
+                            if not allow_fallback and _has_cross_provider_backups(req, current_target.provider):
+                                raise GeminiError(
+                                    prov_err.code,
+                                    f"{prov_err.message} (Modo FIXO bloqueou failover para outros provedores configurados — ative Cascata em Setup > Córtex.)",
+                                )
                             raise prov_err
                         except GeminiError as prov_err:
+                            can_failover_next = prov_idx + 1 < len(active_targets) and (
+                                allow_fallback or current_target.provider == active_targets[prov_idx + 1].provider
+                            )
                             if (
-                                allow_fallback
-                                and prov_idx + 1 < len(active_keys)
+                                can_failover_next
                                 and not spoken
                                 and not tool_events
                                 and not pending_approvals
                                 and _is_provider_failover_error(prov_err)
                             ):
-                                mark_provider_cooldown(provider)
+                                mark_provider_cooldown(current_target.cooldown_key)
                                 fallback_attempts += 1
                                 if len(fallback_hops) < 8:
                                     fallback_hops.append(f"{provider}:{prov_err.code or 'net'}")
                                 logger.warning(
-                                    "[OpenAmadeus Core] Provider '%s' exhausted (%s); failing over to next .env provider...",
-                                    provider,
+                                    "[OpenAmadeus Core] Target '%s' exhausted (%s); failing over to next target...",
+                                    current_target.cooldown_key,
                                     prov_err.code,
                                 )
                                 continue
+                            if (
+                                not allow_fallback
+                                and _is_provider_failover_error(prov_err)
+                                and _has_cross_provider_backups(req, current_target.provider)
+                            ):
+                                raise GeminiError(
+                                    prov_err.code,
+                                    f"{prov_err.message} (Modo FIXO bloqueou failover para outros provedores configurados — ative Cascata em Setup > Córtex.)",
+                                )
                             raise
 
             logger.debug('[%s] [StreamChat] done model="%s" sentences=%d', _ts(), used_model, len(spoken))

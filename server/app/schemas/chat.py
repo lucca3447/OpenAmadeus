@@ -85,6 +85,16 @@ class VisionRequestConfig(BaseModel):
     redactSecrets: bool = True
 
 
+class LLMRequestConfig(BaseModel):
+    mode: Literal["auto", "cloud", "local", "openai_compat"] = "auto"
+    baseUrl: Optional[str] = Field(default=None, max_length=256)
+    localModel: Optional[str] = Field(default=None, max_length=160)
+    customApiKey: Optional[str] = Field(default=None, max_length=256)
+    vramProfile: Optional[Literal["auto", "balanced_8gb", "gpu_abundant", "cloud_cpu", "manual"]] = None
+    autoOffloadLocalTts: Optional[bool] = None
+    autoOffloadLocalVision: Optional[bool] = None
+
+
 class ChatRequest(BaseModel):
     message: str
     sessionId: Optional[str] = None
@@ -95,6 +105,8 @@ class ChatRequest(BaseModel):
     enableReasoning: Optional[bool] = False
     systemEvent: Optional[str] = None
     apiKey: Optional[str] = None
+    apiKeys: List[str] = Field(default_factory=list, max_length=10)
+    llmConfig: Optional[LLMRequestConfig] = None
     history: List[HistoryTurn] = Field(default_factory=list)
     selectedModel: Optional[str] = None
     allowModelFallback: Optional[bool] = True

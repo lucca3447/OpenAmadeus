@@ -62,6 +62,21 @@ def is_provider_cooled(provider: str) -> bool:
     return True
 
 
+def is_target_cooled(provider: str, cooldown_key: str = "") -> bool:
+    """Checks both per-key/target cooldown and legacy provider-wide cooldown."""
+    if cooldown_key and is_provider_cooled(cooldown_key):
+        return True
+    return is_provider_cooled(provider)
+
+
+def get_active_cooldowns() -> Dict[str, Any]:
+    """Returns non-sensitive telemetry of active model/target cooldowns (seconds remaining)."""
+    now = time.monotonic()
+    models = {m: round(exp - now, 1) for m, exp in list(_model_cooldown_until.items()) if exp > now}
+    providers = {p: round(exp - now, 1) for p, exp in list(_provider_cooldown_until.items()) if exp > now}
+    return {"models": models, "providers": providers}
+
+
 def partition_cooled_models(candidates: List[str]) -> List[str]:
     """Moves models currently in failure cooldown to the tail so healthy models try first."""
     if not _model_cooldown_until or len(candidates) <= 1:

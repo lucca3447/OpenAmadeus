@@ -132,8 +132,15 @@ APP_DESCRIPTION = "Cognitive memory with SQLite & ChromaDB, persona simulation, 
 
 # LLM Config
 API_BASE_GEMINI = "https://generativelanguage.googleapis.com/v1beta"
+API_BASE_GROQ = "https://api.groq.com/openai/v1"
+API_BASE_OPENROUTER = "https://openrouter.ai/api/v1"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_LMSTUDIO_URL = "http://127.0.0.1:1234/v1"
+DEFAULT_LLAMACPP_URL = "http://127.0.0.1:8080/v1"
 MAX_HISTORY_MESSAGES = 20
 LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_LLM_TTFT_TIMEOUT_SEC") or "8.0")
+LLM_LOCAL_TTFT_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_LOCAL_LLM_TTFT_TIMEOUT_SEC") or "15.0")
+LLM_LOCAL_LAST_CANDIDATE_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_LOCAL_LLM_LAST_TIMEOUT_SEC") or "30.0")
 LLM_MAX_CANDIDATES_PER_PROVIDER: int = max(1, int(os.environ.get("AMADEUS_LLM_MAX_CANDIDATES") or "4"))
 
 PREFERRED_GEMINI_MODELS: List[str] = [
@@ -262,3 +269,12 @@ def get_vision_allowed_hosts() -> List[str]:
     if not raw:
         return []
     return [h.strip().lower() for h in raw.split(",") if h.strip()]
+
+
+def get_llm_allowed_hosts() -> List[str]:
+    raw = (os.environ.get("AMADEUS_LLM_ALLOWED_HOSTS") or "").strip()
+    hosts = [h.strip().lower() for h in raw.split(",") if h.strip()] if raw else []
+    for vh in get_vision_allowed_hosts():
+        if vh not in hosts:
+            hosts.append(vh)
+    return hosts
