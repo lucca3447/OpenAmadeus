@@ -25,6 +25,8 @@ class TTSRequest(BaseModel):
         default_factory=lambda: ["qwen_local", "kokoro", "edge_rvc"],
         alias="allowedTtsFallbacks",
     )
+    vram_profile: Optional[str] = Field(None, alias="vramProfile")
+    auto_offload_local_tts: Optional[bool] = Field(None, alias="autoOffloadLocalTts")
 
 
 class QwenPingRequest(BaseModel):

@@ -1,6 +1,7 @@
 import asyncio
 import io
 import math
+import os
 import re
 import time
 import wave
@@ -300,6 +301,8 @@ async def synthesize_speech(
     allow_fallback: bool = True,
     allowed_fallbacks: Optional[List[str]] = None,
     lang: Optional[str] = "pt",
+    vram_profile: Optional[str] = None,
+    auto_offload_local_tts: Optional[bool] = None,
     metrics_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, AsyncGenerator[bytes, None]]:
     """
@@ -336,6 +339,41 @@ async def synthesize_speech(
 
     qwen_lang = resolve_qwen_language(lang, clean_text)
     eff_lang_code = "ja" if qwen_lang == "Japanese" else ("en" if qwen_lang == "English" else "pt")
+    vram_action: Optional[str] = None
+
+    # ADR-05 VRAM Guard: offload local Qwen3-TTS only when there is an active conflict (or cloud_cpu) and user toggle allows it
+    from app.services.vram_profile import vram_coordinator
+
+    should_offload_local_qwen, vram_decision = vram_coordinator.should_offload_local_qwen_tts(
+        profile_override=vram_profile,
+        auto_offload_local_tts_override=auto_offload_local_tts,
+    )
+    if should_offload_local_qwen:
+        permitted.discard("qwen_local")
+        if active_engine == "qwen3" and eff_requested_qwen_mode in ("local", "auto"):
+            remote_candidate = (qwen_remote_url or os.environ.get("QWEN_REMOTE_URL", "")).strip()
+            if QwenTTSManager.is_running_local():
+                await QwenTTSManager.shutdown()
+            if remote_candidate and QwenTTSManager.is_remote_url(remote_candidate):
+                qwen_mode = "remote"
+                eff_requested_qwen_mode = "remote"
+                vram_action = f"offloaded_to_qwen_remote:{vram_decision.reason_code}"
+                fallback_chain.append("vram_qwen_remote")
+            elif KokoroTTSManager.is_available() and (
+                eff_lang_code == "pt" or KokoroTTSManager.supports_language(eff_lang_code)
+            ):
+                active_engine = "kokoro"
+                use_rvc = False
+                vram_action = f"offloaded_to_kokoro_cpu:{vram_decision.reason_code}"
+                fallback_chain.append("vram_kokoro_cpu")
+            else:
+                active_engine = "edge_rvc"
+                use_rvc = False
+                vram_action = f"offloaded_to_edge_cloud:{vram_decision.reason_code}"
+                fallback_chain.append("vram_edge_cloud")
+            print(
+                f"[{_ts()}] [OpenAmadeus VRAM Guard] Local Qwen3-TTS offloaded ({vram_action})."
+            )
 
     def _finish(
         content_type: str,
@@ -357,6 +395,8 @@ async def synthesize_speech(
             "chars": len(clean_text),
             "lang": eff_lang_code,
         }
+        if vram_action:
+            meta["vram_action"] = vram_action
         if metrics_out is not None:
             metrics_out.update(meta)
         return content_type, _instrument_tts_stream(gen, content_type, t0, meta)

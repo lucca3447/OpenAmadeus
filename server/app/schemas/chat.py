@@ -85,6 +85,35 @@ class VisionRequestConfig(BaseModel):
     redactSecrets: bool = True
 
 
+class LlmConnectionCapabilities(BaseModel):
+    vision: Optional[bool] = None
+    tools: Optional[bool] = None
+    reasoning: Optional[bool] = None
+
+
+class LlmConnectionInput(BaseModel):
+    id: str = Field(default="conn-1", min_length=1, max_length=80)
+    label: str = Field(default="", max_length=120)
+    presetId: Optional[str] = Field(default=None, max_length=40)
+    codec: Literal["openai", "gemini"] = "openai"
+    baseUrl: str = Field(default="", max_length=320)
+    apiKey: Optional[str] = Field(default=None, max_length=512)
+    model: Optional[str] = Field(default=None, max_length=200)
+    enabled: bool = True
+    extraHeaders: Dict[str, str] = Field(default_factory=dict)
+    capabilities: Optional[LlmConnectionCapabilities] = None
+
+
+class LLMRequestConfig(BaseModel):
+    mode: Literal["auto", "cloud", "local", "openai_compat"] = "auto"
+    baseUrl: Optional[str] = Field(default=None, max_length=256)
+    localModel: Optional[str] = Field(default=None, max_length=160)
+    customApiKey: Optional[str] = Field(default=None, max_length=256)
+    vramProfile: Optional[Literal["auto", "balanced_8gb", "gpu_abundant", "cloud_cpu", "manual"]] = None
+    autoOffloadLocalTts: Optional[bool] = None
+    autoOffloadLocalVision: Optional[bool] = None
+
+
 class ChatRequest(BaseModel):
     message: str
     sessionId: Optional[str] = None
@@ -95,6 +124,10 @@ class ChatRequest(BaseModel):
     enableReasoning: Optional[bool] = False
     systemEvent: Optional[str] = None
     apiKey: Optional[str] = None
+    apiKeys: List[str] = Field(default_factory=list, max_length=10)
+    llmConfig: Optional[LLMRequestConfig] = None
+    llmConnections: List[LlmConnectionInput] = Field(default_factory=list, max_length=20)
+    selectedConnectionId: Optional[str] = Field(default=None, max_length=80)
     history: List[HistoryTurn] = Field(default_factory=list)
     selectedModel: Optional[str] = None
     allowModelFallback: Optional[bool] = True

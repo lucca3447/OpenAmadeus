@@ -19,6 +19,11 @@ import {
   ChatTurnMetrics,
   CoreMemorySnapshot,
   Emotion,
+  LlmCapabilities,
+  LlmCodec,
+  LlmConnection,
+  LlmConnectionHealth,
+  LlmPresetSpec,
   McpToolsSnapshot,
   MemoryItem,
   CallSession,
@@ -66,8 +71,173 @@ export interface BackendHealth {
     groq: boolean;
     openrouter: boolean;
     gemini: boolean;
+    deepseek?: boolean;
+    mistral?: boolean;
+    local?: boolean;
   };
-  activeLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  configuredKeyCounts?: {
+    gemini: number;
+    groq: number;
+    openrouter: number;
+    deepseek?: number;
+    mistral?: number;
+  };
+  activeLlmProvider?: string;
+  vramProfile?: string;
+}
+
+export interface EnvConnectionSummary {
+  id: string;
+  label: string;
+  presetId?: string | null;
+  codec: LlmCodec;
+  baseUrl: string;
+  model?: string | null;
+  isLocal: boolean;
+  hasKey: boolean;
+  enabled: boolean;
+}
+
+export interface CatalogModelPayload {
+  id: string;
+  label: string;
+  connectionId?: string | null;
+  connectionLabel?: string | null;
+  presetId?: string | null;
+  codec: LlmCodec;
+  isLocal: boolean;
+  isFree?: boolean | null;
+  isRecommended?: boolean;
+  loaded?: boolean;
+  sizeMb?: number | null;
+  vramMb?: number | null;
+  estimatedVramMb?: number | null;
+  visionLikely?: boolean;
+  capabilities?: LlmCapabilities;
+}
+
+export interface CatalogConnectionSummary {
+  id: string;
+  label: string;
+  presetId?: string | null;
+  codec: LlmCodec;
+  baseUrl: string;
+  isLocal: boolean;
+  runtime: string;
+  source: 'live' | 'cache' | 'pinned' | 'emergency_fallback' | 'error' | string;
+  ok: boolean;
+  health: LlmConnectionHealth;
+  error?: string | null;
+  models: CatalogModelPayload[];
+}
+
+export interface LlmCatalogSnapshot {
+  ok: boolean;
+  presets: LlmPresetSpec[];
+  connections: CatalogConnectionSummary[];
+  models: CatalogModelPayload[];
+}
+
+export interface LlmRequestConfigPayload {
+  mode?: 'auto' | 'cloud' | 'local' | 'openai_compat';
+  baseUrl?: string | null;
+  localModel?: string | null;
+  customApiKey?: string | null;
+  vramProfile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+  autoOffloadLocalTts?: boolean;
+  autoOffloadLocalVision?: boolean;
+}
+
+export interface LocalLlmModelEntry {
+  id: string;
+  visionLikely: boolean;
+  loaded: boolean;
+  sizeMb: number | null;
+  vramMb: number | null;
+  estimatedVramMb: number;
+}
+
+export interface LocalLlmDiscoverResult {
+  ok: boolean;
+  baseUrl: string;
+  runtime: string;
+  models: LocalLlmModelEntry[];
+  endpoints?: Array<{
+    ok: boolean;
+    baseUrl: string;
+    runtime: string;
+    models: LocalLlmModelEntry[];
+  }>;
+  error?: string | null;
+}
+
+export interface LlmTestResult {
+  ok: boolean;
+  connectionId?: string | null;
+  provider?: string;
+  codec?: LlmCodec;
+  runtime?: string;
+  baseUrl?: string;
+  model?: string | null;
+  reply?: string;
+  latencyMs?: number | null;
+  health?: LlmConnectionHealth | null;
+  discoveredModels?: CatalogModelPayload[];
+  error?: string | null;
+}
+
+export interface VramPolicySnapshot {
+  profile_requested: string;
+  effective_profile: string;
+  allow_local_qwen_tts: boolean;
+  allow_local_vision: boolean;
+  recommended_tts_route: string;
+  recommended_vision_route: string;
+  reason_code: string;
+  gpu: {
+    available: boolean;
+    name: string | null;
+    vram_total_mb: number | null;
+    vram_free_mb: number | null;
+  };
+  local_llm_active: boolean;
+  local_llm_model: string;
+  estimated_local_llm_mb: number;
+  game_mode_active: boolean;
+  qwen_local_running: boolean;
+  auto_offload_local_tts: boolean;
+  auto_offload_local_vision: boolean;
+}
+
+export interface LlmStatusSnapshot {
+  ok: boolean;
+  presets?: LlmPresetSpec[];
+  envConnections?: EnvConnectionSummary[];
+  connectionHealth?: Record<string, LlmConnectionHealth>;
+  configuredProviders: {
+    gemini: boolean;
+    groq: boolean;
+    openrouter: boolean;
+    deepseek?: boolean;
+    mistral?: boolean;
+    local: boolean;
+  };
+  configuredKeyCounts: {
+    gemini: number;
+    groq: number;
+    openrouter: number;
+    deepseek?: number;
+    mistral?: number;
+  };
+  localDefaults: {
+    ollama: string;
+    lmstudio: string;
+    llamacpp: string;
+    envUrl: string | null;
+    envModel: string | null;
+  };
+  cooldowns: { models: Record<string, number>; providers: Record<string, number> };
+  vram: VramPolicySnapshot;
 }
 
 export interface BackendChatResponse {
@@ -347,6 +517,27 @@ export interface ChatStreamHandlers {
 
 export class BackendService {
   private static chatStreamCtrl: AbortController | null = null;
+  private static activeConnections: LlmConnection[] = [];
+  private static activeSelectedConnectionId: string | null = null;
+  private static activeLlmConfig: LlmRequestConfigPayload | null = null;
+
+  static setActiveLlmConfig(
+    connections: LlmConnection[],
+    llmConfig: LlmRequestConfigPayload | null,
+    selectedConnectionId?: string | null
+  ): void {
+    this.activeConnections = Array.isArray(connections) ? connections : [];
+    this.activeLlmConfig = llmConfig;
+    this.activeSelectedConnectionId = selectedConnectionId?.trim() || null;
+  }
+
+  static getActiveVramVoiceConfig(): { vramProfile?: string; autoOffloadLocalTts?: boolean } {
+    if (!this.activeLlmConfig) return {};
+    return {
+      vramProfile: this.activeLlmConfig.vramProfile,
+      autoOffloadLocalTts: this.activeLlmConfig.autoOffloadLocalTts,
+    };
+  }
   private static isAvailable: boolean | null = null;
   private static cachedHealth: BackendHealth | null = null;
   private static inflightHealthCheck: Promise<BackendHealth | null> | null = null;
@@ -442,7 +633,25 @@ export class BackendService {
       enableSubtext: Boolean(enableSubtext),
       enableReasoning: Boolean(enableReasoning),
       systemEvent: systemEvent || null,
-      apiKey: apiKey || null,
+      apiKey: this.activeConnections.length === 0 ? apiKey || null : null,
+      ...(this.activeConnections.length > 0
+        ? {
+            llmConnections: this.activeConnections.map((c) => ({
+              id: c.id,
+              label: c.label,
+              presetId: c.presetId || null,
+              codec: c.codec,
+              baseUrl: c.baseUrl,
+              apiKey: c.apiKey?.trim() || null,
+              model: c.model?.trim() || null,
+              enabled: c.enabled !== false,
+              ...(c.extraHeaders ? { extraHeaders: c.extraHeaders } : {}),
+              ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+            })),
+          }
+        : {}),
+      ...(this.activeSelectedConnectionId ? { selectedConnectionId: this.activeSelectedConnectionId } : {}),
+      ...(this.activeLlmConfig ? { llmConfig: this.activeLlmConfig } : {}),
       history: formattedHistory,
       selectedModel: selectedModel || null,
       allowModelFallback,
@@ -1736,6 +1945,127 @@ export class BackendService {
       return Array.isArray(data?.unloaded) ? data.unloaded : [];
     } catch {
       return [];
+    }
+  }
+
+  static async getLlmStatus(): Promise<LlmStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/status`);
+      if (!res.ok) return null;
+      return (await res.json()) as LlmStatusSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  static async discoverLocalLlms(baseUrl?: string, apiKey?: string): Promise<LocalLlmDiscoverResult> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/local/discover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({
+          baseUrl: baseUrl?.trim() || null,
+          apiKey: apiKey?.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        return { ok: false, baseUrl: baseUrl || '', runtime: 'none', models: [], error: `HTTP ${res.status}` };
+      }
+      return (await res.json()) as LocalLlmDiscoverResult;
+    } catch {
+      return { ok: false, baseUrl: baseUrl || '', runtime: 'none', models: [], error: 'Backend offline' };
+    }
+  }
+
+  static async fetchLlmCatalog(
+    connections: LlmConnection[] = [],
+    forceRefresh = false
+  ): Promise<LlmCatalogSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/catalog`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({
+          connections: connections.map((c) => ({
+            id: c.id,
+            label: c.label,
+            presetId: c.presetId || null,
+            codec: c.codec,
+            baseUrl: c.baseUrl,
+            apiKey: c.apiKey?.trim() || null,
+            model: c.model?.trim() || null,
+            enabled: c.enabled !== false,
+            ...(c.extraHeaders ? { extraHeaders: c.extraHeaders } : {}),
+            ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+          })),
+          forceRefresh,
+        }),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as LlmCatalogSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  static async testLlmConnection(params: {
+    connection?: LlmConnection;
+    mode?: 'cloud' | 'local' | 'openai_compat';
+    apiKey?: string;
+    baseUrl?: string;
+    model?: string;
+  }): Promise<LlmTestResult> {
+    try {
+      const payload = params.connection
+        ? {
+            connection: {
+              id: params.connection.id,
+              label: params.connection.label,
+              presetId: params.connection.presetId || null,
+              codec: params.connection.codec,
+              baseUrl: params.connection.baseUrl,
+              apiKey: params.connection.apiKey?.trim() || null,
+              model: params.connection.model?.trim() || null,
+              enabled: params.connection.enabled !== false,
+              ...(params.connection.extraHeaders ? { extraHeaders: params.connection.extraHeaders } : {}),
+              ...(params.connection.capabilities ? { capabilities: params.connection.capabilities } : {}),
+            },
+          }
+        : {
+            mode: params.mode,
+            apiKey: params.apiKey?.trim() || null,
+            baseUrl: params.baseUrl?.trim() || null,
+            model: params.model?.trim() || null,
+          };
+      const res = await fetch(`${BACKEND_URL}/api/llm/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        return { ok: false, error: `HTTP ${res.status}` };
+      }
+      return (await res.json()) as LlmTestResult;
+    } catch {
+      return { ok: false, error: 'Backend offline' };
+    }
+  }
+
+  static async updateVramProfile(params: {
+    profile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+    autoOffloadLocalTts?: boolean;
+    autoOffloadLocalVision?: boolean;
+  }): Promise<{ ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot } | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/llm/vram-profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify(params),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as { ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot };
+    } catch {
+      return null;
     }
   }
 }

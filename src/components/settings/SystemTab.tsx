@@ -64,7 +64,7 @@ interface SystemTabProps {
   affectResetNotice: string | null;
   tempApiKey: string;
   tempSttKey: string;
-  effectiveServerProvider: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  effectiveServerProvider: string;
   setActiveSection: (sec: SettingsSectionId) => void;
   onReopenOnboarding?: () => void;
 }
@@ -167,7 +167,16 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   const isOnlineBackend = diagHealth?.status === 'online';
   const qwenReady =
     diagVoice?.qwen_remote.status === 'ready' || diagVoice?.qwen_local.status === 'ready';
-  const hasGroqStt = tempSttKey.trim().startsWith('gsk_') || tempApiKey.trim().startsWith('gsk_');
+  const hasGroqStt =
+    tempSttKey.trim().startsWith('gsk_') ||
+    tempApiKey.trim().startsWith('gsk_') ||
+    (llmSettings?.connections || []).some(
+      (c) =>
+        c.enabled &&
+        Boolean(c.apiKey?.trim()) &&
+        (c.presetId === 'groq' || (c.baseUrl || '').toLowerCase().includes('api.groq.com'))
+    );
+  const hasAnyEnabledConn = (llmSettings?.connections || []).some((c) => c.enabled);
   const stackRows: {
     id: string;
     title: string;
@@ -227,7 +236,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
       spec: `FastAPI + ChromaDB (${diagHealth?.chromaCount ?? 36}+) + SQLite WAL • Groq / Gemini / OpenRouter`,
       desc: t.systemSec.memoryCortexDesc,
       dotClass:
-        isOnlineBackend && (Boolean(tempApiKey.trim()) || effectiveServerProvider !== 'offline')
+        isOnlineBackend && (hasAnyEnabledConn || Boolean(tempApiKey.trim()) || effectiveServerProvider !== 'offline')
           ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]'
           : isOnlineBackend
             ? 'bg-amber-400'
@@ -912,7 +921,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
           </div>
           <div className="flex items-center gap-3 text-[10px] font-mono">
             <span className="px-2 py-0.5 border border-amber-900/50 bg-zinc-950 text-amber-200">
-              {diagHealth?.system || 'AMADEUS OS v0.6.3'}
+              {diagHealth?.system || 'AMADEUS OS v0.7.0'}
             </span>
             <a
               href="https://github.com/lucca3447/OpenAmadeus"

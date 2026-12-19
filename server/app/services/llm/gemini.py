@@ -16,6 +16,13 @@ def clear_gemini_model_cache() -> None:
     _gemini_usable_cache.clear()
     _model_cooldown_until.clear()
     _provider_cooldown_until.clear()
+    try:
+        from app.services.llm.catalog import clear_discovery_cache
+        from app.services.llm.registry import connection_health
+        clear_discovery_cache()
+        connection_health.clear()
+    except Exception:
+        pass
 
 
 def mark_model_cooldown(model: str, ttl_sec: float = MODEL_COOLDOWN_SEC) -> None:
@@ -60,6 +67,21 @@ def is_provider_cooled(provider: str) -> bool:
         _provider_cooldown_until.pop(provider, None)
         return False
     return True
+
+
+def is_target_cooled(provider: str, cooldown_key: str = "") -> bool:
+    """Checks both per-key/target cooldown and legacy provider-wide cooldown."""
+    if cooldown_key and is_provider_cooled(cooldown_key):
+        return True
+    return is_provider_cooled(provider)
+
+
+def get_active_cooldowns() -> Dict[str, Any]:
+    """Returns non-sensitive telemetry of active model/target cooldowns (seconds remaining)."""
+    now = time.monotonic()
+    models = {m: round(exp - now, 1) for m, exp in list(_model_cooldown_until.items()) if exp > now}
+    providers = {p: round(exp - now, 1) for p, exp in list(_provider_cooldown_until.items()) if exp > now}
+    return {"models": models, "providers": providers}
 
 
 def partition_cooled_models(candidates: List[str]) -> List[str]:

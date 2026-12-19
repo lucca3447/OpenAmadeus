@@ -27,7 +27,7 @@ import {
   VoiceEngineStatus,
 } from '../types/amadeus';
 import { SpeechService } from '../services/speechService';
-import { testApiKeyConnection } from '../services/llmCatalog';
+import { findEnabledGroqKey } from '../services/llmCatalog';
 import {
   BackendService,
   BackendHealth,
@@ -65,7 +65,7 @@ interface SettingsModalProps {
   onChangeUiLang?: (lang: AppLanguage) => void;
   lastTurnTelemetry?: ClientTurnTelemetry | null;
   turnTelemetryHistory?: ClientTurnTelemetry[];
-  serverLlmProvider?: 'offline' | 'groq' | 'openrouter' | 'gemini';
+  serverLlmProvider?: string;
   affectState?: AffectState | null;
   onAffectReset?: (next: AffectState) => void;
   visionSettings?: VisionSettings;
@@ -92,7 +92,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   initialSection = 'cortex',
   apiKey,
-  onSaveApiKey,
+  onSaveApiKey: _onSaveApiKey,
   voiceSettings,
   onSaveVoiceSettings,
   llmSettings = { allowModelFallback: true, allowOfflineSimulatorFallback: true },
@@ -125,14 +125,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const currentUiLang = normalizeAppLang(uiLang || lang);
   const currentConvLang = normalizeAppLang(voiceSettings.lang || lang);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection);
-  const [tempApiKey, setTempApiKey] = useState(apiKey);
   const [tempSttKey, setTempSttKey] = useState<string>(
     () => voiceSettings.separateGroqSttKey || localStorage.getItem('amadeus_groq_stt_key') || ''
   );
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [savedSuccess, setSavedSuccess] = useState(false);
-  const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [isTestingVoice, setIsTestingVoice] = useState(false);
   const [voiceTestError, setVoiceTestError] = useState<string | null>(null);
   const [qwenPingStatus, setQwenPingStatus] = useState<QwenWorkerStatus | null>(null);
@@ -239,10 +236,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [isOpen, initialSection]);
 
   useEffect(() => {
-    setTempApiKey(apiKey);
-  }, [apiKey]);
-
-  useEffect(() => {
     setTempSttKey(voiceSettings.separateGroqSttKey || localStorage.getItem('amadeus_groq_stt_key') || '');
   }, [voiceSettings.separateGroqSttKey]);
 
@@ -299,11 +292,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [isOpen, activeSection, availableVoices.length]);
 
   const commitKeys = () => {
-    const trimmedMain = tempApiKey.trim();
     const trimmedStt = tempSttKey.trim();
-    if (trimmedMain !== apiKey) {
-      onSaveApiKey(trimmedMain);
-    }
     localStorage.setItem('amadeus_groq_stt_key', trimmedStt);
     if (trimmedStt !== (voiceSettings.separateGroqSttKey || '')) {
       onSaveVoiceSettings({ ...voiceSettings, separateGroqSttKey: trimmedStt });
@@ -343,18 +332,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onClose();
       }
     }, 350);
-  };
-
-  const handleTestConnection = async () => {
-    setIsTesting(true);
-    setTestResult(null);
-    const result = await testApiKeyConnection(tempApiKey);
-    if (!mountedRef.current) return;
-    setTestResult(result);
-    if (result.ok) {
-      onSaveApiKey(tempApiKey.trim());
-    }
-    setIsTesting(false);
   };
 
   const handleTestVoice = async () => {
@@ -429,7 +406,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const isMainKeyGroq = tempApiKey.trim().startsWith('gsk_');
+  const isMainKeyGroq = Boolean(findEnabledGroqKey(llmSettings.connections)) || apiKey.trim().startsWith('gsk_');
   const sttMode = voiceSettings.sttKeyMode || 'unified';
 
   return (
@@ -552,14 +529,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 activePersonaId={activePersonaId}
                 personas={personas}
                 onSelectPersona={onSelectPersona}
-                tempApiKey={tempApiKey}
-                setTempApiKey={setTempApiKey}
                 effectiveServerProvider={effectiveServerProvider}
-                commitKeys={commitKeys}
-                handleTestConnection={handleTestConnection}
-                isTesting={isTesting}
-                testResult={testResult}
-                setTestResult={setTestResult}
                 llmSettings={llmSettings}
                 onSaveLlmSettings={onSaveLlmSettings}
               />
@@ -642,7 +612,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 isResettingAffect={isResettingAffect}
                 handleResetAffectPad={handleResetAffectPad}
                 affectResetNotice={affectResetNotice}
-                tempApiKey={tempApiKey}
+                tempApiKey={apiKey}
                 tempSttKey={tempSttKey}
                 effectiveServerProvider={effectiveServerProvider}
                 setActiveSection={setActiveSection}

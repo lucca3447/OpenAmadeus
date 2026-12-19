@@ -280,3 +280,115 @@ def gemini_delta(chunk: Dict[str, Any]) -> str:
 
 def gemini_stream_url(model: str) -> str:
     return f"{API_BASE_GEMINI}/models/{model}:streamGenerateContent?alt=sse"
+
+
+async def stream_target_candidates(
+    client: httpx.AsyncClient,
+    target: Any,
+    candidates: List[str],
+    allow_fallback: bool,
+    *,
+    messages: Optional[List[Dict[str, Any]]] = None,
+    system_prompt: str = "",
+    gemini_contents: Optional[List[Dict[str, Any]]] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    gemini_tools: Optional[List[Dict[str, Any]]] = None,
+    max_tokens: int = 2048,
+    enable_reasoning: bool = False,
+    first_token_timeout_sec: Optional[float] = None,
+    last_candidate_timeout_sec: Optional[float] = None,
+) -> AsyncIterator[Event]:
+    """Unified 2-codec SDK candidate loop with v0.6.2 TTFT fail-fast and model cooldowns."""
+    from app.services.llm.codecs import gemini_stream_turn, openai_stream_turn
+    from app.services.llm.gemini import is_gemini_retryable_400
+    from app.services.llm.registry import is_auth_error_code
+
+    retry_codes = (400, 404, 429, 502, 503, 504) if target.codec == "openai" and target.dialect != "openrouter" else (404, 429, 502, 503, 504)
+    last_err: Optional[GeminiError] = None
+    total_candidates = len(candidates)
+
+    for idx, model in enumerate(candidates):
+        started = False
+        has_more = allow_fallback and (idx + 1 < total_candidates)
+        ttft_budget = first_token_timeout_sec if has_more else (last_candidate_timeout_sec or first_token_timeout_sec)
+        t_cand0 = time.monotonic()
+        try:
+            if target.codec == "gemini":
+                gemini_max_tokens = (
+                    max(max_tokens, 1024) if "latest" in model.lower() else max(max_tokens, 4096)
+                )
+                turn_iter = gemini_stream_turn(
+                    client,
+                    target.api_key,
+                    model,
+                    system_prompt,
+                    gemini_contents or [],
+                    max_output_tokens=gemini_max_tokens,
+                    enable_reasoning=enable_reasoning,
+                    gemini_tools=gemini_tools,
+                    ttft_budget=ttft_budget,
+                    base_url=target.base_url,
+                )
+            else:
+                turn_iter = openai_stream_turn(
+                    client,
+                    target,
+                    model,
+                    messages or [],
+                    max_tokens=max_tokens,
+                    enable_reasoning=enable_reasoning,
+                    tools=tools,
+                    ttft_budget=ttft_budget,
+                )
+
+            collected_tools: List[Dict[str, Any]] = []
+            async for ev_kind, ev_val in turn_iter:
+                if ev_kind == "tool_calls":
+                    collected_tools = list(ev_val)
+                    if not started:
+                        started = True
+                        clear_model_cooldown(model)
+                        yield ("model", model)
+                elif ev_kind == "delta" and ev_val:
+                    if not started:
+                        started = True
+                        clear_model_cooldown(model)
+                        yield ("model", model)
+                    yield ("delta", ev_val)
+
+            if collected_tools:
+                yield ("tool_calls", collected_tools)
+                return
+            if started:
+                return
+            last_err = GeminiError(502, f"[{target.label} • {model}] Resposta vazia.")
+            if not allow_fallback:
+                raise last_err
+            mark_model_cooldown(model)
+            yield ("fallback", f"{model}:empty")
+        except (asyncio.CancelledError, GeneratorExit):
+            if not started and (time.monotonic() - t_cand0) >= 3.0:
+                mark_model_cooldown(model, ttl_sec=60.0)
+            raise
+        except GeminiError as err:
+            if started or is_auth_error_code(err.code, err.message):
+                raise
+            last_err = err
+            is_retryable = (
+                err.code in retry_codes
+                or err.code == 0
+                or (target.codec == "gemini" and is_gemini_retryable_400(err.code, err.message))
+                or any(
+                    tok in (err.message or "").lower()
+                    for tok in ("decommissioned", "unavailable for free", "rate_limit", "rate-limited", "rate limit")
+                )
+            )
+            if allow_fallback and is_retryable:
+                mark_model_cooldown(model)
+                yield ("fallback", f"{model}:{err.code or 'net'}")
+                continue
+            raise
+
+    if last_err:
+        raise last_err
+    raise GeminiError(502, f"[{target.label}] Nenhum modelo candidato disponível.")

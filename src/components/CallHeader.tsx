@@ -207,15 +207,27 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   const isTtsStrict = voiceSettings?.allowTtsFallback === false;
   const isLlmStrict = llmSettings?.allowModelFallback === false;
   const isSttDedicated = voiceSettings?.sttKeyMode === 'separate';
+  const enabledConnCount = (llmSettings?.connections || []).filter((c) => c.enabled).length;
+  const primaryConnLabel = (llmSettings?.connections || []).find((c) => c.enabled)?.label || null;
 
   const aiLabel =
     aiStatus.kind === 'online'
-      ? aiStatus.model.split('/').pop()?.slice(0, 16) || 'ONLINE'
+      ? aiStatus.model.split('/').pop()?.slice(0, 18) || 'ONLINE'
       : aiStatus.kind === 'pending'
         ? t.pendingBadge
         : aiStatus.kind === 'error'
-          ? t.errorBadge
+          ? 'LLM ERR'
           : 'OFFLINE';
+
+  const llmPillTooltip = [
+    t.openCortexTitle,
+    primaryConnLabel ? `Primary: ${primaryConnLabel}` : null,
+    enabledConnCount > 0 ? `Connections: ${enabledConnCount}` : null,
+    isLlmStrict ? 'Policy: FIXO (locked)' : 'Policy: CASCATA (failover)',
+    aiStatus.kind === 'error' && aiStatus.message ? `Last error: ${aiStatus.message}` : null,
+  ]
+    .filter(Boolean)
+    .join(' • ');
 
   return (
     <header className="relative z-30 h-14 border-b border-orange-500/30 bg-[#0d0c0e]/95 backdrop-blur-md px-2.5 sm:px-4 flex items-center justify-between gap-2 font-mono select-none min-w-0">
@@ -388,11 +400,17 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         <button
           type="button"
           onClick={() => onOpenSettingsWithSection?.('cortex')}
-          title={t.openCortexTitle}
-          className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors max-w-[165px]"
+          title={llmPillTooltip}
+          className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded border transition-colors max-w-[195px] ${
+            aiStatus.kind === 'error'
+              ? 'bg-rose-950/50 border-rose-500/50 hover:border-rose-400'
+              : 'bg-zinc-900/90 border-zinc-800 hover:border-orange-500/50'
+          }`}
         >
           <Cpu className={`w-3.5 h-3.5 shrink-0 ${aiStatus.kind === 'error' ? 'text-rose-400' : 'text-orange-400'}`} />
-          <span className="text-[11px] text-zinc-200 font-medium truncate">{aiLabel}</span>
+          <span className={`text-[11px] font-medium truncate ${aiStatus.kind === 'error' ? 'text-rose-200' : 'text-zinc-200'}`}>
+            {aiLabel}
+          </span>
           <span
             className={`text-[9px] px-1.5 py-0.2 rounded border uppercase shrink-0 ${
               isLlmStrict

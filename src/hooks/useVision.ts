@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react';
-import { AIProvider, getProviderFromKey } from '../services/llmCatalog';
+import { AIProvider, suggestPresetFromKeyPrefix } from '../services/llmCatalog';
 import { BackendService, type VisionChatOptions } from '../services/backendService';
 import { compressImageFile, intakeAttachmentFile } from '../services/vision/fileIntake';
 import {
@@ -73,11 +73,13 @@ export function resolveEffectiveVisionCloudProvider(
 ): VisionCloudProvider | null {
   if (settings.engineMode === 'local') return null;
   if (settings.engineMode === 'dedicated_cloud' && settings.dedicatedCloudKey.trim()) {
-    const p = getProviderFromKey(settings.dedicatedCloudKey);
-    return p === 'offline' ? null : p;
+    const p = suggestPresetFromKeyPrefix(settings.dedicatedCloudKey) || 'gemini';
+    return p === 'groq' || p === 'openrouter' || p === 'gemini' ? p : null;
   }
-  const active = apiKey.trim() ? getProviderFromKey(apiKey) : serverLlmProvider;
-  return active === 'offline' ? null : active;
+  const active = apiKey.trim()
+    ? suggestPresetFromKeyPrefix(apiKey) || 'gemini'
+    : serverLlmProvider;
+  return active === 'groq' || active === 'openrouter' || active === 'gemini' ? active : null;
 }
 
 export function useVision({
