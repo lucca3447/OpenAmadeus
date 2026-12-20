@@ -7,7 +7,7 @@ torchaudio==2.6.0+cu124
 
 # Qwen3-TTS CUDA Graphs streaming runtime + optional LoRA adapter support
 # Pin prevents AttributeError: 'MimiConfig' object has no attribute 'rope_theta'
-transformers==5.15.1
+transformers==5.27.1
 faster-qwen3-tts
 peft>=0.14.0
 accelerate>=1.0.0

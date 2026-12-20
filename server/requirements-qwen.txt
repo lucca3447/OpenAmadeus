@@ -1,6 +1,6 @@
 # Dependências fixadas para execução do Qwen3-TTS acelerado com CUDA Graphs
 # Previne o erro "AttributeError: 'MimiConfig' object has no attribute 'rope_theta'"
-transformers==5.15.1
+transformers==5.27.1
 faster-qwen3-tts
 soundfile
 fastapi
