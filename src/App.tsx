@@ -541,6 +541,63 @@ export const App: React.FC = () => {
     musicSensorEnabled: llmSettings.musicSensorEnabled !== false,
   });
 
+  // Live SSE bridge for external `amadeus-mcp` events (opt-in only; speaks alerts & updates mood)
+  useEffect(() => {
+    if (!backendHealth) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+
+    const connectIfEnabled = (enabled: boolean) => {
+      unsub?.();
+      unsub = null;
+      if (!active || !enabled) return;
+      unsub = BackendService.subscribeMcpServerEvents(
+        (ev) => {
+          if (!active) return;
+          const p = ev.payload || {};
+          if (ev.kind === 'mood_updated') {
+            if (typeof p.emotion === 'string' && p.emotion) {
+              setCurrentEmotion(p.emotion as Emotion);
+            }
+            if (p.affectState && typeof p.affectState === 'object') {
+              setAffectState(p.affectState as AffectState);
+            }
+          } else if (ev.kind === 'speak_alert') {
+            const alertText = typeof p.text === 'string' ? p.text.trim() : '';
+            if (!alertText) return;
+            const alertEmotion = (typeof p.emotion === 'string' && p.emotion ? p.emotion : 'neutral') as Emotion;
+            setCurrentEmotion(alertEmotion);
+            setCurrentSubtitle(alertText);
+            if (voiceSettings.enabled && voiceSettings.autoSpeak && !desktopSensors.isGamePaused) {
+              speak(alertText, alertEmotion);
+            }
+          }
+        },
+        () => {
+          unsub = null;
+        }
+      );
+    };
+
+    void BackendService.getMcpServerConfig().then((res) => {
+      if (active && res?.config?.enabled) {
+        connectIfEnabled(true);
+      }
+    });
+
+    const onCfgChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      connectIfEnabled(Boolean(detail?.enabled));
+    };
+    window.addEventListener('amadeus:mcp-server-config-changed', onCfgChanged);
+
+    return () => {
+      active = false;
+      window.removeEventListener('amadeus:mcp-server-config-changed', onCfgChanged);
+      unsub?.();
+    };
+  }, [backendHealth, voiceSettings.enabled, voiceSettings.autoSpeak, desktopSensors.isGamePaused, speak]);
+
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
     sessionId,
     personaId: activePersonaId,

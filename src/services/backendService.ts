@@ -1289,6 +1289,89 @@ export class BackendService {
   }
 
   /**
+   * Fetches external `amadeus-mcp` server opt-in config and client JSON snippet
+   */
+  static async getMcpServerConfig(): Promise<{
+    config: {
+      enabled: boolean;
+      allow_speak_alert: boolean;
+      allow_set_mood: boolean;
+      allow_remember_fact: boolean;
+      allow_lab_notes: boolean;
+    };
+    sdkVersion: string;
+    clientSnippet: Record<string, unknown>;
+  } | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/mcp-server/config`);
+      if (res.ok) return await res.json();
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Updates external `amadeus-mcp` server opt-in config (CSRF-protected JSON POST)
+   */
+  static async updateMcpServerConfig(patch: {
+    enabled?: boolean;
+    allow_speak_alert?: boolean;
+    allow_set_mood?: boolean;
+    allow_remember_fact?: boolean;
+    allow_lab_notes?: boolean;
+  }): Promise<{
+    config: {
+      enabled: boolean;
+      allow_speak_alert: boolean;
+      allow_set_mood: boolean;
+      allow_remember_fact: boolean;
+      allow_lab_notes: boolean;
+    };
+    clientSnippet: Record<string, unknown>;
+  } | null> {
+    const res = await fetch(`${BACKEND_URL}/api/mcp-server/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  /**
+   * Subscribes to live external `amadeus-mcp` SSE events (`speak_alert`, `mood_updated`)
+   */
+  static subscribeMcpServerEvents(
+    onEvent: (ev: { id: number; kind: string; payload: Record<string, any>; createdAt: number }) => void,
+    onDisabled?: () => void
+  ): () => void {
+    const es = new EventSource(`${BACKEND_URL}/api/mcp-server/events`);
+    const handle = (e: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(e.data);
+        if (parsed && typeof parsed === 'object') onEvent(parsed);
+      } catch {
+        // ignore malformed frame
+      }
+    };
+    es.addEventListener('speak_alert', handle as EventListener);
+    es.addEventListener('mood_updated', handle as EventListener);
+    es.addEventListener('disabled', () => {
+      es.close();
+      onDisabled?.();
+    });
+    es.onerror = () => {
+      // EventSource retries automatically unless closed by cleanup or disabled event
+    };
+    return () => {
+      es.close();
+    };
+  }
+
+  /**
    * Lists HITL tool approval records (filterable by status and sessionId)
    */
   static async listToolApprovals(
