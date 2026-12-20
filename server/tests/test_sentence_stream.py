@@ -367,6 +367,33 @@ class TestSentenceStream(unittest.TestCase):
         self.assertEqual(len(thoughts), MAX_THINKING_CHARS)
         self.assertEqual(sentences(ev), ["Resposta final visível aqui."])
 
+    def test_italic_media_titles_preserved_while_stage_actions_stripped(self):
+        from app.services.emotion_service import parse_tags
+        from app.services.voice_service import clean_speech_text, clean_text_for_tts
+
+        sample = (
+            "*sorri de leve* Você está jogando *Hollow Knight*, vendo *Steins;Gate* "
+            "e ouvindo *Hacking to the Gate* ou *Smile*? É *realmente* bom! *sighs softly*"
+        )
+        ev, _ = run([sample])
+        spoken_stream = " ".join(sentences(ev))
+        for label, out in [
+            ("stream", spoken_stream),
+            ("clean_speech", clean_speech_text(sample)),
+            ("clean_tts", clean_text_for_tts(sample, lang="pt")),
+            ("qwen", sanitize_for_qwen(sample, language="Portuguese")),
+        ]:
+            for title in ("Hollow Knight", "Steins;Gate", "Hacking to the Gate", "Smile", "realmente"):
+                self.assertIn(title, out, msg=f"{label} dropped {title!r}: {out!r}")
+            self.assertNotIn("sorri", out, msg=f"{label} kept stage action: {out!r}")
+            self.assertNotIn("sighs", out, msg=f"{label} kept EN stage action: {out!r}")
+
+        parsed, _, _ = parse_tags(f"<!--emotion:neutral--> {sample}")
+        self.assertIn("*Hollow Knight*", parsed)
+        self.assertIn("*Steins;Gate*", parsed)
+        self.assertNotIn("sorri", parsed)
+        self.assertNotIn("sighs", parsed)
+
 
 if __name__ == "__main__":
     unittest.main()

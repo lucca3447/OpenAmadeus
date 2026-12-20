@@ -20,6 +20,7 @@ except ImportError:
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.qwen_tts.qwen_manager import QwenTTSManager
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
+from app.services.llm.sentence_stream import strip_italic_stage_directions
 from app.services.metrics import metrics_registry
 
 
@@ -158,7 +159,7 @@ def clean_speech_text(text: str) -> str:
         clean_text,
     )
     clean_text = re.sub(r"\*\*([^*]+)\*\*", r"\1", clean_text)
-    clean_text = re.sub(r"\*[^*]+\*", "", clean_text)
+    clean_text = strip_italic_stage_directions(clean_text, unwrap_other=True)
     clean_text = re.sub(r"[:;]-?[)(DPpOdD]", "", clean_text)
     clean_text = re.sub(r"[*_~`#\"'«»]", "", clean_text)
     # Normalize Unicode horizontal ellipsis (\u2026 '…' and \u2025 '‥')

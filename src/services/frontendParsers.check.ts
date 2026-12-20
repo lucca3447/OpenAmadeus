@@ -81,4 +81,16 @@ assert.ok(inlineSpoken.includes('for i in range'), 'short readable inline code p
 assert.equal(normalizeForSpeech('...', 'pt-BR'), '');
 assert.equal(normalizeForSpeech('`const x = () => {};` ...', 'pt-BR'), '');
 
+// 7. Italicized song/game/anime titles and emphasis are spoken while roleplay stage actions are dropped
+const titlesSpoken = normalizeForSpeech(
+  '*sorri de leve* Você está jogando *Hollow Knight*, assistindo *Steins;Gate* e ouvindo *Hacking to the Gate* ou *Smile*? Isso é *realmente* bom! *sighs softly*',
+  'pt-BR'
+);
+assert.ok(titlesSpoken.includes('Hollow Knight'), 'game title preserved');
+assert.ok(titlesSpoken.includes('Steins Gate'), 'anime title preserved and phonetically normalized');
+assert.ok(titlesSpoken.includes('Hacking to the Gate'), 'song title preserved');
+assert.ok(titlesSpoken.includes('Smile'), 'capitalized single-word title preserved');
+assert.ok(titlesSpoken.includes('realmente'), 'italic emphasis preserved');
+assert.ok(!titlesSpoken.includes('sorri') && !titlesSpoken.includes('sighs'), 'stage directions stripped');
+
 console.log('frontendParsers: all checks passed');

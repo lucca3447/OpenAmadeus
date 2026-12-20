@@ -31,6 +31,63 @@ _ABBREV = {"dr", "dra", "sr", "sra", "prof", "ex", "etc", "vs", "ph", "st"}
 FIRST_MIN_CHARS = 12
 NEXT_MIN_CHARS = 25
 
+_SINGLE_ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
+_TITLE_PUNCT_OR_DIGIT_RE = re.compile(r"[\d:;/@#&+=()]")
+_LOWERCASE_ONLY_STAGE_RE = re.compile(
+    r"^(?:pausa|sil[eê]ncio|sorriso|risos|risada|silence|sigh|smile|laugh|blush|"
+    r"chuckle|giggle|smirk|grin|frown|pout|scoff|huff|shrug|nod|wink|blink|stare|"
+    r"glance|cough|yawn|sip|mutter|whisper|pause)$"
+)
+_STAGE_ACTION_RE = re.compile(
+    r"^(?:"
+    r"sorri(?:ndo|r)?|suspir(?:a|ando|o)|cora(?:ndo)?|ri(?:ndo|adinha)?|"
+    r"d[aá]\s+(?:uma\s+risad|um\s+sorriso|de\s+ombros)|"
+    r"cruz(?:a|ando)\s+os\s+bra[çc]os|desvi(?:a|ando)\s+o\s+olhar|"
+    r"revir(?:a|ando)\s+os\s+olhos|balan[çc](?:a|ando)\s+a\s+cabe[çc]a|"
+    r"inclin(?:a|ando)\s+a\s+cabe[çc]a|co[çc](?:a|ando)\s+a\s+cabe[çc]a|"
+    r"franz(?:e|indo)\s+a\s+testa|"
+    r"fic(?:a|ando)\s+(?:pensativ[oa]|quiet[oa]|corad[oa]|envergonhad[oa]|brav[oa]|irritad[oa]|emburrad[oa]|surpres[oa]|triste|confus[oa])|"
+    r"olh(?:a|ando)\s+(?:para|pro|pra|de\s+lado|fixamente)|"
+    r"acen(?:a|ando)|pisc(?:a|ando)|buf(?:a|ando)|pigarrei(?:a|ando)|bocej(?:a|ando)|"
+    r"tom(?:a|ando)\s+um\s+gole|beb(?:e|endo)\s+(?:caf[eé]|um\s+gole|[aá]gua)|"
+    r"murmur(?:a|ando)|sussurr(?:a|ando)|encar(?:a|ando)|"
+    r"sighs|sighing|smiles|smiling|blushes|blushing|laughs|laughing|"
+    r"chuckles|chuckling|giggles|giggling|smirks|smirking|grins|grinning|"
+    r"frowns|frowning|pouts|pouting|scoffs|scoffing|huffs|huffing|"
+    r"shrugs|shrugging|nods|nodding|winks|winking|blinks|blinking|"
+    r"stares|staring|glances|glancing|"
+    r"looks?\s+(?:away|up|down|aside)|rolls?\s+(?:her\s+|my\s+)?eyes|"
+    r"cross(?:es|ing)\s+(?:her\s+|my\s+)?arms|tilts?\s+(?:her\s+|my\s+)?head|"
+    r"shakes?\s+(?:her\s+|my\s+)?head|clears?\s+(?:her\s+|my\s+)?throat|"
+    r"coughs|coughing|yawns|yawning|sips|sipping|takes?\s+a\s+sip|"
+    r"mutters|muttering|whispers|whispering|pauses|pausing|"
+    r"微笑む|笑う|ため息|照れる|うなずく|首をかしげる|視線を逸らす|腕を組む|目をそらす|沈黙"
+    r")(?:\b|$)",
+    re.IGNORECASE,
+)
+
+
+def is_stage_direction(inner: str) -> bool:
+    """Returns True only for roleplay stage actions (*sorri*, *sighs softly*), never italicized titles (*Hollow Knight*, *Steins;Gate*)."""
+    trimmed = (inner or "").strip()
+    if not trimmed or len(trimmed) > 56 or _TITLE_PUNCT_OR_DIGIT_RE.search(trimmed):
+        return False
+    words = trimmed.split()
+    if len(words) >= 2 and any(w[0].isupper() for w in words[1:] if w):
+        return False
+    return bool(_LOWERCASE_ONLY_STAGE_RE.match(trimmed) or _STAGE_ACTION_RE.match(trimmed))
+
+
+def strip_italic_stage_directions(text: str, *, unwrap_other: bool = True) -> str:
+    """Removes *stage actions* while preserving italicized titles and emphasis."""
+    def _replace(match: re.Match) -> str:
+        inner = match.group(1)
+        if is_stage_direction(inner):
+            return ""
+        return inner if unwrap_other else match.group(0)
+
+    return _SINGLE_ITALIC_RE.sub(_replace, text)
+
 
 def strip_thinking_blocks(raw_text: Optional[str]) -> str:
     """Removes closed and unclosed thinking blocks without touching dialogue or HTML directives."""
@@ -389,7 +446,7 @@ class SentenceStream:
         text = _CODE_FENCE_OR_TAIL.sub("", text)
         text = _LEAKED_CALL_OR_TAIL.sub("", text)
         text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
-        text = re.sub(r"\*[^*]+\*", "", text)
+        text = strip_italic_stage_directions(text, unwrap_other=True)
         return re.sub(r"\s+", " ", text).strip()
 
     def feed(self, delta: str) -> List[Tuple[str, str]]:
