@@ -24,6 +24,18 @@ LOREBOOK: List[Tuple[str, str, re.Pattern, str]] = [
 
 _COMPILED_PERSONA_LORE: Dict[str, List[Tuple[str, str, re.Pattern, str, str]]] = {}
 
+
+def invalidate_persona_lore_cache(persona_id: Optional[str] = None) -> None:
+    """Evicts compiled lorebook regex entries for a persona (or all personas when None)."""
+    if persona_id is None:
+        _COMPILED_PERSONA_LORE.clear()
+        return
+    raw = str(persona_id).strip()
+    resolved = resolve_persona_id(raw) if raw else ""
+    prefixes = {f"{p}:" for p in (raw, resolved) if p}
+    for key in [k for k in list(_COMPILED_PERSONA_LORE.keys()) if any(k.startswith(pref) for pref in prefixes)]:
+        _COMPILED_PERSONA_LORE.pop(key, None)
+
 _INTENT_PATTERNS: List[Tuple[str, re.Pattern]] = [
     ("existential", re.compile(r"\b(consci[êe]ncia|voc[êe]\s+[ée]\s+uma\s+ia|sente\s+que\s+[ée]\s+real|real\s+ou\s+(?:s[óo]\s+)?(?:uma\s+)?ia|exist[êe]ncia|backup|mem[óo]ria\s+digital|amadeus|software|program|memories|memory|copy|human|alive|ghost|soul|simulate|simulation|deleted|erase|yourself|consciousness|being\s+an\s+ai|real\s+person)\b|意識|人工知能|存在|記憶", re.I)),
     ("affection", re.compile(r"\b(fofa|linda|bonita|maravilhosa|gata|ador[áa]vel|incr[íi]vel|g[êe]nio|gosto\s+de\s+voc[êe]|te\s+amo|obrigad[oa]|valeu\s+mesmo|voc[êe]\s+[ée]\s+demais|cute|pretty|beautiful|gorgeous|love\s+you|like\s+you|proud\s+of\s+you|amazing|brilliant|thank\s+you|thanks\s+a\s+lot)\b|かわいい|可愛い|綺麗|美人|好き|ありがとう|すごい", re.I)),

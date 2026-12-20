@@ -74,6 +74,7 @@ interface SettingsModalProps {
   activePersonaId?: string;
   personas?: PersonaSummary[];
   onSelectPersona?: (personaId: string) => void;
+  onPersonasUpdated?: (deletedPersonaId?: string) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
   onReopenOnboarding?: () => void;
 }
@@ -117,6 +118,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activePersonaId = 'amadeus_kurisu',
   personas = [],
   onSelectPersona,
+  onPersonasUpdated,
   onSpritesUpdated,
   onReopenOnboarding,
 }) => {
@@ -529,6 +531,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 activePersonaId={activePersonaId}
                 personas={personas}
                 onSelectPersona={onSelectPersona}
+                onPersonasUpdated={onPersonasUpdated}
                 effectiveServerProvider={effectiveServerProvider}
                 llmSettings={llmSettings}
                 onSaveLlmSettings={onSaveLlmSettings}

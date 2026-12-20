@@ -308,7 +308,13 @@ export const App: React.FC = () => {
         BackendService.listPersonas().catch(() => []),
       ]);
       if (!mountedRef.current) return;
-      if (remoteCatalog.length > 0) setPersonas(remoteCatalog);
+      if (remoteCatalog.length > 0) {
+        setPersonas(remoteCatalog);
+        if (!remotePersona && !remoteCatalog.some((p) => p.id === pid)) {
+          SessionCache.setActivePersona('amadeus_kurisu');
+          handleSelectPersona('amadeus_kurisu');
+        }
+      }
 
       const basePersona = remotePersona ?? DEFAULT_PERSONA_STUB;
       if (remoteMemories.length > 0) {
@@ -327,7 +333,7 @@ export const App: React.FC = () => {
         setPersona(basePersona);
       }
     },
-    [activePersonaId]
+    [activePersonaId, handleSelectPersona]
   );
 
   const handleOpenMemoryModal = useCallback(() => {
@@ -411,6 +417,18 @@ export const App: React.FC = () => {
       sessionId,
       uiLang,
     ]
+  );
+
+  const handlePersonasUpdated = useCallback(
+    async (deletedPersonaId?: string) => {
+      const remoteCatalog = await BackendService.listPersonas().catch(() => []);
+      if (!mountedRef.current) return;
+      if (remoteCatalog.length > 0) setPersonas(remoteCatalog);
+      if (deletedPersonaId && deletedPersonaId === activePersonaId) {
+        await handleSwitchPersona('amadeus_kurisu');
+      }
+    },
+    [activePersonaId, handleSwitchPersona]
   );
 
   // Boot health check (with bounded local-sidecar cold-start retry), sprite preload & session sync
@@ -1330,6 +1348,7 @@ export const App: React.FC = () => {
           activePersonaId={activePersonaId}
           personas={personas}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
+          onPersonasUpdated={(deletedId) => void handlePersonasUpdated(deletedId)}
           onSpritesUpdated={handleSpritesUpdated}
           onReopenOnboarding={() => setIsOnboardingOpen(true)}
         />

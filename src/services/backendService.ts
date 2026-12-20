@@ -525,6 +525,13 @@ export interface SpriteJobEvent {
   status?: SpritesStatusSnapshot;
 }
 
+export interface PersonaImportResult {
+  ok: boolean;
+  persona: PersonaSummary;
+  lorebookEntries: number;
+  format: 'png' | 'charx' | string;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
   onSentence?: (
@@ -959,6 +966,44 @@ export class BackendService {
     } catch {
       return null;
     }
+  }
+
+  static async importPersonaCard(file: File): Promise<PersonaImportResult> {
+    const safeName = encodeURIComponent(file.name || 'character.png');
+    const res = await fetch(`${BACKEND_URL}/api/personas/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': safeName,
+        'X-Amadeus-Request': '1',
+      },
+      body: file,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Character card import failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as PersonaImportResult;
+  }
+
+  static getPersonaExportUrl(personaId: string, format: 'png' | 'charx' = 'png'): string {
+    return `${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}/export?format=${encodeURIComponent(format)}`;
+  }
+
+  static getPersonaAvatarUrl(personaId: string): string {
+    return `${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}/avatar`;
+  }
+
+  static async deletePersona(personaId: string): Promise<{ ok: boolean; deleted: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Persona deletion failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { ok: boolean; deleted: string };
   }
 
   /**

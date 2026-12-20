@@ -233,9 +233,14 @@ export interface PersonaSummary {
   description: string;
   descriptions?: Record<string, string>;
   affiliation: string;
-  canonScope?: 'amadeus_sg0' | 'steins_gate' | 'real_world' | string;
+  canonScope?: 'amadeus_sg0' | 'steins_gate' | 'real_world' | 'custom_card' | string;
   avatarPrefix: string;
   isDefault?: boolean;
+  isCanonical?: boolean;
+  isCustom?: boolean;
+  hasAvatar?: boolean;
+  lorebookCount?: number;
+  cardSpec?: string;
 }
 
 export interface PersonaProfile extends PersonaSummary {
