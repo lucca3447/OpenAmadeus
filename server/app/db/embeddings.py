@@ -144,17 +144,33 @@ def resolve_embedding_model_dir(*, allow_download: bool = True) -> Path:
 
 def _configure_tokenizer(tok: Any, *, padded: bool) -> Any:
     """Configures truncation/padding compatibly across tokenizers <1.0 and >=1.0."""
+    import tokenizers as _tok_mod
+
     if hasattr(tok, "enable_truncation"):
         tok.enable_truncation(max_length=MAX_SEQ_LEN)
     elif hasattr(tok, "truncation"):
-        tok.truncation = {"max_length": MAX_SEQ_LEN}
+        trunc_cls = getattr(_tok_mod, "Truncation", None)
+        if trunc_cls is None:
+            raise RuntimeError("Unsupported tokenizers API: missing enable_truncation and Truncation")
+        tok.truncation = trunc_cls(max_length=MAX_SEQ_LEN)
 
     if padded:
         if hasattr(tok, "enable_padding"):
             tok.enable_padding(pad_id=0, pad_token="[PAD]", length=None)
+        elif hasattr(tok, "padding"):
+            pad_cls = getattr(_tok_mod, "Padding", None)
+            if pad_cls is None:
+                raise RuntimeError("Unsupported tokenizers API: missing enable_padding and Padding")
+            tok.padding = pad_cls(pad_id=0, pad_token="[PAD]", length=None)
     else:
         if hasattr(tok, "no_padding"):
             tok.no_padding()
+        elif hasattr(tok, "padding"):
+            tok.padding = None
+
+    # tokenizers >= 1.0 separates editable Tokenizer from CompiledTokenizer (.encode / .encode_batch)
+    if hasattr(tok, "compile") and not hasattr(tok, "encode"):
+        return tok.compile()
     return tok
 
 

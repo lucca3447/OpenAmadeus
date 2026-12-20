@@ -222,6 +222,89 @@ class TestSqliteVecParityAndMigration(unittest.TestCase):
             (bad_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
             self.assertFalse(_validate_model_dir(bad_dir, verify_sha256=True))
 
+    def test_04_configure_tokenizer_supports_v0_and_v1_apis(self):
+        import types
+        from unittest.mock import patch
+        from app.db.embeddings import MAX_SEQ_LEN, _configure_tokenizer
+
+        class FakeV0Tokenizer:
+            def __init__(self):
+                self.trunc = None
+                self.pad = "unset"
+
+            def enable_truncation(self, *, max_length):
+                self.trunc = max_length
+
+            def enable_padding(self, **kwargs):
+                self.pad = kwargs
+
+            def no_padding(self):
+                self.pad = None
+
+            def encode(self, _text):
+                return None
+
+        v0_pad = FakeV0Tokenizer()
+        self.assertIs(_configure_tokenizer(v0_pad, padded=True), v0_pad)
+        self.assertEqual(v0_pad.trunc, MAX_SEQ_LEN)
+        self.assertEqual(v0_pad.pad, {"pad_id": 0, "pad_token": "[PAD]", "length": None})
+
+        v0_nopad = FakeV0Tokenizer()
+        self.assertIs(_configure_tokenizer(v0_nopad, padded=False), v0_nopad)
+        self.assertIsNone(v0_nopad.pad)
+
+        class FakeTruncation:
+            def __init__(self, *, max_length):
+                self.max_length = max_length
+
+        class FakePadding:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class FakeV1Tokenizer:
+            def __init__(self):
+                self._truncation = None
+                self._padding = "unset"
+                self.compiled_token = object()
+
+            @property
+            def truncation(self):
+                return self._truncation
+
+            @truncation.setter
+            def truncation(self, val):
+                if val is not None and not isinstance(val, FakeTruncation):
+                    raise TypeError("'dict' object is not an instance of 'Truncation'")
+                self._truncation = val
+
+            @property
+            def padding(self):
+                return self._padding
+
+            @padding.setter
+            def padding(self, val):
+                if val is not None and not isinstance(val, FakePadding):
+                    raise TypeError("expected Padding or None")
+                self._padding = val
+
+            def compile(self):
+                return self.compiled_token
+
+        fake_v1_mod = types.SimpleNamespace(Truncation=FakeTruncation, Padding=FakePadding)
+        with patch.dict(sys.modules, {"tokenizers": fake_v1_mod}):
+            v1_pad = FakeV1Tokenizer()
+            res_pad = _configure_tokenizer(v1_pad, padded=True)
+            self.assertIs(res_pad, v1_pad.compiled_token)
+            self.assertIsInstance(v1_pad.truncation, FakeTruncation)
+            self.assertEqual(v1_pad.truncation.max_length, MAX_SEQ_LEN)
+            self.assertIsInstance(v1_pad.padding, FakePadding)
+            self.assertEqual(v1_pad.padding.kwargs, {"pad_id": 0, "pad_token": "[PAD]", "length": None})
+
+            v1_nopad = FakeV1Tokenizer()
+            res_nopad = _configure_tokenizer(v1_nopad, padded=False)
+            self.assertIs(res_nopad, v1_nopad.compiled_token)
+            self.assertIsNone(v1_nopad.padding)
+
 
 if __name__ == "__main__":
     unittest.main()
