@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 import sys
@@ -32,7 +33,19 @@ class TestModelHubAndEngines(unittest.TestCase):
         system_probe.invalidate_probe_cache()
 
     def test_catalog_is_scoped_and_anti_ssrf_blocks_untrusted_urls(self):
-        self.assertEqual(set(model_hub.MODEL_HUB_CATALOG.keys()), {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local"})
+        self.assertEqual(
+            set(model_hub.MODEL_HUB_CATALOG.keys()),
+            {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local", "lipsync_2d", "depth_anything_v2_small"},
+        )
+        for avatar_id in ("lipsync_2d", "depth_anything_v2_small"):
+            item = model_hub.MODEL_HUB_CATALOG[avatar_id]
+            self.assertEqual(item.tier, "avatar")
+            self.assertFalse(item.requires_gpu)
+            self.assertEqual(len(item.files), 1)
+            self.assertTrue(item.files[0].url.startswith("https://huggingface.co/"))
+            self.assertIsNotNone(item.files[0].sha256)
+            self.assertEqual(len(item.files[0].sha256), 64)
+            model_hub.validate_hub_download_url(item.files[0].url)
         # Valid allowlisted HTTPS URL passes
         safe = model_hub.validate_hub_download_url(
             "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
@@ -120,6 +133,40 @@ class TestModelHubAndEngines(unittest.TestCase):
                         dest3,
                     )
             self.assertFalse(dest3.exists())
+
+            # 4. SHA-256 verification: valid hash passes, mismatch deletes .part and fails closed
+            dest_ok = Path(tmp) / "lipsync_2d" / "good.onnx"
+            good_bytes = b"ONNX_VERIFIED_PAYLOAD"
+            good_sha = hashlib.sha256(good_bytes).hexdigest()
+
+            def _handler_good(_request: httpx.Request) -> httpx.Response:
+                return httpx.Response(200, content=good_bytes, headers={"content-length": str(len(good_bytes))})
+
+            def _mock_client_good(*args, **kwargs):
+                kwargs["transport"] = httpx.MockTransport(_handler_good)
+                return real_client(*args, **kwargs)
+
+            with patch.object(model_hub.httpx, "Client", side_effect=_mock_client_good):
+                out_ok = model_hub.download_file_atomic(
+                    "https://huggingface.co/Lumonopolis/lipsync-2d/resolve/main/onnx/good.onnx",
+                    dest_ok,
+                    expected_sha256=good_sha,
+                )
+            self.assertEqual(out_ok, dest_ok)
+            self.assertEqual(dest_ok.read_bytes(), good_bytes)
+
+            dest_bad = Path(tmp) / "lipsync_2d" / "bad.onnx"
+            part_bad = dest_bad.with_suffix(dest_bad.suffix + ".part")
+            with patch.object(model_hub.httpx, "Client", side_effect=_mock_client_good):
+                with self.assertRaises(ValueError) as sha_ctx:
+                    model_hub.download_file_atomic(
+                        "https://huggingface.co/Lumonopolis/lipsync-2d/resolve/main/onnx/bad.onnx",
+                        dest_bad,
+                        expected_sha256="0" * 64,
+                    )
+            self.assertIn("SHA-256", str(sha_ctx.exception))
+            self.assertFalse(dest_bad.exists())
+            self.assertFalse(part_bad.exists())
 
     def test_kokoro_trilingual_routing_and_wav_encoding_offline(self):
         self.assertEqual(KokoroTTSManager.resolve_voice_and_lang("pt-BR"), ("pf_dora", "pt-br"))
@@ -246,13 +293,25 @@ class TestModelHubAndEngines(unittest.TestCase):
                  patch.object(config, "get_weights_search_roots", return_value=[wdir]):
                 client = TestClient(server_main.app)
 
-                # Catalog lists Kokoro, Qwen3 GPU, and Whisper items
+                # Catalog lists Kokoro, Qwen3 GPU, Whisper, and Living 2.5D avatar models
                 cat_res = client.get("/api/voice/hub/catalog?force=true")
                 self.assertEqual(cat_res.status_code, 200)
                 body = cat_res.json()
                 ids = {item["id"] for item in body["items"]}
-                self.assertEqual(ids, {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local"})
+                self.assertEqual(
+                    ids,
+                    {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local", "lipsync_2d", "depth_anything_v2_small"},
+                )
                 self.assertIn("gpu", body)
+
+                # GET /api/assets/models/lipsync-2d.onnx returns 404 until locally downloaded, then 200
+                self.assertEqual(client.get("/api/assets/models/lipsync-2d.onnx").status_code, 404)
+                lip_path = wdir / "lipsync_2d" / "lipsync_student_streaming_fp16.onnx"
+                lip_path.parent.mkdir(parents=True, exist_ok=True)
+                lip_path.write_bytes(b"FAKE_LIPSYNC_ONNX")
+                r_lip = client.get("/api/assets/models/lipsync-2d.onnx")
+                self.assertEqual(r_lip.status_code, 200)
+                self.assertEqual(r_lip.content, b"FAKE_LIPSYNC_ONNX")
 
                 # Unknown item_id returns 404
                 bad_res = client.post("/api/voice/hub/install/nonexistent")

@@ -89,6 +89,51 @@ class TestSpriteManager(unittest.TestCase):
                 r_bad = client.post("/api/sprites/packs/active", json={"pack_id": "nonexistent"})
                 self.assertEqual(r_bad.status_code, 400)
 
+    def test_depth_resolution_and_optional_mpk_depth_stage(self):
+        from PIL import Image
+        from app.services.sprites import depth_generator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sprites_dir = tmp_path / "sprites"
+            depth_dir = sprites_dir / "kurisu" / "depth"
+            depth_dir.mkdir(parents=True)
+            sample_depth = depth_dir / "CRS_JLD_40000100.depth.png"
+            Image.new("L", (16, 16), 120).save(sample_depth)
+
+            with patch.object(config, "SPRITES_DIR", sprites_dir), \
+                 patch.object(config, "PUBLIC_SPRITES_DIR", tmp_path / "empty_public"):
+                self.assertEqual(
+                    sprite_manager.resolve_depth_file("kurisu", "CRS_JLD_40000100.depth.png"),
+                    sample_depth.resolve(),
+                )
+                self.assertIsNone(sprite_manager.resolve_depth_file("kurisu", "../state.json"))
+                self.assertIsNone(sprite_manager.resolve_depth_file("kurisu", "CRS_JLD_40000100.png"))
+                self.assertIsNone(sprite_manager.resolve_depth_file("packs", "CRS_JLD_40000100.depth.png"))
+
+                # import_from_mpk runs optional depth stage only when depth model is installed
+                fake_mpk = tmp_path / "chara.mpk"
+                fake_mpk.write_bytes(b"MPK")
+                fake_pairs = {"crs_jld": {"lay": tmp_path / "a.lay", "texture": tmp_path / "a.png"}}
+
+                def _fake_compose(stem, lay_path, texture_path, out_dir, allowed_state_ids=None, optimize=True, progress_cb=None):
+                    Image.new("RGBA", (16, 16), (255, 255, 255, 255)).save(out_dir / "CRS_JLD_40000100.png")
+                    if progress_cb:
+                        progress_cb("CRS_JLD_40000100.png")
+
+                with patch.object(sprite_manager, "extract_kurisu_assets", return_value=fake_pairs), \
+                     patch.object(sprite_manager, "compose_lay_sprites", side_effect=_fake_compose), \
+                     patch.object(depth_generator, "is_depth_model_available", return_value=True), \
+                     patch.object(
+                         depth_generator,
+                         "generate_depth_maps_for_files",
+                         return_value={"generated": 1, "skipped": 0, "failed": 0, "total": 1},
+                     ) as mock_depth_batch:
+                    res = sprite_manager.import_from_mpk(fake_mpk)
+                    self.assertEqual(res["imported"], 1)
+                    self.assertEqual(res["depth_generated"], 1)
+                    mock_depth_batch.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
