@@ -176,6 +176,18 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         )
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS external_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            consumed_at REAL
+        )
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_external_events_unconsumed ON external_events(consumed_at, created_at)"
+    )
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS schema_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,

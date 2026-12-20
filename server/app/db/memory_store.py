@@ -977,5 +977,104 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 next_id = row["superseded_by"]
             return chain
 
+    # --- External MCP Server Event Queue (v0.7.2, single SQLite WAL file) ---
+
+    def enqueue_external_event(
+        self,
+        kind: str,
+        payload: Dict[str, Any],
+        *,
+        max_queue: int = 100,
+    ) -> int:
+        """Persists an external MCP event (speak_alert / mood_updated) into SQLite WAL."""
+        now = time.time()
+        clean_kind = _sanitize_field(kind, 40)
+        if not clean_kind:
+            raise ValueError("External event kind must not be empty.")
+        encoded = json.dumps(payload, ensure_ascii=False)
+        with self._write_lock:
+            with self._conn() as conn:
+                # Prune old consumed or expired events (> 5 min) so queue stays bounded
+                conn.execute(
+                    "DELETE FROM external_events WHERE created_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)",
+                    (now - 300.0, now - 60.0),
+                )
+                cur = conn.execute(
+                    "INSERT INTO external_events (kind, payload_json, created_at, consumed_at) VALUES (?, ?, ?, NULL)",
+                    (clean_kind, encoded, now),
+                )
+                # Enforce hard cap on unconsumed queue rows
+                conn.execute(
+                    """
+                    DELETE FROM external_events
+                    WHERE consumed_at IS NULL
+                      AND id NOT IN (
+                          SELECT id FROM external_events
+                          WHERE consumed_at IS NULL
+                          ORDER BY id DESC
+                          LIMIT ?
+                      )
+                    """,
+                    (max(1, int(max_queue)),),
+                )
+                return int(cur.lastrowid or 0)
+
+    def count_recent_external_events(self, kind: str, window_sec: float = 60.0) -> Tuple[int, Optional[float]]:
+        """Returns (count_in_window, latest_created_at) for rate-limiting external MCP actions."""
+        cutoff = time.time() - max(1.0, float(window_sec))
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), MAX(created_at) FROM external_events WHERE kind = ? AND created_at >= ?",
+                (kind, cutoff),
+            ).fetchone()
+            if not row:
+                return 0, None
+            return int(row[0] or 0), (float(row[1]) if row[1] is not None else None)
+
+    def pop_external_events(self, limit: int = 10, max_age_sec: float = 60.0) -> List[Dict[str, Any]]:
+        """Atomically claims unconsumed recent external events for SSE delivery."""
+        now = time.time()
+        min_ts = now - max(5.0, float(max_age_sec))
+        with self._write_lock:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    """
+                    SELECT id, kind, payload_json, created_at
+                    FROM external_events
+                    WHERE consumed_at IS NULL AND created_at >= ?
+                    ORDER BY id ASC
+                    LIMIT ?
+                    """,
+                    (min_ts, max(1, int(limit))),
+                ).fetchall()
+                if not rows:
+                    return []
+                ids = [int(r["id"]) for r in rows]
+                placeholders = ",".join("?" for _ in ids)
+                conn.execute(
+                    f"UPDATE external_events SET consumed_at = ? WHERE id IN ({placeholders})",
+                    (now, *ids),
+                )
+                events: List[Dict[str, Any]] = []
+                for r in rows:
+                    try:
+                        payload = json.loads(r["payload_json"])
+                    except Exception:
+                        payload = {}
+                    events.append({
+                        "id": int(r["id"]),
+                        "kind": str(r["kind"]),
+                        "payload": payload if isinstance(payload, dict) else {},
+                        "createdAt": float(r["created_at"]),
+                    })
+                return events
+
+    def refresh_affect_cache(self, persona_id: Optional[str] = None) -> None:
+        """Reloads affect_state from SQLite WAL so cross-process MCP updates are reflected immediately."""
+        with self._conn() as conn:
+            self._hydrate_affect_cache(conn)
+
+
 # Global singleton instance
 memory_store = MemoryStore()
