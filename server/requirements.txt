@@ -13,3 +13,4 @@ jsonschema>=4.20.0
 numpy>=1.26.0
 kreuzberg==4.10.4
 Pillow>=10.0.0
+mcp>=2.3.0
