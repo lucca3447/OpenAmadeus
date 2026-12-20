@@ -147,11 +147,39 @@ export const SystemTab: React.FC<SystemTabProps> = ({
     }
   };
 
-  const handleCopyMcpSnippet = () => {
+  const handleCopyMcpSnippet = async (e: React.MouseEvent<HTMLButtonElement>) => {
     if (!mcpSrvSnippet) return;
-    navigator.clipboard?.writeText(mcpSrvSnippet);
-    setMcpSnippetCopied(true);
-    window.setTimeout(() => setMcpSnippetCopied(false), 2000);
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(mcpSrvSnippet);
+        copied = true;
+      }
+    } catch {
+      // Fallback below (e.g. restricted clipboard permission or non-secure origin)
+    }
+    if (!copied) {
+      try {
+        const container = e.currentTarget.closest('dialog') || document.body;
+        const ta = document.createElement('textarea');
+        ta.value = mcpSrvSnippet;
+        ta.setAttribute('readonly', 'true');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        container.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        container.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setMcpSnippetCopied(true);
+      window.setTimeout(() => setMcpSnippetCopied(false), 2000);
+    }
   };
 
   useEffect(() => {
@@ -926,7 +954,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={handleCopyMcpSnippet}
+                        onClick={(e) => void handleCopyMcpSnippet(e)}
                         disabled={!mcpSrvSnippet}
                         className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1"
                       >
@@ -943,6 +971,11 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                         )}
                       </button>
                     </div>
+                  )}
+                  {mcpSrvCfg?.enabled && mcpSrvSnippet && (
+                    <pre className="p-2 bg-zinc-950/90 border border-zinc-800 text-[10px] font-mono text-amber-100/90 overflow-x-auto select-all leading-relaxed">
+                      {mcpSrvSnippet}
+                    </pre>
                   )}
                 </div>
               </div>
