@@ -26,6 +26,7 @@ import {
   PersonaSummary,
   VoiceEngineStatus,
 } from '../types/amadeus';
+import type { AvatarRendererKind } from '../types/avatar';
 import { SpeechService } from '../services/speechService';
 import { findEnabledGroqKey } from '../services/llmCatalog';
 import {
@@ -62,6 +63,8 @@ interface SettingsModalProps {
   onToggleThinkingBubble?: (enabled: boolean) => void;
   defaultCamera?: 'auto' | 'closeup' | 'medium' | 'full';
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
+  avatarRenderer?: AvatarRendererKind;
+  onSelectAvatarRenderer?: (renderer: AvatarRendererKind) => void;
   lang?: string;
   uiLang?: AppLanguage;
   onChangeUiLang?: (lang: AppLanguage) => void;
@@ -108,6 +111,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleThinkingBubble,
   defaultCamera = 'auto',
   onSaveDefaultCamera,
+  avatarRenderer = 'sprite_25d',
+  onSelectAvatarRenderer,
   lang,
   uiLang,
   onChangeUiLang,
@@ -596,7 +601,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onToggleThinkingBubble={onToggleThinkingBubble}
                 defaultCamera={defaultCamera}
                 onSaveDefaultCamera={onSaveDefaultCamera}
+                avatarRenderer={avatarRenderer}
+                onSelectAvatarRenderer={onSelectAvatarRenderer}
                 onSpritesUpdated={onSpritesUpdated}
+                onOpenStorage={() => setActiveSection('system')}
               />
             )}
 

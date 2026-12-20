@@ -1,6 +1,6 @@
 import type { CameraFraming, CameraMode, CharacterPose, Emotion, MouthState } from './amadeus';
 
-export type AvatarRendererKind = 'sprite_2d';
+export type AvatarRendererKind = 'sprite_2d' | 'sprite_25d';
 export type AvatarStageVariant = 'workbench' | 'floating';
 
 export interface AvatarStageProps {
@@ -22,7 +22,7 @@ export interface AvatarStageProps {
   /** Presentation mode: full framed workbench stage vs transparent floating overlay. */
   variant?: AvatarStageVariant;
   /** Invoked when the active sprite element loads, fails, or unmounts (used by alpha hit-testing). */
-  onSpriteImageChange?: (img: HTMLImageElement | null, url: string) => void;
+  onSpriteImageChange?: (img: HTMLImageElement | null, url: string, hitTarget?: HTMLElement | null) => void;
   className?: string;
   lang?: string;
 }

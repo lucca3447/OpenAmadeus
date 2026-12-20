@@ -5,6 +5,7 @@ import {
   ExternalLink,
   FolderOpen,
   ImagePlus,
+  Layers,
   Loader2,
   Sparkles,
   Upload,
@@ -26,12 +27,14 @@ interface SpritesSectionProps {
   t: SettingsUi;
   compact?: boolean;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
+  refreshSignal?: number;
 }
 
 export const SpritesSection: React.FC<SpritesSectionProps> = ({
   t,
   compact = false,
   onSpritesUpdated,
+  refreshSignal = 0,
 }) => {
   const s = t.spriteStudio;
   const [status, setStatus] = useState<SpritesStatusSnapshot | null>(null);
@@ -44,26 +47,28 @@ export const SpritesSection: React.FC<SpritesSectionProps> = ({
   const unsubRef = useRef<(() => void) | null>(null);
   const clearJobTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
+  const onSpritesUpdatedRef = useRef(onSpritesUpdated);
+  onSpritesUpdatedRef.current = onSpritesUpdated;
 
-  const applyStatus = useCallback(
-    (next: SpritesStatusSnapshot) => {
-      setStatus(next);
-      configureSpriteRuntime({
-        backendBaseUrl: BACKEND_URL,
-        activePackId: next.active_pack_id,
-        revision: next.revision,
-        customManifest: next.active_manifest ?? null,
-      });
-      onSpritesUpdated?.(next);
-    },
-    [onSpritesUpdated],
-  );
+  const applyStatus = useCallback((next: SpritesStatusSnapshot) => {
+    setStatus(next);
+    configureSpriteRuntime({
+      backendBaseUrl: BACKEND_URL,
+      activePackId: next.active_pack_id,
+      revision: next.revision,
+      depthCount: next.depth_count ?? 0,
+      customManifest: next.active_manifest ?? null,
+    });
+    onSpritesUpdatedRef.current?.(next);
+  }, []);
 
   const refresh = useCallback(
     async (probeSteam = true): Promise<boolean> => {
+      const seq = ++fetchSeqRef.current;
       setLoading(true);
       const data = await BackendService.getSpritesStatus(probeSteam);
-      if (!mountedRef.current) return false;
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return true;
       if (data) {
         applyStatus(data);
         setLoading(false);
@@ -93,6 +98,7 @@ export const SpritesSection: React.FC<SpritesSectionProps> = ({
     return () => {
       cancelled = true;
       mountedRef.current = false;
+      fetchSeqRef.current += 1;
       if (timer !== null) window.clearTimeout(timer);
       if (clearJobTimerRef.current !== null) window.clearTimeout(clearJobTimerRef.current);
       unsubRef.current?.();
@@ -100,10 +106,20 @@ export const SpritesSection: React.FC<SpritesSectionProps> = ({
     };
   }, [refresh]);
 
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      void refresh(false);
+    }
+  }, [refreshSignal, refresh]);
+
   const formatJobLabel = (ev: SpriteJobEvent): string => {
     const stageMap = s.stages as Record<string, string | undefined>;
     if (ev.done && !ev.error) {
-      const imported = Number((ev.result as { imported?: number } | null)?.imported ?? ev.message ?? 0);
+      const res = ev.result as { imported?: number; generated?: number; depth_count?: number } | null;
+      if (res && typeof res.generated === 'number') {
+        return s.depthGeneratedSuccess.replace('{count}', String(res.depth_count ?? res.generated));
+      }
+      const imported = Number(res?.imported ?? ev.message ?? 0);
       if (Number.isFinite(imported) && imported > 0) {
         return s.importedSuccess.replace('{count}', String(imported));
       }
@@ -206,7 +222,22 @@ export const SpritesSection: React.FC<SpritesSectionProps> = ({
     }
   };
 
+  const handleGenerateDepthMaps = async () => {
+    if (!status) return;
+    setErrorMsg(null);
+    try {
+      const { job_id } = await BackendService.generateSpriteDepthMaps(status.active_pack_id, false);
+      if (!mountedRef.current) return;
+      trackJob(job_id, status.active_pack_id);
+    } catch (err: any) {
+      if (mountedRef.current) setErrorMsg(err?.message || s.errors.depth);
+    }
+  };
+
   const busy = Boolean(job && !job.done);
+  const activePackInfo = status?.packs.find((p) => p.id === status.active_pack_id);
+  const activeSpriteCount = activePackInfo?.count ?? 0;
+  const activeDepthCount = status?.depth_count ?? activePackInfo?.depth_count ?? 0;
   const summaryText = status
     ? s.summary
         .replace('{count}', String(status.count))
@@ -323,6 +354,40 @@ export const SpritesSection: React.FC<SpritesSectionProps> = ({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Living 2.5D CPU Depth Map Cache (.depth.png) */}
+      {!compact && status && status.active_pack_id !== 'hologram' && activeSpriteCount > 0 && (
+        <div className="p-3 border border-amber-900/50 bg-zinc-950/75 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="space-y-0.5 min-w-0">
+            <div className="text-[11px] font-mono font-bold text-amber-100 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <span>
+                {s.depthStatus
+                  .replace('{depth}', String(activeDepthCount))
+                  .replace('{total}', String(activeSpriteCount))}
+              </span>
+            </div>
+            <p className="text-[10px] font-sans text-zinc-400 leading-snug">
+              {status.depth_model_installed ? s.depthReadyHint : s.depthMissingModelHint}
+            </p>
+          </div>
+          {status.depth_model_installed && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleGenerateDepthMaps()}
+              className="copper-capsule px-3 py-1.5 text-[10px] font-mono font-bold text-amber-100 hover:text-white disabled:opacity-40 shrink-0 inline-flex items-center gap-1.5"
+            >
+              {busy ? (
+                <Loader2 className="w-3 h-3 animate-spin text-orange-400" />
+              ) : (
+                <Layers className="w-3 h-3 text-orange-400" />
+              )}
+              <span>{s.generateDepthBtn}</span>
+            </button>
+          )}
         </div>
       )}
 

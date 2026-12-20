@@ -21,6 +21,7 @@ export default defineConfig({
   ],
   // entries: scan only our app, not HTML inside server/rvc_env (gradio). Pre-bundle vad-web + onnxruntime-web/wasm together so CJS require("onnxruntime-web/wasm") resolves in dev.
   optimizeDeps: { entries: ['index.html'], include: ['@ricky0123/vad-web', 'onnxruntime-web/wasm'] },
+  worker: { format: 'es' },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

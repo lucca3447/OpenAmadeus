@@ -7,6 +7,7 @@ import {
   TtsFallbackEngine,
   VoiceSettings,
 } from '../types/amadeus';
+import type { AvatarRendererKind } from '../types/avatar';
 import {
   AIProvider,
   AIStatus,
@@ -176,6 +177,11 @@ export function usePersistedSettings({
   const [defaultCamera, setDefaultCamera] = useState<'auto' | 'closeup' | 'medium' | 'full'>(() => {
     const saved = safeGet('amadeus_default_camera');
     return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'auto';
+  });
+
+  const [avatarRenderer, setAvatarRenderer] = useState<AvatarRendererKind>(() => {
+    const saved = safeGet('amadeus_avatar_renderer');
+    return saved === 'sprite_2d' ? 'sprite_2d' : 'sprite_25d';
   });
 
   const [scanlines, setScanlines] = useState<boolean>(() => safeGet('amadeus_scanlines') === 'true');
@@ -393,6 +399,11 @@ export function usePersistedSettings({
     safeSet('amadeus_default_camera', cam);
   }, []);
 
+  const handleSelectAvatarRenderer = useCallback((renderer: AvatarRendererKind) => {
+    setAvatarRenderer(renderer);
+    safeSet('amadeus_avatar_renderer', renderer);
+  }, []);
+
   const handleSwitchViewMode = useCallback((mode: 'terminal' | 'call') => {
     setViewMode(mode);
     safeSet('amadeus_view_mode', mode);
@@ -591,6 +602,7 @@ export function usePersistedSettings({
     llmSettings,
     voiceSettings,
     defaultCamera,
+    avatarRenderer,
     scanlines,
     showEmotionHud,
     showThinkingBubble,
@@ -609,6 +621,7 @@ export function usePersistedSettings({
     handleSaveLlmSettings,
     handleSelectModel,
     handleSaveDefaultCamera,
+    handleSelectAvatarRenderer,
     handleSwitchViewMode,
     handleToggleSidebar,
     handleSaveApiKey,

@@ -80,6 +80,10 @@ export class SpeechService {
     return micCapture.isLocalSttAvailable();
   }
 
+  static setLipSync2dAvailable(available: boolean): void {
+    audioEngine.setLipSync2dAvailable(available);
+  }
+
   static getMicAnalyser(): AnalyserNode | null {
     return micCapture.getMicAnalyser();
   }

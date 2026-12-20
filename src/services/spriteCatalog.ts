@@ -31,6 +31,7 @@ export interface SpriteRuntimeConfig {
   backendBaseUrl: string;
   activePackId: string;
   revision: number;
+  depthCount?: number;
   customManifest: CustomSpriteManifest | null;
 }
 
@@ -38,6 +39,7 @@ let spriteRuntimeConfig: SpriteRuntimeConfig = {
   backendBaseUrl: '',
   activePackId: 'kurisu',
   revision: 1,
+  depthCount: 0,
   customManifest: null,
 };
 
@@ -81,6 +83,19 @@ function buildSpriteUrl(packId: string, filename: string): string {
     return `${SPRITE_BASE_PATH}/${filename}`;
   }
   return `/api/assets/sprites/${encodeURIComponent(packId)}/${encodeURIComponent(filename)}?v=${rev}`;
+}
+
+/**
+ * Derives the cached `.depth.png` asset URL from a sprite asset URL when depth maps exist for the active pack.
+ * Returns null when no depth maps are cached (avoiding 404 fetches in procedural base 2.5D mode).
+ */
+export function resolveSpriteDepthUrl(spriteUrl: string, depthCountOverride?: number): string | null {
+  const depthCount = depthCountOverride ?? spriteRuntimeConfig.depthCount ?? 0;
+  if (!spriteUrl || depthCount <= 0) return null;
+  const match = spriteUrl.match(/^(.*\/api\/assets\/sprites\/[^/?#]+)\/([^/?#]+)\.png(\?.*)?$/i);
+  if (!match) return null;
+  const [, packBase, stem, query = ''] = match;
+  return `${packBase}/depth/${stem}.depth.png${query}`;
 }
 
 function resolveCustomPackFile(

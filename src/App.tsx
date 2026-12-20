@@ -174,8 +174,12 @@ export const App: React.FC = () => {
       backendBaseUrl: BACKEND_URL,
       activePackId: status.active_pack_id,
       revision: status.revision,
+      depthCount: status.depth_count ?? 0,
       customManifest: status.active_manifest ?? null,
     });
+    if (typeof status.lipsync_model_installed === 'boolean') {
+      SpeechService.setLipSync2dAvailable(status.lipsync_model_installed);
+    }
     setSpriteRevision(status.revision);
   }, []);
 
@@ -199,6 +203,7 @@ export const App: React.FC = () => {
     llmSettings,
     voiceSettings,
     defaultCamera,
+    avatarRenderer,
     scanlines,
     showEmotionHud,
     showThinkingBubble,
@@ -216,6 +221,7 @@ export const App: React.FC = () => {
     handleSaveLlmSettings,
     handleSelectModel,
     handleSaveDefaultCamera,
+    handleSelectAvatarRenderer,
     handleSwitchViewMode,
     handleToggleSidebar,
     handleSaveApiKey,
@@ -916,6 +922,7 @@ export const App: React.FC = () => {
     camera: currentCamera,
     cameraMode: defaultCamera,
     spriteRevision,
+    avatarRenderer,
     isSpeaking,
     isListening,
     isTranscribing,
@@ -1196,6 +1203,7 @@ export const App: React.FC = () => {
               onChangeCameraMode={handleSaveDefaultCamera}
               onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
               spriteRevision={spriteRevision}
+              avatarRenderer={avatarRenderer}
               isProcessing={isProcessing}
               memoryPulse={memoryPulse}
               isSpeaking={isSpeaking}
@@ -1211,6 +1219,7 @@ export const App: React.FC = () => {
           <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between items-center relative overflow-hidden">
             <div className="relative flex-1 w-full min-h-0 overflow-hidden flex items-center justify-center">
               <AvatarStage
+                renderer={avatarRenderer}
                 lang={uiLang}
                 personaName={persona.name}
                 emotion={currentEmotion}
@@ -1343,6 +1352,8 @@ export const App: React.FC = () => {
           onToggleThinkingBubble={(val) => handleToggleThinkingBubble(val)}
           defaultCamera={defaultCamera}
           onSaveDefaultCamera={handleSaveDefaultCamera}
+          avatarRenderer={avatarRenderer}
+          onSelectAvatarRenderer={handleSelectAvatarRenderer}
           lastTurnTelemetry={lastTurnTelemetry}
           turnTelemetryHistory={turnTelemetryHistory}
           affectState={affectState}

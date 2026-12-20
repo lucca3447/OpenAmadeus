@@ -430,8 +430,8 @@ export interface ModelHubDriftDetails {
 }
 
 export interface ModelHubItem {
-  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | string;
-  tier: 'tts' | 'stt' | string;
+  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | 'lipsync_2d' | 'depth_anything_v2_small' | string;
+  tier: 'tts' | 'stt' | 'avatar' | string;
   size_mb: number;
   languages: string[];
   installed: boolean;
@@ -497,6 +497,7 @@ export interface SpritePackInfo {
   kind: 'canonical' | 'builtin' | 'custom';
   count: number;
   expected?: number;
+  depth_count?: number;
   ready?: boolean;
   manifest?: CustomSpriteManifest;
 }
@@ -511,6 +512,9 @@ export interface SpritesStatusSnapshot {
   packs: SpritePackInfo[];
   steam_detected_path?: string | null;
   sprites_dir?: string;
+  depth_count?: number;
+  depth_model_installed?: boolean;
+  lipsync_model_installed?: boolean;
 }
 
 export interface SpriteJobEvent {
@@ -2102,6 +2106,29 @@ export class BackendService {
 
   static getSpriteTemplateUrl(): string {
     return `${BACKEND_URL}/api/sprites/template`;
+  }
+
+  static getLipsync2dModelUrl(): string {
+    return `${BACKEND_URL}/api/assets/models/lipsync-2d.onnx`;
+  }
+
+  static async generateSpriteDepthMaps(
+    packId?: string,
+    overwrite = false,
+  ): Promise<{ job_id: string; pack_id: string; total: number }> {
+    const res = await fetch(`${BACKEND_URL}/api/sprites/depth/generate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Amadeus-Request': '1',
+      },
+      body: JSON.stringify({ pack_id: packId ?? null, overwrite }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Depth generation failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { job_id: string; pack_id: string; total: number };
   }
 
   static async getSensorsContext(opts?: {

@@ -9,12 +9,14 @@ export interface PluggableAvatarStageProps extends AvatarStageProps {
 }
 
 export const AvatarStage: React.FC<PluggableAvatarStageProps> = ({
-  renderer = 'sprite_2d',
+  renderer = 'sprite_25d',
   ...stageProps
 }) => {
   switch (renderer) {
+    case 'sprite_25d':
+      return <AmadeusSpriteView {...stageProps} living25d />;
     case 'sprite_2d':
     default:
-      return <AmadeusSpriteView {...stageProps} />;
+      return <AmadeusSpriteView {...stageProps} living25d={false} />;
   }
 };
