@@ -9,4 +9,4 @@ httpx
 pycloudflared
 pydantic
 numpy
-torch>=2.5.1
+torch>=2.16.0

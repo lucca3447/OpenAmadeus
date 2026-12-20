@@ -2,7 +2,7 @@
 --extra-index-url https://download.pytorch.org/whl/cu124
 
 # PyTorch CUDA 12.4
-torch==2.6.0+cu124
+torch==2.16.0
 torchaudio==2.6.0+cu124
 
 # Qwen3-TTS CUDA Graphs streaming runtime + optional LoRA adapter support
