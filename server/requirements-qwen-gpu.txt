@@ -9,7 +9,7 @@ torchaudio==2.6.0+cu124
 # Pin prevents AttributeError: 'MimiConfig' object has no attribute 'rope_theta'
 transformers==5.15.1
 faster-qwen3-tts
-peft>=0.14.0
+peft>=0.22.0
 accelerate>=1.0.0
 safetensors>=0.4.5
 huggingface-hub>=0.28.0
