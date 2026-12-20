@@ -2,7 +2,7 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
-## [0.7.1] - 2026-12-19
+## [0.7.1] - 2026-12-20
 
 ### Added
 - **Unified `sqlite-vec` Vector Storage:** Consolidated memory and dialogue exemplar embeddings into the existing bitemporal SQLite WAL/FTS5 database (`amadeus.db`) via `sqlite-vec==0.1.9` (`memories_vec`, `exemplars`, `exemplars_vec`, `schema_meta`), giving text, FTS5, bitemporal beliefs, and 384-dim vectors true single-file ACID transactions.
@@ -10,14 +10,18 @@ All notable changes to OpenAmadeus are documented in this file.
 - **Idempotent Legacy ChromaDB Migration:** Automatically migrates existing active memories and any orphan rows from legacy `memory_db/chroma.sqlite3` via read-only stdlib `sqlite3` on first boot (zero `chromadb` dependency), leaving `memory_db/` untouched on disk as a fallback.
 - **Async `Kreuzberg` Document Ingestion (`POST /api/vision/extract-document`):** Replaced `pypdf` with pinned `kreuzberg==4.10.4` (MIT, CPU-only Rust core, zero PyTorch) supporting tabular and encrypted PDFs (`X-Document-Password` header), DOCX with Office Math/OMML to LaTeX, PPTX, XLSX, ODT, ODS, ODP, EPUB, and RTF while preserving 10 MB streaming caps, 12k char bounding, and secret redaction.
 - **Expanded Attachment Intake:** Updated `ControlBar`, `PromptBar`, and frontend file intake to accept `.docx`, `.pptx`, `.xlsx`, `.odt`, `.ods`, `.odp`, `.epub`, and `.rtf` alongside `.pdf`, code, text, and images.
+- **Supply-Chain & Release Hardening:** Added SHA-256 hash-pinned Python sidecar lockfile (`server/requirements-desktop.in` -> `server/requirements-desktop.txt`) enforced with `--require-hashes --no-deps` in `scripts/build-sidecar.mjs`, SHA-pinned GitHub Actions (`ci.yml`, `trivy.yml`, `release.yml`), Trivy `HIGH,CRITICAL` security gate + SARIF upload, hardened `.github/dependabot.yml`, and automated Windows NSIS draft releases with `SHA256SUMS.txt` and GitHub Build Provenance Attestation.
 
 ### Changed
 - **Single-File `.zip` Backup & Live Restore:** `/api/setup/backup` now exports a single ACID `amadeus.db` snapshot (plus `storage_config.json` and `backup_meta.json`) with no `memory_db/` folder; `/api/setup/restore` reloads live without Windows ChromaDB file-lock restarts (`restart_required: false`) and transparently migrates pre-v0.7.1 backups.
 - **Health, Status & UI Badges:** Updated `/api/health`, `/api/vision/status`, sidebar/header/inspector badges, and trilingual i18n strings (`pt`, `en`, `ja`) to report `sqlite-vec` and `Kreuzberg`, while keeping `chromaCount`, `pypdfAvailable`, and `/api/vision/extract-pdf` as backwards-compatible aliases.
-- **Dependencies & Portable Sidecar:** Removed `chromadb`, `pypdf`, and the `tokenizers<1.0.0` cap from `server/requirements.txt` and `server/requirements-desktop.txt`. Hardened `scripts/build-sidecar.mjs` to wipe staged `Lib/site-packages` before `uv pip install` and assert that `sqlite-vec` (`vec0`) + `kreuzberg` load cleanly with zero `torch` or `chromadb` present.
+- **Dependencies & Portable Sidecar:** Removed `chromadb`, `pypdf`, and the `tokenizers<1.0.0` cap from `server/requirements.txt` and `server/requirements-desktop.txt`. Hardened `scripts/build-sidecar.mjs` to wipe staged `Lib/site-packages` before `uv pip install` and assert that `sqlite-vec` (`vec0`) + `kreuzberg` load cleanly with zero `torch` or `chromadb` present. Upgraded optional Qwen GPU worker (`server/requirements-qwen-gpu.txt`) to PyTorch `2.10.0+cu128` and updated Electron (`45.8.1`) and React (`19.3.1`).
+- **Desktop & Deserialization Security:** Added explicit `webSecurity`, `allowRunningInsecureContent`, `webviewTag`, `navigateOnDragDrop`, and `will-attach-webview` guards in `electron/main.ts`, and enabled `weights_only=True` in `server/app/services/rvc/lib/rmvpe.py`.
 
 ### Fixed
 - **Sidecar Packaging Isolation:** Prevented leftover host packages in managed CPython `site-packages` from leaking into `build/sidecar-runtime/python` during desktop sidecar builds.
+- **`tokenizers` v1.0 Compatibility:** Updated `_configure_tokenizer` in `server/app/db/embeddings.py` to support both `tokenizers < 1.0` and `tokenizers >= 1.0` (`Truncation`/`Padding`/`compile()`).
+- **Cognitive Worker & Memory Inspector:** Inherited UI Connection Registry in Cognitive Worker, stripped thinking tags, exposed worker health, and refreshed persona memories when opening `MemoryInspectorModal`.
 
 ## [0.7.0] - 2026-12-19
 
