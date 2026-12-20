@@ -12,7 +12,9 @@ import httpx
 
 from app.schemas.cognitive import SleepTimeConsolidation
 from app.services.llm import background as bg_module
-from app.services.llm.background import complete_background, sanitize_gemini_schema
+from app.services.llm.background import _extract_json_payload, complete_background, sanitize_gemini_schema
+from app.services.llm.registry import ConnectionSpec, build_target_from_connection, runtime_connections
+from app.services.vram_profile import vram_coordinator
 
 REAL_ASYNC_CLIENT = httpx.AsyncClient
 
@@ -88,6 +90,14 @@ class TestGeminiSchemaSanitizer(unittest.TestCase):
 
 
 class TestBackgroundRunner(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        runtime_connections.clear()
+        vram_coordinator.reset_for_tests()
+
+    def tearDown(self) -> None:
+        runtime_connections.clear()
+        vram_coordinator.reset_for_tests()
+
     def _mock_transport(self, handler):
         def factory(*args, **kwargs):
             kwargs["transport"] = httpx.MockTransport(handler)
@@ -304,6 +314,155 @@ class TestBackgroundRunner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.provider, "gemini")
         self.assertEqual(res.model, "gemini-custom-flash-lite")
         self.assertGreaterEqual(res.failovers, 1)
+
+    def test_06_extract_json_payload_strips_think_tags_fences_and_prose(self):
+        wrapped = (
+            "<think>Let me analyze {some braces} carefully.</think>\n"
+            "Sure, here is the JSON:\n"
+            "```json\n"
+            '{"session_summary": "Operator uses {React} and Python.", "facts": []}\n'
+            "```\n"
+            "Hope this helps!"
+        )
+        extracted = _extract_json_payload(wrapped)
+        parsed = json.loads(extracted)
+        self.assertEqual(parsed["session_summary"], "Operator uses {React} and Python.")
+
+        thought_prose = (
+            "<thought>Internal plan</thought> Result: "
+            '{"session_summary": "Clean object", "facts": []} trailing note.'
+        )
+        self.assertEqual(json.loads(_extract_json_payload(thought_prose))["session_summary"], "Clean object")
+
+        self.assertEqual(_extract_json_payload("<think>unclosed reasoning without json"), "")
+
+    async def test_07_ui_connection_registry_without_env_keys_and_cloud_to_local_failover(self):
+        seen_urls = []
+        valid_json = json.dumps({
+            "session_summary": "Failover para Ollama local com tag think.",
+            "core_memory_updates": {"preferences": "Prefere espresso duplo."},
+            "facts": [
+                {
+                    "title": "Cafe Favorito",
+                    "content": "Operador toma espresso duplo sem acucar.",
+                    "category": "user",
+                    "confidence": 0.91,
+                    "emotional_weight": "Factual",
+                }
+            ],
+        })
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_urls.append(str(request.url))
+            if "api.deepseek.com" in str(request.url):
+                return httpx.Response(429, text="rate limited")
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": f"<think>extracting facts...</think>\n```json\n{valid_json}\n```"
+                            }
+                        }
+                    ]
+                },
+            )
+
+        cloud_target = build_target_from_connection(
+            ConnectionSpec(
+                id="ui-deepseek",
+                label="DeepSeek",
+                codec="openai",
+                base_url="https://api.deepseek.com/v1",
+                api_key="sk-ui-deepseek-test",
+                model="deepseek-chat",
+                enabled=True,
+                preset_id="deepseek",
+            ),
+            "https://api.deepseek.com/v1",
+        )
+        local_target = build_target_from_connection(
+            ConnectionSpec(
+                id="ui-ollama",
+                label="Ollama Local",
+                codec="openai",
+                base_url="http://127.0.0.1:11434/v1",
+                api_key="",
+                model="qwen3:8b",
+                enabled=True,
+                preset_id="ollama",
+            ),
+            "http://127.0.0.1:11434/v1",
+        )
+        runtime_connections.remember([local_target, cloud_target])
+
+        empty_env = {
+            "AMADEUS_BG_PROVIDER": "auto",
+            "GEMINI_API_KEY": "",
+            "GEMINI_API_KEYS": "",
+            "GROQ_API_KEY": "",
+            "GROQ_API_KEYS": "",
+            "OPENROUTER_API_KEY": "",
+            "OPENROUTER_API_KEYS": "",
+            "DEEPSEEK_API_KEY": "",
+            "MISTRAL_API_KEY": "",
+            "AMADEUS_LOCAL_LLM_URL": "",
+            "AMADEUS_LOCAL_LLM_MODEL": "",
+        }
+        with patch.dict(os.environ, empty_env, clear=False), self._mock_transport(handler):
+            res = await complete_background("Consolidate session", SleepTimeConsolidation)
+
+        self.assertIsNotNone(res.data)
+        # Cloud-first: DeepSeek tried first, then failed over to local Ollama
+        self.assertEqual(len(seen_urls), 2)
+        self.assertIn("api.deepseek.com", seen_urls[0])
+        self.assertIn("127.0.0.1:11434", seen_urls[1])
+        self.assertEqual(res.provider, "local")
+        self.assertEqual(res.failovers, 1)
+        self.assertEqual(len(res.data.facts), 1)
+        self.assertEqual(res.data.facts[0].title, "Cafe Favorito")
+
+    async def test_08_vram_guard_defers_local_bg_during_game_mode(self):
+        http_calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal http_calls
+            http_calls += 1
+            return httpx.Response(200, json={"choices": []})
+
+        local_target = build_target_from_connection(
+            ConnectionSpec(
+                id="ui-ollama-game",
+                label="Ollama Local",
+                codec="openai",
+                base_url="http://127.0.0.1:11434/v1",
+                api_key="",
+                model="qwen3:8b",
+                enabled=True,
+                preset_id="ollama",
+            ),
+            "http://127.0.0.1:11434/v1",
+        )
+        runtime_connections.remember([local_target])
+        vram_coordinator.set_game_mode(True)
+
+        empty_env = {
+            "AMADEUS_BG_PROVIDER": "auto",
+            "GEMINI_API_KEY": "",
+            "GROQ_API_KEY": "",
+            "OPENROUTER_API_KEY": "",
+            "DEEPSEEK_API_KEY": "",
+            "MISTRAL_API_KEY": "",
+            "AMADEUS_LOCAL_LLM_URL": "",
+        }
+        with patch.dict(os.environ, empty_env, clear=False), self._mock_transport(handler):
+            res = await complete_background("Consolidate session", SleepTimeConsolidation)
+
+        self.assertIsNone(res.data)
+        self.assertEqual(res.provider, "offline")
+        self.assertEqual(res.error_code, "vram_guard_game_mode")
+        self.assertEqual(http_calls, 0)
 
 
 if __name__ == "__main__":

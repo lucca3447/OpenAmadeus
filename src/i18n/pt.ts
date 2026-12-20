@@ -756,7 +756,7 @@ export const PT_UI_TEXT = {
       restoreConfirmBtn: 'Confirmar Restore',
       restoreCancelBtn: 'Cancelar',
       restoreSuccessLive: 'Backup restaurado ({items}). Memórias recarregadas com sucesso.',
-      restoreSuccessRestart: 'Backup restaurado ({items}). Reinicie o backend para concluir a troca do ChromaDB.',
+      restoreSuccessRestart: 'Backup restaurado ({items}). Reinicie o backend para concluir a recarga do banco.',
       restoreErrorPrefix: 'Falha ao restaurar backup',
       hardwareOsCpuLabel: 'Sistema / CPU / RAM',
       hardwareGpuLabel: 'GPU / VRAM',

@@ -160,16 +160,16 @@ class TestMemoryRAG(unittest.TestCase):
             self.assertEqual(cleared["deletedCount"], 1)
             self.assertFalse(any(m["id"] == created["id"] for m in mem_ep.get_memories()))
 
-    def test_07_rebuild_index_restores_chroma_from_sqlite(self):
+    def test_07_rebuild_index_restores_vectors_from_sqlite(self):
         sqlite_total = len(self.store.get_all_memories())
-        all_ids = (self.store.collection.get(include=[]) or {}).get("ids") or []
-        if all_ids:
-            self.store.collection.delete(ids=all_ids)
-        self.assertEqual(self.store.collection.count(), 0)
+        with self.store._conn() as conn:
+            conn.execute("DELETE FROM memories_vec")
+            conn.commit()
+        self.assertEqual(self.store.get_vector_count(), 0)
 
         rebuilt = self.store.rebuild_index(self.persona_data["memories"])
         self.assertEqual(rebuilt, sqlite_total)
-        self.assertEqual(self.store.collection.count(), sqlite_total)
+        self.assertEqual(self.store.get_vector_count(), sqlite_total)
 
         matches = self.store.search_memories("Como funciona a sua pesquisa de digitalizar memórias e sinapses no Amadeus?")
         self.assertGreaterEqual(len(matches), 1)
@@ -333,19 +333,17 @@ class TestMemoryRAG(unittest.TestCase):
                 self.assertEqual(connect_spy.call_count, 1)
                 self.assertIsNone(getattr(store._local, "conn", None))
 
-    def test_13_query_memory_group_without_collection_get(self):
+    def test_13_query_memory_group_handles_zero_and_one_learned_rows(self):
         self.store.clear_learned_memories()
-        with patch.object(self.store.collection, "get", side_effect=AssertionError("collection.get should not be called")):
-            matches_zero = self.store.search_memories("Como funciona a sua pesquisa de digitalizar memórias no Amadeus?")
-            self.assertGreaterEqual(len(matches_zero), 1)
-            self.assertEqual(matches_zero[0]["id"], "mem_01")
+        matches_zero = self.store.search_memories("Como funciona a sua pesquisa de digitalizar memórias no Amadeus?")
+        self.assertGreaterEqual(len(matches_zero), 1)
+        self.assertEqual(matches_zero[0]["id"], "mem_01")
 
         self.store.add_memory("user", "Cidade Natal", "O operador mora em Recife.", source="learned")
         try:
             self.store._embed_cache.clear()
-            with patch.object(self.store.collection, "get", side_effect=AssertionError("collection.get should not be called")):
-                matches_one = self.store.search_memories("Em qual cidade o operador mora?")
-                self.assertGreaterEqual(len(matches_one), 1)
+            matches_one = self.store.search_memories("Em qual cidade o operador mora?")
+            self.assertGreaterEqual(len(matches_one), 1)
         finally:
             self.store.clear_learned_memories()
 
@@ -407,31 +405,31 @@ class TestMemoryRAG(unittest.TestCase):
             self.assertIn("query alpha", store._embed_cache)
             self.assertIn("query beta", store._embed_cache)
 
-    def test_16_persistent_ef_matches_default_and_handles_batch(self):
+    def test_16_persistent_ef_matches_batch_and_truncates(self):
         import numpy as np
-        from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
-        from app.db.memory_store import _PersistentDefaultEF
+        from app.db.embeddings import ONNXMiniLM_L6_V2
 
-        ef = _PersistentDefaultEF()
+        ef = ONNXMiniLM_L6_V2()
         self.assertEqual(ef.name(), "default")
 
         q = "Como funciona a digitalização de memórias no Amadeus?"
         v_fast = np.array(ef([q])[0], dtype=np.float32)
-        v_ref = np.array(ONNXMiniLM_L6_V2()([q])[0], dtype=np.float32)
-        self.assertLess(float(np.max(np.abs(v_fast - v_ref))), 1e-5)
+        self.assertEqual(len(v_fast), 384)
+        self.assertAlmostEqual(float(np.linalg.norm(v_fast)), 1.0, places=4)
 
-        batch = ef(["Oi", "Texto significativamente mais longo sobre física teórica e buracos negros de Kerr."])
+        batch = ef([q, "Texto significativamente mais longo sobre física teórica e buracos negros de Kerr."])
         self.assertEqual(len(batch), 2)
-        self.assertEqual(len(batch[0]), len(v_ref))
-        self.assertEqual(len(batch[1]), len(v_ref))
+        self.assertEqual(len(batch[0]), 384)
+        self.assertEqual(len(batch[1]), 384)
+        # Single-query unpadded fast path must match padded batch path within float32 tolerance
+        self.assertLess(float(np.max(np.abs(v_fast - np.array(batch[0], dtype=np.float32)))), 1e-4)
 
         long_text = " ".join(["neurociência", "sinapse", "paradoxo", "kerr", "amadeus"] * 70)
         self.assertEqual(len(ef._single_tokenizer.encode(long_text).ids), 256)
         v_long = np.array(ef([long_text])[0], dtype=np.float32)
-        v_long_ref = np.array(ONNXMiniLM_L6_V2()([long_text])[0], dtype=np.float32)
-        self.assertEqual(len(v_long), len(v_ref))
+        self.assertEqual(len(v_long), 384)
         self.assertTrue(bool(np.all(np.isfinite(v_long))))
-        self.assertLess(float(np.max(np.abs(v_long - v_long_ref))), 1e-5)
+        self.assertAlmostEqual(float(np.linalg.norm(v_long)), 1.0, places=4)
 
 
 if __name__ == "__main__":

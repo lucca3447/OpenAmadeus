@@ -756,7 +756,7 @@ export const JA_UI_TEXT = {
       restoreConfirmBtn: '復元を実行',
       restoreCancelBtn: 'キャンセル',
       restoreSuccessLive: 'バックアップを復元しました ({items})。記憶を再読込済みです。',
-      restoreSuccessRestart: 'バックアップを復元しました ({items})。ChromaDB切替完了のためバックエンドを再起動してください。',
+      restoreSuccessRestart: 'バックアップを復元しました ({items})。データベース再読込のためバックエンドを再起動してください。',
       restoreErrorPrefix: 'バックアップ復元エラー',
       hardwareOsCpuLabel: 'OS / CPU / RAM',
       hardwareGpuLabel: 'GPU / VRAM',

@@ -1,4 +1,4 @@
-# Backend Dockerfile for Amadeus System (FastAPI + ChromaDB + Edge-TTS)
+# Backend Dockerfile for Amadeus System (FastAPI + SQLite WAL/sqlite-vec + Edge-TTS)
 FROM python:3.12-slim
 
 # Set environment variables
@@ -29,7 +29,7 @@ RUN useradd --create-home --shell /bin/false amadeus && \
     mkdir -p /app/data /app/weights && \
     chown -R amadeus:amadeus /app
 
-# Create volume mount point for persistent SQLite and ChromaDB data
+# Create volume mount point for persistent SQLite (WAL + FTS5 + sqlite-vec) and weights data
 VOLUME ["/app/data", "/app/weights"]
 
 EXPOSE 8000

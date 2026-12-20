@@ -519,10 +519,10 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           </span>
         </button>
 
-        {/* ChromaDB + SQLite indicator / Backend Offline retry pill */}
+        {/* sqlite-vec + SQLite WAL indicator / Backend Offline retry pill */}
         {backendHealth ? (
           <span
-            title={`${t.ragStorageTitle}: ChromaDB (${backendHealth.chromaCount} vetores) / SQLite (${backendHealth.totalSessions})`}
+            title={`${t.ragStorageTitle}: sqlite-vec (${backendHealth.vectorCount ?? backendHealth.chromaCount} vetores) / SQLite (${backendHealth.totalSessions})`}
             className="hidden 2xl:flex items-center gap-1 px-2 py-1 rounded border border-sky-500/30 bg-zinc-900/90 text-[10px] text-sky-400"
           >
             <Database className="w-3 h-3" />

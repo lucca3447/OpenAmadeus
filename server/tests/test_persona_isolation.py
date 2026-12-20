@@ -179,7 +179,7 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
 
             store.seed_exemplars(curated, persona_id="amadeus_kurisu", source_tag="curated")
             store.seed_exemplars(vn_local, persona_id="amadeus_kurisu", source_tag="vn_local")
-            self.assertEqual(store.exemplars_collection.count(), 2)
+            self.assertEqual(store.get_exemplar_count(), 2)
 
             # Portuguese query gets PT curated + backfills EN VN cadence exemplar
             pt_hits = store.search_exemplars("Você está ocupada agora?", n_results=2, max_distance=1.5, lang="pt", persona_id="amadeus_kurisu")

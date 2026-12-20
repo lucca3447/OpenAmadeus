@@ -36,11 +36,13 @@ from app.services.llm.registry import (
     is_local_host_url,
     normalize_and_validate_base_url,
     resolve_env_connections,
+    runtime_connections,
 )
 from app.services.llm.targets import (
     build_cloud_target,
     discover_local_llm_endpoints,
 )
+from app.services.cognitive_worker import cognitive_worker
 from app.services.vram_profile import vram_coordinator
 
 router = APIRouter()
@@ -80,7 +82,9 @@ async def llm_status() -> Dict[str, Any]:
         "ok": True,
         "presets": get_presets_payload(),
         "envConnections": get_env_connections_summary(),
+        "runtimeConnections": runtime_connections.summary(),
         "connectionHealth": connection_health.snapshot(),
+        "backgroundWorker": cognitive_worker.health_snapshot(),
         "configuredProviders": {
             "gemini": key_counts["gemini"] > 0,
             "groq": key_counts["groq"] > 0,
@@ -145,6 +149,9 @@ async def llm_catalog(req: LlmCatalogRequest) -> Dict[str, Any]:
             )
             continue
         targets.append(build_target_from_connection(spec, validated_url))
+
+    if req.connections and targets:
+        runtime_connections.remember(targets)
 
     async with httpx.AsyncClient() as client:
         snap = await build_catalog_snapshot(client, targets, force_refresh=req.forceRefresh)

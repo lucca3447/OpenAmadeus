@@ -231,11 +231,8 @@ class TestBitemporalAndHybridRAG(unittest.TestCase):
                     if mid not in orig_ids:
                         conn.execute("DELETE FROM memories WHERE id = ?", (mid,))
                         memory_store._delete_fts_ids(conn, [mid])
+                        conn.execute("DELETE FROM memories_vec WHERE memory_id = ?", (mid,))
                 conn.commit()
-            try:
-                memory_store.collection.delete(ids=[m2["id"]])
-            except Exception:
-                pass
 
 
 if __name__ == "__main__":

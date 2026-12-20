@@ -233,7 +233,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
     {
       id: 'memory-cortex',
       title: t.systemSec.memoryCortexTitle,
-      spec: `FastAPI + ChromaDB (${diagHealth?.chromaCount ?? 36}+) + SQLite WAL • Groq / Gemini / OpenRouter`,
+      spec: `FastAPI + SQLite WAL / sqlite-vec (${diagHealth?.vectorCount ?? diagHealth?.chromaCount ?? 36}+) • Groq / Gemini / OpenRouter`,
       desc: t.systemSec.memoryCortexDesc,
       dotClass:
         isOnlineBackend && (hasAnyEnabledConn || Boolean(tempApiKey.trim()) || effectiveServerProvider !== 'offline')
@@ -639,7 +639,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
           <div className="p-2 bg-zinc-950 border border-amber-900/40 text-[10px] font-mono text-zinc-300 space-y-1">
             {diagHealth && (
               <div>
-                Backend: <span className="text-emerald-400 font-bold">{diagHealth.status}</span> ({diagHealth.system}) • ChromaDB: {diagHealth.chromaCount} • {t.systemSec.sessionsLabel}: {diagHealth.totalSessions}
+                Backend: <span className="text-emerald-400 font-bold">{diagHealth.status}</span> ({diagHealth.system}) • sqlite-vec: {diagHealth.vectorCount ?? diagHealth.chromaCount} • {t.systemSec.sessionsLabel}: {diagHealth.totalSessions}
               </div>
             )}
             {diagVoice && (

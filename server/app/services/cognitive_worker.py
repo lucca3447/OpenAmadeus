@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+import logging
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -17,9 +18,12 @@ from app.core.config import (
 from app.db.memory_store import memory_store
 from app.schemas.cognitive import SleepTimeConsolidation
 from app.services.affect_engine import apply_consolidation_rapport
-from app.services.llm.background import complete_background
+from app.services.llm.background import complete_background, get_active_bg_target_count
+from app.services.llm.registry import _sanitize_error_message
 from app.services.metrics import metrics_registry
 from app.services.persona_service import load_persona, resolve_persona_id
+
+logger = logging.getLogger(__name__)
 
 _MIN_FACT_CONFIDENCE = 0.65
 
@@ -123,6 +127,13 @@ class CognitiveWorker:
         self._session_backoff: Dict[str, Tuple[int, float]] = {}
         self._consecutive_failures: int = 0
         self._circuit_open_until: float = 0.0
+        self._last_status: Optional[str] = None
+        self._last_error_code: Optional[str] = None
+        self._last_error: Optional[str] = None
+        self._last_provider: Optional[str] = None
+        self._last_model: Optional[str] = None
+        self._last_run_at: Optional[float] = None
+        self._last_facts_saved: int = 0
         self._running = False
         self._worker_task: Optional[asyncio.Task[None]] = None
         self._idle_task: Optional[asyncio.Task[None]] = None
@@ -133,12 +144,64 @@ class CognitiveWorker:
     def _is_circuit_open(self) -> bool:
         return time.monotonic() < self._circuit_open_until
 
+    def _circuit_cooldown_remaining_sec(self) -> Optional[float]:
+        rem = self._circuit_open_until - time.monotonic()
+        return round(rem, 1) if rem > 0 else None
+
+    def _record_last_outcome(
+        self,
+        *,
+        status: str,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        error_code: Optional[str] = None,
+        error: Optional[str] = None,
+        facts_saved: int = 0,
+    ) -> None:
+        self._last_status = status
+        self._last_provider = provider or None
+        self._last_model = model or None
+        self._last_error_code = error_code or None
+        self._last_error = _sanitize_error_message(error)[:220] if error else None
+        self._last_run_at = round(time.time(), 3)
+        self._last_facts_saved = int(facts_saved or 0)
+
     def _state_snapshot(self) -> Dict[str, Any]:
         return {
             "queue_depth": self._queue.qsize() if self._queue is not None else 0,
             "worker_running": self._running,
             "core_memory_blocks": len(self._store.get_core_memory_snapshot()),
             "circuit_open": self._is_circuit_open(),
+            "circuit_cooldown_remaining_sec": self._circuit_cooldown_remaining_sec(),
+            "consecutive_failures": self._consecutive_failures,
+            "active_bg_targets_count": get_active_bg_target_count(),
+            "last_status": self._last_status,
+            "last_error_code": self._last_error_code,
+            "last_error": self._last_error,
+            "last_provider": self._last_provider,
+            "last_model": self._last_model,
+            "last_run_at": self._last_run_at,
+            "last_facts_saved": self._last_facts_saved,
+        }
+
+    def health_snapshot(self) -> Dict[str, Any]:
+        """Structured health telemetry for /api/health and /api/llm/status (never leaks secrets)."""
+        snap = self._state_snapshot()
+        return {
+            "workerRunning": snap["worker_running"],
+            "queueDepth": snap["queue_depth"],
+            "circuitOpen": snap["circuit_open"],
+            "circuitCooldownRemainingSec": snap["circuit_cooldown_remaining_sec"],
+            "consecutiveFailures": snap["consecutive_failures"],
+            "activeBgTargetsCount": snap["active_bg_targets_count"],
+            "lastStatus": snap["last_status"],
+            "lastErrorCode": snap["last_error_code"],
+            "lastError": snap["last_error"],
+            "lastProvider": snap["last_provider"],
+            "lastModel": snap["last_model"],
+            "lastRunAt": snap["last_run_at"],
+            "lastFactsSaved": snap["last_facts_saved"],
+            "coreMemoryBlocks": snap["core_memory_blocks"],
         }
 
     def start(self) -> None:
@@ -201,6 +264,12 @@ class CognitiveWorker:
     async def process_session(self, session_id: str, reason: str = "hangup") -> Dict[str, Any]:
         """Runs idempotent sleep-time consolidation for one session without blocking the event loop."""
         if reason != "hangup" and self._is_circuit_open():
+            self._record_last_outcome(
+                status="noop",
+                provider="circuit_open",
+                error_code="circuit_open",
+                error="Circuit breaker open after repeated background consolidation failures.",
+            )
             return self._metrics.record_cognitive_job(
                 {"session_id": session_id, "reason": reason, "status": "noop", "provider": "circuit_open"}
             )
@@ -258,8 +327,35 @@ class CognitiveWorker:
 
         if res.data is None:
             status = "noop" if res.provider == "offline" else "error"
+            err_code = getattr(res, "error_code", None) or (
+                "no_bg_provider" if res.provider == "offline" else "bg_error"
+            )
             if status == "error":
                 self._record_session_failure(session_id)
+                logger.warning(
+                    "[Amadeus Cognitive] Consolidation failed for %s (%s/%s, code=%s, circuit_open=%s): %s",
+                    session_id,
+                    res.provider,
+                    res.model or "-",
+                    err_code,
+                    self._is_circuit_open(),
+                    _sanitize_error_message(res.error or ""),
+                )
+            else:
+                logger.warning(
+                    "[Amadeus Cognitive] Consolidation skipped for %s (code=%s): %s",
+                    session_id,
+                    err_code,
+                    _sanitize_error_message(res.error or ""),
+                )
+            self._record_last_outcome(
+                status=status,
+                provider=res.provider,
+                model=res.model,
+                error_code=err_code,
+                error=res.error,
+                facts_saved=0,
+            )
             return self._metrics.record_cognitive_job(
                 {
                     "session_id": session_id,
@@ -327,6 +423,14 @@ class CognitiveWorker:
         self._session_backoff.pop(session_id, None)
         self._consecutive_failures = 0
         self._circuit_open_until = 0.0
+        self._record_last_outcome(
+            status="ok",
+            provider=res.provider,
+            model=res.model,
+            error_code=None,
+            error=None,
+            facts_saved=saved_count,
+        )
         return self._metrics.record_cognitive_job(
             {
                 "session_id": session_id,
@@ -375,8 +479,14 @@ class CognitiveWorker:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - background worker must stay alive
-                print(f"[Amadeus Cognitive] Worker failed for {session_id}: {exc}")
+                logger.warning("[Amadeus Cognitive] Worker failed for %s: %s", session_id, exc)
                 self._record_session_failure(session_id)
+                self._record_last_outcome(
+                    status="error",
+                    provider="worker",
+                    error_code="worker_exception",
+                    error=str(exc),
+                )
                 self._metrics.record_cognitive_job(
                     {
                         "session_id": session_id,

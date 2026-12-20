@@ -64,9 +64,9 @@ def _seed_and_status_sync() -> None:
     try:
         all_mems = memory_store.get_all_memories()
         learned_count = sum(1 for m in all_mems if m.get("source") != "canonical")
-        exemplar_count = memory_store.exemplars_collection.count()
+        exemplar_count = memory_store.get_exemplar_count()
         print(
-            f"[Amadeus Core] ChromaDB + SQLite ready: {canonical_count} canonical + "
+            f"[Amadeus Core] SQLite WAL + sqlite-vec ready: {canonical_count} canonical + "
             f"{learned_count} learned memories | {exemplar_count} dialog exemplars."
         )
     except Exception as e:
@@ -82,7 +82,7 @@ async def lifespan(app: FastAPI):
     async def _bg_warmup() -> None:
         try:
             ms = await asyncio.to_thread(memory_store.warmup_embeddings)
-            print(f"[Amadeus Core] ChromaDB ONNX embeddings warm in {ms} ms.")
+            print(f"[Amadeus Core] ONNX embeddings warm in {ms} ms.")
         except Exception as e:
             print(f"[Amadeus Core] Embedding warmup skipped: {e}")
 

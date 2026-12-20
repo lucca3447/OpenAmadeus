@@ -1,7 +1,26 @@
-"""SQLite schema initialization, incremental migrations, and FTS5 sync helpers."""
+"""SQLite schema initialization, sqlite-vec extension loading, incremental migrations, and FTS5/vec0 sync helpers."""
 
 import sqlite3
-from typing import List
+import time
+from typing import Any, Dict, List, Optional
+
+import sqlite_vec
+
+from app.core.config import DEFAULT_PERSONA_ID, EMBEDDING_DIM
+
+
+def load_sqlite_vec(conn: sqlite3.Connection) -> None:
+    """Loads the sqlite-vec extension into a SQLite connection and immediately disables extension loading."""
+    conn.enable_load_extension(True)
+    try:
+        sqlite_vec.load(conn)
+    finally:
+        conn.enable_load_extension(False)
+
+
+def get_sqlite_vec_version(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT vec_version()").fetchone()
+    return str(row[0]) if row and row[0] else "unknown"
 
 
 def init_sqlite_schema(conn: sqlite3.Connection) -> None:
@@ -156,6 +175,49 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             updated_at REAL NOT NULL
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS schema_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS exemplars (
+            id TEXT PRIMARY KEY,
+            persona_id TEXT NOT NULL,
+            source_tag TEXT NOT NULL,
+            lang TEXT NOT NULL,
+            intent TEXT NOT NULL DEFAULT 'general',
+            has_ja INTEGER NOT NULL DEFAULT 0,
+            dataset_hash TEXT NOT NULL DEFAULT '',
+            user_text TEXT NOT NULL,
+            assistant_text TEXT NOT NULL
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_exemplars_persona_tag ON exemplars(persona_id, source_tag)")
+    cursor.execute(
+        f"""
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0(
+            memory_id TEXT PRIMARY KEY,
+            persona_id TEXT,
+            is_learned INTEGER,
+            embedding float[{EMBEDDING_DIM}]
+        )
+        """
+    )
+    cursor.execute(
+        f"""
+        CREATE VIRTUAL TABLE IF NOT EXISTS exemplars_vec USING vec0(
+            exemplar_id TEXT PRIMARY KEY,
+            persona_id TEXT,
+            lang TEXT,
+            intent TEXT,
+            has_ja INTEGER,
+            embedding float[{EMBEDDING_DIM}]
+        )
+        """
+    )
     active_count = int(
         cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL").fetchone()[0]
     )
@@ -163,6 +225,95 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
     if fts_count != active_count:
         rebuild_fts(conn)
     conn.commit()
+
+
+def get_schema_meta(conn: sqlite3.Connection, key: str) -> Optional[str]:
+    row = conn.execute("SELECT value FROM schema_meta WHERE key = ?", (key,)).fetchone()
+    return str(row[0]) if row and row[0] is not None else None
+
+
+def set_schema_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO schema_meta (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at
+        """,
+        (str(key), str(value), time.time()),
+    )
+
+
+def upsert_memory_vec(
+    conn: sqlite3.Connection,
+    mem_id: str,
+    persona_id: Optional[str],
+    source: Optional[str],
+    vec_bytes: bytes,
+) -> None:
+    """Atomically replaces a memory's vector row in memories_vec with non-null metadata."""
+    safe_pid = (str(persona_id or "").strip() or DEFAULT_PERSONA_ID)
+    is_learned = 1 if (str(source or "").strip().lower() == "learned") else 0
+    conn.execute("DELETE FROM memories_vec WHERE memory_id = ?", (mem_id,))
+    conn.execute(
+        "INSERT INTO memories_vec (memory_id, persona_id, is_learned, embedding) VALUES (?, ?, ?, ?)",
+        (mem_id, safe_pid, is_learned, vec_bytes),
+    )
+
+
+def delete_memory_vecs(conn: sqlite3.Connection, ids: List[str]) -> None:
+    for mem_id in ids:
+        conn.execute("DELETE FROM memories_vec WHERE memory_id = ?", (mem_id,))
+
+
+def upsert_exemplar_row_and_vec(
+    conn: sqlite3.Connection,
+    row: Dict[str, Any],
+    vec_bytes: bytes,
+) -> None:
+    """Atomically upserts an exemplar's relational metadata and vec0 embedding with non-null defaults."""
+    ex_id = str(row["id"])
+    safe_pid = str(row.get("persona_id") or "").strip() or DEFAULT_PERSONA_ID
+    safe_tag = str(row.get("source_tag") or "").strip() or "default"
+    safe_lang = (str(row.get("lang") or "pt").strip().lower()[:2]) or "pt"
+    safe_intent = str(row.get("intent") or "general").strip().lower() or "general"
+    safe_has_ja = 1 if row.get("has_ja") else 0
+    safe_hash = str(row.get("dataset_hash") or "")
+    user_text = str(row.get("user") or "")
+    asst_text = str(row.get("assistant") or "")
+
+    conn.execute(
+        """
+        INSERT INTO exemplars (
+            id, persona_id, source_tag, lang, intent, has_ja, dataset_hash, user_text, assistant_text
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            persona_id = excluded.persona_id,
+            source_tag = excluded.source_tag,
+            lang = excluded.lang,
+            intent = excluded.intent,
+            has_ja = excluded.has_ja,
+            dataset_hash = excluded.dataset_hash,
+            user_text = excluded.user_text,
+            assistant_text = excluded.assistant_text
+        """,
+        (ex_id, safe_pid, safe_tag, safe_lang, safe_intent, safe_has_ja, safe_hash, user_text, asst_text),
+    )
+    conn.execute("DELETE FROM exemplars_vec WHERE exemplar_id = ?", (ex_id,))
+    conn.execute(
+        """
+        INSERT INTO exemplars_vec (exemplar_id, persona_id, lang, intent, has_ja, embedding)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (ex_id, safe_pid, safe_lang, safe_intent, safe_has_ja, vec_bytes),
+    )
+
+
+def delete_exemplar_ids(conn: sqlite3.Connection, ids: List[str]) -> None:
+    for ex_id in ids:
+        conn.execute("DELETE FROM exemplars WHERE id = ?", (ex_id,))
+        conn.execute("DELETE FROM exemplars_vec WHERE exemplar_id = ?", (ex_id,))
 
 
 def sync_fts_row(

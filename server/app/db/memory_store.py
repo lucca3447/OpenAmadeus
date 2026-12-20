@@ -4,22 +4,14 @@ import logging
 import os
 import re
 import json
-import secrets
 import shutil
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from contextlib import contextmanager
-from typing import List, Dict, Any, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import chromadb
-import numpy as np
-from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
-try:
-    from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
-except Exception:  # pragma: no cover - fallback if internal module layout changes
-    ONNXMiniLM_L6_V2 = None
 from app.core.config import (
     DEFAULT_PERSONA_ID,
     SQLITE_PATH,
@@ -27,11 +19,12 @@ from app.core.config import (
     MEMORY_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE,
     UPSERT_MAX_DISTANCE,
-    apply_pending_chroma_restore,
 )
 from app.services.persona_service import resolve_persona_id
 from app.db.approval_store import ToolApprovalMixin
+from app.db.chroma_migration import migrate_legacy_chroma_to_sqlite_vec
 from app.db.cognitive_store import CognitiveStateMixin
+from app.db.embeddings import ONNXMiniLM_L6_V2, serialize_f32
 from app.db.hybrid_search import (
     HybridSearchMixin,
     _compute_actr_boost,
@@ -40,10 +33,16 @@ from app.db.hybrid_search import (
     _strip_accents,
 )
 from app.db.schema import (
+    delete_exemplar_ids,
     delete_fts_ids,
+    delete_memory_vecs,
+    get_sqlite_vec_version,
     init_sqlite_schema,
+    load_sqlite_vec,
     rebuild_fts,
     sync_fts_row,
+    upsert_exemplar_row_and_vec,
+    upsert_memory_vec,
 )
 from app.db.session_store import SessionStoreMixin
 
@@ -56,72 +55,20 @@ def _sanitize_field(value: Optional[str], max_len: int) -> str:
     return clean[:max_len]
 
 
-class _PersistentDefaultEF(DefaultEmbeddingFunction):
-    """Keeps one ONNXMiniLM_L6_V2 session warm and avoids fixed-256 padding on single queries."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._onnx = ONNXMiniLM_L6_V2() if ONNXMiniLM_L6_V2 is not None else None
-        self._init_lock = threading.Lock()
-        self._infer_lock = threading.Lock()
-        self._ready = False
-        self._single_tokenizer: Optional[Any] = None
-
-    def _ensure_ready(self) -> None:
-        if self._ready or self._onnx is None:
-            return
-        with self._init_lock:
-            if self._ready:
-                return
-            self._onnx._download_model_if_not_exists()
-            _ = self._onnx.model
-            try:
-                tok_path = os.path.join(
-                    self._onnx.DOWNLOAD_PATH,
-                    self._onnx.EXTRACTED_FOLDER_NAME,
-                    "tokenizer.json",
-                )
-                tok = self._onnx.Tokenizer.from_file(tok_path)
-                tok.enable_truncation(max_length=256)
-                tok.no_padding()
-                self._single_tokenizer = tok
-            except Exception:
-                self._single_tokenizer = None
-            self._ready = True
-
-    def __call__(self, input):
-        if self._onnx is None:
-            return super().__call__(input)
-        self._ensure_ready()
-        if len(input) == 1 and self._single_tokenizer is not None:
-            with self._infer_lock:
-                enc = self._single_tokenizer.encode(input[0])
-                if enc.ids:
-                    input_ids = np.array([enc.ids], dtype=np.int64)
-                    attention_mask = np.array([enc.attention_mask], dtype=np.int64)
-                    onnx_input = {
-                        "input_ids": input_ids,
-                        "attention_mask": attention_mask,
-                        "token_type_ids": np.zeros_like(input_ids),
-                    }
-                    last_hidden = self._onnx.model.run(None, onnx_input)[0]
-                    mask_exp = np.broadcast_to(np.expand_dims(attention_mask, -1), last_hidden.shape)
-                    pooled = np.sum(last_hidden * mask_exp, 1) / np.clip(mask_exp.sum(1), a_min=1e-9, a_max=None)
-                    return self._onnx._normalize(pooled).astype(np.float32)
-        with self._infer_lock:
-            return self._onnx(input)
+# Backwards-compatible alias for tests/callers importing _PersistentDefaultEF
+_PersistentDefaultEF = ONNXMiniLM_L6_V2
 
 
 class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, ToolApprovalMixin):
     def __init__(
         self,
         sqlite_path: Path = SQLITE_PATH,
-        chroma_dir: Path = CHROMA_DIR,
+        chroma_dir: Optional[Path] = CHROMA_DIR,
         embedding_fn: Optional[Any] = None,
     ):
-        self.sqlite_path = sqlite_path
-        self.chroma_dir = chroma_dir
-        self.embedding_fn = embedding_fn if embedding_fn is not None else _PersistentDefaultEF()
+        self.sqlite_path = Path(sqlite_path)
+        self.chroma_dir = Path(chroma_dir) if chroma_dir is not None else None
+        self.embedding_fn = embedding_fn if embedding_fn is not None else ONNXMiniLM_L6_V2()
         self._canonical_keywords: Dict[str, List[str]] = {}
         self._local = threading.local()
         self._embed_lock = threading.Lock()
@@ -133,10 +80,17 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self._affect_cache: Dict[str, Dict[str, Any]] = {}
         self._write_lock = threading.Lock()
         self._init_sqlite()
-        self._init_chroma()
+
+    def _embed_texts(self, texts: Sequence[str]) -> List[List[float]]:
+        if not texts or self.embedding_fn is None:
+            return []
+        raw = self.embedding_fn(list(texts))
+        if raw is None or len(raw) == 0:
+            return []
+        return [v.tolist() if hasattr(v, "tolist") else list(v) for v in raw]
 
     def _embed_query(self, query: str) -> Optional[List[float]]:
-        """Computes the ChromaDB query embedding once and reuses it across memory + exemplar queries."""
+        """Computes the query embedding once and reuses it across memory + exemplar queries."""
         key = (query or "").strip()
         if not key or self.embedding_fn is None:
             return None
@@ -166,18 +120,22 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self._embed_query("amadeus warmup")
         return round((time.perf_counter() - t0) * 1000.0, 1)
 
+    def _open_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.sqlite_path)
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        load_sqlite_vec(conn)
+        return conn
+
     @contextmanager
     def connection_scope(self):
         """Reuses a single SQLite connection on the current thread across a turn (reentrant)."""
         existing = getattr(self._local, "conn", None)
         created_here = existing is None
-        conn = sqlite3.connect(self.sqlite_path) if created_here else existing
+        conn = self._open_conn() if created_here else existing
         if created_here:
             self._local.conn = conn
         try:
-            if created_here:
-                conn.execute("PRAGMA busy_timeout=5000;")
-                conn.execute("PRAGMA synchronous=NORMAL;")
             yield conn
         finally:
             if created_here:
@@ -196,20 +154,37 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 scoped.row_factory = prev_factory
             return
 
-        conn = sqlite3.connect(self.sqlite_path)
+        conn = self._open_conn()
         try:
-            conn.execute("PRAGMA busy_timeout=5000;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
             with conn:
                 yield conn
         finally:
             conn.close()
 
-    def _init_sqlite(self):
+    def _init_sqlite(self, legacy_chroma_override: Optional[Path] = None):
+        legacy_dir = legacy_chroma_override if legacy_chroma_override is not None else self.chroma_dir
         with self._conn() as conn:
             init_sqlite_schema(conn)
+            self._migration_report = migrate_legacy_chroma_to_sqlite_vec(
+                conn,
+                legacy_dir,
+                self._embed_texts,
+                canonical_keywords=self._canonical_keywords,
+            )
             self._hydrate_core_memory_cache(conn)
             self._hydrate_affect_cache(conn)
+
+    def get_vector_count(self) -> int:
+        with self._conn() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0])
+
+    def get_exemplar_count(self) -> int:
+        with self._conn() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM exemplars_vec").fetchone()[0])
+
+    def get_sqlite_vec_version(self) -> str:
+        with self._conn() as conn:
+            return get_sqlite_vec_version(conn)
 
     @staticmethod
     def _sync_fts_row(
@@ -230,50 +205,12 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
     def _rebuild_fts(conn: sqlite3.Connection) -> None:
         rebuild_fts(conn)
 
-    def _init_chroma(self):
-        apply_pending_chroma_restore(self.chroma_dir.parent, self.chroma_dir)
-        # Persistent ChromaDB client saving to local directory
-        self.chroma_client = chromadb.PersistentClient(path=str(self.chroma_dir))
-        self.collection = self.chroma_client.get_or_create_collection(
-            name="amadeus_cortex",
-            embedding_function=self.embedding_fn,
-            metadata={"description": "Makise Kurisu digitized memories and user-learned facts"}
-        )
-        self.exemplars_collection = self.chroma_client.get_or_create_collection(
-            name="kurisu_exemplars",
-            embedding_function=self.embedding_fn,
-            metadata={"description": "Fine-tuning dialogue exemplars for Dynamic Few-Shot prompting"}
-        )
-
-    def _release_chroma_client(self) -> None:
-        """Best-effort release of ChromaDB SQLite handles so Windows allows swapping memory_db."""
-        client = getattr(self, "chroma_client", None)
-        if client is None:
-            return
-        try:
-            system = getattr(client, "_system", None)
-            if system is not None and hasattr(system, "stop"):
-                system.stop()
-        except Exception as exc:
-            logger.debug("ChromaDB system.stop() note: %s", exc)
-        try:
-            from chromadb.api.shared_system_client import SharedSystemClient
-
-            ident = getattr(client, "_identifier", None)
-            if ident is not None and hasattr(SharedSystemClient, "_identifier_to_system"):
-                SharedSystemClient._identifier_to_system.pop(ident, None)
-        except Exception as exc:
-            logger.debug("ChromaDB SharedSystemClient cache eviction note: %s", exc)
-
     def reload_after_restore(
         self,
         extracted_db: Path,
-        extracted_chroma: Optional[Path] = None,
+        legacy_chroma: Optional[Path] = None,
     ) -> Dict[str, Any]:
-        """Atomically swaps SQLite (cleaning WAL/SHM) and reloads ChromaDB/RAM caches."""
-        restored: List[str] = []
-        restart_required = False
-
+        """Atomically swaps SQLite (cleaning WAL/SHM), runs idempotent vec migration if needed, and reloads RAM caches."""
         with self._write_lock:
             scoped = getattr(self._local, "conn", None)
             if scoped is not None:
@@ -304,35 +241,25 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         pass
 
             shutil.copy2(extracted_db, self.sqlite_path)
-            restored.append("amadeus.db")
 
             with self._embed_lock:
                 self._embed_cache.clear()
-            self._init_sqlite()
+            self._init_sqlite(legacy_chroma_override=legacy_chroma)
 
-            if extracted_chroma is not None and extracted_chroma.is_dir():
-                self._release_chroma_client()
-                try:
-                    if self.chroma_dir.is_dir():
-                        shutil.rmtree(self.chroma_dir)
-                    shutil.copytree(extracted_chroma, self.chroma_dir, dirs_exist_ok=True)
-                    self._init_chroma()
-                    restored.append("memory_db/")
-                except OSError as exc:
-                    # Windows can keep chroma.sqlite3 locked; stage for startup swap instead of failing restore.
-                    logger.warning("Live ChromaDB swap locked (%s); staging pending restore.", exc)
-                    pending = self.chroma_dir.parent / "memory_db.pending_restore"
-                    if pending.is_dir():
-                        shutil.rmtree(pending, ignore_errors=True)
-                    shutil.copytree(extracted_chroma, pending, dirs_exist_ok=True)
-                    restored.append("memory_db/ (pending restart)")
-                    restart_required = True
-                    try:
-                        self._init_chroma()
-                    except Exception:
-                        pass
+        return {"restored": ["amadeus.db"], "restart_required": False}
 
-        return {"restored": restored, "restart_required": restart_required}
+    def upsert_exemplars(self, rows: List[Dict[str, Any]]) -> int:
+        """Upserts exemplar dicts ({id, user, assistant, lang, persona_id, source_tag, intent, has_ja, dataset_hash})."""
+        if not rows:
+            return 0
+        docs = [str(r.get("user") or "") for r in rows]
+        vecs = self._embed_texts(docs)
+        with self._write_lock:
+            with self._conn() as conn:
+                for row, vec in zip(rows, vecs):
+                    upsert_exemplar_row_and_vec(conn, row, serialize_f32(vec))
+                conn.commit()
+        return len(rows)
 
     def seed_exemplars(
         self,
@@ -341,8 +268,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         source_tag: str = "default",
     ):
         """
-        Seeds dialogue exemplars from a JSONL dataset into ChromaDB scoped by persona_id,
-        source_tag ('curated' vs 'vn_local'), and intent so curated & mined VN packs coexist.
+        Seeds dialogue exemplars from a JSONL dataset into SQLite (exemplars + exemplars_vec)
+        scoped by persona_id, source_tag ('curated' vs 'vn_local'), and intent.
         """
         if not dataset_path.exists():
             return
@@ -354,24 +281,20 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         lines = [line.strip() for line in raw_bytes.decode("utf-8").splitlines() if line.strip()]
         total_lines = len(lines)
 
-        try:
-            existing = self.exemplars_collection.get(
-                where={"$and": [{"persona_id": pid}, {"source_tag": tag}]},
-                include=["metadatas"],
-            ) or {}
-        except Exception:
-            existing = {}
-        existing_ids = existing.get("ids") or []
-        existing_metas = existing.get("metadatas") or []
-        if len(existing_ids) == total_lines and total_lines > 0:
-            first_meta = existing_metas[0] if existing_metas else {}
-            if first_meta.get("dataset_hash") == dataset_hash and first_meta.get("lang"):
+        with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            existing_rows = conn.execute(
+                "SELECT id, dataset_hash, lang FROM exemplars WHERE persona_id = ? AND source_tag = ?",
+                (pid, tag),
+            ).fetchall()
+
+        existing_ids = [r["id"] for r in existing_rows]
+        if len(existing_rows) == total_lines and total_lines > 0:
+            first = existing_rows[0]
+            if first["dataset_hash"] == dataset_hash and first["lang"]:
                 return
 
-        ids = []
-        documents = []
-        metadatas = []
-
+        parsed_rows: List[Dict[str, Any]] = []
         for idx, line in enumerate(lines):
             try:
                 data = json.loads(line)
@@ -383,9 +306,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 row_pid = resolve_persona_id(data.get("persona_id") or pid)
                 if user_text and asst_text:
                     ex_id = f"{row_pid}_{tag}_ex_{idx}"
-                    ids.append(ex_id)
-                    documents.append(user_text)
-                    metadatas.append({
+                    parsed_rows.append({
+                        "id": ex_id,
                         "user": user_text,
                         "assistant": asst_text,
                         "lang": lang,
@@ -398,22 +320,21 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             except Exception as e:
                 logger.warning("[Amadeus Core] Error parsing exemplar line %s: %s", idx, e)
 
-        if ids:
-            new_id_set = set(ids)
+        if parsed_rows:
+            docs = [r["user"] for r in parsed_rows]
+            vecs = self._embed_texts(docs)
+            new_id_set = {r["id"] for r in parsed_rows}
             stale_ids = [eid for eid in existing_ids if eid not in new_id_set]
-            if stale_ids:
-                try:
-                    self.exemplars_collection.delete(ids=stale_ids)
-                except Exception as exc:
-                    logger.warning("[Amadeus Core] Warning cleaning stale exemplars: %s", exc)
-            self.exemplars_collection.upsert(
-                ids=ids,
-                documents=documents,
-                metadatas=metadatas,
-            )
+            with self._write_lock:
+                with self._conn() as conn:
+                    if stale_ids:
+                        delete_exemplar_ids(conn, stale_ids)
+                    for row, vec in zip(parsed_rows, vecs):
+                        upsert_exemplar_row_and_vec(conn, row, serialize_f32(vec))
+                    conn.commit()
             logger.info(
-                "[Amadeus Core] ChromaDB seeded with %d exemplars for persona '%s' (%s).",
-                len(ids),
+                "[Amadeus Core] sqlite-vec seeded with %d exemplars for persona '%s' (%s).",
+                len(parsed_rows),
                 pid,
                 tag,
             )
@@ -423,18 +344,36 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         query: str,
         query_vec: Optional[List[float]],
         limit: int,
-        filters: List[Dict[str, Any]],
-    ) -> Dict[str, Any]:
-        q_kwargs: Dict[str, Any] = (
-            {"query_embeddings": [query_vec], "n_results": limit}
-            if query_vec is not None
-            else {"query_texts": [query], "n_results": limit}
-        )
-        if len(filters) == 1:
-            q_kwargs["where"] = filters[0]
-        elif len(filters) > 1:
-            q_kwargs["where"] = {"$and": filters}
-        return self.exemplars_collection.query(**q_kwargs) or {}
+        filters: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        vec = query_vec if query_vec is not None else self._embed_query(query)
+        if vec is None or limit <= 0:
+            return []
+        vec_bytes = serialize_f32(vec)
+
+        where_parts = ["embedding MATCH ?", "k = ?"]
+        params: List[Any] = [vec_bytes, int(limit)]
+        for col in ("persona_id", "lang", "intent", "has_ja"):
+            if col in filters and filters[col] is not None:
+                where_parts.append(f"{col} = ?")
+                val = filters[col]
+                params.append(1 if (col == "has_ja" and bool(val)) else (0 if col == "has_ja" else val))
+
+        sql = f"""
+            WITH knn AS (
+                SELECT exemplar_id, distance
+                FROM exemplars_vec
+                WHERE {' AND '.join(where_parts)}
+            )
+            SELECT knn.distance, e.user_text, e.assistant_text, e.lang, e.persona_id, e.intent
+            FROM knn
+            JOIN exemplars e ON e.id = knn.exemplar_id
+            ORDER BY knn.distance ASC
+        """
+        with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
 
     def search_exemplars(
         self,
@@ -451,7 +390,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         filtered by persona_id and language, falling back to English VN cadence exemplars
         or <!--ja:...-->-tagged exemplars when needed.
         """
-        count = self.exemplars_collection.count()
+        count = self.get_exemplar_count()
         if count == 0:
             return []
 
@@ -461,133 +400,124 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         query_vec = self._embed_query(query)
 
         def _collect(
-            res: Dict[str, Any],
+            rows: List[Dict[str, Any]],
             dist_limit: float = max_distance,
             lang_bonus: float = 0.0,
-        ) -> List[tuple[float, Dict[str, str]]]:
-            out: List[tuple[float, Dict[str, str]]] = []
-            metas = (res.get("metadatas") or [[]])[0]
-            distances = (res.get("distances") or [[]])[0]
-            for i, meta in enumerate(metas):
-                dist = float(distances[i]) if i < len(distances) else 999.0
+        ) -> List[Tuple[float, Dict[str, str]]]:
+            out: List[Tuple[float, Dict[str, str]]] = []
+            for r in rows:
+                dist = float(r["distance"]) ** 2
                 if dist > dist_limit:
                     continue
-                asst = meta.get("assistant", "")
+                asst = str(r.get("assistant_text") or "")
                 if require_ja and "<!--ja:" not in asst:
                     continue
-                ex_intent = str(meta.get("intent") or "general")
+                ex_intent = str(r.get("intent") or "general")
                 eff_dist = dist - lang_bonus - (0.08 if intent and ex_intent == intent else 0.0)
                 out.append((
                     eff_dist,
                     {
-                        "user": meta.get("user", ""),
+                        "user": str(r.get("user_text") or ""),
                         "assistant": asst,
-                        "lang": meta.get("lang", "pt"),
-                        "personaId": meta.get("persona_id", DEFAULT_PERSONA_ID),
+                        "lang": str(r.get("lang") or "pt"),
+                        "personaId": str(r.get("persona_id") or DEFAULT_PERSONA_ID),
                         "intent": ex_intent,
                     },
                 ))
             return out
 
-        filters: List[Dict[str, Any]] = []
+        filters: Dict[str, Any] = {}
         if eff_pid:
-            filters.append({"persona_id": eff_pid})
+            filters["persona_id"] = eff_pid
         if eff_lang:
-            filters.append({"lang": eff_lang})
+            filters["lang"] = eff_lang
         if require_ja:
-            filters.append({"has_ja": True})
+            filters["has_ja"] = True
 
-        candidates: List[tuple[float, Dict[str, str]]] = []
-        try:
-            candidates.extend(_collect(self._run_exemplar_query(query, query_vec, fetch_limit, filters), max_distance, lang_bonus=0.25))
-        except Exception:
-            pass
-
-        # Backfill remaining slots for the same persona (EN mined VN cadence exemplars or <!--ja:--> tagged ones)
-        if len(candidates) < n_results and eff_pid:
-            seen_asst = {c[1]["assistant"] for c in candidates}
-            backfill_queries: List[Tuple[List[Dict[str, Any]], float]] = []
-            if require_ja:
-                if intent:
-                    backfill_queries.append(([{"persona_id": eff_pid}, {"has_ja": True}, {"intent": intent}], max(max_distance, 1.95)))
-                backfill_queries.append(([{"persona_id": eff_pid}, {"has_ja": True}], max(max_distance, 1.95)))
-            elif eff_lang and eff_lang != "en":
-                if intent:
-                    backfill_queries.append(([{"persona_id": eff_pid}, {"lang": "en"}, {"intent": intent}], max(max_distance, 1.95)))
-                backfill_queries.append(([{"persona_id": eff_pid}, {"lang": "en"}], max(max_distance, 1.85)))
-            for fb_filters, fb_limit in backfill_queries:
-                if len(candidates) >= n_results:
-                    break
-                try:
-                    fb_res = self._run_exemplar_query(query, query_vec, fetch_limit, fb_filters)
-                    for score, item in _collect(fb_res, dist_limit=fb_limit, lang_bonus=0.0):
-                        if item["assistant"] not in seen_asst:
-                            candidates.append((score, item))
-                            seen_asst.add(item["assistant"])
-                except Exception:
-                    continue
-        elif not candidates and not eff_pid:
+        candidates: List[Tuple[float, Dict[str, str]]] = []
+        with self.connection_scope():
             try:
-                candidates.extend(_collect(self._run_exemplar_query(query, query_vec, fetch_limit, []), max_distance, lang_bonus=0.0))
+                candidates.extend(
+                    _collect(self._run_exemplar_query(query, query_vec, fetch_limit, filters), max_distance, lang_bonus=0.25)
+                )
             except Exception:
                 pass
+
+            # Backfill remaining slots for the same persona (EN mined VN cadence exemplars or <!--ja:--> tagged ones)
+            if len(candidates) < n_results and eff_pid:
+                seen_asst = {c[1]["assistant"] for c in candidates}
+                backfill_queries: List[Tuple[Dict[str, Any], float]] = []
+                if require_ja:
+                    if intent:
+                        backfill_queries.append(({"persona_id": eff_pid, "has_ja": True, "intent": intent}, max(max_distance, 1.95)))
+                    backfill_queries.append(({"persona_id": eff_pid, "has_ja": True}, max(max_distance, 1.95)))
+                elif eff_lang and eff_lang != "en":
+                    if intent:
+                        backfill_queries.append(({"persona_id": eff_pid, "lang": "en", "intent": intent}, max(max_distance, 1.95)))
+                    backfill_queries.append(({"persona_id": eff_pid, "lang": "en"}, max(max_distance, 1.85)))
+                for fb_filters, fb_limit in backfill_queries:
+                    if len(candidates) >= n_results:
+                        break
+                    try:
+                        fb_rows = self._run_exemplar_query(query, query_vec, fetch_limit, fb_filters)
+                        for score, item in _collect(fb_rows, dist_limit=fb_limit, lang_bonus=0.0):
+                            if item["assistant"] not in seen_asst:
+                                candidates.append((score, item))
+                                seen_asst.add(item["assistant"])
+                    except Exception:
+                        continue
+            elif not candidates and not eff_pid:
+                try:
+                    candidates.extend(
+                        _collect(self._run_exemplar_query(query, query_vec, fetch_limit, {}), max_distance, lang_bonus=0.0)
+                    )
+                except Exception:
+                    pass
 
         candidates.sort(key=lambda pair: pair[0])
         return [item for _, item in candidates[:n_results]]
 
     def rebuild_index(self, canonical_memories: Optional[List[Dict[str, Any]]] = None) -> int:
         """
-        Rebuilds the ChromaDB and FTS5 indexes from active SQLite memories (valid_to IS NULL).
+        Rebuilds the sqlite-vec (memories_vec) and FTS5 indexes from active SQLite memories (valid_to IS NULL).
         """
         if canonical_memories:
             for mem in canonical_memories:
                 if mem.get("id") and mem.get("triggerKeywords"):
                     self._canonical_keywords[mem["id"]] = mem["triggerKeywords"]
 
-        with self._conn() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT id, category, title, content, emotional_weight, source, COALESCE(keywords, '') AS keywords, "
-                "COALESCE(persona_id, 'amadeus_kurisu') AS persona_id "
-                "FROM memories WHERE valid_to IS NULL"
-            )
-            rows = cursor.fetchall()
-            self._rebuild_fts(conn)
-            conn.commit()
+        with self._write_lock:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT id, category, title, content, emotional_weight, source, COALESCE(keywords, '') AS keywords, "
+                    "COALESCE(persona_id, 'amadeus_kurisu') AS persona_id "
+                    "FROM memories WHERE valid_to IS NULL"
+                ).fetchall()
 
-        existing_ids = (self.collection.get(include=[]) or {}).get("ids") or []
-        if existing_ids:
-            self.collection.delete(ids=existing_ids)
+            docs: List[str] = []
+            for row in rows:
+                mem_id = row["id"]
+                doc_text = f"{row['title']}: {row['content']}"
+                kw_list = self._canonical_keywords.get(mem_id, [])
+                keywords = " ".join(kw_list) if kw_list else (row["keywords"] or "").strip()
+                docs.append(f"{doc_text} (keywords: {keywords})" if keywords else doc_text)
 
-        if not rows:
-            return 0
+            vecs = self._embed_texts(docs) if docs else []
 
-        ids = []
-        documents = []
-        metadatas = []
-        for row in rows:
-            mem_id = row["id"]
-            title = row["title"]
-            content = row["content"]
-            doc_text = f"{title}: {content}"
-            kw_list = self._canonical_keywords.get(mem_id, [])
-            keywords = " ".join(kw_list) if kw_list else (row["keywords"] or "").strip()
-            full_text = f"{doc_text} (keywords: {keywords})" if keywords else doc_text
-
-            ids.append(mem_id)
-            documents.append(full_text)
-            metadatas.append({
-                "title": title,
-                "category": row["category"] or "biography",
-                "emotional_weight": row["emotional_weight"] or "Factual",
-                "source": row["source"] or "canonical",
-                "persona_id": resolve_persona_id(row["persona_id"]),
-                "raw_content": content,
-            })
-
-        self.collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
-        return len(ids)
+            with self._conn() as conn:
+                self._rebuild_fts(conn)
+                conn.execute("DELETE FROM memories_vec")
+                for row, vec in zip(rows, vecs):
+                    upsert_memory_vec(
+                        conn,
+                        row["id"],
+                        resolve_persona_id(row["persona_id"]),
+                        row["source"] or "canonical",
+                        serialize_f32(vec),
+                    )
+                conn.commit()
+            return len(rows)
 
     def seed_canonical_memories(
         self,
@@ -595,8 +525,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         persona_id: Optional[str] = None,
     ):
         """
-        Seeds canonical memories for a persona into SQLite if missing, and synchronizes ChromaDB
-        via rebuild_index() whenever vector count diverges from SQLite count.
+        Seeds canonical memories for a persona into SQLite if missing, and synchronizes memories_vec
+        via rebuild_index() whenever vector count diverges from active SQLite count.
         """
         pid = resolve_persona_id(persona_id)
         for mem in memories:
@@ -646,31 +576,30 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     self._sync_fts_row(conn, mem_id, mem.get("source", "canonical"), mem["title"], mem["content"], kw_str)
                     changed_memories.append(mem)
             conn.commit()
-            cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL")
-            sqlite_count = int(cursor.fetchone()[0])
+            sqlite_count = int(cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL").fetchone()[0])
+            vec_count = int(cursor.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0])
 
-        if self.collection.count() != sqlite_count:
-            self.rebuild_index(memories)
-        elif changed_memories:
-            ids = [m["id"] for m in changed_memories]
+        if changed_memories and (vec_count + len(changed_memories) == sqlite_count or vec_count == sqlite_count):
             documents = [
                 f"{m['title']}: {m['content']} (keywords: {' '.join(self._canonical_keywords.get(m['id'], []))})"
                 if self._canonical_keywords.get(m["id"])
                 else f"{m['title']}: {m['content']}"
                 for m in changed_memories
             ]
-            metadatas = [
-                {
-                    "title": m["title"],
-                    "category": m.get("category", "biography"),
-                    "emotional_weight": m.get("emotionalWeight", "Factual"),
-                    "source": m.get("source", "canonical"),
-                    "persona_id": pid,
-                    "raw_content": m["content"],
-                }
-                for m in changed_memories
-            ]
-            self.collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
+            vecs = self._embed_texts(documents)
+            with self._write_lock:
+                with self._conn() as conn:
+                    for m, vec in zip(changed_memories, vecs):
+                        upsert_memory_vec(
+                            conn,
+                            m["id"],
+                            pid,
+                            m.get("source", "canonical"),
+                            serialize_f32(vec),
+                        )
+                    conn.commit()
+        elif vec_count != sqlite_count:
+            self.rebuild_index(memories)
 
     def get_learned_context(
         self,
@@ -715,15 +644,17 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             if r["title"] and r["content"]
         ]
         seen = {m["id"] for m in recent}
-        l_where: Dict[str, Any] = (
-            {"$and": [{"persona_id": eff_pid}, {"source": "learned"}]}
-            if eff_pid
-            else {"source": "learned"}
-        )
         semantic_learned = (
             precomputed_learned
             if precomputed_learned is not None
-            else self._query_memory_group(query, l_where, 2, MEMORY_MAX_DISTANCE, query_embedding=self._embed_query(query))
+            else self._query_memory_group(
+                query,
+                is_learned=True,
+                group_limit=2,
+                max_distance=MEMORY_MAX_DISTANCE,
+                persona_id=eff_pid,
+                query_embedding=self._embed_query(query),
+            )
         )
         extra = [m for m in semantic_learned if m["id"] not in seen]
         return recent + extra
@@ -784,32 +715,32 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         reinforced = False
 
         with self._write_lock:
-            semantic_cand_id: Optional[str] = None
-            if clean_source == "learned":
-                try:
-                    q_kwargs: Dict[str, Any] = {
-                        "n_results": 1,
-                        "where": {"$and": [{"persona_id": pid}, {"source": "learned"}]},
-                    }
-                    if doc_vec is not None:
-                        q_kwargs["query_embeddings"] = [doc_vec]
-                    else:
-                        q_kwargs["query_texts"] = [doc_text]
-                    q = self.collection.query(**q_kwargs)
-                    if (
-                        q
-                        and q.get("ids")
-                        and q["ids"][0]
-                        and q.get("distances")
-                        and q["distances"][0][0] <= UPSERT_MAX_DISTANCE
-                    ):
-                        semantic_cand_id = q["ids"][0][0]
-                except Exception:
-                    semantic_cand_id = None
-
             with self._conn() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
+                semantic_cand_id: Optional[str] = None
+                if clean_source == "learned" and doc_vec is not None:
+                    try:
+                        vec_row = cursor.execute(
+                            """
+                            WITH knn AS (
+                                SELECT memory_id, distance
+                                FROM memories_vec
+                                WHERE embedding MATCH ?
+                                  AND k = 1
+                                  AND is_learned = 1
+                                  AND persona_id = ?
+                            )
+                            SELECT knn.memory_id, knn.distance
+                            FROM knn
+                            """,
+                            (serialize_f32(doc_vec), pid),
+                        ).fetchone()
+                        if vec_row is not None and (float(vec_row["distance"]) ** 2) <= UPSERT_MAX_DISTANCE:
+                            semantic_cand_id = str(vec_row["memory_id"])
+                    except sqlite3.Error:
+                        semantic_cand_id = None
+
                 if clean_source == "learned":
                     cursor.execute(
                         "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
@@ -857,6 +788,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                             (now, mem_id, old_id),
                         )
                         self._delete_fts_ids(conn, [old_id])
+                        delete_memory_vecs(conn, [old_id])
                         cursor.execute(
                             """
                             INSERT INTO memories (
@@ -894,29 +826,10 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     valid_from_out = now
                     final_conf = clean_conf
                     final_acc = 0
+
+                if doc_vec is not None:
+                    upsert_memory_vec(conn, mem_id, pid, clean_source, serialize_f32(doc_vec))
                 conn.commit()
-
-            if superseded_id:
-                try:
-                    self.collection.delete(ids=[superseded_id])
-                except Exception as exc:
-                    logger.warning("[Amadeus Core] Failed to delete superseded vector %s: %s", superseded_id, exc)
-
-            upsert_kwargs: Dict[str, Any] = {
-                "ids": [mem_id],
-                "documents": [doc_text],
-                "metadatas": [{
-                    "title": clean_title,
-                    "category": clean_category,
-                    "emotional_weight": clean_emotion,
-                    "source": clean_source,
-                    "persona_id": pid,
-                    "raw_content": clean_content,
-                }],
-            }
-            if doc_vec is not None:
-                upsert_kwargs["embeddings"] = [doc_vec]
-            self.collection.upsert(**upsert_kwargs)
 
         out: Dict[str, Any] = {
             "id": mem_id,
@@ -941,51 +854,46 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
     def clear_learned_memories(self, persona_id: Optional[str] = None) -> int:
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
-        with self._conn() as conn:
-            cursor = conn.cursor()
-            if eff_pid:
-                active_count = int(
-                    cursor.execute(
-                        "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL",
-                        (eff_pid,),
-                    ).fetchone()[0]
-                )
-                cursor.execute("SELECT id FROM memories WHERE source = 'learned' AND persona_id = ?", (eff_pid,))
-                all_ids = [r[0] for r in cursor.fetchall()]
-                if all_ids:
-                    cursor.execute("DELETE FROM memories WHERE source = 'learned' AND persona_id = ?", (eff_pid,))
-                    self._delete_fts_ids(conn, all_ids)
-                    conn.commit()
-            else:
-                active_count = int(
-                    cursor.execute(
-                        "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND valid_to IS NULL"
-                    ).fetchone()[0]
-                )
-                cursor.execute("SELECT id FROM memories WHERE source = 'learned'")
-                all_ids = [r[0] for r in cursor.fetchall()]
-                if all_ids:
-                    cursor.execute("DELETE FROM memories WHERE source = 'learned'")
-                    self._delete_fts_ids(conn, all_ids)
-                    conn.commit()
-        if all_ids:
-            try:
-                self.collection.delete(ids=all_ids)
-            except Exception:
-                pass
+        with self._write_lock:
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                if eff_pid:
+                    active_count = int(
+                        cursor.execute(
+                            "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL",
+                            (eff_pid,),
+                        ).fetchone()[0]
+                    )
+                    cursor.execute("SELECT id FROM memories WHERE source = 'learned' AND persona_id = ?", (eff_pid,))
+                    all_ids = [r[0] for r in cursor.fetchall()]
+                    if all_ids:
+                        cursor.execute("DELETE FROM memories WHERE source = 'learned' AND persona_id = ?", (eff_pid,))
+                        self._delete_fts_ids(conn, all_ids)
+                        delete_memory_vecs(conn, all_ids)
+                        conn.commit()
+                else:
+                    active_count = int(
+                        cursor.execute(
+                            "SELECT COUNT(*) FROM memories WHERE source = 'learned' AND valid_to IS NULL"
+                        ).fetchone()[0]
+                    )
+                    cursor.execute("SELECT id FROM memories WHERE source = 'learned'")
+                    all_ids = [r[0] for r in cursor.fetchall()]
+                    if all_ids:
+                        cursor.execute("DELETE FROM memories WHERE source = 'learned'")
+                        self._delete_fts_ids(conn, all_ids)
+                        delete_memory_vecs(conn, all_ids)
+                        conn.commit()
         return active_count
 
     def delete_memory(self, memory_id: str) -> bool:
-        with self._conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
-            self._delete_fts_ids(conn, [memory_id])
-            conn.commit()
-
-        try:
-            self.collection.delete(ids=[memory_id])
-        except Exception:
-            pass
+        with self._write_lock:
+            with self._conn() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+                self._delete_fts_ids(conn, [memory_id])
+                delete_memory_vecs(conn, [memory_id])
+                conn.commit()
         return True
 
     def get_counts(self) -> tuple[int, int]:

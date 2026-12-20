@@ -2,37 +2,63 @@ name: CI
 
 on:
   push:
-    branches: [main, "fix/**", "feat/**"]
-  pull_request:
     branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   frontend:
-    runs-on: ubuntu-latest
+    name: Frontend Checks & Build
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx tsc --noEmit
-      - run: npm run test:frontend
-      - run: npm run build
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run frontend tests
+        run: npm run test:frontend
+
+      - name: Build frontend
+        run: npm run build
 
   backend:
-    runs-on: ubuntu-latest
+    name: Backend Unit Tests
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r server/requirements.txt numpy
-      - run: python -u -m unittest discover -s server/tests -p "test_*.py" -v
+
+      - name: Install backend dependencies
+        run: pip install -r server/requirements.txt
+
+      - name: Run backend tests
+        run: python -u -m unittest discover -s server/tests -p "test_*.py"
 
   docker:
-    runs-on: ubuntu-latest
+    name: Docker Frontend Build
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - run: docker build -f Dockerfile -t openamadeus-frontend:ci .
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Build frontend Docker image
+        run: docker build -f Dockerfile -t openamadeus-frontend:ci .

@@ -214,11 +214,9 @@ class TestMetrics(unittest.TestCase):
             store = MemoryStore(sqlite_path=tmp_path / "metrics.db", chroma_dir=tmp_path / "memory_db")
             store.add_memory("research", "Curvas Temporais", "Equações de Kerr e paradoxo.", source="canonical")
             store.add_memory("user", "Estudo", "Pesquisa física teórica.", source="learned")
-            store.exemplars_collection.upsert(
-                ids=["ex_1"],
-                documents=["Curvas temporais"],
-                metadatas=[{"user": "Curvas temporais", "assistant": "Kerr.", "lang": "pt"}],
-            )
+            store.upsert_exemplars([
+                {"id": "ex_1", "user": "Curvas temporais", "assistant": "Kerr.", "lang": "pt"},
+            ])
 
             orig_ef = store.embedding_fn
             embed_calls = 0

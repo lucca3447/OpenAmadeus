@@ -246,7 +246,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           {backendHealth ? (
             <span className="flex items-center gap-1.5">
               <Database className="w-3 h-3 text-orange-400" />
-              <span>{`CHROMA (${backendHealth.chromaCount})`}</span>
+              <span>{`SQLITE-VEC (${backendHealth.vectorCount ?? backendHealth.chromaCount})`}</span>
             </span>
           ) : backendChecked ? (
             <button

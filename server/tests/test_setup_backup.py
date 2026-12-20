@@ -51,21 +51,8 @@ class TestPortableStorageAndProbe(unittest.TestCase):
                 with patch.dict(os.environ, {"AMADEUS_WEIGHTS_DIR": str(custom_env)}, clear=False):
                     self.assertEqual(config.get_weights_dir(), custom_env)
 
-    def test_apply_pending_chroma_restore_swaps_directory(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            chroma_dir = tmp_path / "memory_db"
-            pending_dir = tmp_path / "memory_db.pending_restore"
-            chroma_dir.mkdir()
-            (chroma_dir / "old.txt").write_text("old", encoding="utf-8")
-            pending_dir.mkdir()
-            (pending_dir / "new.txt").write_text("restored", encoding="utf-8")
-
-            applied = config.apply_pending_chroma_restore(tmp_path, chroma_dir)
-            self.assertTrue(applied)
-            self.assertFalse(pending_dir.exists())
-            self.assertFalse((chroma_dir / "old.txt").exists())
-            self.assertEqual((chroma_dir / "new.txt").read_text(encoding="utf-8"), "restored")
+    def test_apply_pending_chroma_restore_removed(self):
+        self.assertFalse(hasattr(config, "apply_pending_chroma_restore"))
 
     def test_validate_weights_dir_security_guards(self):
         with self.assertRaises(HTTPException):
@@ -140,69 +127,100 @@ class TestBackupRestoreAndEndpoints(unittest.TestCase):
         system_probe.invalidate_probe_cache()
 
     def _create_sample_env(self, root: Path):
+        from app.db.memory_store import MemoryStore
+
         db_path = root / "amadeus.db"
-        chroma_dir = root / "memory_db"
         cfg_path = root / "storage_config.json"
-        chroma_dir.mkdir(parents=True, exist_ok=True)
-        (chroma_dir / "marker.txt").write_text("chroma-ok", encoding="utf-8")
         cfg_path.write_text(json.dumps({"weights_dir": str(root / "weights")}), encoding="utf-8")
 
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE notes (k TEXT, v TEXT)")
-        conn.execute("INSERT INTO notes VALUES ('worldline', '1.048596')")
-        conn.commit()
-        conn.close()
-        return db_path, chroma_dir, cfg_path
+        store = MemoryStore(sqlite_path=db_path, chroma_dir=None)
+        store.add_memory(
+            category="user",
+            title="Worldline",
+            content="Divergence meter reads 1.048596 on the Steins Gate worldline.",
+            source="learned",
+        )
+        return db_path, cfg_path, store
 
     def test_backup_and_restore_roundtrip_and_security(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_path = Path(tmp)
-            db_path, chroma_dir, cfg_path = self._create_sample_env(tmp_path)
+            db_path, cfg_path, store = self._create_sample_env(tmp_path)
 
             with patch.object(config, "DATA_DIR", tmp_path), \
                  patch.object(config, "SQLITE_PATH", db_path), \
-                 patch.object(config, "CHROMA_DIR", chroma_dir), \
                  patch.object(config, "STORAGE_CONFIG_PATH", cfg_path):
                 backup_bytes = setup_ep._create_backup_zip_bytes()
                 self.assertGreater(len(backup_bytes), 100)
 
-                # Mutate DB + add stale WAL file + wipe Chroma marker, then restore
-                conn = sqlite3.connect(str(db_path))
-                conn.execute("UPDATE notes SET v = '0.000000'")
-                conn.commit()
-                conn.close()
+                # Single-file backup: contains amadeus.db + config + meta, zero memory_db/ entries
+                with zipfile.ZipFile(io.BytesIO(backup_bytes), "r") as zf:
+                    names = set(zf.namelist())
+                    self.assertIn("amadeus.db", names)
+                    self.assertIn("storage_config.json", names)
+                    self.assertIn("backup_meta.json", names)
+                    self.assertFalse(any(n.startswith("memory_db/") for n in names))
+
+                # Mutate DB + add stale WAL file + delete config, then restore live
+                store.clear_learned_memories()
+                self.assertEqual(store.get_vector_count(), 0)
                 wal_path = Path(f"{db_path}-wal")
                 wal_path.write_bytes(b"stale-wal")
-                (chroma_dir / "marker.txt").unlink()
                 cfg_path.unlink()
 
-                outcome = setup_ep._restore_backup_zip_bytes(backup_bytes, store=None)
+                outcome = setup_ep._restore_backup_zip_bytes(backup_bytes, store=store)
                 self.assertFalse(outcome["restart_required"])
                 self.assertIn("amadeus.db", outcome["restored"])
-                self.assertIn("memory_db/", outcome["restored"])
                 self.assertIn("storage_config.json", outcome["restored"])
+                self.assertNotIn("memory_db/", outcome["restored"])
                 self.assertTrue((tmp_path / "amadeus.db.bak").is_file())
                 self.assertFalse(wal_path.exists())
-
-                conn2 = sqlite3.connect(str(db_path))
-                row = conn2.execute("SELECT v FROM notes WHERE k='worldline'").fetchone()
-                conn2.close()
-                self.assertEqual(row[0], "1.048596")
-                self.assertEqual((chroma_dir / "marker.txt").read_text(encoding="utf-8"), "chroma-ok")
                 self.assertTrue(cfg_path.is_file())
 
-                # Simulated Windows lock on ChromaDB -> staged pending restore + restart_required=True
-                real_rmtree = shutil.rmtree
+                # Verify vector search + learned memory restored cleanly
+                self.assertEqual(store.get_vector_count(), 1)
+                hits = store.search_memories("Steins Gate worldline 1.048596", max_distance=1.5)
+                self.assertEqual(len(hits), 1)
+                self.assertIn("1.048596", hits[0]["content"])
 
-                def _rmtree_locked(path, *args, **kwargs):
-                    if Path(path).resolve() == chroma_dir.resolve():
-                        raise PermissionError("locked")
-                    return real_rmtree(path, *args, **kwargs)
+                # Legacy pre-v0.7.1 backup zip (SQLite without vec0 tables) restores & migrates cleanly
+                legacy_db_path = tmp_path / "legacy_amadeus.db"
+                lconn = sqlite3.connect(str(legacy_db_path))
+                lconn.execute(
+                    """
+                    CREATE TABLE memories (
+                        id TEXT PRIMARY KEY, category TEXT, title TEXT, content TEXT,
+                        emotional_weight TEXT, source TEXT, created_at REAL,
+                        confidence REAL DEFAULT 0.85, valid_from REAL, valid_to REAL,
+                        superseded_by TEXT, access_count INTEGER DEFAULT 0,
+                        last_accessed_at REAL, keywords TEXT DEFAULT '',
+                        persona_id TEXT NOT NULL DEFAULT 'amadeus_kurisu'
+                    )
+                    """
+                )
+                lconn.execute(
+                    """
+                    INSERT INTO memories (
+                        id, category, title, content, emotional_weight, source,
+                        created_at, valid_from, valid_to, persona_id
+                    ) VALUES (
+                        'mem_old_bak', 'user', 'Legacy Fact',
+                        'Restored from pre-v0.7.1 backup archive.', 'Factual', 'learned',
+                        1700000000.0, 1700000000.0, NULL, 'amadeus_kurisu'
+                    )
+                    """
+                )
+                lconn.commit()
+                lconn.close()
 
-                with patch.object(setup_ep.shutil, "rmtree", side_effect=_rmtree_locked):
-                    locked_out = setup_ep._restore_backup_zip_bytes(backup_bytes, store=None)
-                    self.assertTrue(locked_out["restart_required"])
-                    self.assertTrue((tmp_path / "memory_db.pending_restore" / "marker.txt").is_file())
+                legacy_zip_buf = io.BytesIO()
+                with zipfile.ZipFile(legacy_zip_buf, "w") as zf:
+                    zf.write(legacy_db_path, arcname="amadeus.db")
+
+                legacy_out = setup_ep._restore_backup_zip_bytes(legacy_zip_buf.getvalue(), store=store)
+                self.assertFalse(legacy_out["restart_required"])
+                self.assertEqual(store.get_vector_count(), 1)
+                self.assertTrue(any(m["id"] == "mem_old_bak" for m in store.get_all_memories()))
 
                 # Zip-slip must be blocked
                 bad_slip = io.BytesIO()
@@ -226,14 +244,13 @@ class TestBackupRestoreAndEndpoints(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 400)
 
     def test_setup_http_endpoints_isolated(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_path = Path(tmp)
-            db_path, chroma_dir, cfg_path = self._create_sample_env(tmp_path)
+            db_path, cfg_path, _store = self._create_sample_env(tmp_path)
             target_weights = tmp_path / "my_weights"
 
             with patch.object(config, "DATA_DIR", tmp_path), \
                  patch.object(config, "SQLITE_PATH", db_path), \
-                 patch.object(config, "CHROMA_DIR", chroma_dir), \
                  patch.object(config, "STORAGE_CONFIG_PATH", cfg_path), \
                  patch.dict(os.environ, {"AMADEUS_DATA_DIR": str(tmp_path)}, clear=False):
                 os.environ.pop("AMADEUS_WEIGHTS_DIR", None)

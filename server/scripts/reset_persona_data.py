@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely backs up server/data/amadeus.db and resets local SQLite + ChromaDB state for a clean 3-persona boot.
+"""Safely backs up server/data/amadeus.db and resets local SQLite (WAL + FTS5 + sqlite-vec) for a clean 3-persona boot.
 
 Usage:
     python server/scripts/reset_persona_data.py --yes
@@ -21,7 +21,7 @@ if str(SERVER_DIR) not in sys.path:
 from app.core.config import CHROMA_DIR, DATA_DIR, SQLITE_PATH
 
 
-def reset_local_data(dry_run: bool = False) -> Path | None:
+def reset_local_data(dry_run: bool = False, purge_legacy_chroma: bool = False) -> Path | None:
     backup_path: Path | None = None
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backups_dir = DATA_DIR / "backups"
@@ -36,27 +36,27 @@ def reset_local_data(dry_run: bool = False) -> Path | None:
                 if p.exists():
                     p.unlink()
 
-    if CHROMA_DIR.exists() and not dry_run:
+    if purge_legacy_chroma and CHROMA_DIR.exists() and not dry_run:
         shutil.rmtree(CHROMA_DIR, ignore_errors=True)
 
     return backup_path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Backup and reset local Amadeus SQLite + ChromaDB data.")
+    parser = argparse.ArgumentParser(description="Backup and reset local Amadeus SQLite (sqlite-vec) data.")
     parser.add_argument("--yes", action="store_true", help="Confirm destructive reset (after automatic backup).")
+    parser.add_argument("--purge-legacy-chroma", action="store_true", help="Also delete legacy memory_db/ directory.")
     args = parser.parse_args()
 
     if not args.yes:
-        print("Dry-run mode. Pass --yes to back up server/data/amadeus.db and reset SQLite + ChromaDB.")
-        print(f"Target DB:     {SQLITE_PATH}")
-        print(f"Target Chroma: {CHROMA_DIR}")
+        print("Dry-run mode. Pass --yes to back up server/data/amadeus.db and reset SQLite.")
+        print(f"Target DB: {SQLITE_PATH}")
         return 0
 
-    backup = reset_local_data(dry_run=False)
+    backup = reset_local_data(dry_run=False, purge_legacy_chroma=args.purge_legacy_chroma)
     if backup:
         print(f"Backup saved to: {backup}")
-    print("Local SQLite and ChromaDB cleared. Restart the FastAPI server to seed the 3 personas cleanly.")
+    print("Local SQLite cleared. Restart the FastAPI server to seed the 3 personas cleanly.")
     return 0
 
 

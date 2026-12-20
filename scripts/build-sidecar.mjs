@@ -153,15 +153,21 @@ function verifyStagedRuntime(pythonExe) {
   const serverDir = path.join(REPO_ROOT, 'server');
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amadeus-sidecar-check-'));
   const checkCode = [
-    'import sqlite3, sys',
+    'import importlib.util, sqlite3, sys',
+    "assert importlib.util.find_spec('torch') is None, 'PyTorch must not be installed in CPU sidecar'",
+    "assert importlib.util.find_spec('chromadb') is None, 'chromadb must not be installed in sidecar'",
+    'import sqlite_vec, kreuzberg',
     "c = sqlite3.connect(':memory:')",
+    'c.enable_load_extension(True); sqlite_vec.load(c); c.enable_load_extension(False)',
+    "vec_ver = c.execute('SELECT vec_version()').fetchone()[0]",
     "c.execute('CREATE VIRTUAL TABLE t USING fts5(x)')",
+    "c.execute('CREATE VIRTUAL TABLE v USING vec0(id TEXT PRIMARY KEY, emb float[4])')",
     'import fastapi, uvicorn, pydantic, edge_tts, httpx, openai, google.genai, dotenv',
-    'import chromadb, onnxruntime, jsonschema, numpy, pypdf, PIL.Image',
+    'import onnxruntime, tokenizers, jsonschema, numpy, PIL.Image',
     'import kokoro_onnx, espeakng_loader, faster_whisper, ctranslate2, av, soundfile',
     `sys.path.insert(0, ${JSON.stringify(serverDir)})`,
     'import main',
-    "print('SIDECAR_SELF_CHECK_OK', sys.version.split()[0], 'sqlite', sqlite3.sqlite_version, 'app', main.app.version)",
+    "print('SIDECAR_SELF_CHECK_OK', sys.version.split()[0], 'sqlite', sqlite3.sqlite_version, 'sqlite-vec', vec_ver, 'app', main.app.version)",
   ].join('; ');
 
   const cleanEnv = { ...process.env };
@@ -227,6 +233,10 @@ function main() {
   rmIfExists(STAGE_PYTHON_DIR);
   fs.mkdirSync(STAGE_ROOT, { recursive: true });
   fs.cpSync(srcPyDir, STAGE_PYTHON_DIR, { recursive: true, dereference: true });
+  // Guarantee a clean site-packages so host-installed packages never leak into the staged sidecar
+  const stagedSitePackages = path.join(STAGE_PYTHON_DIR, 'Lib', 'site-packages');
+  rmIfExists(stagedSitePackages);
+  fs.mkdirSync(stagedSitePackages, { recursive: true });
   rmIfExists(path.join(STAGE_PYTHON_DIR, 'EXTERNALLY-MANAGED'));
   rmIfExists(path.join(STAGE_PYTHON_DIR, 'Lib', 'EXTERNALLY-MANAGED'));
 
@@ -245,6 +255,8 @@ function main() {
       stagedPyExe,
       '--break-system-packages',
       '--no-compile',
+      '--require-hashes',
+      '--no-deps',
       '-r',
       REQUIREMENTS_FILE,
     ],

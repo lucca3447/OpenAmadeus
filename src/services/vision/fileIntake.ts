@@ -15,6 +15,20 @@ const CODE_EXTENSIONS = new Set([
 
 const TEXT_EXTENSIONS = new Set(['txt', 'md', 'csv', 'log', 'ini', 'cfg', 'env']);
 
+const DOCUMENT_EXTENSIONS = new Set(['pdf', 'docx', 'pptx', 'xlsx', 'odt', 'ods', 'odp', 'epub', 'rtf']);
+const DOCUMENT_MIMES = new Set([
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
+  'application/epub+zip',
+  'application/rtf',
+  'text/rtf',
+]);
+
 const MAX_CLIENT_TEXT_CHARS = 12_000;
 const makeAttId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -86,7 +100,8 @@ export async function intakeAttachmentFile(
     preset: VisionQualityPreset;
     redactSecrets: boolean;
     source?: VisionSourceKind;
-    extractPdf: (pdfFile: File, redact: boolean) => Promise<PdfExtractionResult>;
+    extractPdf?: (pdfFile: File, redact: boolean) => Promise<PdfExtractionResult>;
+    extractDocument?: (docFile: File, redact: boolean) => Promise<PdfExtractionResult>;
   }
 ): Promise<{ image?: CapturedFrame; textFile?: TextAttachmentItem }> {
   const mime = (file.type || '').toLowerCase();
@@ -97,14 +112,18 @@ export async function intakeAttachmentFile(
     return { image: frame };
   }
 
-  if (mime === 'application/pdf' || ext === 'pdf') {
-    const res = await opts.extractPdf(file, opts.redactSecrets);
+  if (DOCUMENT_MIMES.has(mime) || DOCUMENT_EXTENSIONS.has(ext)) {
+    const extractor = opts.extractDocument ?? opts.extractPdf;
+    if (!extractor) {
+      throw new Error(`Document extractor unavailable for: ${file.name}`);
+    }
+    const res = await extractor(file, opts.redactSecrets);
     return {
       textFile: {
-        id: makeAttId('pdf'),
+        id: makeAttId(ext === 'pdf' ? 'pdf' : 'doc'),
         name: res.name || file.name,
         content: res.text,
-        kind: 'pdf',
+        kind: ext === 'pdf' ? 'pdf' : 'text',
         redactedCount: res.redactedCount,
         truncated: res.truncated,
         estimatedTokens: estimateTextTokens(res.text),
