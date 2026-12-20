@@ -255,6 +255,8 @@ function main() {
       stagedPyExe,
       '--break-system-packages',
       '--no-compile',
+      '--require-hashes',
+      '--no-deps',
       '-r',
       REQUIREMENTS_FILE,
     ],

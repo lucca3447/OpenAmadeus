@@ -268,6 +268,10 @@ function ensureCompanionWindow(): BrowserWindow | null {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
       additionalArguments: [
         `--amadeus-backend-url=${runtimeCtx.backendUrl}`,
         `--amadeus-data-dir=${runtimeCtx.dataDir}`,
@@ -569,6 +573,10 @@ function createMainWindow(ctx: RuntimeContext): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
       // Keep audio playback, lip-sync, Silero VAD and Global PTT responsive while hidden in Tray or Companion Mode
       backgroundThrottling: false,
       additionalArguments: [
@@ -792,6 +800,12 @@ if (!gotLock) {
 } else {
   app.on('second-instance', () => {
     showActiveWindow();
+  });
+
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
   });
 
   process.on('uncaughtException', (err) => {

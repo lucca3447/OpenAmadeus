@@ -75,3 +75,9 @@ public/vad/
 # Local test videos and scratch audio artifacts
 videosteste/
 temp_test_audio*/
+
+# Trivy local CLI & SARIF outputs
+trivy.exe
+trivy_*.zip
+trivy-results.sarif
+
