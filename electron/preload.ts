@@ -29,7 +29,7 @@ function subscribeChannel<T>(channel: string, listener: (payload: T) => void): (
 const backendUrl = readArg('--amadeus-backend-url=', 'http://127.0.0.1:8000');
 const dataDir = readArg('--amadeus-data-dir=', '');
 const logPath = readArg('--amadeus-log-path=', '');
-const appVersion = readArg('--amadeus-app-version=', '0.7.1');
+const appVersion = readArg('--amadeus-app-version=', '0.7.2');
 
 contextBridge.exposeInMainWorld('amadeusDesktop', {
   isDesktop: true as const,

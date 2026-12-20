@@ -214,6 +214,8 @@ def probe_weights_inventory() -> Dict[str, bool]:
         "smart_turn": _has_file("smart_turn", "smart-turn-v3.2-cpu.onnx") or _has_file("smart-turn-v3.2-cpu.onnx"),
         "kurisu_rvc": _has_rvc_pth(),
         "kurisu_qwen3": _has_qwen_safetensors(),
+        "lipsync_2d": _has_file("lipsync_2d", "lipsync_student_streaming_fp16.onnx"),
+        "depth_anything_v2_small": _has_file("depth_anything_v2_small", "model_quantized.onnx"),
     }
 
 

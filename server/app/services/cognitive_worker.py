@@ -38,6 +38,9 @@ _CONSOLIDATION_SYSTEM_PROMPT = (
     "open_curiosities (1-3 genuine things this persona is curious to ask or revisit next call), and "
     "last_reflection (a natural, grounded 1-2 sentence first-person diary impression written in this persona's authentic voice — NO anime clichés), "
     "and (4) up to 8 concrete durable facts about the operator with calibrated confidence (0.0-1.0). "
+    "STRICT SPEAKER ATTRIBUTION: Populate core_memory_updates and category='user' facts ONLY from what 'Operator:' explicitly stated or confirmed. "
+    "NEVER attribute the Assistant/Persona's own replies, opinions, tastes, jokes, suggestions, or fictional lore to the Operator; "
+    "if recording a shared conversation moment or something the Assistant said, use category='relationship' or 'anecdote' and name who said it. "
     "Resolve relative dates ('today', 'tomorrow', 'amanha') into absolute YYYY-MM-DD dates using CURRENT DATE. "
     "Never invent facts that were not stated or clearly implied."
 )
@@ -85,7 +88,7 @@ def _build_consolidation_prompt(
     recent = dialogue[-24:]
     transcript_lines = []
     for msg in recent:
-        role = "Operator" if msg.get("sender") == "user" else persona_label
+        role = "Operator" if msg.get("sender") == "user" else f"Assistant ({persona_label})"
         content = " ".join(str(msg.get("content") or "").split())[:400]
         if content:
             transcript_lines.append(f"{role}: {content}")

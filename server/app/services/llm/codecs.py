@@ -24,6 +24,21 @@ from app.services.llm.gemini import GeminiError, build_gemini_generation_config
 from app.services.llm.targets import ProviderTarget
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
+_THINKING_TTFT_CEILING_SEC = 28.0
+
+
+def _extract_openai_reasoning(obj: Any) -> str:
+    """Extracts provider-specific reasoning_content / reasoning strings from OpenAI SDK delta/message objects."""
+    if obj is None:
+        return ""
+    extra = getattr(obj, "model_extra", None)
+    for field in ("reasoning_content", "reasoning"):
+        val = getattr(obj, field, None)
+        if not isinstance(val, str) and isinstance(extra, dict):
+            val = extra.get(field)
+        if isinstance(val, str) and val:
+            return val
+    return ""
 
 
 @contextmanager
@@ -277,13 +292,15 @@ async def openai_stream_turn(
             raise err from exc
 
     started = False
+    saw_thought = False
     tc_acc: Dict[int, Dict[str, str]] = {}
     stream_iter = stream.__aiter__()
     try:
         while True:
             try:
                 if not started and ttft_budget is not None:
-                    remaining = ttft_budget - (time.monotonic() - t0)
+                    eff_budget = max(ttft_budget, _THINKING_TTFT_CEILING_SEC) if saw_thought else ttft_budget
+                    remaining = eff_budget - (time.monotonic() - t0)
                     if remaining <= 0:
                         raise asyncio.TimeoutError("TTFT budget exceeded")
                     chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
@@ -317,7 +334,12 @@ async def openai_stream_turn(
                         slot["arguments"] += str(fn.arguments)
                 started = True
 
-            # Safely ignore provider-specific reasoning / reasoning_content chunks so hidden CoT never leaks into dialogue.
+            reasoning = _extract_openai_reasoning(delta)
+            if reasoning:
+                # Keep started=False so thinking-only streams still trigger candidate fallback/retry.
+                saw_thought = True
+                yield ("thought", reasoning)
+
             content = getattr(delta, "content", None)
             if isinstance(content, str) and content:
                 started = True
@@ -475,13 +497,25 @@ def _build_genai_config(
         max_output_tokens=max_output_tokens,
         enable_reasoning=enable_reasoning,
     )
+    low_model = (model or "").lower()
+    want_thoughts = bool(
+        enable_reasoning
+        and low_model
+        and "latest" not in low_model
+        and re.search(r"gemini-(?:2\.5|3(?:\.\d+)?)", low_model)
+    )
     thinking_cfg = None
     if "thinkingConfig" in raw_cfg:
         tc = raw_cfg["thinkingConfig"]
-        thinking_cfg = genai_types.ThinkingConfig(
-            thinking_budget=tc.get("thinkingBudget"),
-            thinking_level=tc.get("thinkingLevel"),
-        )
+        tc_kwargs: Dict[str, Any] = {
+            "thinking_budget": tc.get("thinkingBudget"),
+            "thinking_level": tc.get("thinkingLevel"),
+        }
+        if want_thoughts:
+            tc_kwargs["include_thoughts"] = True
+        thinking_cfg = genai_types.ThinkingConfig(**tc_kwargs)
+    elif want_thoughts:
+        thinking_cfg = genai_types.ThinkingConfig(include_thoughts=True)
 
     sdk_tools: Optional[List[genai_types.Tool]] = None
     if gemini_tools:
@@ -507,18 +541,21 @@ def _build_genai_config(
     )
 
 
-def _extract_gemini_parts(response: Any) -> Tuple[str, List[Dict[str, Any]]]:
+def _extract_gemini_parts_full(response: Any) -> Tuple[str, str, List[Dict[str, Any]]]:
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
-        return "", []
+        return "", "", []
     content = getattr(candidates[0], "content", None)
     parts = getattr(content, "parts", None) or []
     texts: List[str] = []
+    thoughts: List[str] = []
     calls: List[Dict[str, Any]] = []
     for part in parts:
-        if getattr(part, "thought", False):
-            continue
         txt = getattr(part, "text", None)
+        if getattr(part, "thought", False):
+            if txt:
+                thoughts.append(str(txt))
+            continue
         if txt:
             texts.append(str(txt))
         fc = getattr(part, "function_call", None)
@@ -534,7 +571,12 @@ def _extract_gemini_parts(response: Any) -> Tuple[str, List[Dict[str, Any]]]:
             if sig:
                 entry["thought_signature"] = sig
             calls.append(entry)
-    return "".join(texts), calls
+    return "".join(texts), "".join(thoughts), calls
+
+
+def _extract_gemini_parts(response: Any) -> Tuple[str, List[Dict[str, Any]]]:
+    text, _thought, calls = _extract_gemini_parts_full(response)
+    return text, calls
 
 
 def _genai_error_to_gemini_error(exc: Exception, model: str) -> GeminiError:
@@ -617,12 +659,14 @@ async def gemini_stream_turn(
         raise _genai_error_to_gemini_error(exc, model) from exc
 
     started = False
+    saw_thought = False
     collected_calls: List[Dict[str, Any]] = []
     stream_iter = stream.__aiter__()
     while True:
         try:
             if not started and ttft_budget is not None:
-                remaining = ttft_budget - (time.monotonic() - t0)
+                eff_budget = max(ttft_budget, _THINKING_TTFT_CEILING_SEC) if saw_thought else ttft_budget
+                remaining = eff_budget - (time.monotonic() - t0)
                 if remaining <= 0:
                     raise asyncio.TimeoutError("TTFT budget exceeded")
                 chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
@@ -635,7 +679,11 @@ async def gemini_stream_turn(
         except Exception as exc:
             raise _genai_error_to_gemini_error(exc, model) from exc
 
-        text, calls = _extract_gemini_parts(chunk)
+        text, thought, calls = _extract_gemini_parts_full(chunk)
+        if thought:
+            # Keep started=False so thinking-only streams still trigger candidate fallback/retry.
+            saw_thought = True
+            yield ("thought", thought)
         if calls:
             started = True
             for c in calls:

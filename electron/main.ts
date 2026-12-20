@@ -472,6 +472,7 @@ function configureSessionPermissions(allowedOrigin: string): void {
     'videoCapture',
     'display-capture',
     'mediaKeySystem',
+    'clipboard-sanitized-write',
   ]);
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {

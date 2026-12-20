@@ -76,8 +76,10 @@ export interface DesktopCompanionState {
     backendBaseUrl: string;
     activePackId: string;
     revision: number;
+    depthCount?: number;
     customManifest: unknown;
   };
+  avatarRenderer?: 'sprite_2d' | 'sprite_25d';
 }
 
 export type DesktopCompanionAction =

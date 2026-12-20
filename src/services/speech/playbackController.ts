@@ -201,6 +201,10 @@ export class SpeechPlaybackController {
     if (signal.aborted) return;
     const blob = await res.blob();
     if (signal.aborted) return;
+    const decodePromise = blob
+      .arrayBuffer()
+      .then((buf) => ctx.decodeAudioData(buf.slice(0)))
+      .catch(() => null);
     const audioUrl = URL.createObjectURL(blob);
     this.currentAudioUrl = audioUrl;
 
@@ -242,6 +246,13 @@ export class SpeechPlaybackController {
 
       audio.onplay = () => {
         this.engine.isSpeakingAudio = true;
+        this.engine.resetLipSyncStream();
+        const playOriginSec = ctx.currentTime - (audio.currentTime || 0);
+        void decodePromise.then((decoded) => {
+          if (!decoded || signal.aborted || !this.engine.isSpeakingAudio) return;
+          const mono = decoded.getChannelData(0);
+          this.engine.pushLipSyncPcm(mono, decoded.sampleRate, playOriginSec);
+        });
         this.engine.startLipSyncMonitoring();
         options.onStart?.();
       };
@@ -414,6 +425,7 @@ export class SpeechPlaybackController {
 
         source.start(nextStartTime);
         this.engine.activeSources.add(source);
+        this.engine.pushLipSyncPcm(float32, 24000, nextStartTime);
 
         source.onended = () => {
           this.engine.activeSources.delete(source);
@@ -564,6 +576,7 @@ export class SpeechPlaybackController {
     this.engine.isSpeakingAudio = false;
     this.engine.notifyLipSync(false, 0);
     this.engine.stopActiveSources();
+    this.engine.resetLipSyncStream();
 
     if (this.currentAudioUrl) {
       URL.revokeObjectURL(this.currentAudioUrl);

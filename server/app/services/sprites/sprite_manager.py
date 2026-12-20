@@ -16,6 +16,8 @@ import zipfile
 from PIL import Image, ImageDraw
 
 from app.core import config
+from app.services import model_hub
+from app.services.sprites import depth_generator
 from app.services.sprites.lay_compositor import (
     CANONICAL_FILENAMES,
     CANONICAL_STATE_MAP,
@@ -29,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 _SAFE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _SAFE_PNG_RE = re.compile(r"^[a-zA-Z0-9_.-]+\.png$")
+_RESERVED_PACK_IDS = frozenset({"kurisu", "hologram", "packs"})
 
 MAX_ZIP_FILES = 1000
 MAX_ZIP_UNCOMPRESSED_BYTES = 500 * 1024 * 1024  # 500 MB
@@ -47,6 +50,53 @@ def _kurisu_dir() -> Path:
 
 def _packs_dir() -> Path:
     return config.SPRITES_DIR / "packs"
+
+
+def get_pack_depth_dir(pack_id: str) -> Optional[Path]:
+    """Returns DATA_DIR/sprites/<pack_id>/depth for valid sprite packs (traversal-safe)."""
+    clean_pack = (pack_id or "").strip().lower()
+    if clean_pack != "kurisu":
+        if not _SAFE_ID_RE.fullmatch(clean_pack) or clean_pack in _RESERVED_PACK_IDS:
+            return None
+    sprites_root = config.SPRITES_DIR.resolve()
+    depth_dir = (sprites_root / clean_pack / "depth").resolve()
+    if not depth_dir.is_relative_to(sprites_root):
+        return None
+    return depth_dir
+
+
+def count_pack_depth_maps(pack_id: str) -> int:
+    depth_dir = get_pack_depth_dir(pack_id)
+    if not depth_dir or not depth_dir.is_dir():
+        return 0
+    try:
+        return sum(
+            1
+            for p in depth_dir.iterdir()
+            if p.is_file() and p.name.endswith(".depth.png") and _SAFE_PNG_RE.fullmatch(p.name)
+        )
+    except OSError:
+        return 0
+
+
+def list_pack_sprite_files(pack_id: str) -> List[Path]:
+    """Lists unique source .png sprites for a pack (kurisu or custom)."""
+    clean_pack = (pack_id or "").strip().lower()
+    if clean_pack == "kurisu":
+        by_name: Dict[str, Path] = {}
+        for root in (_kurisu_dir(), config.PUBLIC_SPRITES_DIR / "kurisu"):
+            if root.is_dir():
+                for p in sorted(root.iterdir()):
+                    if p.is_file() and p.name in CANONICAL_FILENAMES and p.name not in by_name:
+                        by_name[p.name] = p
+        return [by_name[name] for name in sorted(by_name.keys())]
+
+    if not _SAFE_ID_RE.fullmatch(clean_pack) or clean_pack in _RESERVED_PACK_IDS:
+        return []
+    pack_root = (_packs_dir() / clean_pack).resolve()
+    if not pack_root.is_relative_to(_packs_dir().resolve()) or not pack_root.is_dir():
+        return []
+    return sorted(p for p in pack_root.iterdir() if p.is_file() and _SAFE_PNG_RE.fullmatch(p.name))
 
 
 def _load_state() -> Dict[str, Any]:
@@ -109,6 +159,7 @@ def _list_custom_packs() -> List[Dict[str, Any]]:
                 "author": str(manifest.get("author") or ""),
                 "kind": "custom",
                 "count": png_count,
+                "depth_count": count_pack_depth_maps(pack_id),
                 "manifest": manifest,
             })
         except Exception as exc:
@@ -127,6 +178,7 @@ def get_sprites_status(include_steam_probe: bool = True) -> Dict[str, Any]:
     if active_pack_id not in valid_ids:
         active_pack_id = "kurisu" if kurisu_count > 0 else "hologram"
 
+    kurisu_depth_count = count_pack_depth_maps("kurisu")
     packs: List[Dict[str, Any]] = [
         {
             "id": "kurisu",
@@ -134,6 +186,7 @@ def get_sprites_status(include_steam_probe: bool = True) -> Dict[str, Any]:
             "kind": "canonical",
             "count": kurisu_count,
             "expected": len(CANONICAL_FILENAMES),
+            "depth_count": kurisu_depth_count,
             "ready": kurisu_count > 0,
         },
         {
@@ -142,6 +195,7 @@ def get_sprites_status(include_steam_probe: bool = True) -> Dict[str, Any]:
             "kind": "builtin",
             "count": 0,
             "expected": 0,
+            "depth_count": 0,
             "ready": True,
         },
         *custom_packs,
@@ -149,6 +203,7 @@ def get_sprites_status(include_steam_probe: bool = True) -> Dict[str, Any]:
 
     steam_path = find_sg0_chara_mpk() if include_steam_probe else None
     active_manifest = next((p.get("manifest") for p in custom_packs if p["id"] == active_pack_id), None)
+    active_depth_count = next((int(p.get("depth_count") or 0) for p in packs if p["id"] == active_pack_id), 0)
 
     return {
         "count": kurisu_count,
@@ -160,6 +215,9 @@ def get_sprites_status(include_steam_probe: bool = True) -> Dict[str, Any]:
         "packs": packs,
         "steam_detected_path": str(steam_path) if steam_path else None,
         "sprites_dir": str(config.SPRITES_DIR),
+        "depth_count": active_depth_count,
+        "depth_model_installed": depth_generator.is_depth_model_available(),
+        "lipsync_model_installed": model_hub.get_lipsync_2d_model_path() is not None,
     }
 
 
@@ -195,9 +253,57 @@ def resolve_sprite_file(pack_id: str, filename: str) -> Optional[Path]:
     return None
 
 
+def resolve_depth_file(pack_id: str, filename: str) -> Optional[Path]:
+    """Safely resolves a cached .depth.png file for GET /api/assets/sprites/{pack_id}/depth/{filename}."""
+    if not filename or not _SAFE_PNG_RE.fullmatch(filename) or not filename.endswith(".depth.png") or ".." in filename:
+        return None
+    depth_root = get_pack_depth_dir(pack_id)
+    if not depth_root or not depth_root.is_dir():
+        return None
+    cand = (depth_root / filename).resolve()
+    if cand.is_relative_to(depth_root.resolve()) and cand.is_file():
+        return cand
+    return None
+
+
+def generate_pack_depth_maps(
+    pack_id: Optional[str] = None,
+    overwrite: bool = False,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> Dict[str, Any]:
+    """Generates cached CPU .depth.png maps for a sprite pack and bumps revision when new maps are created."""
+    status = get_sprites_status(include_steam_probe=False)
+    target_pack = (pack_id or status["active_pack_id"] or "kurisu").strip().lower()
+    if target_pack == "hologram":
+        raise ValueError("Hologram mode does not use sprite depth maps.")
+    depth_dir = get_pack_depth_dir(target_pack)
+    if depth_dir is None:
+        raise ValueError(f"Unknown or invalid sprite pack: {target_pack}")
+    sprites = list_pack_sprite_files(target_pack)
+    if not sprites:
+        raise ValueError(f"No sprites found in pack '{target_pack}'.")
+
+    summary = depth_generator.generate_depth_maps_for_files(
+        sprites,
+        depth_dir,
+        overwrite=overwrite,
+        progress_cb=progress_cb,
+    )
+    if summary["generated"] > 0:
+        rev = bump_revision()
+    else:
+        rev = int(_load_state().get("revision") or 1)
+    return {
+        "pack_id": target_pack,
+        "revision": rev,
+        "depth_count": count_pack_depth_maps(target_pack),
+        **summary,
+    }
+
+
 def _sanitize_pack_id(raw_id: str) -> str:
     slug = re.sub(r"[^a-z0-9_-]+", "-", (raw_id or "").strip().lower()).strip("-_")
-    if not slug or slug in ("kurisu", "hologram"):
+    if not slug or slug in _RESERVED_PACK_IDS:
         slug = f"custom-{int(time.time())}"
     return slug[:48]
 
@@ -318,8 +424,29 @@ def import_from_mpk(
     if composed == 0:
         raise ValueError("No Kurisu sprites could be composed from this .mpk archive.")
 
+    depth_generated = 0
+    if depth_generator.is_depth_model_available():
+        try:
+            depth_dir = get_pack_depth_dir("kurisu")
+            if depth_dir is not None:
+                depth_res = depth_generator.generate_depth_maps_for_files(
+                    list_pack_sprite_files("kurisu"),
+                    depth_dir,
+                    overwrite=False,
+                    progress_cb=progress_cb,
+                )
+                depth_generated = int(depth_res.get("generated") or 0)
+        except Exception as exc:
+            logger.warning("Optional post-import depth generation skipped: %s", exc)
+
     rev = bump_revision(active_pack_id="kurisu")
-    return {"pack_id": "kurisu", "imported": composed, "revision": rev, "kind": "canonical"}
+    return {
+        "pack_id": "kurisu",
+        "imported": composed,
+        "depth_generated": depth_generated,
+        "revision": rev,
+        "kind": "canonical",
+    }
 
 
 def _import_canonical_pngs(png_files: List[Path], progress_cb: Optional[ProgressCallback] = None) -> Dict[str, Any]:

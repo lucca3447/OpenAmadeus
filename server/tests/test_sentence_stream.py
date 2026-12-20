@@ -4,7 +4,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.services.llm.sentence_stream import SentenceStream, extract_ja_tts, split_ja_sentences
+from app.services.llm.sentence_stream import (
+    MAX_THINKING_CHARS,
+    SentenceStream,
+    extract_ja_tts,
+    split_ja_sentences,
+)
 from app.services.offline_simulator import offline_simulator
 from app.services.voice_service import resolve_qwen_language
 from app.services.qwen_tts.qwen_worker import sanitize_for_qwen, prepare_worker_segments
@@ -329,6 +334,65 @@ class TestSentenceStream(unittest.TestCase):
                 ("sentence", "Como você está indo hoje?"),
             ],
         )
+
+    def test_thinking_tags_emit_thought_events_isolated_from_speech_and_ja(self):
+        for tag in ("think", "thought", "reasoning", "reflection", "internal", "scratchpad"):
+            ev, _ = run([
+                f"<{tag}>Passo interno com <!--emotion:annoyed--> e <!--ja:内緒よ。-->",
+                f"</{tag}><!--emotion:smile--> <!--ja:表のセリフよ。--> Diálogo visível para {tag}.",
+            ])
+            thoughts = "".join(v for k, v in ev if k == "thought")
+            self.assertIn("Passo interno", thoughts)
+            self.assertEqual(sentences(ev), [f"Diálogo visível para {tag}."])
+            self.assertEqual([v for k, v in ev if k == "ja"], ["表のセリフよ。"])
+            self.assertEqual([v for k, v in ev if k == "directive"], ["<!--emotion:smile-->"])
+
+        # Exact closing tag matching: mismatched </thought> inside <think> must not close <think> prematurely
+        ev_exact, _ = run([
+            "<think>parte 1 </thought> parte 2</think>Resposta final limpa.",
+        ])
+        self.assertEqual("".join(v for k, v in ev_exact if k == "thought"), "parte 1 </thought> parte 2")
+        self.assertEqual(sentences(ev_exact), ["Resposta final limpa."])
+
+        # extract_ja_tts must ignore <!--ja:...--> inside <think>
+        self.assertEqual(
+            extract_ja_tts("<think><!--ja:内部音声。--></think><!--ja:表の音声。--> Olá!"),
+            "表の音声。",
+        )
+
+    def test_thinking_block_enforces_max_thinking_chars(self):
+        huge = "a" * (MAX_THINKING_CHARS + 3500)
+        ev, _ = run(["<think>", huge, "</think>Resposta final visível aqui."])
+        thoughts = "".join(v for k, v in ev if k == "thought")
+        self.assertEqual(len(thoughts), MAX_THINKING_CHARS)
+        self.assertEqual(sentences(ev), ["Resposta final visível aqui."])
+
+    def test_italic_media_titles_preserved_while_stage_actions_stripped(self):
+        from app.services.emotion_service import parse_tags
+        from app.services.voice_service import clean_speech_text, clean_text_for_tts
+
+        sample = (
+            "*sorri de leve* Você está jogando *Hollow Knight*, vendo *Steins;Gate* "
+            "e ouvindo *Hacking to the Gate* ou *Smile*? É *realmente* bom! *sighs softly*"
+        )
+        ev, _ = run([sample])
+        spoken_stream = " ".join(sentences(ev))
+        for label, out in [
+            ("stream", spoken_stream),
+            ("clean_speech", clean_speech_text(sample)),
+            ("clean_tts", clean_text_for_tts(sample, lang="pt")),
+            ("qwen", sanitize_for_qwen(sample, language="Portuguese")),
+        ]:
+            for title in ("Hollow Knight", "Steins;Gate", "Hacking to the Gate", "Smile", "realmente"):
+                self.assertIn(title, out, msg=f"{label} dropped {title!r}: {out!r}")
+            self.assertNotIn("sorri", out, msg=f"{label} kept stage action: {out!r}")
+            self.assertNotIn("sighs", out, msg=f"{label} kept EN stage action: {out!r}")
+
+        parsed, _, _ = parse_tags(f"<!--emotion:neutral--> {sample}")
+        self.assertIn("*Hollow Knight*", parsed)
+        self.assertIn("*Steins;Gate*", parsed)
+        self.assertNotIn("sorri", parsed)
+        self.assertNotIn("sighs", parsed)
 
 
 if __name__ == "__main__":

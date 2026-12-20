@@ -7,10 +7,12 @@ import {
   preloadPrimarySprites,
   preloadEmotionSprites,
   resolveKurisuSprite,
+  resolveSpriteDepthUrl,
 } from '../services/spriteCatalog';
 import { SpeechService } from '../services/speechService';
 import { Camera, ImagePlus, User } from 'lucide-react';
 import type { AvatarStageProps } from '../types/avatar';
+import { Living25DSpriteCanvas } from './Living25DSpriteCanvas';
 import { OpenAmadeusMark } from './OpenAmadeusBrand';
 
 const CAMERA_CYCLE: CameraMode[] = ['auto', 'closeup', 'medium', 'full'];
@@ -28,7 +30,11 @@ const POSE_LABELS: Record<'auto' | CharacterPose, string> = {
   backview: 'POSE: BACKVIEW',
 };
 
-export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
+export interface AmadeusSpriteViewProps extends AvatarStageProps {
+  living25d?: boolean;
+}
+
+export const AmadeusSpriteView: React.FC<AmadeusSpriteViewProps> = React.memo(({
   emotion,
   pose = 'default',
   camera,
@@ -45,6 +51,7 @@ export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
   scanlines = false,
   variant = 'workbench',
   onSpriteImageChange,
+  living25d = false,
   className = '',
   lang,
 }) => {
@@ -104,6 +111,21 @@ export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
   const [prevFrameUrl, setPrevFrameUrl] = useState<string | null>(null);
   const [isPoseShifting, setIsPoseShifting] = useState(false);
   const [isGlitching, setIsGlitching] = useState(false);
+  const [webglFallback, setWebglFallback] = useState(false);
+
+  useEffect(() => {
+    if (!living25d) setWebglFallback(false);
+  }, [living25d]);
+
+  // Keep voiceAmpRef reactive in Floating Companion IPC mode where mouthState is driven externally
+  useEffect(() => {
+    if (externalMouthState === undefined) return;
+    if (!isSpeaking) {
+      voiceAmpRef.current = 0;
+    } else {
+      voiceAmpRef.current = externalMouthState === 'open' ? 0.85 : externalMouthState === 'half' ? 0.42 : 0.08;
+    }
+  }, [externalMouthState, isSpeaking]);
 
   const lipFlapIntervalRef = useRef<number | null>(null);
   const poseShiftTimerRef = useRef<number | null>(null);
@@ -346,6 +368,9 @@ export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
     setImageError(false);
   }, [currentFrameUrl]);
 
+  const useLiving25d = Boolean(living25d && !webglFallback && currentFrameUrl && !imageError);
+  const currentDepthUrl = useLiving25d ? resolveSpriteDepthUrl(currentFrameUrl) : null;
+
   const onSpriteImageChangeRef = useRef(onSpriteImageChange);
   onSpriteImageChangeRef.current = onSpriteImageChange;
 
@@ -368,7 +393,23 @@ export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
   if (isFloating) {
     return (
       <div className={`w-full h-full flex items-center justify-center overflow-hidden select-none bg-transparent ${className}`}>
-        {currentFrameUrl && !imageError ? (
+        {useLiving25d ? (
+          <Living25DSpriteCanvas
+            frameUrl={currentFrameUrl}
+            depthUrl={currentDepthUrl}
+            alt={personaName}
+            parallaxRef={parallaxRef}
+            voiceAmpRef={voiceAmpRef}
+            isSpeaking={isSpeaking}
+            isAgitated={isAgitated}
+            isFastSwap={!isPoseShifting}
+            isGlitching={isGlitching}
+            isFloating
+            onSpriteImageChange={onSpriteImageChange}
+            onFallback2d={() => setWebglFallback(true)}
+            onImageError={() => setImageError(true)}
+          />
+        ) : currentFrameUrl && !imageError ? (
           <img
             ref={spriteImgRef}
             src={currentFrameUrl}
@@ -377,11 +418,11 @@ export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
             draggable={false}
             onError={() => {
               setImageError(true);
-              onSpriteImageChangeRef.current?.(null, '');
+              onSpriteImageChangeRef.current?.(null, '', null);
             }}
             onLoad={(e) => {
               setImageError(false);
-              onSpriteImageChangeRef.current?.(e.currentTarget, currentFrameUrl);
+              onSpriteImageChangeRef.current?.(e.currentTarget, currentFrameUrl, e.currentTarget);
             }}
             className={`max-h-full max-w-full object-contain ${breatheClass}`}
             style={{
@@ -482,7 +523,21 @@ export const AmadeusSpriteView: React.FC<AvatarStageProps> = React.memo(({
         ref={spriteStageRef}
         className="relative z-10 w-full h-full flex items-center justify-center pointer-events-none pt-14 sm:pt-11 pb-2 px-2 transition-transform duration-150 ease-out"
       >
-        {currentFrameUrl && !imageError ? (
+        {useLiving25d ? (
+          <Living25DSpriteCanvas
+            frameUrl={currentFrameUrl}
+            depthUrl={currentDepthUrl}
+            alt="OpenAmadeus Companion Sprite"
+            parallaxRef={parallaxRef}
+            voiceAmpRef={voiceAmpRef}
+            isSpeaking={isSpeaking}
+            isAgitated={isAgitated}
+            isFastSwap={!isPoseShifting}
+            isGlitching={isGlitching}
+            onFallback2d={() => setWebglFallback(true)}
+            onImageError={() => setImageError(true)}
+          />
+        ) : currentFrameUrl && !imageError ? (
           <div
             className={`relative w-full h-full flex items-center justify-center ${breatheClass} ${
               isPoseShifting ? 'animate-amadeus-pose-shift' : ''

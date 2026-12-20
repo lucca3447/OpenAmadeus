@@ -7,6 +7,7 @@ import {
   TtsFallbackEngine,
   VoiceSettings,
 } from '../types/amadeus';
+import type { AvatarRendererKind } from '../types/avatar';
 import {
   AIProvider,
   AIStatus,
@@ -178,9 +179,18 @@ export function usePersistedSettings({
     return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'auto';
   });
 
+  const [avatarRenderer, setAvatarRenderer] = useState<AvatarRendererKind>(() => {
+    const saved = safeGet('amadeus_avatar_renderer');
+    return saved === 'sprite_2d' ? 'sprite_2d' : 'sprite_25d';
+  });
+
   const [scanlines, setScanlines] = useState<boolean>(() => safeGet('amadeus_scanlines') === 'true');
   const [showEmotionHud, setShowEmotionHud] = useState<boolean>(() => {
     const val = safeGet('amadeus_show_emotion_hud');
+    return val !== null ? val === 'true' : true;
+  });
+  const [showThinkingBubble, setShowThinkingBubble] = useState<boolean>(() => {
+    const val = safeGet('amadeus_show_thinking_bubble');
     return val !== null ? val === 'true' : true;
   });
 
@@ -389,6 +399,11 @@ export function usePersistedSettings({
     safeSet('amadeus_default_camera', cam);
   }, []);
 
+  const handleSelectAvatarRenderer = useCallback((renderer: AvatarRendererKind) => {
+    setAvatarRenderer(renderer);
+    safeSet('amadeus_avatar_renderer', renderer);
+  }, []);
+
   const handleSwitchViewMode = useCallback((mode: 'terminal' | 'call') => {
     setViewMode(mode);
     safeSet('amadeus_view_mode', mode);
@@ -441,6 +456,14 @@ export function usePersistedSettings({
     setShowEmotionHud((prev) => {
       const next = typeof forced === 'boolean' ? forced : !prev;
       safeSet('amadeus_show_emotion_hud', String(next));
+      return next;
+    });
+  }, []);
+
+  const handleToggleThinkingBubble = useCallback((forced?: boolean) => {
+    setShowThinkingBubble((prev) => {
+      const next = typeof forced === 'boolean' ? forced : !prev;
+      safeSet('amadeus_show_thinking_bubble', String(next));
       return next;
     });
   }, []);
@@ -579,8 +602,10 @@ export function usePersistedSettings({
     llmSettings,
     voiceSettings,
     defaultCamera,
+    avatarRenderer,
     scanlines,
     showEmotionHud,
+    showThinkingBubble,
     uiLang,
     convLang,
     t,
@@ -596,12 +621,14 @@ export function usePersistedSettings({
     handleSaveLlmSettings,
     handleSelectModel,
     handleSaveDefaultCamera,
+    handleSelectAvatarRenderer,
     handleSwitchViewMode,
     handleToggleSidebar,
     handleSaveApiKey,
     handleSaveVoiceSettings,
     handleToggleScanlines,
     handleToggleEmotionHud,
+    handleToggleThinkingBubble,
     handleToggleStream,
     handleToggleMicMode,
     handleSelectUiLang,

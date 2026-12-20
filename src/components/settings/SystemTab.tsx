@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -104,6 +106,81 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   const [restoring, setRestoring] = useState(false);
   const [restoreNotice, setRestoreNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [mcpSrvCfg, setMcpSrvCfg] = useState<{
+    enabled: boolean;
+    allow_speak_alert: boolean;
+    allow_set_mood: boolean;
+    allow_remember_fact: boolean;
+    allow_lab_notes: boolean;
+  } | null>(null);
+  const [mcpSrvSnippet, setMcpSrvSnippet] = useState<string>('');
+  const [mcpSrvSdkVer, setMcpSrvSdkVer] = useState<string>('');
+  const [mcpSrvSaving, setMcpSrvSaving] = useState(false);
+  const [mcpSnippetCopied, setMcpSnippetCopied] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void BackendService.getMcpServerConfig().then((res) => {
+      if (!active || !res) return;
+      setMcpSrvCfg(res.config);
+      setMcpSrvSdkVer(res.sdkVersion || '');
+      setMcpSrvSnippet(JSON.stringify(res.clientSnippet, null, 2));
+    });
+    return () => {
+      active = false;
+    };
+  }, [diagHealth?.status]);
+
+  const handleUpdateMcpServer = async (patch: { enabled?: boolean; allow_speak_alert?: boolean }) => {
+    setMcpSrvSaving(true);
+    try {
+      const res = await BackendService.updateMcpServerConfig(patch);
+      if (res) {
+        setMcpSrvCfg(res.config);
+        setMcpSrvSnippet(JSON.stringify(res.clientSnippet, null, 2));
+        window.dispatchEvent(new CustomEvent('amadeus:mcp-server-config-changed', { detail: res.config }));
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setMcpSrvSaving(false);
+    }
+  };
+
+  const handleCopyMcpSnippet = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!mcpSrvSnippet) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(mcpSrvSnippet);
+        copied = true;
+      }
+    } catch {
+      // Fallback below (e.g. restricted clipboard permission or non-secure origin)
+    }
+    if (!copied) {
+      try {
+        const container = e.currentTarget.closest('dialog') || document.body;
+        const ta = document.createElement('textarea');
+        ta.value = mcpSrvSnippet;
+        ta.setAttribute('readonly', 'true');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        container.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        container.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setMcpSnippetCopied(true);
+      window.setTimeout(() => setMcpSnippetCopied(false), 2000);
+    }
+  };
 
   useEffect(() => {
     const serverPath = setupStatus?.storage.weights_dir.path;
@@ -823,6 +900,83 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                   <p className="text-[10px] text-zinc-400 font-sans leading-snug">
                     {t.systemSec.musicSensorDesc}
                   </p>
+                </div>
+
+                {/* External amadeus-mcp Server (Opt-in, stdio, mcp >= 2.3.0) */}
+                <div className="pt-2 mt-2 border-t border-zinc-800/70 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-amber-200/90 font-bold">
+                      {t.systemSec.mcpServerTitle}
+                      {mcpSrvSdkVer ? ` · mcp ${mcpSrvSdkVer}` : ''}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={mcpSrvSaving || !mcpSrvCfg}
+                        className="engraved-toggle"
+                        data-active={Boolean(mcpSrvCfg?.enabled)}
+                        onClick={() => void handleUpdateMcpServer({ enabled: true })}
+                      >
+                        ON
+                      </button>
+                      <span className="text-zinc-600 font-serif">/</span>
+                      <button
+                        type="button"
+                        disabled={mcpSrvSaving || !mcpSrvCfg}
+                        className="engraved-toggle"
+                        data-active={!mcpSrvCfg?.enabled}
+                        onClick={() => void handleUpdateMcpServer({ enabled: false })}
+                      >
+                        OFF
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+                    {t.systemSec.mcpServerDesc}
+                  </p>
+                  {mcpSrvCfg?.enabled && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-zinc-300 font-mono">
+                          {t.systemSec.mcpServerSpeakAlertLabel}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={mcpSrvSaving}
+                          className="engraved-toggle"
+                          data-active={Boolean(mcpSrvCfg.allow_speak_alert)}
+                          onClick={() =>
+                            void handleUpdateMcpServer({ allow_speak_alert: !mcpSrvCfg.allow_speak_alert })
+                          }
+                        >
+                          {mcpSrvCfg.allow_speak_alert ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => void handleCopyMcpSnippet(e)}
+                        disabled={!mcpSrvSnippet}
+                        className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1"
+                      >
+                        {mcpSnippetCopied ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span className="text-emerald-300">{t.systemSec.mcpServerCopiedBtn}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3 text-orange-400" />
+                            <span>{t.systemSec.mcpServerCopySnippetBtn}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                  {mcpSrvCfg?.enabled && mcpSrvSnippet && (
+                    <pre className="p-2 bg-zinc-950/90 border border-zinc-800 text-[10px] font-mono text-amber-100/90 overflow-x-auto select-all leading-relaxed">
+                      {mcpSrvSnippet}
+                    </pre>
+                  )}
                 </div>
               </div>
             )}

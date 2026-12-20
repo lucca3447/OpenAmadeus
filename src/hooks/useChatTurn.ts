@@ -253,8 +253,11 @@ export function useChatTurn(params: UseChatTurnParams) {
     let measuredTtfaMs: number | null = null;
     let subtitleText = '';
     let accumulatedTtsText = '';
+    let accumulatedThinking = '';
+    const MAX_CLIENT_THINKING_CHARS = 12000;
     let fullStreamResponse = '';
     let fullStreamTts = '';
+    let fullStreamThinking: string | undefined;
     let currentMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming; recalledIds?: string[] } = {
       emotion: 'neutral',
       pose: 'default',
@@ -330,6 +333,36 @@ export function useChatTurn(params: UseChatTurnParams) {
               if (m.pose) setCurrentPose(m.pose);
               if (m.camera) setCurrentCamera(m.camera);
             },
+            onThinking: (chunk) => {
+              if (!isTurnActive() || !chunk) return;
+              if (accumulatedThinking.length < MAX_CLIENT_THINKING_CHARS) {
+                accumulatedThinking += chunk.slice(0, MAX_CLIENT_THINKING_CHARS - accumulatedThinking.length);
+              }
+              setHistory((prev) => {
+                if (!isTurnActive()) return prev;
+                const idx = prev.findIndex((m) => m.id === aiMsgId);
+                if (idx === -1) return prev;
+                const nextThinking = accumulatedThinking.trim() || undefined;
+                if (prev[idx].thinking === nextThinking) return prev;
+                const nextList = [...prev];
+                nextList[idx] = { ...prev[idx], thinking: nextThinking };
+                SessionCache.saveActiveSession(turnSessionId, nextList);
+                return nextList;
+              });
+            },
+            onThinkingReset: () => {
+              if (!isTurnActive()) return;
+              accumulatedThinking = '';
+              setHistory((prev) => {
+                if (!isTurnActive()) return prev;
+                const idx = prev.findIndex((m) => m.id === aiMsgId);
+                if (idx === -1 || prev[idx].thinking === undefined) return prev;
+                const nextList = [...prev];
+                nextList[idx] = { ...prev[idx], thinking: undefined };
+                SessionCache.saveActiveSession(turnSessionId, nextList);
+                return nextList;
+              });
+            },
             onSentence: (sentence, _index, visual, ttsText) => {
               if (!isTurnActive() || (!sentence && !ttsText)) return;
               cancelPendingFiller();
@@ -389,6 +422,7 @@ export function useChatTurn(params: UseChatTurnParams) {
                     recalledMemories: currentMeta.recalledIds ?? [],
                     ttsResponse:
                       streamDone ? (fullStreamTts || accumulatedTtsText || undefined) : (accumulatedTtsText || undefined),
+                    thinking: streamDone ? fullStreamThinking : (accumulatedThinking.trim() || undefined),
                     toolEvents: mergedToolEvents,
                     pendingApprovals: mergedApprovals,
                   };
@@ -528,6 +562,7 @@ export function useChatTurn(params: UseChatTurnParams) {
       if (streamedAny) {
         fullStreamResponse = result.response || subtitleText;
         fullStreamTts = result.ttsResponse || accumulatedTtsText;
+        fullStreamThinking = result.thinking?.trim() || undefined;
         currentMeta = {
           emotion: result.emotion,
           pose: result.pose,
@@ -557,6 +592,7 @@ export function useChatTurn(params: UseChatTurnParams) {
                 camera: result.camera,
                 recalledMemories: finalRecalledIds,
                 ttsResponse: fullStreamTts || undefined,
+                thinking: fullStreamThinking,
                 toolEvents:
                   result.toolEvents && result.toolEvents.length > 0
                     ? result.toolEvents
@@ -589,6 +625,7 @@ export function useChatTurn(params: UseChatTurnParams) {
           camera: result.camera,
           recalledMemories: finalRecalledIds,
           ttsResponse: result.ttsResponse,
+          thinking: result.thinking?.trim() || undefined,
           toolEvents: result.toolEvents && result.toolEvents.length > 0 ? result.toolEvents : undefined,
           pendingApprovals: result.pendingApprovals && result.pendingApprovals.length > 0 ? result.pendingApprovals : undefined,
         };

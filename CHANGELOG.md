@@ -2,6 +2,23 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.7.2] - 2026-12-20
+
+### Added
+- **Living 2.5D WebGL2 Sprite Renderer (`AvatarStage`):** Added a 60 FPS WebGL2 shader (`sprite_25d`, default with automatic `sprite_2d` fallback on `webglcontextlost` or missing WebGL2) featuring 2.5D depth parallax (real `.depth.png` relief or procedural portrait dome when no depth map is present), speech-reactive breathing, organic hair sway, crossfading, `document.hidden` pause, and full preservation of the 128×128 O(1) click-through alpha mask in the Floating Companion (0 GB neural VRAM, zero `gl.readPixels()`).
+- **CPU `.depth.png` Cache Generator (`POST /api/sprites/depth/generate`, `GET /api/assets/sprites/{pack_id}/depth/{filename}`):** Generates grayscale depth maps strictly on CPU (`onnxruntime` `CPUExecutionProvider` + Pillow + numpy, zero PyTorch) with alpha-to-zero masking, atomic caching under `DATA_DIR/sprites/<pack_id>/depth/`, SSE progress tracking, and optional post-MPK import generation when installed.
+- **`lipsync-2d` ONNX Web Worker Driver:** Reuses the bundled `onnxruntime-web` WASM runtime (`/vad/`, zero new npm dependencies) for streaming 80-bin Log-Mel causal lip-sync (`h_in`/`conv_cache_in`) with Schmitt-trigger hysteresis and automatic fallback to Web Audio FFT F1/F2 formants when the model is not downloaded.
+- **Model Hub SHA-256 Verification & Avatar Tier:** Added fail-closed SHA-256 digest verification before atomic `os.replace` in `model_hub.py`, registered `lipsync_2d` and `depth_anything_v2_small` (`tier="avatar"`, `requires_gpu=False`, verified Hugging Face SHA-256), and exposed `GET /api/assets/models/lipsync-2d.onnx` for locally installed weights.
+- **Silent Collapsible `<think>` Bubble:** Streams and renders internal reasoning blocks (`<think>`, `<thought>`, `<reasoning>`, etc.) in a collapsible UI bubble completely isolated from TTS audio synthesis and spoken dialogue.
+- **Character Cards V2/V3 (`.png` / `.charx`):** Added secure parser, exporter, and Persona UI for importing/exporting Character Cards V2/V3 with strict archive/size/regex safety bounds.
+- **Opt-in `amadeus-mcp` Server (`mcp>=2.3.0`):** Exposed an opt-in MCP server over single-file SQLite WAL (`get_context`, `remember_fact`, `set_mood`, `send_message`) with Settings UI opt-in controls, `mcp.json` snippet copy, and a live SSE event bridge to the desktop companion.
+
+### Fixed
+- **TTS Italicized Media Titles:** Replaced the broad `*...*` stripping regex with targeted roleplay stage-direction detection across `sentence_stream.py`, `voice_service.py`, `emotion_service.py`, `qwen_worker.py`, and `frontendParsers.ts` so italicized song, game, anime, and book titles (e.g. `*Hollow Knight*`, `*Steins;Gate*`, `*Hacking to the Gate*`) are spoken naturally while stage actions (`*sorri*`, `*sighs*`) remain stripped.
+- **Memory Consolidation Speaker Attribution:** Enforced explicit `STRICT SPEAKER ATTRIBUTION` and `Operator:` vs. `Assistant (<persona>):` transcript labeling in `cognitive_worker.py` so the assistant's own replies, tastes, or lore are not saved as operator facts.
+- **Settings Display Tab Polling Loop:** Stabilized callback refs and added request sequence guards in `ModelHubPanel.tsx`, `SpritesSection.tsx`, and `DisplayTab.tsx` to eliminate an infinite `/api/voice/hub/catalog` + `/api/sprites/status` refresh loop and prevent active SSE streams from being cancelled on parent re-render.
+- **Character Card Export & MCP Bridge Polish:** Downloaded exported cards via Blob URL so Electron's `will-navigate` guard does not block export; kept the MCP SSE stream alive across mood updates; surfaced `mcp_external` memories; added clipboard fallback for `mcp.json` copy.
+
 ## [0.7.1] - 2026-12-20
 
 ### Added

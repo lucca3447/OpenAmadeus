@@ -396,6 +396,203 @@ class TestChatStream(unittest.TestCase):
         self.assertFalse(done.get("error"))
         self.assertIn("Payload válido.", done["response"])
 
+    def test_openai_reasoning_deltas_emit_thinking_sse_isolated_from_tts_and_db(self):
+        chunks = [
+            {"choices": [{"delta": {"reasoning_content": "Analisando o paradoxo..."}}]},
+            {"choices": [{"delta": {"reasoning": " Passo 2 da dedução."}}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "content": "<!--emotion:analytical--> <!--ja:表の音声よ。--> Resposta final visível aqui."
+                        }
+                    }
+                ]
+            },
+        ]
+        body = ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode("utf-8")
+        req = self.payload(canonicalVoice=True)
+        with mock_groq(lambda r: httpx.Response(200, content=body)):
+            ev = read_events(self.client, req)
+
+        thinking_evs = [e for e in ev if e.get("event") == "thinking"]
+        sent_evs = [e for e in ev if e.get("event") == "sentence"]
+        done = next(e for e in ev if e.get("event") == "done")["response"]
+
+        self.assertEqual("".join(e["text"] for e in thinking_evs), "Analisando o paradoxo... Passo 2 da dedução.")
+        self.assertEqual(done["thinking"], "Analisando o paradoxo... Passo 2 da dedução.")
+        self.assertEqual(done["response"], "Resposta final visível aqui.")
+        self.assertEqual(done["ttsResponse"], "表の音声よ。")
+        for s in sent_evs:
+            self.assertNotIn("Analisando", s.get("text", ""))
+            self.assertNotIn("Analisando", s.get("ttsText", ""))
+        saved = [m for m in memory_store.get_session_messages(req["sessionId"]) if m["sender"] == "amadeus"]
+        self.assertEqual(len(saved), 1)
+        self.assertNotIn("Analisando", saved[0]["content"])
+        self.assertIn("Resposta final visível aqui.", saved[0]["content"])
+
+    def test_gemini_part_thought_and_include_thoughts_config_isolated(self):
+        from app.services.llm.gemini import clear_gemini_model_cache
+
+        captured_bodies = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    },
+                )
+            captured_bodies.append(json.loads(request.content.decode("utf-8")))
+            chunks = [
+                {"candidates": [{"content": {"parts": [{"text": "Raciocínio secreto do Gemini.", "thought": True}]}}]},
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": "<!--emotion:smile--> <!--ja:こんにちは。--> Olá, operador! Tudo pronto."
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            ]
+            body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode("utf-8")
+            return httpx.Response(200, content=body)
+
+        def factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        req = self.payload(
+            apiKey="AIza_test_gemini_thought_0005",
+            selectedModel="gemini-2.5-flash",
+            enableReasoning=True,
+            canonicalVoice=True,
+        )
+        with patch.object(orch_module.httpx, "AsyncClient", factory):
+            ev = read_events(self.client, req)
+
+        self.assertEqual(len(captured_bodies), 1)
+        tc = captured_bodies[0]["generationConfig"]["thinkingConfig"]
+        self.assertTrue(tc.get("includeThoughts") or tc.get("include_thoughts"))
+        thinking_evs = [e for e in ev if e.get("event") == "thinking"]
+        done = next(e for e in ev if e.get("event") == "done")["response"]
+        self.assertEqual("".join(e["text"] for e in thinking_evs), "Raciocínio secreto do Gemini.")
+        self.assertEqual(done["thinking"], "Raciocínio secreto do Gemini.")
+        self.assertEqual(done["ttsResponse"], "こんにちは。")
+        self.assertNotIn("secreto", done["response"])
+        saved = [m for m in memory_store.get_session_messages(req["sessionId"]) if m["sender"] == "amadeus"]
+        self.assertEqual(len(saved), 1)
+        self.assertNotIn("secreto", saved[0]["content"])
+
+    def test_inline_think_tag_stream_isolated_from_tts_and_db(self):
+        body = sse(
+            "<think>planejamento secreto <!--ja:内部音声。--></think>",
+            "<!--emotion:smile--> <!--ja:こんにちは。--> Olá, operador!",
+        )
+        req = self.payload(canonicalVoice=True)
+        with mock_groq(lambda r: httpx.Response(200, content=body)):
+            ev = read_events(self.client, req)
+
+        thinking_evs = [e for e in ev if e.get("event") == "thinking"]
+        sent_evs = [e for e in ev if e.get("event") == "sentence"]
+        done = next(e for e in ev if e.get("event") == "done")["response"]
+        self.assertIn("planejamento secreto", "".join(e["text"] for e in thinking_evs))
+        self.assertIn("planejamento secreto", done["thinking"])
+        self.assertEqual(done["ttsResponse"], "こんにちは。")
+        self.assertEqual(done["response"], "Olá, operador!")
+        self.assertTrue(all("内部音声" not in (s.get("ttsText") or "") for s in sent_evs))
+        saved = [m for m in memory_store.get_session_messages(req["sessionId"]) if m["sender"] == "amadeus"]
+        self.assertEqual(len(saved), 1)
+        self.assertNotIn("planejamento secreto", saved[0]["content"])
+
+    def test_thinking_only_stream_preserves_fallback_and_resets_thinking(self):
+        from app.services.llm.gemini import clear_gemini_model_cache
+        from app.services.llm.groq import clear_groq_model_cache
+
+        calls = []
+
+        def chat(request: httpx.Request) -> httpx.Response:
+            model = json.loads(request.content)["model"]
+            calls.append(model)
+            if len(calls) == 1:
+                only_thought = (
+                    f"data: {json.dumps({'choices': [{'delta': {'reasoning_content': 'Pensamento abandonado.'}}]})}\n\n"
+                    "data: [DONE]\n\n"
+                ).encode("utf-8")
+                return httpx.Response(200, content=only_thought)
+            return httpx.Response(200, content=sse("<!--emotion:happy--> Resposta limpa do segundo candidato."))
+
+        clear_groq_model_cache()
+        orch_module._model_cache.clear()
+        req = self.payload()
+        with mock_groq(chat):
+            ev = read_events(self.client, req)
+
+        self.assertEqual(len(calls), 2)
+        names = [e["event"] for e in ev]
+        self.assertIn("thinking", names)
+        self.assertIn("thinking_reset", names)
+        done = next(e for e in ev if e.get("event") == "done")["response"]
+        self.assertIsNone(done.get("thinking"))
+        self.assertEqual(done["response"], "Resposta limpa do segundo candidato.")
+        saved = [m for m in memory_store.get_session_messages(req["sessionId"]) if m["sender"] == "amadeus"]
+        self.assertEqual(len(saved), 1)
+        self.assertNotIn("Pensamento abandonado", saved[0]["content"])
+
+        # Gemini part.thought-only candidate 1 must also fall back to candidate 2
+        gem_calls = []
+
+        def gem_handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    },
+                )
+            gem_calls.append(str(request.url))
+            if len(gem_calls) == 1:
+                body = (
+                    "data: "
+                    + json.dumps({"candidates": [{"content": {"parts": [{"text": "Só pensei.", "thought": True}]}}]})
+                    + "\n\n"
+                ).encode("utf-8")
+                return httpx.Response(200, content=body)
+            body = (
+                "data: "
+                + json.dumps({"candidates": [{"content": {"parts": [{"text": "<!--emotion:happy--> Fallback Gemini ok."}]}}]})
+                + "\n\n"
+            ).encode("utf-8")
+            return httpx.Response(200, content=body)
+
+        def gem_factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(gem_handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        with patch.object(orch_module.httpx, "AsyncClient", gem_factory):
+            ev_gem = read_events(self.client, self.payload(apiKey="AIza_test_thought_fb_0006"))
+
+        self.assertEqual(len(gem_calls), 2)
+        self.assertIn("thinking_reset", [e["event"] for e in ev_gem])
+        done_gem = next(e for e in ev_gem if e.get("event") == "done")["response"]
+        self.assertIsNone(done_gem.get("thinking"))
+        self.assertIn("Fallback Gemini ok.", done_gem["response"])
+
 
 if __name__ == "__main__":
     unittest.main()

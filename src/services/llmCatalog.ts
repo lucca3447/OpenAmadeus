@@ -323,6 +323,7 @@ export interface LearnedMemoryInfo {
 export interface AIResult {
   response: string;
   ttsResponse?: string;
+  thinking?: string;
   emotion: Emotion;
   pose?: CharacterPose;
   camera?: CameraFraming;

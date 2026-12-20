@@ -577,6 +577,27 @@ class TestPromptOrderingAndEndpoints(unittest.TestCase):
         finally:
             memory_store.delete_session(sid)
 
+    def test_consolidation_prompt_enforces_strict_speaker_attribution(self):
+        from app.services.cognitive_worker import (
+            _CONSOLIDATION_SYSTEM_PROMPT,
+            _build_consolidation_prompt,
+        )
+
+        self.assertIn("STRICT SPEAKER ATTRIBUTION", _CONSOLIDATION_SYSTEM_PROMPT)
+        self.assertIn("NEVER attribute the Assistant/Persona's own replies", _CONSOLIDATION_SYSTEM_PROMPT)
+        prompt = _build_consolidation_prompt(
+            [
+                {"sender": "user", "content": "Eu prefiro café preto."},
+                {"sender": "amadeus", "content": "Eu adoro Dr Pepper!"},
+            ],
+            {},
+            "",
+            persona_id="amadeus_kurisu",
+        )
+        self.assertIn("Operator: Eu prefiro café preto.", prompt)
+        self.assertIn("Assistant (", prompt)
+        self.assertIn("Eu adoro Dr Pepper!", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

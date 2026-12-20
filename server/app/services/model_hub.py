@@ -50,6 +50,8 @@ _SECRET_ENV_KEYS = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOU
 _MAX_RETAINED_JOBS = 24
 
 QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
+LIPSYNC_2D_ITEM_ID = "lipsync_2d"
+DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
 DEFAULT_QWEN_MODEL_ID = "lucca3447/Makise_Kurisu_Qwen3_TTS_PTBR_added"
 QWEN_MIN_FREE_MB = 10240
 QWEN_REPAIR_MIN_FREE_MB = 6144
@@ -75,12 +77,13 @@ _ALLOWED_HOST_SUFFIXES = (
 class HubDownloadFile:
     url: str
     rel_dest: str  # relative to WEIGHTS_DIR
+    sha256: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class HubCatalogItem:
     id: str
-    tier: str  # "tts" | "stt"
+    tier: str  # "tts" | "stt" | "avatar"
     size_mb: int
     languages: Tuple[str, ...]
     weight_subdir: str
@@ -132,6 +135,36 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         weight_subdir="faster_whisper",
         core_pip_packages=("faster-whisper",),
         whisper_model_size="small",
+    ),
+    LIPSYNC_2D_ITEM_ID: HubCatalogItem(
+        id=LIPSYNC_2D_ITEM_ID,
+        tier="avatar",
+        size_mb=7,
+        languages=("pt", "en", "ja"),
+        weight_subdir="lipsync_2d",
+        requires_gpu=False,
+        files=(
+            HubDownloadFile(
+                url="https://huggingface.co/Lumonopolis/lipsync-2d/resolve/main/onnx/lipsync_student_streaming_fp16.onnx",
+                rel_dest="lipsync_2d/lipsync_student_streaming_fp16.onnx",
+                sha256="75335eb2742a322f89c31a4c7e3a12b18b53b288bd31a9afdb3909c08d01ed28",
+            ),
+        ),
+    ),
+    DEPTH_ANYTHING_ITEM_ID: HubCatalogItem(
+        id=DEPTH_ANYTHING_ITEM_ID,
+        tier="avatar",
+        size_mb=26,
+        languages=("pt", "en", "ja"),
+        weight_subdir="depth_anything_v2_small",
+        requires_gpu=False,
+        files=(
+            HubDownloadFile(
+                url="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
+                rel_dest="depth_anything_v2_small/model_quantized.onnx",
+                sha256="fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d",
+            ),
+        ),
     ),
 }
 
@@ -330,6 +363,28 @@ def read_qwen_ready_manifest() -> Optional[Dict[str, Any]]:
     return state["manifest"] if state["installed"] else None
 
 
+def resolve_hub_item_file(item_id: str, file_index: int = 0) -> Optional[Path]:
+    """Resolves a downloaded Model Hub file inside WEIGHTS_DIR search roots (traversal-safe)."""
+    item = MODEL_HUB_CATALOG.get(item_id)
+    if not item or file_index < 0 or file_index >= len(item.files):
+        return None
+    rel_dest = item.files[file_index].rel_dest
+    for root in config.get_weights_search_roots():
+        root_resolved = root.resolve()
+        cand = (root_resolved / rel_dest).resolve()
+        if cand.is_relative_to(root_resolved) and cand.is_file():
+            return cand
+    return None
+
+
+def get_lipsync_2d_model_path() -> Optional[Path]:
+    return resolve_hub_item_file(LIPSYNC_2D_ITEM_ID, 0)
+
+
+def get_depth_anything_model_path() -> Optional[Path]:
+    return resolve_hub_item_file(DEPTH_ANYTHING_ITEM_ID, 0)
+
+
 def is_item_installed(item_id: str) -> bool:
     if item_id == "kokoro_onnx":
         return KokoroTTSManager.is_onnx_available()
@@ -337,6 +392,10 @@ def is_item_installed(item_id: str) -> bool:
         return read_qwen_ready_manifest() is not None
     if item_id == "whisper_local":
         return LocalSTTService.is_available()
+    if item_id == LIPSYNC_2D_ITEM_ID:
+        return get_lipsync_2d_model_path() is not None
+    if item_id == DEPTH_ANYTHING_ITEM_ID:
+        return get_depth_anything_model_path() is not None
     return False
 
 
@@ -368,7 +427,7 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
         recommended = (
             (recommended_tier == "qwen3_local" and item.id == QWEN_GPU_ITEM_ID)
             or (recommended_tier == "kokoro_onnx" and item.id == "kokoro_onnx")
-            or item.id == "whisper_local"
+            or item.id in ("whisper_local", LIPSYNC_2D_ITEM_ID)
         )
         entry: Dict[str, Any] = {
             "id": item.id,
@@ -413,13 +472,37 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
     }
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(128 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_part_sha256(part_path: Path, expected_sha256: Optional[str], label: str) -> None:
+    expected = (expected_sha256 or "").strip().lower()
+    if not expected:
+        return
+    actual = _sha256_file(part_path)
+    if actual != expected:
+        part_path.unlink(missing_ok=True)
+        raise ValueError(
+            f"SHA-256 verification failed for {label}: expected {expected[:12]}..., got {actual[:12]}..."
+        )
+
+
 def download_file_atomic(
     url: str,
     dest_path: Path,
     cancel_event: Optional[threading.Event] = None,
     progress_cb: Optional[Callable[[int, int], None]] = None,
+    expected_sha256: Optional[str] = None,
 ) -> Path:
-    """Downloads a file via streaming HTTP to <dest>.part with Range resume and atomic rename."""
+    """Downloads a file via streaming HTTP to <dest>.part with Range resume, SHA-256 check, and atomic rename."""
     safe_url = validate_hub_download_url(url)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_suffix(dest_path.suffix + ".part")
@@ -448,6 +531,7 @@ def download_file_atomic(
     ) as client:
         with client.stream("GET", safe_url, headers=headers) as res:
             if res.status_code == 416 and existing_bytes > 0:
+                _verify_part_sha256(part_path, expected_sha256, dest_path.name)
                 os.replace(part_path, dest_path)
                 return dest_path
             res.raise_for_status()
@@ -469,6 +553,7 @@ def download_file_atomic(
                     if progress_cb:
                         progress_cb(downloaded, total)
 
+    _verify_part_sha256(part_path, expected_sha256, dest_path.name)
     os.replace(part_path, dest_path)
     return dest_path
 
@@ -987,7 +1072,13 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
                         job.eta_s = max(1, int((tot_b - done_b) / rate))
                 job.updated_at = time.monotonic()
 
-            download_file_atomic(fspec.url, dest, cancel_event=job.cancel_event, progress_cb=_dl_cb)
+            download_file_atomic(
+                fspec.url,
+                dest,
+                cancel_event=job.cancel_event,
+                progress_cb=_dl_cb,
+                expected_sha256=fspec.sha256,
+            )
 
     invalidate_probe_cache()
 
@@ -1084,6 +1175,12 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
     elif item_id == QWEN_GPU_ITEM_ID:
         from app.services.qwen_tts.qwen_manager import QwenTTSManager
         QwenTTSManager.shutdown_sync()
+    elif item_id == DEPTH_ANYTHING_ITEM_ID:
+        try:
+            from app.services.sprites import depth_generator
+            depth_generator.unload_session()
+        except Exception:
+            pass
 
     removed = False
     if item_id == QWEN_GPU_ITEM_ID:

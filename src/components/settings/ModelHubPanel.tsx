@@ -56,31 +56,36 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const unsubRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
+  const onCatalogUpdatedRef = useRef(onCatalogUpdated);
+  onCatalogUpdatedRef.current = onCatalogUpdated;
+  const offlineErrorRef = useRef(hub.offlineError);
+  offlineErrorRef.current = hub.offlineError;
 
-  const syncCatalogSideEffects = useCallback(
-    (data: ModelHubCatalogSnapshot) => {
-      const localStt = data.items.find((i) => i.id === 'whisper_local')?.installed ?? false;
-      SpeechService.setLocalSttAvailable(localStt);
-      onCatalogUpdated?.(data);
-    },
-    [onCatalogUpdated],
-  );
+  const syncCatalogSideEffects = useCallback((data: ModelHubCatalogSnapshot) => {
+    const localStt = data.items.find((i) => i.id === 'whisper_local')?.installed ?? false;
+    SpeechService.setLocalSttAvailable(localStt);
+    const lipsyncReady = data.items.find((i) => i.id === 'lipsync_2d')?.installed ?? false;
+    SpeechService.setLipSync2dAvailable(lipsyncReady);
+    onCatalogUpdatedRef.current?.(data);
+  }, []);
 
   const loadCatalog = useCallback(
     async (force = false) => {
+      const seq = ++fetchSeqRef.current;
       setLoading(true);
       const data = await BackendService.getModelHubCatalog(force);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       if (data) {
         setCatalog(data);
         setErrorMsg(null);
         syncCatalogSideEffects(data);
       } else {
-        setErrorMsg(hub.offlineError);
+        setErrorMsg(offlineErrorRef.current);
       }
       setLoading(false);
     },
-    [hub.offlineError, syncCatalogSideEffects],
+    [syncCatalogSideEffects],
   );
 
   useEffect(() => {
@@ -88,6 +93,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     void loadCatalog(false);
     return () => {
       mountedRef.current = false;
+      fetchSeqRef.current += 1;
       unsubRef.current?.();
       unsubRef.current = null;
     };

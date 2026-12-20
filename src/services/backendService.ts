@@ -261,6 +261,7 @@ export interface LlmStatusSnapshot {
 export interface BackendChatResponse {
   response: string;
   ttsResponse?: string;
+  thinking?: string | null;
   emotion: Emotion;
   pose?: CharacterPose;
   camera?: CameraFraming;
@@ -429,8 +430,8 @@ export interface ModelHubDriftDetails {
 }
 
 export interface ModelHubItem {
-  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | string;
-  tier: 'tts' | 'stt' | string;
+  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | 'lipsync_2d' | 'depth_anything_v2_small' | string;
+  tier: 'tts' | 'stt' | 'avatar' | string;
   size_mb: number;
   languages: string[];
   installed: boolean;
@@ -496,6 +497,7 @@ export interface SpritePackInfo {
   kind: 'canonical' | 'builtin' | 'custom';
   count: number;
   expected?: number;
+  depth_count?: number;
   ready?: boolean;
   manifest?: CustomSpriteManifest;
 }
@@ -510,6 +512,9 @@ export interface SpritesStatusSnapshot {
   packs: SpritePackInfo[];
   steam_detected_path?: string | null;
   sprites_dir?: string;
+  depth_count?: number;
+  depth_model_installed?: boolean;
+  lipsync_model_installed?: boolean;
 }
 
 export interface SpriteJobEvent {
@@ -525,8 +530,17 @@ export interface SpriteJobEvent {
   status?: SpritesStatusSnapshot;
 }
 
+export interface PersonaImportResult {
+  ok: boolean;
+  persona: PersonaSummary;
+  lorebookEntries: number;
+  format: 'png' | 'charx' | string;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
+  onThinking?: (text: string) => void;
+  onThinkingReset?: () => void;
   onSentence?: (
     text: string,
     index: number,
@@ -773,6 +787,8 @@ export class BackendService {
     this.chatStreamCtrl = ctrl;
 
     const spoken: string[] = [];
+    let streamedThinking = '';
+    const MAX_STREAMED_THINKING_CHARS = 12000;
     const streamedToolEvents: ToolExecutionEvent[] = [];
     const streamedApprovals: PendingToolApproval[] = [];
     let lastMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null = null;
@@ -797,6 +813,16 @@ export class BackendService {
       if (ev.event === 'meta') {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
         handlers.onMeta?.(lastMeta);
+      } else if (ev.event === 'thinking') {
+        if (typeof ev.text === 'string' && ev.text) {
+          if (streamedThinking.length < MAX_STREAMED_THINKING_CHARS) {
+            streamedThinking += ev.text.slice(0, MAX_STREAMED_THINKING_CHARS - streamedThinking.length);
+          }
+          handlers.onThinking?.(ev.text);
+        }
+      } else if (ev.event === 'thinking_reset') {
+        streamedThinking = '';
+        handlers.onThinkingReset?.();
       } else if (ev.event === 'sentence') {
         if (ev.text) spoken.push(ev.text);
         const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
@@ -909,6 +935,7 @@ export class BackendService {
     const resolvedMeta = lastMeta as { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null;
     return {
       response: spoken.join(' '),
+      thinking: streamedThinking.trim() || undefined,
       emotion: resolvedMeta?.emotion ?? 'neutral',
       pose: resolvedMeta?.pose,
       camera: resolvedMeta?.camera,
@@ -959,6 +986,59 @@ export class BackendService {
     } catch {
       return null;
     }
+  }
+
+  static async importPersonaCard(file: File): Promise<PersonaImportResult> {
+    const safeName = encodeURIComponent(file.name || 'character.png');
+    const res = await fetch(`${BACKEND_URL}/api/personas/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': safeName,
+        'X-Amadeus-Request': '1',
+      },
+      body: file,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Character card import failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as PersonaImportResult;
+  }
+
+  static getPersonaExportUrl(personaId: string, format: 'png' | 'charx' = 'png'): string {
+    return `${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}/export?format=${encodeURIComponent(format)}`;
+  }
+
+  static async exportPersonaCard(
+    personaId: string,
+    format: 'png' | 'charx' = 'png'
+  ): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch(this.getPersonaExportUrl(personaId, format));
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Character card export failed (HTTP ${res.status})`);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/i);
+    const filename = match?.[1] || `${personaId}.${format}`;
+    return { blob: await res.blob(), filename };
+  }
+
+  static getPersonaAvatarUrl(personaId: string): string {
+    return `${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}/avatar`;
+  }
+
+  static async deletePersona(personaId: string): Promise<{ ok: boolean; deleted: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Persona deletion failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { ok: boolean; deleted: string };
   }
 
   /**
@@ -1078,6 +1158,7 @@ export class BackendService {
         aborted: backendRes.aborted,
         response: backendRes.response,
         ttsResponse: backendRes.ttsResponse,
+        thinking: backendRes.thinking || undefined,
         emotion: backendRes.emotion,
         pose: backendRes.pose,
         camera: backendRes.camera,
@@ -1286,6 +1367,90 @@ export class BackendService {
       // ignore
     }
     return null;
+  }
+
+  /**
+   * Fetches external `amadeus-mcp` server opt-in config and client JSON snippet
+   */
+  static async getMcpServerConfig(): Promise<{
+    config: {
+      enabled: boolean;
+      allow_speak_alert: boolean;
+      allow_set_mood: boolean;
+      allow_remember_fact: boolean;
+      allow_lab_notes: boolean;
+    };
+    sdkVersion: string;
+    clientSnippet: Record<string, unknown>;
+  } | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/mcp-server/config`);
+      if (res.ok) return await res.json();
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Updates external `amadeus-mcp` server opt-in config (CSRF-protected JSON POST)
+   */
+  static async updateMcpServerConfig(patch: {
+    enabled?: boolean;
+    allow_speak_alert?: boolean;
+    allow_set_mood?: boolean;
+    allow_remember_fact?: boolean;
+    allow_lab_notes?: boolean;
+  }): Promise<{
+    config: {
+      enabled: boolean;
+      allow_speak_alert: boolean;
+      allow_set_mood: boolean;
+      allow_remember_fact: boolean;
+      allow_lab_notes: boolean;
+    };
+    clientSnippet: Record<string, unknown>;
+  } | null> {
+    const res = await fetch(`${BACKEND_URL}/api/mcp-server/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  /**
+   * Subscribes to live external `amadeus-mcp` SSE events (`speak_alert`, `mood_updated`)
+   */
+  static subscribeMcpServerEvents(
+    onEvent: (ev: { id: number; kind: string; payload: Record<string, any>; createdAt: number }) => void,
+    onDisabled?: () => void
+  ): () => void {
+    const es = new EventSource(`${BACKEND_URL}/api/mcp-server/events`);
+    const handle = (e: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(e.data);
+        if (parsed && typeof parsed === 'object') onEvent(parsed);
+      } catch {
+        // ignore malformed frame
+      }
+    };
+    es.addEventListener('speak_alert', handle as EventListener);
+    es.addEventListener('mood_updated', handle as EventListener);
+    es.addEventListener('memory_added', handle as EventListener);
+    es.addEventListener('disabled', () => {
+      es.close();
+      onDisabled?.();
+    });
+    es.onerror = () => {
+      // EventSource retries automatically unless closed by cleanup or disabled event
+    };
+    return () => {
+      es.close();
+    };
   }
 
   /**
@@ -1941,6 +2106,29 @@ export class BackendService {
 
   static getSpriteTemplateUrl(): string {
     return `${BACKEND_URL}/api/sprites/template`;
+  }
+
+  static getLipsync2dModelUrl(): string {
+    return `${BACKEND_URL}/api/assets/models/lipsync-2d.onnx`;
+  }
+
+  static async generateSpriteDepthMaps(
+    packId?: string,
+    overwrite = false,
+  ): Promise<{ job_id: string; pack_id: string; total: number }> {
+    const res = await fetch(`${BACKEND_URL}/api/sprites/depth/generate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Amadeus-Request': '1',
+      },
+      body: JSON.stringify({ pack_id: packId ?? null, overwrite }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Depth generation failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { job_id: string; pack_id: string; total: number };
   }
 
   static async getSensorsContext(opts?: {

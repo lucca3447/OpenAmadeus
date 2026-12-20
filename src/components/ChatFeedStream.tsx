@@ -1,6 +1,9 @@
 ﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Volume2,
+  VolumeX,
+  Brain,
+  ChevronDown,
   Copy,
   Check,
   Cpu,
@@ -28,6 +31,7 @@ interface ChatFeedStreamProps {
   pendingApprovals?: PendingToolApproval[];
   activeSessionId?: string;
   showEmotionHud?: boolean;
+  showThinkingBubble?: boolean;
   onApproveTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onRejectTool?: (approvalId: string) => Promise<ApprovalDecisionResponse>;
   onDismissApproval?: (approvalId: string) => void;
@@ -270,6 +274,7 @@ interface ChatMessageRowProps {
   personaName: string;
   personaAvatarUrl: string;
   showEmotionHud: boolean;
+  showThinkingBubble: boolean;
   lang?: string;
   t: ReturnType<typeof getUiText>['chatFeed'];
   isCopied: boolean;
@@ -288,6 +293,7 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
   personaName,
   personaAvatarUrl,
   showEmotionHud,
+  showThinkingBubble,
   lang,
   t,
   isCopied,
@@ -301,6 +307,8 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
   onCopyCode,
 }) => {
   const isUser = msg.sender === 'user';
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const thinkingText = !isUser && showThinkingBubble ? (msg.thinking || '').trim() : '';
 
   return (
     <div
@@ -348,6 +356,40 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
             </span>
           )}
         </div>
+
+        {/* Silent Collapsible Internal Reasoning Bubble (100% isolated from TTS) */}
+        {thinkingText && (
+          <div className="border border-amber-900/40 border-l-2 border-l-sky-400/60 bg-[#0b0c10]/85 text-left">
+            <button
+              type="button"
+              onClick={() => setThinkingOpen((prev) => !prev)}
+              aria-expanded={thinkingOpen}
+              title={t.thinkingExpandTitle}
+              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left font-mono text-[11px] text-zinc-400 hover:text-sky-200 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400/70"
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 text-sky-400/80 transition-transform ${
+                    thinkingOpen ? 'rotate-0' : '-rotate-90'
+                  }`}
+                />
+                <Brain className="w-3.5 h-3.5 shrink-0 text-sky-400/80" />
+                <span className="truncate">{t.thinkingLabel}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-mono border border-zinc-700/70 bg-black/60 text-zinc-400 shrink-0">
+                <VolumeX className="w-2.5 h-2.5 text-zinc-500" />
+                <span>{t.thinkingSilentBadge}</span>
+              </span>
+            </button>
+            {thinkingOpen && (
+              <div className="px-3 pb-2.5 pt-2 border-t border-amber-900/30 max-h-60 overflow-y-auto">
+                <p className="text-xs font-sans text-zinc-400 leading-relaxed whitespace-pre-wrap break-words select-text">
+                  {thinkingText}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Message Deck Plate */}
         <div
@@ -481,6 +523,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   pendingApprovals = [],
   activeSessionId,
   showEmotionHud = true,
+  showThinkingBubble = true,
   onApproveTool,
   onRejectTool,
   onDismissApproval,
@@ -588,6 +631,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
               personaName={personaName}
               personaAvatarUrl={personaAvatarUrl}
               showEmotionHud={showEmotionHud}
+              showThinkingBubble={showThinkingBubble}
               lang={lang}
               t={t}
               isCopied={copiedId === msg.id}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   configureSpriteRuntime,
   resolveKurisuSprite,
+  resolveSpriteDepthUrl,
   type CustomSpriteManifest,
 } from './spriteCatalog.ts';
 
@@ -73,5 +74,22 @@ assert.equal(
   resolveKurisuSprite('happy', 'closed', true),
   'http://127.0.0.1:8000/api/assets/sprites/my-oc/happy_blink.png?v=3'
 );
+
+// 5. Depth URL resolution: null when depthCount=0, derived when depthCount>0
+configureSpriteRuntime({
+  backendBaseUrl: 'http://127.0.0.1:8000',
+  activePackId: 'kurisu',
+  revision: 4,
+  depthCount: 0,
+  customManifest: null,
+});
+const kurisuUrl = resolveKurisuSprite('neutral', 'closed', false, 'default', 'closeup');
+assert.equal(resolveSpriteDepthUrl(kurisuUrl), null);
+configureSpriteRuntime({ depthCount: 174 });
+assert.equal(
+  resolveSpriteDepthUrl(kurisuUrl),
+  'http://127.0.0.1:8000/api/assets/sprites/kurisu/depth/CRS_JLD_40000100.depth.png?v=4'
+);
+assert.equal(resolveSpriteDepthUrl('/assets/sprites/kurisu/CRS_JLD_40000100.png', 174), null);
 
 console.log('spriteCatalog checks passed.');

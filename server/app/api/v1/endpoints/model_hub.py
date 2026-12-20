@@ -7,7 +7,7 @@ import json
 from typing import Any, AsyncGenerator, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from app.services import model_hub
 
@@ -94,4 +94,17 @@ async def stream_voice_hub_job(job_id: str) -> StreamingResponse:
         _gen(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/assets/models/lipsync-2d.onnx")
+async def serve_lipsync_2d_model() -> FileResponse:
+    """Serves the locally downloaded lipsync-2d ONNX weights strictly from WEIGHTS_DIR (404 otherwise)."""
+    model_path = await asyncio.to_thread(model_hub.get_lipsync_2d_model_path)
+    if not model_path:
+        raise HTTPException(status_code=404, detail="lipsync-2d model is not installed.")
+    return FileResponse(
+        str(model_path),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-cache"},
     )

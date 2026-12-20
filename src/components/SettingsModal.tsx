@@ -26,6 +26,7 @@ import {
   PersonaSummary,
   VoiceEngineStatus,
 } from '../types/amadeus';
+import type { AvatarRendererKind } from '../types/avatar';
 import { SpeechService } from '../services/speechService';
 import { findEnabledGroqKey } from '../services/llmCatalog';
 import {
@@ -58,8 +59,12 @@ interface SettingsModalProps {
   onToggleScanlines: (enabled: boolean) => void;
   showEmotionHud?: boolean;
   onToggleEmotionHud?: (enabled: boolean) => void;
+  showThinkingBubble?: boolean;
+  onToggleThinkingBubble?: (enabled: boolean) => void;
   defaultCamera?: 'auto' | 'closeup' | 'medium' | 'full';
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
+  avatarRenderer?: AvatarRendererKind;
+  onSelectAvatarRenderer?: (renderer: AvatarRendererKind) => void;
   lang?: string;
   uiLang?: AppLanguage;
   onChangeUiLang?: (lang: AppLanguage) => void;
@@ -74,6 +79,7 @@ interface SettingsModalProps {
   activePersonaId?: string;
   personas?: PersonaSummary[];
   onSelectPersona?: (personaId: string) => void;
+  onPersonasUpdated?: (deletedPersonaId?: string) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
   onReopenOnboarding?: () => void;
 }
@@ -101,8 +107,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleScanlines,
   showEmotionHud = true,
   onToggleEmotionHud,
+  showThinkingBubble = true,
+  onToggleThinkingBubble,
   defaultCamera = 'auto',
   onSaveDefaultCamera,
+  avatarRenderer = 'sprite_25d',
+  onSelectAvatarRenderer,
   lang,
   uiLang,
   onChangeUiLang,
@@ -117,6 +127,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activePersonaId = 'amadeus_kurisu',
   personas = [],
   onSelectPersona,
+  onPersonasUpdated,
   onSpritesUpdated,
   onReopenOnboarding,
 }) => {
@@ -529,6 +540,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 activePersonaId={activePersonaId}
                 personas={personas}
                 onSelectPersona={onSelectPersona}
+                onPersonasUpdated={onPersonasUpdated}
                 effectiveServerProvider={effectiveServerProvider}
                 llmSettings={llmSettings}
                 onSaveLlmSettings={onSaveLlmSettings}
@@ -585,9 +597,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onToggleScanlines={onToggleScanlines}
                 showEmotionHud={showEmotionHud}
                 onToggleEmotionHud={onToggleEmotionHud}
+                showThinkingBubble={showThinkingBubble}
+                onToggleThinkingBubble={onToggleThinkingBubble}
                 defaultCamera={defaultCamera}
                 onSaveDefaultCamera={onSaveDefaultCamera}
+                avatarRenderer={avatarRenderer}
+                onSelectAvatarRenderer={onSelectAvatarRenderer}
                 onSpritesUpdated={onSpritesUpdated}
+                onOpenStorage={() => setActiveSection('system')}
               />
             )}
 

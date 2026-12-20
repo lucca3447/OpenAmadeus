@@ -29,11 +29,14 @@ const sampleItems: ModelHubItem[] = [
     recommended_vram_mb: 6000,
   },
   { id: 'whisper_local', tier: 'stt', size_mb: 145, languages: ['pt', 'en', 'ja'], installed: false, recommended: true },
+  { id: 'lipsync_2d', tier: 'avatar', size_mb: 7, languages: ['pt', 'en', 'ja'], installed: false, recommended: true },
+  { id: 'depth_anything_v2_small', tier: 'avatar', size_mb: 26, languages: ['pt', 'en', 'ja'], installed: false, recommended: false },
 ];
 
-assert.equal(filterHubItems(sampleItems, 'all').length, 3);
+assert.equal(filterHubItems(sampleItems, 'all').length, 5);
 assert.deepEqual(filterHubItems(sampleItems, 'tts').map((i) => i.id), ['kokoro_onnx', 'qwen3-tts-gpu']);
 assert.deepEqual(filterHubItems(sampleItems, 'stt').map((i) => i.id), ['whisper_local']);
+assert.deepEqual(filterHubItems(sampleItems, 'avatar').map((i) => i.id), ['lipsync_2d', 'depth_anything_v2_small']);
 
 // GPU & disk gating checks for qwen3-tts-gpu
 const qwenItem = sampleItems[1];
@@ -118,6 +121,8 @@ const ptItems = Object.keys(PT_UI_TEXT.settingsModal.modelHub.items).sort();
 assert.deepEqual(ptItems, Object.keys(EN_UI_TEXT.settingsModal.modelHub.items).sort());
 assert.deepEqual(ptItems, Object.keys(JA_UI_TEXT.settingsModal.modelHub.items).sort());
 assert.ok(ptItems.includes('qwen3-tts-gpu'));
+assert.ok(ptItems.includes('lipsync_2d'));
+assert.ok(ptItems.includes('depth_anything_v2_small'));
 
 const ptVoiceKeys = Object.keys(PT_UI_TEXT.settingsModal.voiceSec).sort();
 assert.deepEqual(ptVoiceKeys, Object.keys(EN_UI_TEXT.settingsModal.voiceSec).sort());

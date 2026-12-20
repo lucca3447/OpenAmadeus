@@ -9,6 +9,7 @@ import type {
   Emotion,
   MouthState,
 } from '../types/amadeus';
+import type { AvatarRendererKind } from '../types/avatar';
 import type { DesktopCompanionAction } from '../types/desktop';
 
 interface UseDesktopCompanionParams {
@@ -19,6 +20,7 @@ interface UseDesktopCompanionParams {
   camera?: CameraFraming;
   cameraMode: CameraMode;
   spriteRevision: number;
+  avatarRenderer?: AvatarRendererKind;
   isSpeaking: boolean;
   isListening: boolean;
   isTranscribing?: boolean;
@@ -51,6 +53,7 @@ export function useDesktopCompanion({
   camera,
   cameraMode,
   spriteRevision,
+  avatarRenderer = 'sprite_25d',
   isSpeaking,
   isListening,
   isTranscribing = false,
@@ -202,6 +205,7 @@ export function useDesktopCompanion({
       nowPlaying,
       pomodoro,
       spriteConfig,
+      avatarRenderer,
     });
   }, [
     bridge,
@@ -213,6 +217,7 @@ export function useDesktopCompanion({
     camera,
     cameraMode,
     spriteRevision,
+    avatarRenderer,
     mouthState,
     isSpeaking,
     isListening,

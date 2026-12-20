@@ -1,6 +1,7 @@
 import re
 from typing import Optional, Tuple
 from app.schemas.chat import LearnedMemoryInfo
+from app.services.llm.sentence_stream import strip_italic_stage_directions
 
 
 VALID_EMOTIONS = [
@@ -181,8 +182,8 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
             elif any(w in act_lower for w in ["triste", "chora", "lágrima"]):
                 emotion = "sad"
 
-    # Strip single-asterisk stage directions while preserving markdown **bold**
-    clean = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", "", clean)
+    # Strip single-asterisk stage directions while preserving markdown **bold** and italicized work titles
+    clean = strip_italic_stage_directions(clean, unwrap_other=False)
 
     # 4. Context-aware inference from user intent & physical command triggers (PT / EN / JA for v0.3 readiness)
     if user_message and (not emotion_match or emotion in ("neutral", "serious")):

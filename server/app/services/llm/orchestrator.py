@@ -84,7 +84,12 @@ from app.services.llm.targets import (
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import complete_local_vlm
 from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
-from app.services.llm.sentence_stream import extract_ja_tts
+from app.services.llm.sentence_stream import (
+    MAX_THINKING_CHARS,
+    extract_ja_tts,
+    extract_thinking_text,
+    strip_thinking_blocks,
+)
 from app.services.llm.stream_orchestrator import StreamOrchestratorMixin, _ts  # noqa: F401
 
 _model_cache: Dict[str, str] = {}
@@ -534,24 +539,26 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         recalled_ids,
         used_model,
         suppress_learned: bool = False,
+        thinking: Optional[str] = None,
     ) -> ChatResponse:
         """Parses tags, infers pose/camera, persists the turn and returns the ChatResponse."""
         user_ctx_for_tags = None if is_system_event else req.message
         persona_id = resolve_persona_id(getattr(req, "personaId", None))
         lang_code = (req.lang or "pt").strip().lower()[:2]
-        tts_resp = extract_ja_tts(raw_reply) if getattr(req, "canonicalVoice", False) else None
+        visible_raw = strip_thinking_blocks(raw_reply or "")
+        tts_resp = extract_ja_tts(visible_raw) if getattr(req, "canonicalVoice", False) else None
         clean_text, emotion, learned = parse_tags(raw_reply, user_message=user_ctx_for_tags)
         if is_system_event or suppress_learned:
             learned = None
 
-        has_explicit_tag = bool(re.search(r"<!--[^>]*\bemotion\s*:", raw_reply or "", re.IGNORECASE))
+        has_explicit_tag = bool(re.search(r"<!--[^>]*\bemotion\s*:", visible_raw, re.IGNORECASE))
         if emotion == "neutral" and not has_explicit_tag:
             cur_affect = await asyncio.to_thread(memory_store.get_affect_state, persona_id=persona_id, lang=lang_code)
             if pad_distance_from_baseline(cur_affect["pleasure"], cur_affect["arousal"], cur_affect["dominance"], persona_id=persona_id) >= 0.45:
                 emotion = str(cur_affect.get("dominantEmotion") or "neutral")
 
-        pose, camera = infer_pose_and_camera(raw_reply, emotion, user_message=user_ctx_for_tags)
-        lead_emotion, lead_pose = infer_lead_expression(raw_reply, clean_text, emotion, pose, user_message=user_ctx_for_tags)
+        pose, camera = infer_pose_and_camera(visible_raw, emotion, user_message=user_ctx_for_tags)
+        lead_emotion, lead_pose = infer_lead_expression(visible_raw, clean_text, emotion, pose, user_message=user_ctx_for_tags)
 
         affect_snapshot = await asyncio.to_thread(
             self._persist_turn_result,
@@ -566,9 +573,13 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             lang_code,
         )
 
+        resolved_thinking = thinking if thinking is not None else extract_thinking_text(raw_reply or "")
+        clean_thinking = (resolved_thinking[:MAX_THINKING_CHARS].strip() or None) if resolved_thinking else None
+
         return ChatResponse(
             response=clean_text,
             ttsResponse=tts_resp or None,
+            thinking=clean_thinking,
             emotion=emotion,
             pose=pose,
             camera=camera,

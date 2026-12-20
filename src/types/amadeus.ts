@@ -124,7 +124,7 @@ export interface LLMFallbackSettings {
   autoOffloadLocalVision?: boolean;
 }
 
-export type MemorySource = 'canonical' | 'learned' | 'custom';
+export type MemorySource = 'canonical' | 'learned' | 'custom' | 'mcp_external';
 
 export interface MemoryItem {
   id: string;
@@ -233,9 +233,14 @@ export interface PersonaSummary {
   description: string;
   descriptions?: Record<string, string>;
   affiliation: string;
-  canonScope?: 'amadeus_sg0' | 'steins_gate' | 'real_world' | string;
+  canonScope?: 'amadeus_sg0' | 'steins_gate' | 'real_world' | 'custom_card' | string;
   avatarPrefix: string;
   isDefault?: boolean;
+  isCanonical?: boolean;
+  isCustom?: boolean;
+  hasAvatar?: boolean;
+  lorebookCount?: number;
+  cardSpec?: string;
 }
 
 export interface PersonaProfile extends PersonaSummary {
@@ -265,6 +270,7 @@ export interface ChatMessage {
   camera?: CameraFraming;
   recalledMemories?: string[];
   ttsResponse?: string;
+  thinking?: string;
   toolEvents?: ToolExecutionEvent[];
   pendingApprovals?: PendingToolApproval[];
   attachments?: ChatAttachmentMeta[];

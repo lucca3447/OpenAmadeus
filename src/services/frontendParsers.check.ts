@@ -50,7 +50,28 @@ assert.equal(
   'Texto visível.'
 );
 
-// 5. Inline code normalization & non-speakable punctuation guard
+// 5. Defense-in-depth: stripSpeechMarkdownAndBold & normalizeForSpeech drop thinking blocks before TTS
+const speechCleaned = stripSpeechMarkdownAndBold(
+  '<think>raciocínio **interno** secreto</think> **Olá**, operador!'
+);
+assert.ok(speechCleaned.includes('Olá, operador!'), 'visible speech kept');
+assert.ok(!speechCleaned.includes('interno') && !speechCleaned.includes('raciocínio'), 'thinking stripped from speech');
+assert.equal(normalizeForSpeech('<reasoning>apenas pensamento interno</reasoning>', 'pt-BR'), '');
+assert.equal(normalizeForSpeech('<scratchpad>cortado sem fechar', 'pt-BR'), '');
+assert.equal(
+  normalizeForSpeech('**Thinking Process:**\n1. Plan reply\n\nOlá, mundo!', 'pt-BR'),
+  'Olá, mundo!'
+);
+assert.deepEqual(
+  parseSseJsonBlock('event: thinking\ndata: {"event":"thinking","text":"passo 1"}'),
+  { event: 'thinking', text: 'passo 1' }
+);
+assert.deepEqual(
+  parseSseJsonBlock('event: thinking_reset\ndata: {"event":"thinking_reset"}'),
+  { event: 'thinking_reset' }
+);
+
+// 6. Inline code normalization & non-speakable punctuation guard
 assert.equal(normalizeInlineCodeForSpeech('for i in range'), 'for i in range');
 assert.equal(normalizeInlineCodeForSpeech('range(10)'), 'range 10');
 assert.equal(normalizeInlineCodeForSpeech('const fn = (x) => x?.a ?? {};'), '');
@@ -59,5 +80,17 @@ const inlineSpoken = normalizeForSpeech('Hehe, vai começar um loop agora? `for 
 assert.ok(inlineSpoken.includes('for i in range'), 'short readable inline code preserved for speech');
 assert.equal(normalizeForSpeech('...', 'pt-BR'), '');
 assert.equal(normalizeForSpeech('`const x = () => {};` ...', 'pt-BR'), '');
+
+// 7. Italicized song/game/anime titles and emphasis are spoken while roleplay stage actions are dropped
+const titlesSpoken = normalizeForSpeech(
+  '*sorri de leve* Você está jogando *Hollow Knight*, assistindo *Steins;Gate* e ouvindo *Hacking to the Gate* ou *Smile*? Isso é *realmente* bom! *sighs softly*',
+  'pt-BR'
+);
+assert.ok(titlesSpoken.includes('Hollow Knight'), 'game title preserved');
+assert.ok(titlesSpoken.includes('Steins Gate'), 'anime title preserved and phonetically normalized');
+assert.ok(titlesSpoken.includes('Hacking to the Gate'), 'song title preserved');
+assert.ok(titlesSpoken.includes('Smile'), 'capitalized single-word title preserved');
+assert.ok(titlesSpoken.includes('realmente'), 'italic emphasis preserved');
+assert.ok(!titlesSpoken.includes('sorri') && !titlesSpoken.includes('sighs'), 'stage directions stripped');
 
 console.log('frontendParsers: all checks passed');

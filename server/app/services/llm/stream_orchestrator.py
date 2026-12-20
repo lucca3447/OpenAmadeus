@@ -46,7 +46,7 @@ from app.services.llm.targets import (
 )
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import stream_local_vlm
-from app.services.llm.sentence_stream import SentenceStream
+from app.services.llm.sentence_stream import MAX_THINKING_CHARS, SentenceStream
 from app.services.llm.streaming import (
     gemini_delta,
     gemini_stream_url,
@@ -105,6 +105,8 @@ class StreamOrchestratorMixin:
         ):
             res = await self.handle_chat(req)
             if not res.error and not res.noComment:
+                if res.thinking:
+                    yield {"event": "thinking", "text": res.thinking}
                 yield {"event": "meta", "emotion": res.emotion, "pose": res.pose, "camera": res.camera}
                 sent_ev: Dict[str, Any] = {"event": "sentence", "text": res.response, "index": 0}
                 if res.ttsResponse:
@@ -145,6 +147,9 @@ class StreamOrchestratorMixin:
         splitter = SentenceStream()
         raw, used_model, gemini_model = "", "", ""
         spoken: List[str] = []
+        thinking_parts: List[str] = []
+        thinking_chars = 0
+        thinking_emitted = False
         first_emotion = "neutral"
         cur_meta: Dict[str, str] = {"emotion": "neutral", "pose": "default", "camera": "closeup"}
         shifted_this_sentence = False
@@ -160,11 +165,42 @@ class StreamOrchestratorMixin:
         llm_total_ms: Optional[float] = None
         ja_tags_count = 0
 
+        def _emit_thinking(chunk: str) -> Optional[Dict[str, Any]]:
+            nonlocal thinking_chars, thinking_emitted
+            if not chunk or thinking_chars >= MAX_THINKING_CHARS:
+                return None
+            piece = chunk
+            if not thinking_parts:
+                piece = piece.lstrip("\r\n")
+                if not piece or not piece.strip():
+                    return None
+            remaining = MAX_THINKING_CHARS - thinking_chars
+            piece = piece[:remaining]
+            if not piece:
+                return None
+            thinking_parts.append(piece)
+            thinking_chars += len(piece)
+            thinking_emitted = True
+            return {"event": "thinking", "text": piece}
+
+        def _clear_thinking() -> Optional[Dict[str, Any]]:
+            nonlocal thinking_chars, thinking_emitted
+            thinking_parts.clear()
+            thinking_chars = 0
+            if thinking_emitted:
+                thinking_emitted = False
+                return {"event": "thinking_reset"}
+            return None
+
         def _reset_stream_state() -> None:
             nonlocal splitter, raw, used_model, gemini_model, first_emotion, cur_meta
             nonlocal shifted_this_sentence, meta_sent, llm_ttft_ms, llm_first_sentence_ms, ja_tags_count
+            nonlocal thinking_chars, thinking_emitted
             splitter = SentenceStream()
             raw, used_model, gemini_model = "", "", ""
+            thinking_parts.clear()
+            thinking_chars = 0
+            thinking_emitted = False
             first_emotion = "neutral"
             cur_meta = {"emotion": "neutral", "pose": "default", "camera": "closeup"}
             shifted_this_sentence = False
@@ -179,7 +215,11 @@ class StreamOrchestratorMixin:
             nonlocal meta_sent, first_emotion, cur_meta, shifted_this_sentence, llm_first_sentence_ms, ja_tags_count
             out = []
             for kind, val in events:
-                if kind == "directive":
+                if kind == "thought":
+                    th_ev = _emit_thinking(val)
+                    if th_ev is not None:
+                        out.append(th_ev)
+                elif kind == "directive":
                     meta = self._directive_meta(val, user_ctx)
                     cur_meta = {"emotion": meta["emotion"], "pose": meta["pose"], "camera": meta["camera"]}
                     if not meta_sent:
@@ -285,6 +325,11 @@ class StreamOrchestratorMixin:
                             final_locked_raw_model = val
                             used_model = f"{val} (Local VLM)"
                             continue
+                        if kind == "thought":
+                            th_ev = _emit_thinking(val)
+                            if th_ev is not None:
+                                yield th_ev
+                            continue
                         if kind != "delta":
                             continue
                         if llm_ttft_ms is None:
@@ -303,6 +348,10 @@ class StreamOrchestratorMixin:
                 has_any_local = any(t.is_local for t in active_targets)
                 async with self._llm_client(60.0 if has_any_local else (45.0 if require_vision else 35.0)) as client:
                     for prov_idx, current_target in enumerate(active_targets):
+                        if prov_idx > 0:
+                            reset_ev = _clear_thinking()
+                            if reset_ev is not None:
+                                yield reset_ev
                         _reset_stream_state()
                         provider = current_target.provider
                         api_key = current_target.api_key
@@ -412,6 +461,14 @@ class StreamOrchestratorMixin:
                                         fallback_attempts += 1
                                         if len(fallback_hops) < 8:
                                             fallback_hops.append(str(val))
+                                        reset_ev = _clear_thinking()
+                                        if reset_ev is not None:
+                                            yield reset_ev
+                                        continue
+                                    if kind == "thought":
+                                        th_ev = _emit_thinking(val)
+                                        if th_ev is not None:
+                                            yield th_ev
                                         continue
                                     if kind == "model":
                                         clear_provider_cooldown(current_target.cooldown_key)
@@ -453,6 +510,9 @@ class StreamOrchestratorMixin:
                                         raw = ""
                                         splitter = SentenceStream()
                                         pending_ja_queue.clear()
+                                        reset_ev = _clear_thinking()
+                                        if reset_ev is not None:
+                                            yield reset_ev
                                         if effective_allow_fb and locked_raw_model and len(candidates) > 1:
                                             from app.services.llm.gemini import mark_model_cooldown
                                             mark_model_cooldown(locked_raw_model)
@@ -596,10 +656,12 @@ class StreamOrchestratorMixin:
                                 )
                             raise
 
+            final_thinking = "".join(thinking_parts).strip() or None
             logger.debug('[%s] [StreamChat] done model="%s" sentences=%d', _ts(), used_model, len(spoken))
             response = await self._finalize_chat(
                 req, raw, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals),
+                thinking=final_thinking,
             )
             if allow_fallback and not require_vision and preferred and final_locked_raw_model and final_locked_raw_model != preferred:
                 response.fallbackModel = final_locked_raw_model

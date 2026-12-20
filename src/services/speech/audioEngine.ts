@@ -1,5 +1,7 @@
 import type { MouthState } from '../../types/amadeus';
+import { BACKEND_URL } from '../backendService';
 import { classifyFormantMouth } from '../speechDsp';
+import { LipSync2dDriver } from './lipsync2dDriver';
 import type { LipSyncCallback } from './types';
 
 export interface AudioGraphNodes {
@@ -29,6 +31,19 @@ export class SpeechAudioEngine {
   private simulatedLipSyncTimeout: number | null = null;
   private lastLipMouth: MouthState = 'closed';
   private lastLipAmpBucket = -1;
+  private readonly lipsync2d = new LipSync2dDriver();
+
+  setLipSync2dAvailable(available: boolean): void {
+    this.lipsync2d.setModelAvailability(available, `${BACKEND_URL}/api/assets/models/lipsync-2d.onnx`);
+  }
+
+  pushLipSyncPcm(pcm: Float32Array, sampleRate: number, startTimeSec: number): void {
+    this.lipsync2d.pushPcm(pcm, sampleRate, startTimeSec);
+  }
+
+  resetLipSyncStream(): void {
+    this.lipsync2d.reset();
+  }
 
   /**
    * Ensures Web Audio API context and processing chain (makeUpGain -> compressor -> masterGain -> analyser -> destination)
@@ -147,6 +162,15 @@ export class SpeechAudioEngine {
         return;
       }
 
+      if (this.audioCtx) {
+        const neural = this.lipsync2d.sampleAt(this.audioCtx.currentTime);
+        if (neural) {
+          this.notifyLipSync(neural.mouth !== 'closed', neural.amplitude, neural.mouth);
+          this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+          return;
+        }
+      }
+
       if (this.analyser) {
         this.analyser.getByteFrequencyData(dataArray);
         const sr = this.audioCtx?.sampleRate || 24000;
@@ -183,6 +207,7 @@ export class SpeechAudioEngine {
       } catch {}
     }
     this.activeSources.clear();
+    this.lipsync2d.reset();
   }
 
   waitUntilAudioTime(target: number, signal: AbortSignal): Promise<void> {

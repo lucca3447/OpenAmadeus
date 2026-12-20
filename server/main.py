@@ -39,6 +39,10 @@ _CSRF_ACTION_PREFIXES = (
     "/llm/",
     "/api/sensors/release-vram",
     "/sensors/release-vram",
+    "/api/mcp-server/",
+    "/mcp-server/",
+    "/api/personas/",
+    "/personas/",
 )
 
 
@@ -73,6 +77,7 @@ app.add_middleware(
         "X-TTS-Mode",
         "X-TTS-Handshake-Ms",
         "X-TTS-VRAM-Action",
+        "Content-Disposition",
     ],
 )
 

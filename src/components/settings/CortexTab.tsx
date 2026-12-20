@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Zap,
@@ -20,6 +20,8 @@ import {
   GripVertical,
   Power,
   Radar,
+  Upload,
+  Download,
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -83,12 +85,15 @@ const FALLBACK_PERSONAS: PersonaSummary[] = [
   },
 ];
 
+const CANONICAL_PERSONA_IDS = new Set(['amadeus_kurisu', 'makise_kurisu', 'amadeus_real']);
+
 interface CortexTabProps {
   t: SettingsUi;
   uiLang?: AppLanguage;
   activePersonaId?: string;
   personas?: PersonaSummary[];
   onSelectPersona?: (personaId: string) => void;
+  onPersonasUpdated?: (deletedPersonaId?: string) => void;
   effectiveServerProvider: string;
   llmSettings: LLMFallbackSettings;
   onSaveLlmSettings?: (settings: LLMFallbackSettings) => void;
@@ -142,12 +147,22 @@ export const CortexTab: React.FC<CortexTabProps> = ({
   activePersonaId = 'amadeus_kurisu',
   personas,
   onSelectPersona,
+  onPersonasUpdated,
   effectiveServerProvider,
   llmSettings,
   onSaveLlmSettings,
 }) => {
   const personaList = personas && personas.length > 0 ? personas : FALLBACK_PERSONAS;
+  const canonicalPersonas = personaList.filter((p) => !p.isCustom || CANONICAL_PERSONA_IDS.has(p.id));
+  const customPersonas = personaList.filter((p) => Boolean(p.isCustom) && !CANONICAL_PERSONA_IDS.has(p.id));
   const connections: LlmConnection[] = llmSettings.connections || [];
+
+  const cardInputRef = useRef<HTMLInputElement | null>(null);
+  const [isImportingCard, setIsImportingCard] = useState(false);
+  const [exportingCardKey, setExportingCardKey] = useState<string | null>(null);
+  const [cardNotice, setCardNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingPersonaId, setDeletingPersonaId] = useState<string | null>(null);
 
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [vramSnapshot, setVramSnapshot] = useState<VramPolicySnapshot | null>(null);
@@ -331,6 +346,67 @@ export const CortexTab: React.FC<CortexTabProps> = ({
     });
   };
 
+  const handleImportCardFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsImportingCard(true);
+    setCardNotice(null);
+    try {
+      const res = await BackendService.importPersonaCard(file);
+      const loreNote = res.lorebookEntries > 0 ? ` (${res.lorebookEntries} ${t.cortexSec.lorebookEntriesLabel})` : '';
+      setCardNotice({
+        ok: true,
+        text: `${t.cortexSec.importCardSuccess} ${res.persona.name}${loreNote}`,
+      });
+      onPersonasUpdated?.();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Character card import failed.';
+      setCardNotice({ ok: false, text: msg });
+    } finally {
+      setIsImportingCard(false);
+    }
+  };
+
+  const handleExportCard = async (personaId: string, format: 'png' | 'charx') => {
+    const key = `${personaId}:${format}`;
+    setExportingCardKey(key);
+    setCardNotice(null);
+    try {
+      const { blob, filename } = await BackendService.exportPersonaCard(personaId, format);
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Character card export failed.';
+      setCardNotice({ ok: false, text: msg });
+    } finally {
+      setExportingCardKey((cur) => (cur === key ? null : cur));
+    }
+  };
+
+  const handleDeleteCustomPersona = async (item: PersonaSummary) => {
+    if (!item.isCustom || CANONICAL_PERSONA_IDS.has(item.id)) return;
+    setDeletingPersonaId(item.id);
+    setCardNotice(null);
+    try {
+      await BackendService.deletePersona(item.id);
+      setConfirmDeleteId(null);
+      setCardNotice({ ok: true, text: `${t.cortexSec.deletePersonaSuccess} ${item.name}` });
+      onPersonasUpdated?.(item.id);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete persona.';
+      setCardNotice({ ok: false, text: msg });
+    } finally {
+      setDeletingPersonaId(null);
+    }
+  };
+
   const handleUpdateVram = (patch: Partial<LLMFallbackSettings>) => {
     const next = { ...llmSettings, ...patch };
     onSaveLlmSettings?.(next);
@@ -383,7 +459,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
           {t.cortexSec.personaSectionDesc}
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-          {personaList.map((item) => {
+          {canonicalPersonas.map((item) => {
             const isSelected = activePersonaId === item.id;
             const localizedDesc = item.descriptions?.[uiLang] || item.description;
             const badge =
@@ -393,38 +469,241 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                   ? 'STEINS;GATE'
                   : 'SG0 AI';
             return (
-              <button
+              <div
                 key={item.id}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => onSelectPersona?.(item.id)}
-                className={`p-3 border text-left transition-all flex flex-col gap-1.5 ${
+                className={`border transition-all flex flex-col justify-between ${
                   isSelected
                     ? 'border-orange-400 bg-orange-500/15 text-amber-100 shadow-[0_0_16px_rgba(251,146,60,0.12)]'
                     : 'border-amber-900/45 bg-black/55 text-zinc-300 hover:border-amber-700/70 hover:text-amber-100'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="engraved-serif text-xs font-bold tracking-wider truncate">
-                    {item.name}
-                  </span>
-                  <span
-                    className={`text-[9px] font-mono px-1.5 py-0.5 border shrink-0 ${
-                      isSelected
-                        ? 'border-orange-400/70 bg-orange-500/20 text-orange-200'
-                        : 'border-amber-900/50 bg-black/70 text-zinc-400'
-                    }`}
+                <button
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => onSelectPersona?.(item.id)}
+                  className="p-3 text-left flex flex-col gap-1.5 flex-1 w-full"
+                >
+                  <div className="flex items-center justify-between gap-1 w-full">
+                    <span className="engraved-serif text-xs font-bold tracking-wider truncate">
+                      {item.name}
+                    </span>
+                    <span
+                      className={`text-[9px] font-mono px-1.5 py-0.5 border shrink-0 ${
+                        isSelected
+                          ? 'border-orange-400/70 bg-orange-500/20 text-orange-200'
+                          : 'border-amber-900/50 bg-black/70 text-zinc-400'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 font-sans leading-snug line-clamp-3">
+                    {localizedDesc}
+                  </p>
+                </button>
+                <div className="px-3 py-1.5 border-t border-amber-900/30 flex items-center justify-end gap-1.5 bg-black/35">
+                  <button
+                    type="button"
+                    disabled={exportingCardKey === `${item.id}:png`}
+                    onClick={() => void handleExportCard(item.id, 'png')}
+                    title={t.cortexSec.exportPngTitle}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
                   >
-                    {badge}
-                  </span>
+                    {exportingCardKey === `${item.id}:png` ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                    ) : (
+                      <Download className="w-2.5 h-2.5" />
+                    )}
+                    <span>.PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingCardKey === `${item.id}:charx`}
+                    onClick={() => void handleExportCard(item.id, 'charx')}
+                    title={t.cortexSec.exportCharxTitle}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
+                  >
+                    {exportingCardKey === `${item.id}:charx` ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                    ) : (
+                      <Download className="w-2.5 h-2.5" />
+                    )}
+                    <span>.CHARX</span>
+                  </button>
                 </div>
-                <p className="text-[10px] text-zinc-400 font-sans leading-snug line-clamp-3">
-                  {localizedDesc}
-                </p>
-              </button>
+              </div>
             );
           })}
         </div>
+
+        {/* Character Cards V2/V3 Import Toolbar */}
+        <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[10px] text-zinc-500 font-sans">{t.cortexSec.importCardHint}</span>
+          <input
+            ref={cardInputRef}
+            type="file"
+            accept=".png,.charx"
+            onChange={(e) => void handleImportCardFile(e)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={isImportingCard}
+            onClick={() => cardInputRef.current?.click()}
+            className="px-2.5 py-1.5 border border-amber-700/60 bg-black/70 hover:border-orange-400 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {isImportingCard ? (
+              <Loader2 className="w-3 h-3 animate-spin text-orange-400" />
+            ) : (
+              <Upload className="w-3 h-3 text-orange-400" />
+            )}
+            <span>{isImportingCard ? t.cortexSec.importingCardBtn : t.cortexSec.importCardBtn}</span>
+          </button>
+        </div>
+
+        {cardNotice && (
+          <div
+            className={`flex items-start gap-2 text-[11px] p-2 border font-mono ${
+              cardNotice.ok
+                ? 'text-emerald-300 border-emerald-500/40 bg-emerald-950/30'
+                : 'text-rose-300 border-rose-500/40 bg-rose-950/30'
+            }`}
+          >
+            {cardNotice.ok ? (
+              <Check className="w-3.5 h-3.5 shrink-0 text-emerald-400 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-400 mt-0.5" />
+            )}
+            <span>{cardNotice.text}</span>
+          </div>
+        )}
+
+        {/* Custom Imported Character Cards */}
+        {customPersonas.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-amber-900/25">
+            <span className="text-[10px] font-mono text-amber-300/85 uppercase tracking-wider block">
+              {t.cortexSec.customPersonasTitle} ({customPersonas.length})
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {customPersonas.map((item) => {
+                const isSelected = activePersonaId === item.id;
+                const isConfirmingDelete = confirmDeleteId === item.id;
+                const isDeleting = deletingPersonaId === item.id;
+                const localizedDesc = item.descriptions?.[uiLang] || item.description;
+                return (
+                  <div
+                    key={item.id}
+                    className={`border transition-all flex flex-col justify-between ${
+                      isSelected
+                        ? 'border-orange-400 bg-orange-500/15 text-amber-100'
+                        : 'border-amber-900/45 bg-black/50 text-zinc-300 hover:border-amber-700/70'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => onSelectPersona?.(item.id)}
+                      className="p-2.5 text-left flex items-start gap-2.5 flex-1 w-full"
+                    >
+                      <div className="w-10 h-12 shrink-0 border border-amber-900/60 bg-black/80 overflow-hidden flex items-center justify-center">
+                        {item.hasAvatar ? (
+                          <img
+                            src={BackendService.getPersonaAvatarUrl(item.id)}
+                            alt={item.name}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <UserCircle2 className="w-5 h-5 text-zinc-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="engraved-serif text-xs font-bold tracking-wider truncate">
+                            {item.name}
+                          </span>
+                          <span className="text-[8px] font-mono px-1.5 py-0.5 border border-sky-500/45 bg-sky-950/30 text-sky-300 shrink-0">
+                            {t.cortexSec.customCardBadge}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-zinc-400 font-sans leading-snug line-clamp-2">
+                          {localizedDesc}
+                        </p>
+                        {Boolean(item.lorebookCount) && (
+                          <span className="text-[9px] font-mono text-zinc-500 block">
+                            {item.lorebookCount} {t.cortexSec.lorebookEntriesLabel}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                    <div className="px-2.5 py-1.5 border-t border-amber-900/30 flex items-center justify-between gap-1.5 bg-black/35">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={exportingCardKey === `${item.id}:png`}
+                          onClick={() => void handleExportCard(item.id, 'png')}
+                          title={t.cortexSec.exportPngTitle}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
+                        >
+                          {exportingCardKey === `${item.id}:png` ? (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                          ) : (
+                            <Download className="w-2.5 h-2.5" />
+                          )}
+                          <span>.PNG</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingCardKey === `${item.id}:charx`}
+                          onClick={() => void handleExportCard(item.id, 'charx')}
+                          title={t.cortexSec.exportCharxTitle}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
+                        >
+                          {exportingCardKey === `${item.id}:charx` ? (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                          ) : (
+                            <Download className="w-2.5 h-2.5" />
+                          )}
+                          <span>.CHARX</span>
+                        </button>
+                      </div>
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeleteCustomPersona(item)}
+                            className="px-1.5 py-0.5 border border-rose-500/70 bg-rose-950/50 text-[9px] font-mono text-rose-200 hover:text-white disabled:opacity-40"
+                          >
+                            {isDeleting ? '...' : t.cortexSec.deletePersonaConfirm}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-1.5 py-0.5 border border-zinc-700 text-[9px] font-mono text-zinc-400 hover:text-zinc-200"
+                          >
+                            {t.cortexSec.deletePersonaCancel}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          title={t.cortexSec.deletePersonaTitle}
+                          aria-label={t.cortexSec.deletePersonaTitle}
+                          className="p-1 text-zinc-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2. Live Effective Route Summary Strip */}

@@ -62,8 +62,9 @@ export const FloatingCompanionApp: React.FC = () => {
   const [draft, setDraft] = useState('');
   const quickInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 128x128 alpha hit-test mask & IPC drag refs (zero React re-renders on mousemove)
+  // 128x128 alpha hit-test mask & IPC drag refs (zero React re-renders on mousemove, zero gl.readPixels)
   const spriteImgRef = useRef<HTMLImageElement | null>(null);
+  const spriteHitElRef = useRef<HTMLElement | null>(null);
   const alphaMaskRef = useRef<Uint8Array | null>(null);
   const alphaMaskCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const isDraggingRef = useRef(false);
@@ -80,14 +81,18 @@ export const FloatingCompanionApp: React.FC = () => {
     [bridge],
   );
 
-  const handleSpriteImageChange = useCallback((img: HTMLImageElement | null, url: string) => {
-    spriteImgRef.current = img;
-    if (!img || !url) {
-      alphaMaskRef.current = null;
-      return;
-    }
-    alphaMaskRef.current = extractAlphaMaskFromImage(img, url, alphaMaskCacheRef.current);
-  }, []);
+  const handleSpriteImageChange = useCallback(
+    (img: HTMLImageElement | null, url: string, hitTarget?: HTMLElement | null) => {
+      spriteImgRef.current = img;
+      spriteHitElRef.current = hitTarget ?? img;
+      if (!img || !url) {
+        alphaMaskRef.current = null;
+        return;
+      }
+      alphaMaskRef.current = extractAlphaMaskFromImage(img, url, alphaMaskCacheRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     document.documentElement.classList.add('companion-transparent');
@@ -127,8 +132,9 @@ export const FloatingCompanionApp: React.FC = () => {
       }
 
       const img = spriteImgRef.current;
-      if (img && img.isConnected) {
-        const rect = img.getBoundingClientRect();
+      const hitEl = spriteHitElRef.current ?? img;
+      if (img && hitEl && hitEl.isConnected) {
+        const rect = hitEl.getBoundingClientRect();
         if (
           clientX >= rect.left &&
           clientX <= rect.right &&
@@ -225,6 +231,7 @@ export const FloatingCompanionApp: React.FC = () => {
           backendBaseUrl: next.spriteConfig.backendBaseUrl,
           activePackId: next.spriteConfig.activePackId,
           revision: next.spriteConfig.revision,
+          depthCount: next.spriteConfig.depthCount ?? 0,
           customManifest: (next.spriteConfig.customManifest as CustomSpriteManifest | null) ?? null,
         });
       }
@@ -402,6 +409,7 @@ export const FloatingCompanionApp: React.FC = () => {
         className="cursor-grab active:cursor-grabbing flex-1 min-h-0 flex items-center justify-center overflow-hidden py-1"
       >
         <AvatarStage
+          renderer={state.avatarRenderer === 'sprite_2d' ? 'sprite_2d' : 'sprite_25d'}
           variant="floating"
           personaName={state.personaName}
           emotion={emotion}

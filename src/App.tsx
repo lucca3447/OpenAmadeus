@@ -174,8 +174,12 @@ export const App: React.FC = () => {
       backendBaseUrl: BACKEND_URL,
       activePackId: status.active_pack_id,
       revision: status.revision,
+      depthCount: status.depth_count ?? 0,
       customManifest: status.active_manifest ?? null,
     });
+    if (typeof status.lipsync_model_installed === 'boolean') {
+      SpeechService.setLipSync2dAvailable(status.lipsync_model_installed);
+    }
     setSpriteRevision(status.revision);
   }, []);
 
@@ -199,8 +203,10 @@ export const App: React.FC = () => {
     llmSettings,
     voiceSettings,
     defaultCamera,
+    avatarRenderer,
     scanlines,
     showEmotionHud,
+    showThinkingBubble,
     uiLang,
     convLang,
     t,
@@ -215,12 +221,14 @@ export const App: React.FC = () => {
     handleSaveLlmSettings,
     handleSelectModel,
     handleSaveDefaultCamera,
+    handleSelectAvatarRenderer,
     handleSwitchViewMode,
     handleToggleSidebar,
     handleSaveApiKey,
     handleSaveVoiceSettings,
     handleToggleScanlines,
     handleToggleEmotionHud,
+    handleToggleThinkingBubble,
     handleToggleStream,
     handleToggleMicMode,
     handleSelectUiLang,
@@ -308,7 +316,13 @@ export const App: React.FC = () => {
         BackendService.listPersonas().catch(() => []),
       ]);
       if (!mountedRef.current) return;
-      if (remoteCatalog.length > 0) setPersonas(remoteCatalog);
+      if (remoteCatalog.length > 0) {
+        setPersonas(remoteCatalog);
+        if (!remotePersona && !remoteCatalog.some((p) => p.id === pid)) {
+          SessionCache.setActivePersona('amadeus_kurisu');
+          handleSelectPersona('amadeus_kurisu');
+        }
+      }
 
       const basePersona = remotePersona ?? DEFAULT_PERSONA_STUB;
       if (remoteMemories.length > 0) {
@@ -327,7 +341,7 @@ export const App: React.FC = () => {
         setPersona(basePersona);
       }
     },
-    [activePersonaId]
+    [activePersonaId, handleSelectPersona]
   );
 
   const handleOpenMemoryModal = useCallback(() => {
@@ -411,6 +425,18 @@ export const App: React.FC = () => {
       sessionId,
       uiLang,
     ]
+  );
+
+  const handlePersonasUpdated = useCallback(
+    async (deletedPersonaId?: string) => {
+      const remoteCatalog = await BackendService.listPersonas().catch(() => []);
+      if (!mountedRef.current) return;
+      if (remoteCatalog.length > 0) setPersonas(remoteCatalog);
+      if (deletedPersonaId && deletedPersonaId === activePersonaId) {
+        await handleSwitchPersona('amadeus_kurisu');
+      }
+    },
+    [activePersonaId, handleSwitchPersona]
   );
 
   // Boot health check (with bounded local-sidecar cold-start retry), sprite preload & session sync
@@ -540,6 +566,102 @@ export const App: React.FC = () => {
     autoPauseGames: llmSettings.autoPauseGames !== false,
     musicSensorEnabled: llmSettings.musicSensorEnabled !== false,
   });
+
+  // Keep live callbacks in a ref so EventSource never tears down when affectState/speak updates
+  const mcpEventHandlersRef = useRef({
+    speak,
+    voiceEnabled: voiceSettings.enabled,
+    autoSpeak: voiceSettings.autoSpeak,
+    isGamePaused: desktopSensors.isGamePaused,
+    refreshPersonaMemories,
+    activePersonaId,
+    learnedPrefix: t.appNotices.learnedToastPrefix,
+  });
+  mcpEventHandlersRef.current = {
+    speak,
+    voiceEnabled: voiceSettings.enabled,
+    autoSpeak: voiceSettings.autoSpeak,
+    isGamePaused: desktopSensors.isGamePaused,
+    refreshPersonaMemories,
+    activePersonaId,
+    learnedPrefix: t.appNotices.learnedToastPrefix,
+  };
+
+  // Live SSE bridge for external `amadeus-mcp` events (opt-in only; speaks alerts, updates mood & memories)
+  const isBackendOnline = Boolean(backendHealth);
+  useEffect(() => {
+    if (!isBackendOnline) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+
+    const connectIfEnabled = (enabled: boolean) => {
+      unsub?.();
+      unsub = null;
+      if (!active || !enabled) return;
+      unsub = BackendService.subscribeMcpServerEvents(
+        (ev) => {
+          if (!active) return;
+          const p = ev.payload || {};
+          const live = mcpEventHandlersRef.current;
+          if (ev.kind === 'mood_updated') {
+            if (typeof p.emotion === 'string' && p.emotion) {
+              setCurrentEmotion(p.emotion as Emotion);
+            }
+            if (p.affectState && typeof p.affectState === 'object') {
+              setAffectState(p.affectState as AffectState);
+            }
+          } else if (ev.kind === 'memory_added') {
+            const title = typeof p.title === 'string' ? p.title.trim() : '';
+            if (title) {
+              setLearnedNotification(`${live.learnedPrefix}: ${title}`);
+              setMemoryPulse((n) => n + 1);
+            }
+            void live.refreshPersonaMemories(undefined, live.activePersonaId);
+          } else if (ev.kind === 'speak_alert') {
+            const alertText = typeof p.text === 'string' ? p.text.trim() : '';
+            if (!alertText) return;
+            const alertEmotion = (typeof p.emotion === 'string' && p.emotion ? p.emotion : 'neutral') as Emotion;
+            setCurrentEmotion(alertEmotion);
+            setCurrentSubtitle(alertText);
+            setHistory((prev) => [
+              ...prev,
+              {
+                id: `mcp_alert_${ev.id}_${Date.now()}`,
+                sender: 'amadeus',
+                content: alertText,
+                emotion: alertEmotion,
+                timestamp: Date.now(),
+              },
+            ]);
+            if (live.voiceEnabled && live.autoSpeak && !live.isGamePaused) {
+              live.speak(alertText, alertEmotion);
+            }
+          }
+        },
+        () => {
+          unsub = null;
+        }
+      );
+    };
+
+    void BackendService.getMcpServerConfig().then((res) => {
+      if (active && res?.config?.enabled) {
+        connectIfEnabled(true);
+      }
+    });
+
+    const onCfgChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      connectIfEnabled(Boolean(detail?.enabled));
+    };
+    window.addEventListener('amadeus:mcp-server-config-changed', onCfgChanged);
+
+    return () => {
+      active = false;
+      window.removeEventListener('amadeus:mcp-server-config-changed', onCfgChanged);
+      unsub?.();
+    };
+  }, [isBackendOnline]);
 
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
     sessionId,
@@ -800,6 +922,7 @@ export const App: React.FC = () => {
     camera: currentCamera,
     cameraMode: defaultCamera,
     spriteRevision,
+    avatarRenderer,
     isSpeaking,
     isListening,
     isTranscribing,
@@ -1020,6 +1143,7 @@ export const App: React.FC = () => {
                 pendingApprovals={sessionPendingApprovals}
                 activeSessionId={sessionId}
                 showEmotionHud={showEmotionHud}
+                showThinkingBubble={showThinkingBubble}
                 onApproveTool={handleApproveTool}
                 onRejectTool={handleRejectTool}
                 onDismissApproval={handleDismissApproval}
@@ -1079,6 +1203,7 @@ export const App: React.FC = () => {
               onChangeCameraMode={handleSaveDefaultCamera}
               onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
               spriteRevision={spriteRevision}
+              avatarRenderer={avatarRenderer}
               isProcessing={isProcessing}
               memoryPulse={memoryPulse}
               isSpeaking={isSpeaking}
@@ -1094,6 +1219,7 @@ export const App: React.FC = () => {
           <main className="flex-1 min-w-0 min-h-0 flex flex-col justify-between items-center relative overflow-hidden">
             <div className="relative flex-1 w-full min-h-0 overflow-hidden flex items-center justify-center">
               <AvatarStage
+                renderer={avatarRenderer}
                 lang={uiLang}
                 personaName={persona.name}
                 emotion={currentEmotion}
@@ -1222,8 +1348,12 @@ export const App: React.FC = () => {
           onToggleScanlines={handleToggleScanlines}
           showEmotionHud={showEmotionHud}
           onToggleEmotionHud={(val) => handleToggleEmotionHud(val)}
+          showThinkingBubble={showThinkingBubble}
+          onToggleThinkingBubble={(val) => handleToggleThinkingBubble(val)}
           defaultCamera={defaultCamera}
           onSaveDefaultCamera={handleSaveDefaultCamera}
+          avatarRenderer={avatarRenderer}
+          onSelectAvatarRenderer={handleSelectAvatarRenderer}
           lastTurnTelemetry={lastTurnTelemetry}
           turnTelemetryHistory={turnTelemetryHistory}
           affectState={affectState}
@@ -1234,6 +1364,7 @@ export const App: React.FC = () => {
           activePersonaId={activePersonaId}
           personas={personas}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
+          onPersonasUpdated={(deletedId) => void handlePersonasUpdated(deletedId)}
           onSpritesUpdated={handleSpritesUpdated}
           onReopenOnboarding={() => setIsOnboardingOpen(true)}
         />
