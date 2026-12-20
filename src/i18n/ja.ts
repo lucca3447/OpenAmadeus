@@ -90,6 +90,9 @@ export const JA_UI_TEXT = {
     toolRunningPrefix: 'ツール実行中',
     toolExecutedPrefix: 'ツール実行完了',
     toolApprovalPendingBadge: '承認待ち',
+    thinkingLabel: '内部思考',
+    thinkingSilentBadge: '無音・音声なし',
+    thinkingExpandTitle: '内部思考を表示または非表示（音声合成には送信されません）',
   },
   toolApproval: {
     badgeTitle: '安全インターロック // HITL 承認',
@@ -660,6 +663,8 @@ export const JA_UI_TEXT = {
       scanlinesLabel: 'CRT ブラウン管スキャンライン',
       emotionHudLabel: '感情テレメトリ＆ムードバッジ表示',
       emotionHudDesc: 'OFFにすると、右パネル下部の感情/PAD/信頼度表示とメッセージ・字幕の感情バッジを非表示にします。',
+      thinkingBubbleLabel: '無音思考バブル（<think>）',
+      thinkingBubbleDesc: 'メッセージ内にモデルの内部思考を折りたたみ表示します。音声合成（TTS）や会話履歴には一切送信されません。',
       defaultFramingLabel: '既定のカメラフレーミング',
       framingOptions: {
         auto: '自動 (AI)',

@@ -201,6 +201,7 @@ export const App: React.FC = () => {
     defaultCamera,
     scanlines,
     showEmotionHud,
+    showThinkingBubble,
     uiLang,
     convLang,
     t,
@@ -221,6 +222,7 @@ export const App: React.FC = () => {
     handleSaveVoiceSettings,
     handleToggleScanlines,
     handleToggleEmotionHud,
+    handleToggleThinkingBubble,
     handleToggleStream,
     handleToggleMicMode,
     handleSelectUiLang,
@@ -1134,6 +1136,7 @@ export const App: React.FC = () => {
                 pendingApprovals={sessionPendingApprovals}
                 activeSessionId={sessionId}
                 showEmotionHud={showEmotionHud}
+                showThinkingBubble={showThinkingBubble}
                 onApproveTool={handleApproveTool}
                 onRejectTool={handleRejectTool}
                 onDismissApproval={handleDismissApproval}
@@ -1336,6 +1339,8 @@ export const App: React.FC = () => {
           onToggleScanlines={handleToggleScanlines}
           showEmotionHud={showEmotionHud}
           onToggleEmotionHud={(val) => handleToggleEmotionHud(val)}
+          showThinkingBubble={showThinkingBubble}
+          onToggleThinkingBubble={(val) => handleToggleThinkingBubble(val)}
           defaultCamera={defaultCamera}
           onSaveDefaultCamera={handleSaveDefaultCamera}
           lastTurnTelemetry={lastTurnTelemetry}

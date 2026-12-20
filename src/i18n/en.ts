@@ -90,6 +90,9 @@ export const EN_UI_TEXT = {
     toolRunningPrefix: 'Running tool',
     toolExecutedPrefix: 'Tool executed',
     toolApprovalPendingBadge: 'Awaiting approval',
+    thinkingLabel: 'Internal reasoning',
+    thinkingSilentBadge: 'Silent · no audio',
+    thinkingExpandTitle: 'Show or hide internal reasoning (never sent to voice)',
   },
   toolApproval: {
     badgeTitle: 'SAFETY INTERLOCK // HITL APPROVAL',
@@ -660,6 +663,8 @@ export const EN_UI_TEXT = {
       scanlinesLabel: 'CRT Tube Scanlines Filter',
       emotionHudLabel: 'Emotional Telemetry & Mood Badges',
       emotionHudDesc: 'When OFF, hides the lower mood/PAD/Rapport deck and emotion badges in chat messages and subtitles.',
+      thinkingBubbleLabel: 'Silent Reasoning Bubble (<think>)',
+      thinkingBubbleDesc: 'Shows a collapsed panel with the model’s internal reasoning on messages. Never sent to voice (TTS) or saved to history.',
       defaultFramingLabel: 'Default Optical Framing',
       framingOptions: {
         auto: 'DYNAMIC (AI)',

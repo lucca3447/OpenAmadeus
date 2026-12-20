@@ -151,6 +151,7 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     response: str
     ttsResponse: Optional[str] = None
+    thinking: Optional[str] = None
     emotion: str
     pose: Optional[str] = None
     camera: Optional[str] = None

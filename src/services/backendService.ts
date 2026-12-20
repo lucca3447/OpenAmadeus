@@ -261,6 +261,7 @@ export interface LlmStatusSnapshot {
 export interface BackendChatResponse {
   response: string;
   ttsResponse?: string;
+  thinking?: string | null;
   emotion: Emotion;
   pose?: CharacterPose;
   camera?: CameraFraming;
@@ -534,6 +535,8 @@ export interface PersonaImportResult {
 
 export interface ChatStreamHandlers {
   onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
+  onThinking?: (text: string) => void;
+  onThinkingReset?: () => void;
   onSentence?: (
     text: string,
     index: number,
@@ -780,6 +783,8 @@ export class BackendService {
     this.chatStreamCtrl = ctrl;
 
     const spoken: string[] = [];
+    let streamedThinking = '';
+    const MAX_STREAMED_THINKING_CHARS = 12000;
     const streamedToolEvents: ToolExecutionEvent[] = [];
     const streamedApprovals: PendingToolApproval[] = [];
     let lastMeta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null = null;
@@ -804,6 +809,16 @@ export class BackendService {
       if (ev.event === 'meta') {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
         handlers.onMeta?.(lastMeta);
+      } else if (ev.event === 'thinking') {
+        if (typeof ev.text === 'string' && ev.text) {
+          if (streamedThinking.length < MAX_STREAMED_THINKING_CHARS) {
+            streamedThinking += ev.text.slice(0, MAX_STREAMED_THINKING_CHARS - streamedThinking.length);
+          }
+          handlers.onThinking?.(ev.text);
+        }
+      } else if (ev.event === 'thinking_reset') {
+        streamedThinking = '';
+        handlers.onThinkingReset?.();
       } else if (ev.event === 'sentence') {
         if (ev.text) spoken.push(ev.text);
         const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
@@ -916,6 +931,7 @@ export class BackendService {
     const resolvedMeta = lastMeta as { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | null;
     return {
       response: spoken.join(' '),
+      thinking: streamedThinking.trim() || undefined,
       emotion: resolvedMeta?.emotion ?? 'neutral',
       pose: resolvedMeta?.pose,
       camera: resolvedMeta?.camera,
@@ -1138,6 +1154,7 @@ export class BackendService {
         aborted: backendRes.aborted,
         response: backendRes.response,
         ttsResponse: backendRes.ttsResponse,
+        thinking: backendRes.thinking || undefined,
         emotion: backendRes.emotion,
         pose: backendRes.pose,
         camera: backendRes.camera,

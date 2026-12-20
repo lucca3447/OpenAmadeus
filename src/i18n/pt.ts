@@ -90,6 +90,9 @@ export const PT_UI_TEXT = {
     toolRunningPrefix: 'Executando ferramenta',
     toolExecutedPrefix: 'Ferramenta executada',
     toolApprovalPendingBadge: 'Aguardando aprovação',
+    thinkingLabel: 'Raciocínio interno',
+    thinkingSilentBadge: 'Silencioso · sem áudio',
+    thinkingExpandTitle: 'Mostrar ou ocultar raciocínio interno (nunca enviado para voz)',
   },
   toolApproval: {
     badgeTitle: 'INTERLOCK DE SEGURANÇA // APROVAÇÃO HITL',
@@ -660,6 +663,8 @@ export const PT_UI_TEXT = {
       scanlinesLabel: 'Linhas de Varredura de Tubo (CRT Scanlines)',
       emotionHudLabel: 'Telemetria & Badges de Estado Emocional',
       emotionHudDesc: 'Quando OFF, oculta o painel inferior de humor/PAD/Rapport e as etiquetas de emoção nas mensagens e legendas.',
+      thinkingBubbleLabel: 'Balão Silencioso de Raciocínio (<think>)',
+      thinkingBubbleDesc: 'Exibe um painel recolhido com o raciocínio interno do modelo nas mensagens. Nunca é enviado para voz (TTS) nem salvo no histórico.',
       defaultFramingLabel: 'Enquadramento Óptico Padrão',
       framingOptions: {
         auto: 'DINÂMICO (IA)',

@@ -183,6 +183,10 @@ export function usePersistedSettings({
     const val = safeGet('amadeus_show_emotion_hud');
     return val !== null ? val === 'true' : true;
   });
+  const [showThinkingBubble, setShowThinkingBubble] = useState<boolean>(() => {
+    const val = safeGet('amadeus_show_thinking_bubble');
+    return val !== null ? val === 'true' : true;
+  });
 
   const [uiLang, setUiLang] = useState<AppLanguage>(() => {
     const stored = safeGet('amadeus_ui_lang');
@@ -445,6 +449,14 @@ export function usePersistedSettings({
     });
   }, []);
 
+  const handleToggleThinkingBubble = useCallback((forced?: boolean) => {
+    setShowThinkingBubble((prev) => {
+      const next = typeof forced === 'boolean' ? forced : !prev;
+      safeSet('amadeus_show_thinking_bubble', String(next));
+      return next;
+    });
+  }, []);
+
   const handleToggleStream = useCallback(() => {
     setVoiceSettings((prev) => {
       const updated = { ...prev, stream: !prev.stream };
@@ -581,6 +593,7 @@ export function usePersistedSettings({
     defaultCamera,
     scanlines,
     showEmotionHud,
+    showThinkingBubble,
     uiLang,
     convLang,
     t,
@@ -602,6 +615,7 @@ export function usePersistedSettings({
     handleSaveVoiceSettings,
     handleToggleScanlines,
     handleToggleEmotionHud,
+    handleToggleThinkingBubble,
     handleToggleStream,
     handleToggleMicMode,
     handleSelectUiLang,

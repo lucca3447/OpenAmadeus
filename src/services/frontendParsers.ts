@@ -56,7 +56,8 @@ export function normalizeInlineCodeForSpeech(inner: string): string {
 }
 
 export function stripSpeechMarkdownAndBold(rawText: string): string {
-  let text = rawText || '';
+  // Defense in depth: strip any internal thinking blocks before markdown/TTS cleanup.
+  let text = stripThinkingTagsText(rawText || '');
   text = text.replace(/<!--[\s\S]*?(?:-->|-+>|>+|$)/gi, '');
   text = text.replace(/\*\*([^*]+)\*\*/g, '$1');
   text = text.replace(/\*[^*]+\*/g, '');
@@ -81,8 +82,8 @@ export function stripThinkingTagsText(
 ): string {
   if (!rawText) return '';
   let text = rawText;
-  text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)>[\s\S]*?<\/\1>/gi, '');
-  text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)>[\s\S]*$/gi, '');
+  text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi, '');
+  text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)(?:\s[^>]*)?>[\s\S]*$/gi, '');
   text = text.replace(/\*{0,2}(?:thinking(?:\s+process)?|racioc[íi]nio|pensamento):\*{0,2}[\s\S]*?\n\n/gi, '');
   if (isScratchpadFn && isScratchpadFn(text)) {
     return '';

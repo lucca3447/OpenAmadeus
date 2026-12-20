@@ -58,6 +58,8 @@ interface SettingsModalProps {
   onToggleScanlines: (enabled: boolean) => void;
   showEmotionHud?: boolean;
   onToggleEmotionHud?: (enabled: boolean) => void;
+  showThinkingBubble?: boolean;
+  onToggleThinkingBubble?: (enabled: boolean) => void;
   defaultCamera?: 'auto' | 'closeup' | 'medium' | 'full';
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
   lang?: string;
@@ -102,6 +104,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleScanlines,
   showEmotionHud = true,
   onToggleEmotionHud,
+  showThinkingBubble = true,
+  onToggleThinkingBubble,
   defaultCamera = 'auto',
   onSaveDefaultCamera,
   lang,
@@ -588,6 +592,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onToggleScanlines={onToggleScanlines}
                 showEmotionHud={showEmotionHud}
                 onToggleEmotionHud={onToggleEmotionHud}
+                showThinkingBubble={showThinkingBubble}
+                onToggleThinkingBubble={onToggleThinkingBubble}
                 defaultCamera={defaultCamera}
                 onSaveDefaultCamera={onSaveDefaultCamera}
                 onSpritesUpdated={onSpritesUpdated}

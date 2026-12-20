@@ -349,6 +349,9 @@ async def stream_target_candidates(
                         started = True
                         clear_model_cooldown(model)
                         yield ("model", model)
+                elif ev_kind == "thought" and ev_val:
+                    # Forward thought chunks without setting started=True so thinking-only streams still fall back.
+                    yield ("thought", ev_val)
                 elif ev_kind == "delta" and ev_val:
                     if not started:
                         started = True

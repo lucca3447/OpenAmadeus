@@ -270,6 +270,7 @@ export interface ChatMessage {
   camera?: CameraFraming;
   recalledMemories?: string[];
   ttsResponse?: string;
+  thinking?: string;
   toolEvents?: ToolExecutionEvent[];
   pendingApprovals?: PendingToolApproval[];
   attachments?: ChatAttachmentMeta[];

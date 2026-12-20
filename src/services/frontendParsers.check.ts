@@ -50,7 +50,28 @@ assert.equal(
   'Texto visível.'
 );
 
-// 5. Inline code normalization & non-speakable punctuation guard
+// 5. Defense-in-depth: stripSpeechMarkdownAndBold & normalizeForSpeech drop thinking blocks before TTS
+const speechCleaned = stripSpeechMarkdownAndBold(
+  '<think>raciocínio **interno** secreto</think> **Olá**, operador!'
+);
+assert.ok(speechCleaned.includes('Olá, operador!'), 'visible speech kept');
+assert.ok(!speechCleaned.includes('interno') && !speechCleaned.includes('raciocínio'), 'thinking stripped from speech');
+assert.equal(normalizeForSpeech('<reasoning>apenas pensamento interno</reasoning>', 'pt-BR'), '');
+assert.equal(normalizeForSpeech('<scratchpad>cortado sem fechar', 'pt-BR'), '');
+assert.equal(
+  normalizeForSpeech('**Thinking Process:**\n1. Plan reply\n\nOlá, mundo!', 'pt-BR'),
+  'Olá, mundo!'
+);
+assert.deepEqual(
+  parseSseJsonBlock('event: thinking\ndata: {"event":"thinking","text":"passo 1"}'),
+  { event: 'thinking', text: 'passo 1' }
+);
+assert.deepEqual(
+  parseSseJsonBlock('event: thinking_reset\ndata: {"event":"thinking_reset"}'),
+  { event: 'thinking_reset' }
+);
+
+// 6. Inline code normalization & non-speakable punctuation guard
 assert.equal(normalizeInlineCodeForSpeech('for i in range'), 'for i in range');
 assert.equal(normalizeInlineCodeForSpeech('range(10)'), 'range 10');
 assert.equal(normalizeInlineCodeForSpeech('const fn = (x) => x?.a ?? {};'), '');

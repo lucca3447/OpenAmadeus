@@ -12,6 +12,8 @@ interface DisplayTabProps {
   onToggleScanlines: (enabled: boolean) => void;
   showEmotionHud: boolean;
   onToggleEmotionHud?: (enabled: boolean) => void;
+  showThinkingBubble?: boolean;
+  onToggleThinkingBubble?: (enabled: boolean) => void;
   defaultCamera: 'auto' | 'closeup' | 'medium' | 'full';
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
@@ -23,6 +25,8 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   onToggleScanlines,
   showEmotionHud,
   onToggleEmotionHud,
+  showThinkingBubble = true,
+  onToggleThinkingBubble,
   defaultCamera,
   onSaveDefaultCamera,
   onSpritesUpdated,
@@ -47,6 +51,16 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
         description={t.displaySec.emotionHudDesc}
         active={showEmotionHud}
         onChange={(next) => onToggleEmotionHud(next)}
+      />
+    )}
+
+    {onToggleThinkingBubble && (
+      <EngravedToggleRow
+        className="space-y-1.5 pt-3 border-t border-amber-900/30"
+        label={t.displaySec.thinkingBubbleLabel}
+        description={t.displaySec.thinkingBubbleDesc}
+        active={showThinkingBubble}
+        onChange={(next) => onToggleThinkingBubble(next)}
       />
     )}
 
