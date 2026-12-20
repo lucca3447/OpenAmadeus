@@ -386,6 +386,15 @@ def handle_remember_fact(
         confidence=0.85,
         persona_id=pid,
     )
+    store.enqueue_external_event(
+        "memory_added",
+        {
+            "memoryId": saved.get("id"),
+            "title": saved.get("title", clean_title),
+            "personaId": pid,
+            "source": "mcp_external",
+        },
+    )
     return {
         "ok": True,
         "memoryId": saved.get("id"),

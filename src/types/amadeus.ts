@@ -124,7 +124,7 @@ export interface LLMFallbackSettings {
   autoOffloadLocalVision?: boolean;
 }
 
-export type MemorySource = 'canonical' | 'learned' | 'custom';
+export type MemorySource = 'canonical' | 'learned' | 'custom' | 'mcp_external';
 
 export interface MemoryItem {
   id: string;

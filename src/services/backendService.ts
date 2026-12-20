@@ -1359,6 +1359,7 @@ export class BackendService {
     };
     es.addEventListener('speak_alert', handle as EventListener);
     es.addEventListener('mood_updated', handle as EventListener);
+    es.addEventListener('memory_added', handle as EventListener);
     es.addEventListener('disabled', () => {
       es.close();
       onDisabled?.();

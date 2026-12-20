@@ -541,9 +541,30 @@ export const App: React.FC = () => {
     musicSensorEnabled: llmSettings.musicSensorEnabled !== false,
   });
 
-  // Live SSE bridge for external `amadeus-mcp` events (opt-in only; speaks alerts & updates mood)
+  // Keep live callbacks in a ref so EventSource never tears down when affectState/speak updates
+  const mcpEventHandlersRef = useRef({
+    speak,
+    voiceEnabled: voiceSettings.enabled,
+    autoSpeak: voiceSettings.autoSpeak,
+    isGamePaused: desktopSensors.isGamePaused,
+    refreshPersonaMemories,
+    activePersonaId,
+    learnedPrefix: t.appNotices.learnedToastPrefix,
+  });
+  mcpEventHandlersRef.current = {
+    speak,
+    voiceEnabled: voiceSettings.enabled,
+    autoSpeak: voiceSettings.autoSpeak,
+    isGamePaused: desktopSensors.isGamePaused,
+    refreshPersonaMemories,
+    activePersonaId,
+    learnedPrefix: t.appNotices.learnedToastPrefix,
+  };
+
+  // Live SSE bridge for external `amadeus-mcp` events (opt-in only; speaks alerts, updates mood & memories)
+  const isBackendOnline = Boolean(backendHealth);
   useEffect(() => {
-    if (!backendHealth) return;
+    if (!isBackendOnline) return;
     let active = true;
     let unsub: (() => void) | null = null;
 
@@ -555,6 +576,7 @@ export const App: React.FC = () => {
         (ev) => {
           if (!active) return;
           const p = ev.payload || {};
+          const live = mcpEventHandlersRef.current;
           if (ev.kind === 'mood_updated') {
             if (typeof p.emotion === 'string' && p.emotion) {
               setCurrentEmotion(p.emotion as Emotion);
@@ -562,14 +584,31 @@ export const App: React.FC = () => {
             if (p.affectState && typeof p.affectState === 'object') {
               setAffectState(p.affectState as AffectState);
             }
+          } else if (ev.kind === 'memory_added') {
+            const title = typeof p.title === 'string' ? p.title.trim() : '';
+            if (title) {
+              setLearnedNotification(`${live.learnedPrefix}: ${title}`);
+              setMemoryPulse((n) => n + 1);
+            }
+            void live.refreshPersonaMemories(undefined, live.activePersonaId);
           } else if (ev.kind === 'speak_alert') {
             const alertText = typeof p.text === 'string' ? p.text.trim() : '';
             if (!alertText) return;
             const alertEmotion = (typeof p.emotion === 'string' && p.emotion ? p.emotion : 'neutral') as Emotion;
             setCurrentEmotion(alertEmotion);
             setCurrentSubtitle(alertText);
-            if (voiceSettings.enabled && voiceSettings.autoSpeak && !desktopSensors.isGamePaused) {
-              speak(alertText, alertEmotion);
+            setHistory((prev) => [
+              ...prev,
+              {
+                id: `mcp_alert_${ev.id}_${Date.now()}`,
+                sender: 'amadeus',
+                content: alertText,
+                emotion: alertEmotion,
+                timestamp: Date.now(),
+              },
+            ]);
+            if (live.voiceEnabled && live.autoSpeak && !live.isGamePaused) {
+              live.speak(alertText, alertEmotion);
             }
           }
         },
@@ -596,7 +635,7 @@ export const App: React.FC = () => {
       window.removeEventListener('amadeus:mcp-server-config-changed', onCfgChanged);
       unsub?.();
     };
-  }, [backendHealth, voiceSettings.enabled, voiceSettings.autoSpeak, desktopSensors.isGamePaused, speak]);
+  }, [isBackendOnline]);
 
   const { handleSendMessage, triggerCallGreeting } = useChatTurn({
     sessionId,

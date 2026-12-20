@@ -427,7 +427,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
       if (mem.source === 'learned') {
         learned += 1;
         learnedList.push(mem);
-      } else if (mem.source === 'custom') {
+      } else if (mem.source === 'custom' || mem.source === 'mcp_external') {
         custom += 1;
       } else {
         canonical += 1;
@@ -436,7 +436,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
         filterSource === 'all' ||
         (filterSource === 'canonical' && (mem.source === 'canonical' || !mem.source)) ||
         (filterSource === 'learned' && mem.source === 'learned') ||
-        (filterSource === 'custom' && mem.source === 'custom')
+        (filterSource === 'custom' && (mem.source === 'custom' || mem.source === 'mcp_external'))
       ) {
         filtered.push(mem);
       }
@@ -781,7 +781,8 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 filteredMemories.map((mem) => {
                   const isRecalled = recalledMemorySet.has(mem.id);
                   const isLearned = mem.source === 'learned';
-                  const isCustom = mem.source === 'custom';
+                  const isMcpExternal = mem.source === 'mcp_external';
+                  const isCustom = mem.source === 'custom' || isMcpExternal;
 
                   return (
                     <div
@@ -810,7 +811,7 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                           ) : isCustom ? (
                             <span className="text-[10px] px-2 py-0.5 bg-amber-950/80 text-amber-300 font-bold border border-amber-500/50 flex items-center gap-1">
                               <Sparkles className="w-3 h-3" />
-                              <span>{t.badgeCustom}</span>
+                              <span>{isMcpExternal ? 'MCP' : t.badgeCustom}</span>
                             </span>
                           ) : (
                             <span className="text-[10px] px-2 py-0.5 bg-zinc-900 text-zinc-400 border border-zinc-700 flex items-center gap-1 uppercase">
