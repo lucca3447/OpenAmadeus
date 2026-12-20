@@ -990,6 +990,21 @@ export class BackendService {
     return `${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}/export?format=${encodeURIComponent(format)}`;
   }
 
+  static async exportPersonaCard(
+    personaId: string,
+    format: 'png' | 'charx' = 'png'
+  ): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch(this.getPersonaExportUrl(personaId, format));
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Character card export failed (HTTP ${res.status})`);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/i);
+    const filename = match?.[1] || `${personaId}.${format}`;
+    return { blob: await res.blob(), filename };
+  }
+
   static getPersonaAvatarUrl(personaId: string): string {
     return `${BACKEND_URL}/api/personas/${encodeURIComponent(personaId)}/avatar`;
   }

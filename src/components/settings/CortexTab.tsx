@@ -159,6 +159,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
 
   const cardInputRef = useRef<HTMLInputElement | null>(null);
   const [isImportingCard, setIsImportingCard] = useState(false);
+  const [exportingCardKey, setExportingCardKey] = useState<string | null>(null);
   const [cardNotice, setCardNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingPersonaId, setDeletingPersonaId] = useState<string | null>(null);
@@ -367,6 +368,28 @@ export const CortexTab: React.FC<CortexTabProps> = ({
     }
   };
 
+  const handleExportCard = async (personaId: string, format: 'png' | 'charx') => {
+    const key = `${personaId}:${format}`;
+    setExportingCardKey(key);
+    setCardNotice(null);
+    try {
+      const { blob, filename } = await BackendService.exportPersonaCard(personaId, format);
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Character card export failed.';
+      setCardNotice({ ok: false, text: msg });
+    } finally {
+      setExportingCardKey((cur) => (cur === key ? null : cur));
+    }
+  };
+
   const handleDeleteCustomPersona = async (item: PersonaSummary) => {
     if (!item.isCustom || CANONICAL_PERSONA_IDS.has(item.id)) return;
     setDeletingPersonaId(item.id);
@@ -479,24 +502,34 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                   </p>
                 </button>
                 <div className="px-3 py-1.5 border-t border-amber-900/30 flex items-center justify-end gap-1.5 bg-black/35">
-                  <a
-                    href={BackendService.getPersonaExportUrl(item.id, 'png')}
-                    download
+                  <button
+                    type="button"
+                    disabled={exportingCardKey === `${item.id}:png`}
+                    onClick={() => void handleExportCard(item.id, 'png')}
                     title={t.cortexSec.exportPngTitle}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
                   >
-                    <Download className="w-2.5 h-2.5" />
+                    {exportingCardKey === `${item.id}:png` ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                    ) : (
+                      <Download className="w-2.5 h-2.5" />
+                    )}
                     <span>.PNG</span>
-                  </a>
-                  <a
-                    href={BackendService.getPersonaExportUrl(item.id, 'charx')}
-                    download
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingCardKey === `${item.id}:charx`}
+                    onClick={() => void handleExportCard(item.id, 'charx')}
                     title={t.cortexSec.exportCharxTitle}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
                   >
-                    <Download className="w-2.5 h-2.5" />
+                    {exportingCardKey === `${item.id}:charx` ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                    ) : (
+                      <Download className="w-2.5 h-2.5" />
+                    )}
                     <span>.CHARX</span>
-                  </a>
+                  </button>
                 </div>
               </div>
             );
@@ -605,24 +638,34 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                     </button>
                     <div className="px-2.5 py-1.5 border-t border-amber-900/30 flex items-center justify-between gap-1.5 bg-black/35">
                       <div className="flex items-center gap-1.5">
-                        <a
-                          href={BackendService.getPersonaExportUrl(item.id, 'png')}
-                          download
+                        <button
+                          type="button"
+                          disabled={exportingCardKey === `${item.id}:png`}
+                          onClick={() => void handleExportCard(item.id, 'png')}
                           title={t.cortexSec.exportPngTitle}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
                         >
-                          <Download className="w-2.5 h-2.5" />
+                          {exportingCardKey === `${item.id}:png` ? (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                          ) : (
+                            <Download className="w-2.5 h-2.5" />
+                          )}
                           <span>.PNG</span>
-                        </a>
-                        <a
-                          href={BackendService.getPersonaExportUrl(item.id, 'charx')}
-                          download
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingCardKey === `${item.id}:charx`}
+                          onClick={() => void handleExportCard(item.id, 'charx')}
                           title={t.cortexSec.exportCharxTitle}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-amber-900/50 text-[9px] font-mono text-zinc-400 hover:text-amber-200 hover:border-orange-400/70 disabled:opacity-50"
                         >
-                          <Download className="w-2.5 h-2.5" />
+                          {exportingCardKey === `${item.id}:charx` ? (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
+                          ) : (
+                            <Download className="w-2.5 h-2.5" />
+                          )}
                           <span>.CHARX</span>
-                        </a>
+                        </button>
                       </div>
                       {isConfirmingDelete ? (
                         <div className="flex items-center gap-1">
