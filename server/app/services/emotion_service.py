@@ -116,7 +116,7 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
             title = parts[0]
             content = parts[1] if len(parts) == 2 else " | ".join(parts[1:-1]).strip()
             emo_w = (parts[-1] if len(parts) >= 3 else "") or "Factual"
-            placeholder_re = r"(?i)^(t[íi]tulo curto|fato memorizado|sentimento|short title|fact in full sentence|sentiment|タイトル|事実|感情)$"
+            placeholder_re = r"(?i)^(t[íi]tulo(?:\s+curto)?|fato\s+(?:memorizado|em\s+1\s+frase)|sentimento|tom|short\s+title|title|fact\s+in\s+full\s+sentence|one-sentence\s+fact|sentiment|tone|タイトル|題名|事実|一文の事実|感情)$"
             noise_re = r"(?i)\b(testou a capacidade|testando.*rea[çc][õo]es|teste de debugging|neurocientista kurisu|amadeus kurisu)\b"
             if (
                 title

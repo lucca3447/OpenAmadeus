@@ -646,6 +646,16 @@ def card_json_to_persona(
             if k in ("pt", "en", "ja") and isinstance(v, str) and v.strip():
                 descriptions_map[k] = _clean_text(v, 300)
 
+    system_prompts_map: Dict[str, str] = {}
+    if isinstance(oa_ext.get("systemPrompts"), dict):
+        for k, v in oa_ext["systemPrompts"].items():
+            if k in ("pt", "en", "ja") and isinstance(v, str) and v.strip():
+                cleaned_sp = _clean_text(v, MAX_SYSTEM_PROMPT_CHARS)
+                if cleaned_sp:
+                    if "<!--emotion:" not in cleaned_sp:
+                        cleaned_sp = f"{cleaned_sp}\n\n{_VISUAL_DIRECTIVE_BLOCK}"[:MAX_SYSTEM_PROMPT_CHARS]
+                    system_prompts_map[k] = cleaned_sp
+
     tags: List[str] = []
     if isinstance(data.get("tags"), list):
         tags = [_clean_text(t, 48) for t in data["tags"][:32] if isinstance(t, str) and t.strip()]
@@ -688,6 +698,7 @@ def card_json_to_persona(
         "avatarPrefix": "CRS_JLD_",
         "cardSpec": spec,
         "systemPrompt": system_prompt,
+        **({"systemPrompts": system_prompts_map} if system_prompts_map else {}),
         "lorebook": lorebook,
         "memories": [],
         "cardData": card_data_preserved,
@@ -901,6 +912,13 @@ def _build_export_payloads(persona: Dict[str, Any], *, include_charx_asset: bool
     nickname = str(card_data.get("nickname") or persona.get("codeName") or name)
 
     char_book = _build_character_book_for_export(persona)
+    raw_sys_prompts = persona.get("systemPrompts")
+    exported_sys_prompts: Dict[str, str] = {}
+    if isinstance(raw_sys_prompts, dict):
+        for k, v in raw_sys_prompts.items():
+            if k in ("pt", "en", "ja") and isinstance(v, str) and v.strip():
+                exported_sys_prompts[k] = _clean_text(v, MAX_SYSTEM_PROMPT_CHARS)
+
     oa_ext = {
         "id": pid,
         "codeName": persona.get("codeName") or name,
@@ -909,6 +927,7 @@ def _build_export_payloads(persona: Dict[str, Any], *, include_charx_asset: bool
         "canonScope": persona.get("canonScope") or "custom_card",
         "description": persona.get("description") or "",
         "descriptions": persona.get("descriptions") or {},
+        **({"systemPrompts": exported_sys_prompts} if exported_sys_prompts else {}),
     }
 
     base_data: Dict[str, Any] = {

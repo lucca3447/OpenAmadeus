@@ -463,6 +463,31 @@ class TestCharacterCards(unittest.TestCase):
         )
         self.assertEqual(r_del_form.status_code, 403)
 
+    def test_ccv3_roundtrip_preserves_openamadeus_system_prompts_and_lore_metadata(self):
+        for fmt, ext in (("png", "png"), ("charx", "charx")):
+            r_exp = self.client.get(f"/api/personas/amadeus_kurisu/export?format={fmt}")
+            self.assertEqual(r_exp.status_code, 200, r_exp.text)
+
+            pid = f"amadeus_rt_{fmt}"
+            r_imp = self.client.post(
+                f"/api/personas/import?persona_id={pid}",
+                content=r_exp.content,
+                headers={"Content-Type": "application/octet-stream", "X-Filename": f"amadeus.{ext}"},
+            )
+            self.assertEqual(r_imp.status_code, 200, r_imp.text)
+
+            r_get = self.client.get(f"/api/personas/{pid}")
+            self.assertEqual(r_get.status_code, 200, r_get.text)
+            doc = r_get.json()
+            self.assertIn("systemPrompts", doc)
+            for lang in ("en", "pt", "ja"):
+                self.assertIn(lang, doc["systemPrompts"])
+                self.assertIn("<!--emotion:", doc["systemPrompts"][lang])
+            self.assertIn("pt", doc.get("descriptions") or {})
+            fw = next(e for e in doc.get("lorebook") or [] if "Nakabachi" in e["title"] or "Paterna" in e["title"])
+            self.assertEqual(fw.get("cooldownTurns"), 40)
+            self.assertEqual(fw.get("minRapportTier"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

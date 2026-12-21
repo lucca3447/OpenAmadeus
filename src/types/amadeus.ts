@@ -245,6 +245,7 @@ export interface PersonaSummary {
 
 export interface PersonaProfile extends PersonaSummary {
   systemPrompt: string;
+  systemPrompts?: Record<string, string>;
   languageProfiles?: Record<string, string>;
   canonicalVoicePrompt?: string;
   memories: MemoryItem[];
