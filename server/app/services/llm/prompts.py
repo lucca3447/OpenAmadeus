@@ -892,7 +892,7 @@ def build_system_prompt(
         has_cross_lang = any((ex.get("lang") or lang_code) != lang_code for ex in exemplars)
         ex_lines = [f"{speaker_op}: \"{ex['user']}\"\n{speaker_asst}: \"{ex['assistant']}\"" for ex in exemplars]
         if lang_code == "en":
-            header = f"[VOICE & CADENCE EXEMPLARS — {persona_name.upper()}]"
+            header = f"[VOICE & CADENCE EXEMPLARS — {persona_name.upper()}]" + (" (adapt tone/attitude naturally into English)" if has_cross_lang else "")
         elif lang_code == "ja":
             header = f"[対話トーン参照サンプル — {persona_name}]" + ("（※英語サンプルはニュアンスのみ日本語で自然に表現すること）" if has_cross_lang else "")
         else:

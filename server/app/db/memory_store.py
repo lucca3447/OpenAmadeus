@@ -287,12 +287,19 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 "SELECT id, dataset_hash, lang FROM exemplars WHERE persona_id = ? AND source_tag = ?",
                 (pid, tag),
             ).fetchall()
-
-        existing_ids = [r["id"] for r in existing_rows]
-        if len(existing_rows) == total_lines and total_lines > 0:
-            first = existing_rows[0]
-            if first["dataset_hash"] == dataset_hash and first["lang"]:
-                return
+            existing_ids = [r["id"] for r in existing_rows]
+            if len(existing_rows) == total_lines and total_lines > 0:
+                if all(r["dataset_hash"] == dataset_hash and r["lang"] for r in existing_rows):
+                    vec_matched = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM exemplars_vec v "
+                            "JOIN exemplars e ON e.id = v.exemplar_id "
+                            "WHERE e.persona_id = ? AND e.source_tag = ?",
+                            (pid, tag),
+                        ).fetchone()[0]
+                    )
+                    if vec_matched == total_lines:
+                        return
 
         parsed_rows: List[Dict[str, Any]] = []
         for idx, line in enumerate(lines):
@@ -443,24 +450,35 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             except Exception:
                 pass
 
-            # Backfill remaining slots for the same persona (EN mined VN cadence exemplars or <!--ja:--> tagged ones)
+            # Backfill remaining slots: exhaust same-language relaxed matches before any cross-lang fallback
             if len(candidates) < n_results and eff_pid:
                 seen_asst = {c[1]["assistant"] for c in candidates}
-                backfill_queries: List[Tuple[Dict[str, Any], float]] = []
-                if require_ja:
+                backfill_queries: List[Tuple[Dict[str, Any], float, float]] = []
+                if eff_lang:
+                    same_base: Dict[str, Any] = {"persona_id": eff_pid, "lang": eff_lang}
+                    if require_ja:
+                        same_base["has_ja"] = True
+                    same_intent_limit = max(max_distance, 1.95 if require_ja else 1.85)
+                    same_general_limit = max(max_distance, 1.95 if require_ja else 1.70)
                     if intent:
-                        backfill_queries.append(({"persona_id": eff_pid, "has_ja": True, "intent": intent}, max(max_distance, 1.95)))
-                    backfill_queries.append(({"persona_id": eff_pid, "has_ja": True}, max(max_distance, 1.95)))
-                elif eff_lang and eff_lang != "en":
+                        backfill_queries.append(({**same_base, "intent": intent}, same_intent_limit, 0.25))
+                    backfill_queries.append((same_base, same_general_limit, 0.25))
+                    # Only fall back to English VN cadence when require_ja=False (prevents PT->EN leakage on canonicalVoice)
+                    if not require_ja and eff_lang != "en":
+                        if intent:
+                            backfill_queries.append(({"persona_id": eff_pid, "lang": "en", "intent": intent}, max(max_distance, 1.95), 0.0))
+                        backfill_queries.append(({"persona_id": eff_pid, "lang": "en"}, max(max_distance, 1.85), 0.0))
+                elif require_ja:
                     if intent:
-                        backfill_queries.append(({"persona_id": eff_pid, "lang": "en", "intent": intent}, max(max_distance, 1.95)))
-                    backfill_queries.append(({"persona_id": eff_pid, "lang": "en"}, max(max_distance, 1.85)))
-                for fb_filters, fb_limit in backfill_queries:
+                        backfill_queries.append(({"persona_id": eff_pid, "has_ja": True, "intent": intent}, max(max_distance, 1.95), 0.0))
+                    backfill_queries.append(({"persona_id": eff_pid, "has_ja": True}, max(max_distance, 1.95), 0.0))
+
+                for fb_filters, fb_limit, fb_bonus in backfill_queries:
                     if len(candidates) >= n_results:
                         break
                     try:
                         fb_rows = self._run_exemplar_query(query, query_vec, fetch_limit, fb_filters)
-                        for score, item in _collect(fb_rows, dist_limit=fb_limit, lang_bonus=0.0):
+                        for score, item in _collect(fb_rows, dist_limit=fb_limit, lang_bonus=fb_bonus):
                             if item["assistant"] not in seen_asst:
                                 candidates.append((score, item))
                                 seen_asst.add(item["assistant"])

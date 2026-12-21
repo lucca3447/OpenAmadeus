@@ -283,6 +283,93 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
         self.assertEqual(fw.get("cooldownTurns"), 40)
         self.assertEqual(fw.get("minRapportTier"), 3)
 
+    def test_lifespan_reseed_replaces_legacy_exemplars_idempotently(self):
+        import json
+        from unittest.mock import patch
+        from app.core import lifespan as lifespan_mod
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = Path(tmp)
+            store = MemoryStore(sqlite_path=tmp_path / "legacy.db", chroma_dir=None)
+
+            # Populate DB with legacy exemplars (more rows than current pack + old hash)
+            legacy_pack = tmp_path / "legacy.jsonl"
+            legacy_rows = [
+                json.dumps({
+                    "persona_id": "amadeus_kurisu",
+                    "lang": "pt",
+                    "intent": "casual",
+                    "messages": [
+                        {"role": "user", "content": f"legacy prompt {i}"},
+                        {"role": "assistant", "content": f"<!--emotion:neutral--> legacy reply {i}"},
+                    ],
+                })
+                for i in range(30)
+            ]
+            legacy_pack.write_text("\n".join(legacy_rows) + "\n", encoding="utf-8")
+            store.seed_exemplars(legacy_pack, persona_id="amadeus_kurisu", source_tag="curated")
+            self.assertEqual(store.get_exemplar_count(), 30)
+
+            with patch.object(lifespan_mod, "memory_store", store):
+                lifespan_mod._seed_and_status_sync()
+                with store._conn() as conn:
+                    ex_1 = int(conn.execute("SELECT COUNT(*) FROM exemplars").fetchone()[0])
+                    vec_1 = int(conn.execute("SELECT COUNT(*) FROM exemplars_vec").fetchone()[0])
+                    legacy_left = int(conn.execute("SELECT COUNT(*) FROM exemplars WHERE user_text LIKE 'legacy prompt%'").fetchone()[0])
+                self.assertGreater(ex_1, 0)
+                self.assertEqual(ex_1, vec_1)
+                self.assertEqual(legacy_left, 0)
+
+                # Simulate partial vec corruption and verify second startup heals idempotently
+                with store._conn() as conn:
+                    conn.execute("DELETE FROM exemplars_vec WHERE exemplar_id = 'amadeus_kurisu_curated_ex_0'")
+                    conn.commit()
+                lifespan_mod._seed_and_status_sync()
+                with store._conn() as conn:
+                    ex_2 = int(conn.execute("SELECT COUNT(*) FROM exemplars").fetchone()[0])
+                    vec_2 = int(conn.execute("SELECT COUNT(*) FROM exemplars_vec").fetchone()[0])
+                self.assertEqual(ex_2, ex_1)
+                self.assertEqual(vec_2, ex_1)
+
+    def test_multilingual_exemplar_retrieval_prioritizes_same_lang_and_blocks_ja_leak(self):
+        from app.core.config import TRAINING_DIR
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            store = MemoryStore(sqlite_path=Path(tmp) / "multi.db", chroma_dir=None)
+            for pid in ("amadeus_kurisu", "makise_kurisu", "amadeus_real"):
+                for tag, path in (
+                    ("curated", TRAINING_DIR / f"exemplars_{pid}.jsonl"),
+                    ("vn_local", TRAINING_DIR / f"exemplars_{pid}_local.jsonl"),
+                ):
+                    if path.exists():
+                        store.seed_exemplars(path, persona_id=pid, source_tag=tag)
+
+            queries = {
+                "pt": "Deu erro de null pointer nesse código Python",
+                "en": "My Python code keeps throwing a timeout bug",
+                "ja": "Pythonのコードでバグが出て動かないんだ",
+            }
+            for pid in ("amadeus_kurisu", "makise_kurisu", "amadeus_real"):
+                for qlang, qtext in queries.items():
+                    intent = classify_turn_intent(qtext)
+                    hits = store.search_exemplars(
+                        qtext, n_results=3, max_distance=1.15, lang=qlang, persona_id=pid, intent=intent, require_ja=False
+                    )
+                    self.assertGreaterEqual(len(hits), 1, f"{pid}/{qlang} returned 0 hits")
+                    self.assertTrue(all(h["lang"] == qlang for h in hits), f"{pid}/{qlang} leaked {[h['lang'] for h in hits]}")
+
+                # canonicalVoice=True on EN must NEVER leak Portuguese exemplars
+                en_ja_hits = store.search_exemplars(
+                    queries["en"], n_results=3, max_distance=1.15, lang="en", persona_id=pid, intent="science", require_ja=True
+                )
+                self.assertTrue(all(h["lang"] == "en" for h in en_ja_hits), f"{pid}/en+ja leaked {[h['lang'] for h in en_ja_hits]}")
+                # canonicalVoice=True on PT must stay 100% PT with <!--ja:-->
+                pt_ja_hits = store.search_exemplars(
+                    queries["pt"], n_results=3, max_distance=1.15, lang="pt", persona_id=pid, intent="science", require_ja=True
+                )
+                self.assertGreaterEqual(len(pt_ja_hits), 1)
+                self.assertTrue(all(h["lang"] == "pt" and "<!--ja:" in h["assistant"] for h in pt_ja_hits))
+
 
 if __name__ == "__main__":
     unittest.main()
