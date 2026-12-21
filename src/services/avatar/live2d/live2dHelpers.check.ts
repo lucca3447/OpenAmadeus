@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {
   mapBehaviorFrameToCubismParams,
+  resolveLive2DBlushExpression,
   resolveLive2DExpressionForEmotion,
   resolveLive2DMotionGroup,
+  resolveLive2DMotionTarget,
 } from './behaviorMapper.ts';
 import {
   classifyLive2DPointToTouchZone,
@@ -17,9 +19,18 @@ import {
   LIVE2D_SANDBOX_CSP,
   parseSandboxMessage,
 } from './protocol.ts';
-import { CubismExpressionPlayer, evaluateCubismMotionCurve } from './cubismMotion.ts';
+import {
+  applyBehaviorParamsWithMotionBlend,
+  CubismExpressionPlayer,
+  CubismMotionPlayer,
+  evaluateCubismMotionCurve,
+} from './cubismMotion.ts';
 import { CubismPhysicsEvaluator } from './cubismPhysics.ts';
-import { resolveModelRenderOrders, sortDrawableIndicesByRenderOrder } from './webgl2Renderer.ts';
+import {
+  computeSafeTextureDimensions,
+  resolveModelRenderOrders,
+  sortDrawableIndicesByRenderOrder,
+} from './webgl2Renderer.ts';
 import { createZeroArkitBlendshapes, type BehaviorFrame } from '../types.ts';
 import type { Live2DCoreModel, Live2DHitRegion } from './types.ts';
 
@@ -92,6 +103,46 @@ function makeFrame(overrides: Partial<BehaviorFrame> = {}): BehaviorFrame {
   assert.equal(resolveLive2DExpressionForEmotion('neutral', ['Smile', 'Flustered']), null);
   assert.equal(resolveLive2DMotionGroup({ kind: 'touch', zone: 'head' }, ['Idle', 'TapHead', 'TapBody']), 'TapHead');
   assert.equal(resolveLive2DMotionGroup({ kind: 'idle' }, ['Idle', 'TapBody']), 'Idle');
+
+  // Extra vowel & mouth parameters are emitted only when exposed in availableParamIds
+  assert.equal(params.ParamA, undefined);
+  assert.equal(params.ParamSilence, undefined);
+
+  const vowelBlend = createZeroArkitBlendshapes();
+  vowelBlend.mouthPucker = 0.6;
+  vowelBlend.tongueOut = 0.4;
+  const vowelFrame = makeFrame({
+    blendshapes: vowelBlend,
+    visemes: { aa: 0.7, ih: 0.1, ou: 0.2, ee: 0, oh: 0 },
+    voiceAmp: 0.6,
+  });
+  const vowelParams = mapBehaviorFrameToCubismParams(vowelFrame, {
+    availableParamIds: new Set([
+      'ParamA',
+      'ParamI',
+      'ParamU',
+      'ParamE',
+      'ParamO',
+      'ParamSilence',
+      'ParamRound',
+      'ParamTongue',
+    ]),
+  });
+  assert.ok(Math.abs(vowelParams.ParamA - 0.7 * 0.63) < 1e-6);
+  assert.ok(Math.abs(vowelParams.ParamI - 0.1 * 0.63) < 1e-6);
+  assert.ok(Math.abs(vowelParams.ParamU - 0.2 * 0.63) < 1e-6);
+  assert.equal(vowelParams.ParamE, 0);
+  assert.equal(vowelParams.ParamO, 0);
+  assert.ok(Math.abs(vowelParams.ParamSilence - 0.37) < 1e-6);
+  assert.ok(Math.abs(vowelParams.ParamRound - 0.6) < 1e-6);
+  assert.ok(Math.abs(vowelParams.ParamTongue - 0.4) < 1e-6);
+
+  // Silent frame drives ParamSilence to 1.0
+  const silentParams = mapBehaviorFrameToCubismParams(makeFrame(), {
+    availableParamIds: ['ParamSilence', 'ParamA'],
+  });
+  assert.equal(silentParams.ParamSilence, 1.0);
+  assert.equal(silentParams.ParamA, 0);
 }
 
 // 2. HitAreas -> 7 canonical TouchZones + synchronous click-through (zero gl.readPixels)
@@ -170,6 +221,40 @@ function makeFrame(overrides: Partial<BehaviorFrame> = {}): BehaviorFrame {
     token,
   );
   assert.equal(okMsg?.type, 'sandboxBooted');
+
+  // Verify `ready` preserves parameterIds and motionEntries intact
+  const readyMsg = parseSandboxMessage(
+    {
+      source: fakeWin,
+      origin: 'null',
+      data: {
+        type: 'ready',
+        sessionToken: token,
+        meta: {
+          coreVersion: '5.0.0',
+          runtimeKind: 'cubism_core',
+          mocVersion: 5,
+          parameterCount: 2,
+          parameterIds: ['ParamAngleX', 'ParamA'],
+          drawableCount: 1,
+          partCount: 1,
+          expressions: ['Flustered', 'Blush Warm'],
+          motionGroups: { Posture: 4, nod: 2 },
+          motionEntries: { Posture: ['Settle', 'Aside', 'Consider', 'Lean'], nod: ['nod', 'nod2'] },
+          hitAreas: [],
+          hasPhysics: true,
+        },
+        hitRegions: [],
+      },
+    },
+    fakeWin,
+    token,
+  );
+  assert.equal(readyMsg?.type, 'ready');
+  if (readyMsg?.type === 'ready') {
+    assert.deepEqual(readyMsg.meta.parameterIds, ['ParamAngleX', 'ParamA']);
+    assert.deepEqual(readyMsg.meta.motionEntries?.Posture, ['Settle', 'Aside', 'Consider', 'Lean']);
+  }
 
   const errWithStack = parseSandboxMessage(
     {
@@ -314,6 +399,259 @@ function makeFrame(overrides: Partial<BehaviorFrame> = {}): BehaviorFrame {
   } as unknown as Live2DCoreModel;
   assert.deepEqual(sortDrawableIndicesByRenderOrder([0, 1, 2], resolveModelRenderOrders(fallbackModel)), [1, 2, 0]);
   assert.deepEqual(sortDrawableIndicesByRenderOrder([0, 1, 2], null), [0, 1, 2]);
+}
+
+// 6. Kurisu-08-Undertone layered expressions, blush overlays, and canonical motion mapping
+{
+  const kurisuExprs = [
+    'Skeptical',
+    'Pout',
+    'Concern',
+    'Smirk',
+    'Flustered',
+    'Pleased',
+    'Surprise',
+    'Laugh',
+    'Listening',
+    'Really?',
+    'Enough.',
+    'Quiet relief',
+    'Blush Clear',
+    'Blush Soft',
+    'Blush Warm',
+  ];
+
+  // Must NEVER match `Blush Clear` for blushing; must pick `Flustered` on base layer + `Blush Warm` on blush layer
+  assert.equal(resolveLive2DExpressionForEmotion('blushing', kurisuExprs), 'Flustered');
+  assert.equal(resolveLive2DExpressionForEmotion('tsundere', kurisuExprs), 'Pout');
+  assert.equal(resolveLive2DExpressionForEmotion('stern', kurisuExprs), 'Enough.');
+  assert.equal(resolveLive2DExpressionForEmotion('disdain', kurisuExprs), 'Really?');
+  assert.equal(resolveLive2DExpressionForEmotion('eyes_closed', kurisuExprs), 'Quiet relief');
+  assert.equal(resolveLive2DExpressionForEmotion('neutral', kurisuExprs), null);
+  assert.equal(resolveLive2DExpressionForEmotion('neutral', kurisuExprs, { isListening: true }), 'Listening');
+
+  // Independent blush overlay resolver
+  assert.equal(resolveLive2DBlushExpression({ tsundereActive: false, rapport: 0.4, emotion: 'neutral' }, kurisuExprs), 'Blush Clear');
+  assert.equal(resolveLive2DBlushExpression({ tsundereActive: true, rapport: 0.4, emotion: 'neutral' }, kurisuExprs), 'Blush Soft');
+  assert.equal(resolveLive2DBlushExpression({ tsundereActive: true, rapport: 0.7, emotion: 'puzzled' }, kurisuExprs), 'Blush Warm');
+  assert.equal(resolveLive2DBlushExpression({ tsundereActive: false, rapport: 0.4, emotion: 'blushing' }, kurisuExprs), 'Blush Warm');
+  // Generic models without tiered blush overlays return null
+  assert.equal(resolveLive2DBlushExpression({ tsundereActive: true, rapport: 0.9, emotion: 'blushing' }, ['Smile', 'Blush']), null);
+
+  // Layered CubismExpressionPlayer stacks base + blush independently
+  const layerModel = {
+    parameters: {
+      count: 2,
+      ids: ['ParamMouthForm', 'ParamBlush'],
+      minimumValues: new Float32Array([-1, 0]),
+      maximumValues: new Float32Array([1, 1]),
+      defaultValues: new Float32Array([0, 0]),
+      values: new Float32Array([0, 0]),
+    },
+    parts: { count: 0, ids: [], opacities: new Float32Array(0) },
+    drawables: {} as Live2DCoreModel['drawables'],
+    canvasinfo: { CanvasWidth: 2000, CanvasHeight: 2000, PixelsPerUnit: 1000, CanvasOriginX: 1000, CanvasOriginY: 1000 },
+    update() {},
+  } as Live2DCoreModel;
+  const layerMap = new Map([
+    ['ParamMouthForm', 0],
+    ['ParamBlush', 1],
+  ]);
+  const layeredPlayer = new CubismExpressionPlayer([
+    {
+      name: 'Pout',
+      jsonText: JSON.stringify({ FadeInTime: 0.05, Parameters: [{ Id: 'ParamMouthForm', Value: -1, Blend: 'Overwrite' }] }),
+    },
+    {
+      name: 'Blush Warm',
+      jsonText: JSON.stringify({ FadeInTime: 0.05, Parameters: [{ Id: 'ParamBlush', Value: 0.71, Blend: 'Overwrite' }] }),
+    },
+  ]);
+  layeredPlayer.setExpression('Pout', 'base');
+  layeredPlayer.setExpression('Blush Warm', 'blush');
+  layeredPlayer.apply(layerModel, layerMap, 0.05);
+  assert.ok(Math.abs(layerModel.parameters.values[0] - -1) < 1e-5);
+  assert.ok(Math.abs(layerModel.parameters.values[1] - 0.71) < 1e-5);
+
+  // Canonical motion mapping for Kurisu-08-Undertone (Posture[0..3] + gestures + reactions)
+  const kurisuGroups = [
+    'Breathe',
+    'Posture',
+    'hello',
+    'nod',
+    'tilt',
+    'shake',
+    'startle',
+    'wink',
+    'giggle',
+    'shy',
+    'sigh',
+    'Brighten',
+    'Flustered',
+    'Pleased',
+    'Listening',
+    'Really',
+    'Enough',
+    'There',
+  ];
+  const kurisuEntries = {
+    Posture: ['Settle', 'Aside', 'Consider', 'Lean'],
+    nod: ['nod', 'nod2'],
+  };
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'posture', posture: 'Settle' }, kurisuGroups, kurisuEntries), { group: 'Posture', index: 0 });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'posture', posture: 'Aside' }, kurisuGroups, kurisuEntries), { group: 'Posture', index: 1 });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'posture', posture: 'Consider' }, kurisuGroups, kurisuEntries), { group: 'Posture', index: 2 });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'posture', posture: 'Lean' }, kurisuGroups, kurisuEntries), { group: 'Posture', index: 3 });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'pose', pose: 'crossed_arms' }, kurisuGroups, kurisuEntries), { group: 'Posture', index: 2 });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'gesture', gesture: 'nod' }, kurisuGroups, kurisuEntries), { group: 'nod' });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'reaction', reaction: "I'm listening" }, kurisuGroups, kurisuEntries), { group: 'Listening' });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'reaction', reaction: 'Really?' }, kurisuGroups, kurisuEntries), { group: 'Really' });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'reaction', reaction: 'Enough.' }, kurisuGroups, kurisuEntries), { group: 'Enough' });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'reaction', reaction: 'There you are' }, kurisuGroups, kurisuEntries), { group: 'There' });
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'idle' }, kurisuGroups, kurisuEntries), { group: 'Breathe' });
+  // Generic fallback on a classic model without Kurisu-08 names
+  assert.deepEqual(resolveLive2DMotionTarget({ kind: 'touch', zone: 'head', tier: 'tsundere' }, ['Idle', 'TapHead', 'TapBody']), { group: 'TapHead' });
+}
+
+// 7. Motion-aware additive blending & deterministic index selection in CubismMotionPlayer
+{
+  const blendModel = {
+    parameters: {
+      count: 4,
+      ids: ['ParamAngleY', 'ParamMouthOpenY', 'ParamA', 'ParamBreath'],
+      minimumValues: new Float32Array([-30, 0, 0, 0]),
+      maximumValues: new Float32Array([30, 1, 1, 1]),
+      defaultValues: new Float32Array([0, 0, 0, 0]),
+      values: new Float32Array([0, 0, 0, 0]),
+    },
+    parts: { count: 0, ids: [], opacities: new Float32Array(0) },
+    drawables: {} as Live2DCoreModel['drawables'],
+    canvasinfo: { CanvasWidth: 2000, CanvasHeight: 2000, PixelsPerUnit: 1000, CanvasOriginX: 1000, CanvasOriginY: 1000 },
+    update() {},
+  } as Live2DCoreModel;
+  const blendMap = new Map([
+    ['ParamAngleY', 0],
+    ['ParamMouthOpenY', 1],
+    ['ParamA', 2],
+    ['ParamBreath', 3],
+  ]);
+  const makeMotion = (angleVal: number) =>
+    JSON.stringify({
+      Meta: { Duration: 2.0, FadeInTime: 0.05, FadeOutTime: 0.05, Loop: false },
+      Curves: [
+        { Target: 'Parameter', Id: 'ParamAngleY', Segments: [0, angleVal, 0, 2, angleVal] },
+        { Target: 'Parameter', Id: 'ParamMouthOpenY', Segments: [0, 0.1, 0, 2, 0.1] },
+        { Target: 'Parameter', Id: 'ParamA', Segments: [0, 0.05, 0, 2, 0.05] },
+        { Target: 'Parameter', Id: 'ParamBreath', Segments: [0, 0.2, 0, 2, 0.2] },
+      ],
+    });
+
+  const motionPlayer = new CubismMotionPlayer([
+    { group: 'Posture', index: 0, name: 'Settle', jsonText: makeMotion(-2) },
+    { group: 'Posture', index: 1, name: 'Aside', jsonText: makeMotion(4) },
+    { group: 'Posture', index: 2, name: 'Consider', jsonText: makeMotion(-12) },
+    { group: 'Posture', index: 3, name: 'Lean', jsonText: makeMotion(8) },
+  ]);
+
+  // Explicit index selects Posture[2] (Consider) deterministically
+  assert.equal(motionPlayer.play('Posture', 2, false), true);
+  assert.deepEqual(motionPlayer.activeMotionInfo, { group: 'Posture', index: 2, name: 'Consider' });
+  assert.deepEqual(motionPlayer.entrySummary.Posture, ['Settle', 'Aside', 'Consider', 'Lean']);
+
+  const weights = motionPlayer.apply(blendModel, blendMap, new Map(), 0.05);
+  assert.equal(weights.get(0), 1);
+
+  applyBehaviorParamsWithMotionBlend(
+    blendModel,
+    blendMap,
+    { ParamAngleY: 4, ParamMouthOpenY: 0.85, ParamA: 0.55, ParamBreath: 0.72 },
+    weights,
+  );
+  // Motion (-12) is preserved + 25% attenuated behavior delta (+4 * 0.25 = +1) => -11
+  assert.ok(Math.abs(blendModel.parameters.values[0] - -11) < 1e-5);
+  // Mouth, vowel, and breath channels remain 100% free
+  assert.ok(Math.abs(blendModel.parameters.values[1] - 0.85) < 1e-5);
+  assert.ok(Math.abs(blendModel.parameters.values[2] - 0.55) < 1e-5);
+  assert.ok(Math.abs(blendModel.parameters.values[3] - 0.72) < 1e-5);
+}
+
+// 8. Safe 8K texture downscale calculation
+{
+  assert.deepEqual(computeSafeTextureDimensions(8192, 8192, 16384), { width: 8192, height: 8192, scaled: false });
+  assert.deepEqual(computeSafeTextureDimensions(8192, 8192, 8192), { width: 8192, height: 8192, scaled: false });
+  assert.deepEqual(computeSafeTextureDimensions(8192, 8192, 4096), { width: 4096, height: 4096, scaled: true });
+  assert.deepEqual(computeSafeTextureDimensions(8192, 4096, 4096), { width: 4096, height: 2048, scaled: true });
+}
+
+// 9. Physics Meta.Fps (30 Hz) rate-invariance across 30/60/120 Hz & resting gravity stability
+{
+  const physJson = JSON.stringify({
+    Version: 3,
+    Meta: { Fps: 30, EffectiveForces: { Gravity: { X: 0, Y: -1 }, Wind: { X: 0, Y: 0 } } },
+    PhysicsSettings: [
+      {
+        Id: 'PhysicsSetting1',
+        Input: [{ Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 100, Type: 'X', Reflect: false }],
+        Output: [{ Destination: { Target: 'Parameter', Id: 'ParamHairFront' }, VertexIndex: 1, Scale: 1.29, Weight: 100, Type: 'Angle', Reflect: false }],
+        Vertices: [
+          { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 1, Acceleration: 1, Radius: 0 },
+          { Position: { X: 0, Y: 6.5 }, Mobility: 0.9, Delay: 0.8, Acceleration: 1.2, Radius: 6.5 },
+        ],
+        Normalization: {
+          Position: { Minimum: -10, Default: 0, Maximum: 10 },
+          Angle: { Minimum: -10, Default: 0, Maximum: 10 },
+        },
+      },
+    ],
+  });
+
+  const makePhysModel = (angleX: number) =>
+    ({
+      parameters: {
+        count: 2,
+        ids: ['ParamAngleX', 'ParamHairFront'],
+        minimumValues: new Float32Array([-30, -1]),
+        maximumValues: new Float32Array([30, 1]),
+        defaultValues: new Float32Array([0, 0]),
+        values: new Float32Array([angleX, 0]),
+      },
+      parts: { count: 0, ids: [], opacities: new Float32Array(0) },
+      drawables: {} as Live2DCoreModel['drawables'],
+      canvasinfo: { CanvasWidth: 2000, CanvasHeight: 2000, PixelsPerUnit: 1000, CanvasOriginX: 1000, CanvasOriginY: 1000 },
+      update() {},
+    }) as Live2DCoreModel;
+
+  const pMap = new Map([
+    ['ParamAngleX', 0],
+    ['ParamHairFront', 1],
+  ]);
+
+  // Resting model at neutral AngleX=0 must have zero sideways gravity drift
+  const restModel = makePhysModel(0);
+  const restPhys = new CubismPhysicsEvaluator(physJson, pMap);
+  assert.equal(restPhys.targetFps, 30);
+  for (let i = 0; i < 30; i++) {
+    restModel.parameters.values[1] = 0;
+    restPhys.evaluate(restModel, 1 / 30);
+  }
+  assert.ok(Math.abs(restModel.parameters.values[1]) < 1e-5);
+
+  // Rate-invariance: 10 steps at 30 Hz === 20 steps at 60 Hz === 40 steps at 120 Hz
+  const runAtFps = (fps: number, steps: number): number => {
+    const m = makePhysModel(18);
+    const p = new CubismPhysicsEvaluator(physJson, pMap);
+    for (let i = 0; i < steps; i++) {
+      m.parameters.values[1] = 0;
+      p.evaluate(m, 1 / fps);
+    }
+    return m.parameters.values[1];
+  };
+  const out30 = runAtFps(30, 10);
+  const out60 = runAtFps(60, 20);
+  const out120 = runAtFps(120, 40);
+  assert.ok(Math.abs(out30) > 0.01);
+  assert.ok(Math.abs(out30 - out60) < 1e-5, `30Hz (${out30}) vs 60Hz (${out60}) diverged`);
+  assert.ok(Math.abs(out30 - out120) < 1e-5, `30Hz (${out30}) vs 120Hz (${out120}) diverged`);
 }
 
 console.log('live2dHelpers.check.ts: all checks passed');

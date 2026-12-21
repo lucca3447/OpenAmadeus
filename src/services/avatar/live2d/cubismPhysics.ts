@@ -69,6 +69,8 @@ interface RigRuntime {
   particles: ParticleState[];
   inputParamIdx: number[];
   outputParamIdx: number[];
+  prevOutputs: Float32Array;
+  currOutputs: Float32Array;
 }
 
 function normalizeValue(
@@ -95,7 +97,8 @@ function normalizeValue(
 
 /**
  * Clean-room Live2D `.physics3.json` 2D pendulum chain evaluator (AGPL-3.0-or-later).
- * Drives hair, tie, coat, and accessory secondary motion at 60 FPS with bounded `dt`.
+ * Runs a fixed-timestep accumulator at the `.physics3.json` declared `Meta.Fps` (e.g. 30 Hz)
+ * with linear output interpolation so hair/tie/coat physics never accelerates on 60+ Hz displays.
  */
 export class CubismPhysicsEvaluator {
   private readonly rigs: RigRuntime[] = [];
@@ -103,6 +106,9 @@ export class CubismPhysicsEvaluator {
   private readonly gravityY: number;
   private readonly windX: number;
   private readonly windY: number;
+  private readonly fps: number;
+  private readonly fixedDt: number;
+  private accumulator = 0;
 
   constructor(jsonText: string, paramIndexMap: Map<string, number>) {
     const parsed = JSON.parse(jsonText) as PhysicsJson;
@@ -111,6 +117,12 @@ export class CubismPhysicsEvaluator {
     this.gravityY = forces?.Gravity?.Y ?? -1;
     this.windX = forces?.Wind?.X ?? 0;
     this.windY = forces?.Wind?.Y ?? 0;
+    const declaredFps = parsed.Meta?.Fps;
+    this.fps =
+      typeof declaredFps === 'number' && Number.isFinite(declaredFps) && declaredFps > 0
+        ? Math.min(240, Math.max(1, declaredFps))
+        : 30;
+    this.fixedDt = 1 / this.fps;
 
     const settings = Array.isArray(parsed.PhysicsSettings) ? parsed.PhysicsSettings : [];
     for (let i = 0; i < settings.length; i++) {
@@ -132,7 +144,15 @@ export class CubismPhysicsEvaluator {
       }));
       const inputParamIdx = (def.Input || []).map((inp) => paramIndexMap.get(inp.Source?.Id) ?? -1);
       const outputParamIdx = (def.Output || []).map((out) => paramIndexMap.get(out.Destination?.Id) ?? -1);
-      this.rigs.push({ def, particles, inputParamIdx, outputParamIdx });
+      const outLen = (def.Output || []).length;
+      this.rigs.push({
+        def,
+        particles,
+        inputParamIdx,
+        outputParamIdx,
+        prevOutputs: new Float32Array(outLen),
+        currOutputs: new Float32Array(outLen),
+      });
     }
   }
 
@@ -140,13 +160,18 @@ export class CubismPhysicsEvaluator {
     return this.rigs.length;
   }
 
-  evaluate(model: Live2DCoreModel, rawDt: number): void {
-    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+  get targetFps(): number {
+    return this.fps;
+  }
+
+  private stepFixed(model: Live2DCoreModel): void {
     const params = model.parameters;
 
     for (let r = 0; r < this.rigs.length; r++) {
       const rig = this.rigs[r];
-      const { def, particles, inputParamIdx, outputParamIdx } = rig;
+      const { def, particles, inputParamIdx, outputParamIdx, prevOutputs, currOutputs } = rig;
+      prevOutputs.set(currOutputs);
+
       const norm = def.Normalization;
       const posNorm = norm?.Position ?? { Minimum: -10, Default: 0, Maximum: 10 };
       const angNorm = norm?.Angle ?? { Minimum: -10, Default: 0, Maximum: 10 };
@@ -187,17 +212,16 @@ export class CubismPhysicsEvaluator {
         }
       }
 
-      // 2. Integrate pendulum chain
+      // 2. Integrate pendulum chain at exact Meta.Fps step (downward resting vector = -Gravity = (0, +1))
       const rad = (totalAngleDeg * Math.PI) / 180;
       const cosA = Math.cos(rad);
       const sinA = Math.sin(rad);
 
-      // Root particle tracks input translation
       particles[0].x = totalTransX;
       particles[0].y = totalTransY;
 
-      const totalForceX = -this.gravityX * sinA - this.gravityY * cosA + this.windX;
-      const totalForceY = this.gravityX * cosA - this.gravityY * sinA + this.windY;
+      const totalForceX = -this.gravityX * cosA + this.gravityY * sinA + this.windX;
+      const totalForceY = -this.gravityX * sinA - this.gravityY * cosA + this.windY;
 
       for (let i = 1; i < particles.length; i++) {
         const prev = particles[i - 1];
@@ -207,7 +231,8 @@ export class CubismPhysicsEvaluator {
         cur.lastX = cur.x;
         cur.lastY = cur.y;
 
-        const delayFactor = cur.delay * dt * 30;
+        // At fixedDt = 1 / fps, delayFactor equals cur.delay (rate-invariant across all display refresh rates)
+        const delayFactor = cur.delay;
         const step = delayFactor * delayFactor;
         cur.x += cur.vx * delayFactor + cur.forceX * step * 0.01;
         cur.y += cur.vy * delayFactor + cur.forceY * step * 0.01;
@@ -230,7 +255,7 @@ export class CubismPhysicsEvaluator {
         cur.vy = ((cur.y - cur.lastY) / Math.max(0.01, delayFactor)) * cur.mobility;
       }
 
-      // 3. Write outputs back to model parameters
+      // 3. Snapshot rig outputs for smooth render-rate interpolation
       const outputs = def.Output || [];
       for (let i = 0; i < outputs.length; i++) {
         const idx = outputParamIdx[i];
@@ -254,11 +279,37 @@ export class CubismPhysicsEvaluator {
         }
 
         if (out.Reflect) rawOut = -rawOut;
-        const scaled = rawOut * (out.Scale ?? 1);
+        currOutputs[i] = rawOut * (out.Scale ?? 1);
+      }
+    }
+  }
+
+  evaluate(model: Live2DCoreModel, rawDt: number): void {
+    const dt = Math.min(0.05, Math.max(0, Number.isFinite(rawDt) ? rawDt : 0));
+    this.accumulator = Math.min(this.accumulator + dt, this.fixedDt * 4);
+
+    // Epsilon tolerates IEEE-754 accumulation (e.g. 2 * (1/60) vs 1/30)
+    const eps = 1e-7;
+    while (this.accumulator + eps >= this.fixedDt) {
+      this.stepFixed(model);
+      this.accumulator = Math.max(0, this.accumulator - this.fixedDt);
+    }
+
+    const alpha = Math.min(1, Math.max(0, this.accumulator / this.fixedDt));
+    const params = model.parameters;
+
+    for (let r = 0; r < this.rigs.length; r++) {
+      const rig = this.rigs[r];
+      const outputs = rig.def.Output || [];
+      for (let i = 0; i < outputs.length; i++) {
+        const idx = rig.outputParamIdx[i];
+        if (idx < 0) continue;
+        const out = outputs[i];
+        const interp = rig.prevOutputs[i] + (rig.currOutputs[i] - rig.prevOutputs[i]) * alpha;
         const weight = Math.min(1, Math.max(0, (out.Weight ?? 100) * 0.01));
         const min = params.minimumValues[idx];
         const max = params.maximumValues[idx];
-        const nextVal = params.values[idx] * (1 - weight) + scaled * weight;
+        const nextVal = params.values[idx] * (1 - weight) + interp * weight;
         params.values[idx] = nextVal < min ? min : nextVal > max ? max : nextVal;
       }
     }

@@ -1,4 +1,4 @@
-import type { Live2DCoreModel } from './types.ts';
+import type { Live2DCoreModel, Live2DExpressionLayer } from './types.ts';
 
 interface ExpressionParamDef {
   Id: string;
@@ -21,10 +21,13 @@ interface ActiveExpression {
   fadingOut: boolean;
 }
 
-/** Clean-room `.exp3.json` cross-fading expression controller (Add / Multiply / Overwrite). */
+/** Clean-room `.exp3.json` cross-fading expression controller with independent base + blush layers. */
 export class CubismExpressionPlayer {
   private readonly library = new Map<string, ExpressionJson>();
-  private active: ActiveExpression[] = [];
+  private readonly layers: Record<Live2DExpressionLayer, ActiveExpression[]> = {
+    base: [],
+    blush: [],
+  };
 
   constructor(expressions: ReadonlyArray<{ name: string; jsonText: string }>) {
     for (let i = 0; i < expressions.length; i++) {
@@ -43,14 +46,18 @@ export class CubismExpressionPlayer {
     return Array.from(this.library.keys());
   }
 
-  setExpression(name: string | null): void {
-    for (let i = 0; i < this.active.length; i++) {
-      this.active[i].fadingOut = true;
+  setExpression(name: string | null, layer: Live2DExpressionLayer = 'base'): void {
+    const stack = this.layers[layer] ?? this.layers.base;
+    if (name && stack.some((e) => !e.fadingOut && e.name === name)) {
+      return;
+    }
+    for (let i = 0; i < stack.length; i++) {
+      stack[i].fadingOut = true;
     }
     if (!name) return;
     const def = this.library.get(name);
     if (!def || !def.Parameters) return;
-    this.active.push({
+    stack.push({
       name,
       params: def.Parameters,
       fadeIn: Math.max(0.05, def.FadeInTime ?? 0.35),
@@ -60,16 +67,19 @@ export class CubismExpressionPlayer {
     });
   }
 
-  apply(model: Live2DCoreModel, paramIndexMap: Map<string, number>, rawDt: number): void {
-    const dt = Math.min(0.05, Math.max(0, rawDt));
+  private applyLayer(
+    stack: ActiveExpression[],
+    model: Live2DCoreModel,
+    paramIndexMap: Map<string, number>,
+    dt: number,
+  ): void {
     const params = model.parameters;
-
-    for (let i = this.active.length - 1; i >= 0; i--) {
-      const expr = this.active[i];
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const expr = stack[i];
       if (expr.fadingOut) {
         expr.weight = Math.max(0, expr.weight - dt / expr.fadeOut);
         if (expr.weight <= 0.0001) {
-          this.active.splice(i, 1);
+          stack.splice(i, 1);
           continue;
         }
       } else {
@@ -96,6 +106,12 @@ export class CubismExpressionPlayer {
         params.values[idx] = next < min ? min : next > max ? max : next;
       }
     }
+  }
+
+  apply(model: Live2DCoreModel, paramIndexMap: Map<string, number>, rawDt: number): void {
+    const dt = Math.min(0.05, Math.max(0, rawDt));
+    this.applyLayer(this.layers.base, model, paramIndexMap, dt);
+    this.applyLayer(this.layers.blush, model, paramIndexMap, dt);
   }
 }
 
@@ -192,8 +208,74 @@ export function evaluateCubismMotionCurve(segments: readonly number[], timeSec: 
   return v0;
 }
 
+/** Channels that stay 100% driven by SpeechToFace / AvatarBehaviorEngine even during active motions. */
+export const ALWAYS_FREE_MOTION_PARAMS: ReadonlySet<string> = new Set([
+  'ParamMouthOpenY',
+  'ParamA',
+  'ParamI',
+  'ParamU',
+  'ParamE',
+  'ParamO',
+  'ParamSilence',
+  'ParamRound',
+  'ParamTongue',
+  'ParamTongueOut',
+  'ParamBreath',
+]);
+
+/**
+ * Composes `AvatarBehaviorEngine` parameters on top of an already-applied `.motion3.json` frame.
+ * - Mouth/vowel lipsync and breathing channels stay 100% free (direct write).
+ * - Parameters actively animated by the current motion receive an attenuated additive delta around
+ *   `defaultValues[idx]` so gestures (`nod`, `shake`, `Consider`, `Lean`, reactions) are never crushed
+ *   and fade-in/out stays continuous at `w = 0` and `w = 1`.
+ */
+export function applyBehaviorParamsWithMotionBlend(
+  model: Live2DCoreModel,
+  paramIndexMap: Map<string, number>,
+  behaviorParams: Record<string, number>,
+  motionParamWeights: ReadonlyMap<number, number>,
+  extraFreeParamIds?: ReadonlySet<string>,
+  residual = 0.25,
+): void {
+  const p = model.parameters;
+  const clampedResidual = Math.min(1, Math.max(0, residual));
+  for (const key in behaviorParams) {
+    const idx = paramIndexMap.get(key);
+    if (idx === undefined) continue;
+    const val = behaviorParams[key];
+    if (!Number.isFinite(val)) continue;
+
+    const isFree =
+      ALWAYS_FREE_MOTION_PARAMS.has(key) || Boolean(extraFreeParamIds && extraFreeParamIds.has(key));
+    const motionWeight = isFree ? 0 : (motionParamWeights.get(idx) ?? 0);
+
+    let next: number;
+    if (motionWeight > 0) {
+      const defVal = p.defaultValues[idx];
+      const attenuation = 1 - motionWeight * (1 - clampedResidual);
+      next = p.values[idx] + (val - defVal) * attenuation;
+    } else {
+      next = val;
+    }
+
+    const min = p.minimumValues[idx];
+    const max = p.maximumValues[idx];
+    p.values[idx] = next < min ? min : next > max ? max : next;
+  }
+}
+
+interface StoredMotion {
+  name: string;
+  motion: MotionJson;
+  fadeIn?: number;
+  fadeOut?: number;
+}
+
 interface PlayingMotion {
   group: string;
+  index: number;
+  name: string;
   motion: MotionJson;
   elapsed: number;
   duration: number;
@@ -204,17 +286,32 @@ interface PlayingMotion {
 
 /** Clean-room `.motion3.json` player supporting parameter & part-opacity tracks with fade in/out. */
 export class CubismMotionPlayer {
-  private readonly groups = new Map<string, MotionJson[]>();
+  private readonly groups = new Map<string, StoredMotion[]>();
+  private readonly frameParamWeights = new Map<number, number>();
   private current: PlayingMotion | null = null;
 
-  constructor(motions: ReadonlyArray<{ group: string; index: number; jsonText: string }>) {
+  constructor(
+    motions: ReadonlyArray<{
+      group: string;
+      index: number;
+      name?: string;
+      fadeInTime?: number;
+      fadeOutTime?: number;
+      jsonText: string;
+    }>,
+  ) {
     const sorted = [...motions].sort((a, b) => a.index - b.index);
     for (let i = 0; i < sorted.length; i++) {
       try {
         const parsed = JSON.parse(sorted[i].jsonText) as MotionJson;
         if (!parsed || !Array.isArray(parsed.Curves)) continue;
         const list = this.groups.get(sorted[i].group) ?? [];
-        list.push(parsed);
+        list.push({
+          name: (sorted[i].name || `${sorted[i].group}_${sorted[i].index}`).trim(),
+          motion: parsed,
+          fadeIn: sorted[i].fadeInTime,
+          fadeOut: sorted[i].fadeOutTime,
+        });
         this.groups.set(sorted[i].group, list);
       } catch {
         // Ignore malformed motion JSON
@@ -230,22 +327,38 @@ export class CubismMotionPlayer {
     return out;
   }
 
+  get entrySummary(): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of this.groups.entries()) {
+      out[k] = v.map((entry) => entry.name);
+    }
+    return out;
+  }
+
+  get activeMotionInfo(): { group: string; index: number; name: string } | null {
+    if (!this.current) return null;
+    return { group: this.current.group, index: this.current.index, name: this.current.name };
+  }
+
   play(group: string, index?: number, loop?: boolean): boolean {
     const list = this.groups.get(group);
     if (!list || list.length === 0) return false;
     const pickedIdx =
-      typeof index === 'number' && index >= 0 && index < list.length
+      typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < list.length
         ? index
         : Math.floor(Math.random() * list.length);
-    const motion = list[pickedIdx];
+    const entry = list[pickedIdx];
+    const motion = entry.motion;
     const duration = Math.max(0.1, motion.Meta?.Duration ?? 2.0);
     this.current = {
       group,
+      index: pickedIdx,
+      name: entry.name,
       motion,
       elapsed: 0,
       duration,
-      fadeIn: Math.max(0.05, motion.Meta?.FadeInTime ?? 0.3),
-      fadeOut: Math.max(0.05, motion.Meta?.FadeOutTime ?? 0.3),
+      fadeIn: Math.max(0.05, entry.fadeIn ?? motion.Meta?.FadeInTime ?? 0.3),
+      fadeOut: Math.max(0.05, entry.fadeOut ?? motion.Meta?.FadeOutTime ?? 0.3),
       loop: loop ?? Boolean(motion.Meta?.Loop),
     };
     return true;
@@ -260,9 +373,10 @@ export class CubismMotionPlayer {
     paramIndexMap: Map<string, number>,
     partIndexMap: Map<string, number>,
     rawDt: number,
-  ): void {
+  ): ReadonlyMap<number, number> {
+    this.frameParamWeights.clear();
     const active = this.current;
-    if (!active) return;
+    if (!active) return this.frameParamWeights;
 
     const dt = Math.min(0.05, Math.max(0, rawDt));
     active.elapsed += dt;
@@ -278,7 +392,7 @@ export class CubismMotionPlayer {
     } else {
       if (active.elapsed >= active.duration) {
         this.current = null;
-        return;
+        return this.frameParamWeights;
       }
       if (active.elapsed < active.fadeIn) {
         weight = active.elapsed / active.fadeIn;
@@ -302,12 +416,14 @@ export class CubismMotionPlayer {
         const min = params.minimumValues[idx];
         const max = params.maximumValues[idx];
         params.values[idx] = next < min ? min : next > max ? max : next;
+        this.frameParamWeights.set(idx, weight);
       } else if (curve.Target === 'PartOpacity') {
         const idx = partIndexMap.get(curve.Id);
         if (idx === undefined) continue;
         parts.opacities[idx] = Math.min(1, Math.max(0, val));
       }
     }
+    return this.frameParamWeights;
   }
 }
 

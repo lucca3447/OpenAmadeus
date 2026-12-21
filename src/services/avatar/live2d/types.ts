@@ -2,6 +2,7 @@ import type { CameraFraming } from '../../../types/amadeus';
 import type { TouchZone } from '../types.ts';
 
 export type Live2DRuntimeKind = 'cubism_core' | 'purism_core';
+export type Live2DExpressionLayer = 'base' | 'blush';
 
 export interface Live2DHitRegion {
   /** HitArea name from .model3.json (or '__silhouette__' for general body bounds). */
@@ -22,7 +23,14 @@ export interface Live2DModelBundle {
   physicsJsonText?: string | null;
   poseJsonText?: string | null;
   expressions: Array<{ name: string; jsonText: string }>;
-  motions: Array<{ group: string; index: number; jsonText: string }>;
+  motions: Array<{
+    group: string;
+    index: number;
+    name?: string;
+    fadeInTime?: number;
+    fadeOutTime?: number;
+    jsonText: string;
+  }>;
 }
 
 export interface Live2DLoadedMeta {
@@ -30,10 +38,12 @@ export interface Live2DLoadedMeta {
   runtimeKind: Live2DRuntimeKind;
   mocVersion: number;
   parameterCount: number;
+  parameterIds?: string[];
   drawableCount: number;
   partCount: number;
   expressions: string[];
   motionGroups: Record<string, number>;
+  motionEntries?: Record<string, string[]>;
   hitAreas: string[];
   hasPhysics: boolean;
 }
@@ -70,6 +80,7 @@ export type ParentToSandboxMessage =
       type: 'setExpression';
       sessionToken: string;
       name: string | null;
+      layer?: Live2DExpressionLayer;
     }
   | {
       type: 'triggerMotion';

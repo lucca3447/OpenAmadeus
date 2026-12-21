@@ -3,7 +3,12 @@
  * (opaque `null` origin, `connect-src 'none'`, zero access to `window.amadeusDesktop` / `localStorage` / parent DOM).
  */
 import type { CameraFraming } from '../../../types/amadeus';
-import { CubismExpressionPlayer, CubismMotionPlayer, CubismPoseController } from './cubismMotion.ts';
+import {
+  applyBehaviorParamsWithMotionBlend,
+  CubismExpressionPlayer,
+  CubismMotionPlayer,
+  CubismPoseController,
+} from './cubismMotion.ts';
 import { CubismPhysicsEvaluator } from './cubismPhysics.ts';
 import type {
   Live2DCoreAdapter,
@@ -160,6 +165,7 @@ interface SandboxState {
   pose: CubismPoseController | null;
   paramIndexMap: Map<string, number>;
   partIndexMap: Map<string, number>;
+  lipSyncParamIds: Set<string>;
   hitAreaBindings: HitAreaBinding[];
   isFloating: boolean;
   framing: CameraFraming;
@@ -270,11 +276,13 @@ async function handleInit(
     drawableIndexMap.set(model.drawables.ids[i], i);
   }
 
-  // Parse HitAreas from .model3.json
+  // Parse HitAreas and custom LipSync parameter groups from .model3.json
   const hitAreaBindings: HitAreaBinding[] = [];
+  const lipSyncParamIds = new Set<string>();
   try {
     const modelJson = JSON.parse(bundle.modelJsonText) as {
       HitAreas?: Array<{ Name?: string; Id?: string }>;
+      Groups?: Array<{ Target?: string; Name?: string; Ids?: string[] }>;
     };
     if (Array.isArray(modelJson.HitAreas)) {
       for (let i = 0; i < modelJson.HitAreas.length; i++) {
@@ -284,6 +292,18 @@ async function handleInit(
         const dIdx = drawableIndexMap.get(id);
         if (name && dIdx !== undefined) {
           hitAreaBindings.push({ name, drawableIndex: dIdx });
+        }
+      }
+    }
+    if (Array.isArray(modelJson.Groups)) {
+      for (let i = 0; i < modelJson.Groups.length; i++) {
+        const grp = modelJson.Groups[i];
+        if (grp?.Name === 'LipSync' && Array.isArray(grp.Ids)) {
+          for (let j = 0; j < grp.Ids.length; j++) {
+            if (typeof grp.Ids[j] === 'string' && grp.Ids[j]) {
+              lipSyncParamIds.add(grp.Ids[j]);
+            }
+          }
         }
       }
     }
@@ -312,6 +332,7 @@ async function handleInit(
     pose,
     paramIndexMap,
     partIndexMap,
+    lipSyncParamIds,
     hitAreaBindings,
     isFloating,
     framing,
@@ -327,10 +348,12 @@ async function handleInit(
       runtimeKind: adapter.kind,
       mocVersion,
       parameterCount: model.parameters.count,
+      parameterIds: Array.from(model.parameters.ids),
       drawableCount: model.drawables.count,
       partCount: model.parts.count,
       expressions: expressions.names,
       motionGroups: motions.groupSummary,
+      motionEntries: motions.entrySummary,
       hitAreas: hitAreaBindings.map((h) => h.name),
       hasPhysics: Boolean(physics && physics.rigCount > 0),
     },
@@ -352,18 +375,15 @@ function handleFrame(dt: number, params: Record<string, number>, framing: Camera
   }
 
   // Exact pipeline order:
-  // 1. motion3 -> 2. AvatarBehaviorEngine + SpeechToFace -> 3. exp3 -> 4. pose3 -> 5. physics3 -> 6. model.update()
-  motions.apply(model, paramIndexMap, partIndexMap, dt);
-
-  for (const key in params) {
-    const idx = paramIndexMap.get(key);
-    if (idx === undefined) continue;
-    const val = params[key];
-    if (!Number.isFinite(val)) continue;
-    const min = p.minimumValues[idx];
-    const max = p.maximumValues[idx];
-    p.values[idx] = val < min ? min : val > max ? max : val;
-  }
+  // 1. motion3 -> 2. AvatarBehaviorEngine + SpeechToFace (motion-aware additive blend) -> 3. exp3 (base + blush) -> 4. pose3 -> 5. physics3 -> 6. model.update()
+  const motionWeights = motions.apply(model, paramIndexMap, partIndexMap, dt);
+  applyBehaviorParamsWithMotionBlend(
+    model,
+    paramIndexMap,
+    params,
+    motionWeights,
+    state.lipSyncParamIds,
+  );
 
   expressions.apply(model, paramIndexMap, dt);
   pose?.apply(model, dt);
@@ -425,7 +445,8 @@ window.addEventListener('message', (event: MessageEvent<ParentToSandboxMessage>)
     }
 
     if (msg.type === 'setExpression') {
-      activeState?.expressions.setExpression(msg.name);
+      const layer = msg.layer === 'blush' ? 'blush' : 'base';
+      activeState?.expressions.setExpression(msg.name, layer);
       return;
     }
 

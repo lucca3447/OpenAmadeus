@@ -5,11 +5,13 @@ import type { CameraFraming, CameraMode } from '../types/amadeus';
 import type { AvatarStageProps } from '../types/avatar';
 import { getUiText } from '../i18n';
 import { AvatarBehaviorEngine } from '../services/avatar/avatarBehaviorEngine';
+import { resolveTouchRapportTier } from '../services/avatar/postureAndIdleDirector';
 import { computeVrmTargetFps } from '../services/avatar/vrmRaycastZones';
 import {
   mapBehaviorFrameToCubismParams,
+  resolveLive2DBlushExpression,
   resolveLive2DExpressionForEmotion,
-  resolveLive2DMotionGroup,
+  resolveLive2DMotionTarget,
 } from '../services/avatar/live2d/behaviorMapper';
 import {
   classifyLive2DPointToTouchZone,
@@ -42,7 +44,7 @@ interface Model3JsonSchema {
     Physics?: string;
     Pose?: string;
     Expressions?: Array<{ Name?: string; File?: string }>;
-    Motions?: Record<string, Array<{ File?: string }>>;
+    Motions?: Record<string, Array<{ File?: string; FadeInTime?: number; FadeOutTime?: number }>>;
   };
   Groups?: Array<{ Target?: string; Name?: string; Ids?: string[] }>;
 }
@@ -162,11 +164,19 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   const hitRegionsRef = useRef<Live2DHitRegion[]>([]);
   const modelReadyRef = useRef(false);
   const loadedMetaRef = useRef<Live2DLoadedMeta | null>(null);
+  const availableParamIdsRef = useRef<Set<string>>(new Set());
   const groupParamsRef = useRef<{ lipSync: string[]; eyeBlink: string[] }>({
     lipSync: ['ParamMouthOpenY'],
     eyeBlink: ['ParamEyeLOpen', 'ParamEyeROpen'],
   });
   const lastEmotionExprRef = useRef<string | null>(null);
+  const lastBlushExprRef = useRef<string | null>(null);
+  const lastEmotionRef = useRef(emotion);
+  const lastEmotionMotionMsRef = useRef(0);
+  const lastListeningRef = useRef(isListening);
+  const lastListeningMotionMsRef = useRef(0);
+  const lastBargeInNonceRef = useRef(bargeInNonce);
+  const lastIdleActionRef = useRef<string | null>(null);
   const lastPoseRef = useRef<string>('default');
 
   const postToSandbox = (msg: ParentToSandboxMessage, transfer?: Transferable[]) => {
@@ -202,17 +212,27 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       if (parsed.type === 'ready') {
         modelReadyRef.current = true;
         loadedMetaRef.current = parsed.meta;
+        availableParamIdsRef.current = new Set(parsed.meta.parameterIds ?? []);
         hitRegionsRef.current = parsed.hitRegions;
+        lastEmotionExprRef.current = null;
+        lastBlushExprRef.current = null;
         setLoadedMeta(parsed.meta);
         setLoadingModel(false);
         setLoadError(null);
         // Trigger idle motion if available
-        const idleGroup = resolveLive2DMotionGroup(
+        const idleTarget = resolveLive2DMotionTarget(
           { kind: 'idle' },
           Object.keys(parsed.meta.motionGroups),
+          parsed.meta.motionEntries,
         );
-        if (idleGroup) {
-          postToSandbox({ type: 'triggerMotion', sessionToken, group: idleGroup, loop: true });
+        if (idleTarget) {
+          postToSandbox({
+            type: 'triggerMotion',
+            sessionToken,
+            group: idleTarget.group,
+            index: idleTarget.index,
+            loop: true,
+          });
         }
         return;
       }
@@ -348,17 +368,30 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             };
           });
 
-        const motionPromises: Array<Promise<{ group: string; index: number; jsonText: string }>> = [];
+        const motionPromises: Array<
+          Promise<{
+            group: string;
+            index: number;
+            name: string;
+            fadeInTime?: number;
+            fadeOutTime?: number;
+            jsonText: string;
+          }>
+        > = [];
         if (refs.Motions && typeof refs.Motions === 'object') {
           for (const [group, list] of Object.entries(refs.Motions)) {
             if (!Array.isArray(list)) continue;
             list.forEach((item, idx) => {
               if (!item?.File) return;
               const p = resolveRelativeAssetPath(activeModelFile, item.File);
+              const entryName = item.File.split('/').pop()?.replace(/\.motion3\.json$/i, '') || `${group}_${idx}`;
               motionPromises.push(
                 BackendService.fetchLive2DAssetBuffer(activeModelId, p, revision).then((buf) => ({
                   group,
                   index: idx,
+                  name: entryName,
+                  fadeInTime: typeof item.FadeInTime === 'number' ? item.FadeInTime : undefined,
+                  fadeOutTime: typeof item.FadeOutTime === 'number' ? item.FadeOutTime : undefined,
                   jsonText: new TextDecoder('utf-8').decode(buf),
                 })),
               );
@@ -448,26 +481,116 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     return () => ro.disconnect();
   }, [sandboxBooted, sessionToken]);
 
-  // Sync emotion -> .exp3.json & pose -> .motion3.json
+  // Sync base facial expression, independent blush overlay layer, and reactive emotion motions
   useEffect(() => {
     const meta = loadedMetaRef.current;
     if (!modelReadyRef.current || !meta) return;
-    const nextExpr = resolveLive2DExpressionForEmotion(emotion, meta.expressions);
+
+    const nextExpr = resolveLive2DExpressionForEmotion(emotion, meta.expressions, { isListening });
     if (nextExpr !== lastEmotionExprRef.current) {
       lastEmotionExprRef.current = nextExpr;
-      postToSandbox({ type: 'setExpression', sessionToken, name: nextExpr });
+      postToSandbox({ type: 'setExpression', sessionToken, name: nextExpr, layer: 'base' });
     }
-  }, [emotion, loadedMeta, sessionToken]);
+
+    const nextBlush = resolveLive2DBlushExpression(
+      {
+        tsundereActive: Boolean(affectState?.tsundereActive),
+        rapport: affectState?.rapport,
+        emotion,
+      },
+      meta.expressions,
+    );
+    if (nextBlush !== lastBlushExprRef.current) {
+      lastBlushExprRef.current = nextBlush;
+      postToSandbox({ type: 'setExpression', sessionToken, name: nextBlush, layer: 'blush' });
+    }
+
+    if (emotion !== lastEmotionRef.current) {
+      lastEmotionRef.current = emotion;
+      const now = performance.now();
+      if (emotion !== 'neutral' && now - lastEmotionMotionMsRef.current >= 1500) {
+        const target = resolveLive2DMotionTarget(
+          { kind: 'emotion', emotion },
+          Object.keys(meta.motionGroups),
+          meta.motionEntries,
+        );
+        if (target) {
+          lastEmotionMotionMsRef.current = now;
+          postToSandbox({
+            type: 'triggerMotion',
+            sessionToken,
+            group: target.group,
+            index: target.index,
+          });
+        }
+      }
+    }
+  }, [emotion, isListening, affectState?.tsundereActive, affectState?.rapport, loadedMeta, sessionToken]);
 
   useEffect(() => {
     const meta = loadedMetaRef.current;
     if (!modelReadyRef.current || !meta || pose === lastPoseRef.current) return;
     lastPoseRef.current = pose;
-    const group = resolveLive2DMotionGroup({ kind: 'pose', pose }, Object.keys(meta.motionGroups));
-    if (group) {
-      postToSandbox({ type: 'triggerMotion', sessionToken, group });
+    const target = resolveLive2DMotionTarget(
+      { kind: 'pose', pose },
+      Object.keys(meta.motionGroups),
+      meta.motionEntries,
+    );
+    if (target) {
+      postToSandbox({
+        type: 'triggerMotion',
+        sessionToken,
+        group: target.group,
+        index: target.index,
+      });
     }
   }, [pose, loadedMeta, sessionToken]);
+
+  // Trigger subtle attentive motion when listening begins or barge-in interrupts speech
+  useEffect(() => {
+    const meta = loadedMetaRef.current;
+    if (!modelReadyRef.current || !meta) return;
+
+    if (bargeInNonce !== lastBargeInNonceRef.current) {
+      lastBargeInNonceRef.current = bargeInNonce;
+      const target = resolveLive2DMotionTarget(
+        { kind: 'activity', activity: 'barge_in' },
+        Object.keys(meta.motionGroups),
+        meta.motionEntries,
+      );
+      if (target) {
+        postToSandbox({
+          type: 'triggerMotion',
+          sessionToken,
+          group: target.group,
+          index: target.index,
+        });
+      }
+      return;
+    }
+
+    const becameListening = isListening && !lastListeningRef.current && !isSpeaking;
+    lastListeningRef.current = isListening;
+    if (becameListening) {
+      const now = performance.now();
+      if (now - lastListeningMotionMsRef.current >= 6000) {
+        const target = resolveLive2DMotionTarget(
+          { kind: 'activity', activity: 'listening' },
+          Object.keys(meta.motionGroups),
+          meta.motionEntries,
+        );
+        if (target) {
+          lastListeningMotionMsRef.current = now;
+          postToSandbox({
+            type: 'triggerMotion',
+            sessionToken,
+            group: target.group,
+            index: target.index,
+          });
+        }
+      }
+    }
+  }, [isListening, isSpeaking, bargeInNonce, loadedMeta, sessionToken]);
 
   // 60 FPS (24 FPS idle / 0 FPS hidden) AvatarBehaviorEngine + SpeechToFaceRegistry loop
   useEffect(() => {
@@ -529,10 +652,33 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       );
       hasTouchActiveRef.current = frame.touchReaction !== null;
 
+      // Trigger subtle Nichijou idle motions when PostureAndIdleDirector enters an idle action
+      const curIdleAction = frame.posture.idleAction;
+      if (curIdleAction && curIdleAction !== lastIdleActionRef.current) {
+        const meta = loadedMetaRef.current;
+        if (meta) {
+          const target = resolveLive2DMotionTarget(
+            { kind: 'activity', activity: 'idle_action', idleAction: curIdleAction },
+            Object.keys(meta.motionGroups),
+            meta.motionEntries,
+          );
+          if (target) {
+            postToSandbox({
+              type: 'triggerMotion',
+              sessionToken,
+              group: target.group,
+              index: target.index,
+            });
+          }
+        }
+      }
+      lastIdleActionRef.current = curIdleAction;
+
       const params = mapBehaviorFrameToCubismParams(frame, {
         tsundereActive: Boolean(p.affectState?.tsundereActive),
         lipSyncParamIds: groupParamsRef.current.lipSync,
         eyeBlinkParamIds: groupParamsRef.current.eyeBlink,
+        availableParamIds: availableParamIdsRef.current,
       });
 
       postToSandbox({
@@ -573,12 +719,23 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     const zone = classifyLive2DPointToTouchZone(normX, normY, hitRegionsRef.current);
     if (!zone) return;
 
-    engine.triggerTouch(zone, latestPropsRef.current.affectState ?? null);
+    const affect = latestPropsRef.current.affectState ?? null;
+    engine.triggerTouch(zone, affect);
     const meta = loadedMetaRef.current;
     if (meta) {
-      const group = resolveLive2DMotionGroup({ kind: 'touch', zone }, Object.keys(meta.motionGroups));
-      if (group) {
-        postToSandbox({ type: 'triggerMotion', sessionToken, group });
+      const tier = resolveTouchRapportTier(affect?.rapport ?? 0.5, Boolean(affect?.tsundereActive));
+      const target = resolveLive2DMotionTarget(
+        { kind: 'touch', zone, tier },
+        Object.keys(meta.motionGroups),
+        meta.motionEntries,
+      );
+      if (target) {
+        postToSandbox({
+          type: 'triggerMotion',
+          sessionToken,
+          group: target.group,
+          index: target.index,
+        });
       }
     }
   };

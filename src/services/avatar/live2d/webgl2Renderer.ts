@@ -98,6 +98,74 @@ export function resolveModelRenderOrders(model: Live2DCoreModel): Int32Array | n
   return null;
 }
 
+/**
+ * Computes proportional texture dimensions bounded by `gl.MAX_TEXTURE_SIZE`.
+ * Leaves 8K (8192x8192) atlases untouched on GPUs that support them.
+ */
+export function computeSafeTextureDimensions(
+  width: number,
+  height: number,
+  maxTextureSize: number,
+): { width: number; height: number; scaled: boolean } {
+  if (maxTextureSize <= 0 || (width <= maxTextureSize && height <= maxTextureSize)) {
+    return { width, height, scaled: false };
+  }
+  const scale = Math.min(maxTextureSize / Math.max(1, width), maxTextureSize / Math.max(1, height));
+  return {
+    width: Math.max(1, Math.floor(width * scale)),
+    height: Math.max(1, Math.floor(height * scale)),
+    scaled: true,
+  };
+}
+
+function prepareTextureUploadSource(
+  bitmap: ImageBitmap,
+  maxTextureSize: number,
+): { source: TexImageSource; cleanup?: () => void } {
+  const target = computeSafeTextureDimensions(bitmap.width, bitmap.height, maxTextureSize);
+  if (!target.scaled) {
+    return { source: bitmap };
+  }
+
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const canvas = new OffscreenCanvas(target.width, target.height);
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, target.width, target.height);
+      return {
+        source: canvas,
+        cleanup: () => {
+          canvas.width = 0;
+          canvas.height = 0;
+        },
+      };
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, target.width, target.height);
+      return {
+        source: canvas,
+        cleanup: () => {
+          canvas.width = 0;
+          canvas.height = 0;
+        },
+      };
+    }
+  }
+
+  return { source: bitmap };
+}
+
 /** Sorts drawable indices ascending back-to-front using resolved renderOrders (no-op if unavailable). */
 export function sortDrawableIndicesByRenderOrder(
   order: number[],
@@ -239,16 +307,20 @@ export class CleanRoomLive2DWebGL2Renderer {
     this.uvBuf = uvBuf;
     this.idxBuf = idxBuf;
 
-    // Upload textures straight-alpha (shader applies multiply/screen color then premultiplies)
+    // Upload textures straight-alpha (shader applies multiply/screen color then premultiplies).
+    // Downscale via OffscreenCanvas ONLY when an atlas (e.g. 8192x8192) exceeds GPU MAX_TEXTURE_SIZE.
+    const maxTextureSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096;
     for (let i = 0; i < bitmaps.length; i++) {
       const tex = gl.createTexture();
       if (!tex) throw new Error('Failed to create WebGL2 texture.');
+      const prepared = prepareTextureUploadSource(bitmaps[i], maxTextureSize);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmaps[i]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, prepared.source);
+      prepared.cleanup?.();
       gl.generateMipmap(gl.TEXTURE_2D);
       this.textures.push(tex);
     }

@@ -1,6 +1,13 @@
 import type { CharacterPose, Emotion } from '../../../types/amadeus';
 import { clampVisemeSum } from '../padToArkitBlender.ts';
-import { clamp01, clampRange, type BehaviorFrame, type TouchZone } from '../types.ts';
+import {
+  clamp01,
+  clampRange,
+  type BehaviorFrame,
+  type NichijouIdleAction,
+  type TouchRapportTier,
+  type TouchZone,
+} from '../types.ts';
 
 export interface Live2DBehaviorMappingOptions {
   /** Extra cheek blush boost from Rapport / tsundere state (0..1). */
@@ -9,6 +16,8 @@ export interface Live2DBehaviorMappingOptions {
   lipSyncParamIds?: readonly string[];
   /** Optional model EyeBlink group parameter IDs from .model3.json (default: ['ParamEyeLOpen', 'ParamEyeROpen']). */
   eyeBlinkParamIds?: readonly string[];
+  /** Optional parameter IDs exposed by the loaded `.moc3` (enables direct vowel/mouth mapping when present). */
+  availableParamIds?: ReadonlySet<string> | readonly string[];
 }
 
 /**
@@ -121,49 +130,100 @@ export function mapBehaviorFrameToCubismParams(
     }
   }
 
+  // Extra vowel & mouth parameters exposed by `.moc3` / `.vtube.json` (e.g. Kurisu-08-Undertone)
+  if (options.availableParamIds) {
+    const hasParam =
+      options.availableParamIds instanceof Set
+        ? (id: string) => (options.availableParamIds as ReadonlySet<string>).has(id)
+        : (id: string) => (options.availableParamIds as readonly string[]).includes(id);
+
+    const visemeSum = clamp01(
+      clampedVisemes.aa + clampedVisemes.ih + clampedVisemes.ou + clampedVisemes.ee + clampedVisemes.oh,
+    );
+    const speechActivity = clamp01(Math.max(visemeSum, mouthOpenY));
+    const roundVal = clamp01(
+      Math.max(b.mouthPucker, b.mouthFunnel * 0.85, clampedVisemes.ou * 0.85, clampedVisemes.oh * 0.6),
+    );
+    const tongueVal = clamp01(b.tongueOut);
+
+    // Calibrated to VTube Studio / Kurisu-08-Undertone ranges (ParamA..O: 0..0.63, ParamSilence: 0.37..1.0)
+    if (hasParam('ParamA')) params.ParamA = clamp01(clampedVisemes.aa * 0.63);
+    if (hasParam('ParamI')) params.ParamI = clamp01(clampedVisemes.ih * 0.63);
+    if (hasParam('ParamU')) params.ParamU = clamp01(clampedVisemes.ou * 0.63);
+    if (hasParam('ParamE')) params.ParamE = clamp01(clampedVisemes.ee * 0.63);
+    if (hasParam('ParamO')) params.ParamO = clamp01(clampedVisemes.oh * 0.63);
+    if (hasParam('ParamSilence')) params.ParamSilence = clampRange(1 - speechActivity * 0.63, 0.37, 1);
+    if (hasParam('ParamRound')) params.ParamRound = roundVal;
+    if (hasParam('ParamTongue')) params.ParamTongue = tongueVal;
+    if (hasParam('ParamTongueOut')) params.ParamTongueOut = tongueVal;
+  }
+
   return params;
+}
+
+function normalizeToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+const BLUSH_TIER_TOKENS = new Set(['blushclear', 'blushsoft', 'blushwarm']);
+
+function isTieredBlushOverlay(name: string): boolean {
+  return BLUSH_TIER_TOKENS.has(normalizeToken(name));
 }
 
 const EMOTION_EXPR_KEYWORDS: Record<Emotion, readonly string[]> = {
   neutral: ['neutral', 'default', 'normal', 'idle'],
-  happy: ['happy', 'smile', 'pleased', 'joy', 'giggle', 'laugh'],
-  smile: ['smile', 'happy', 'pleased', 'giggle', 'joy'],
-  wink: ['wink', 'playful', 'smug', 'happy'],
-  sad: ['sad', 'down', 'cry', 'sorrow', 'melancholy', 'lonely'],
-  holding_back_tears: ['cry', 'tear', 'sad', 'sorrow', 'worried'],
-  annoyed: ['annoyed', 'irritated', 'pout', 'angry', 'tsun'],
-  stern: ['stern', 'serious', 'angry', 'glare', 'frown'],
-  serious: ['serious', 'stern', 'focused', 'thinking'],
-  disdain: ['disdain', 'glare', 'annoyed', 'smug', 'frown'],
-  blushing: ['blush', 'flustered', 'shy', 'embarrassed', 'tere'],
-  flustered: ['flustered', 'blush', 'shy', 'embarrassed', 'tere'],
-  tsundere: ['flustered', 'blush', 'pout', 'annoyed', 'tsun'],
-  surprised: ['surprised', 'shock', 'wow', 'startled', 'ready'],
-  thinking: ['thinking', 'think', 'curious', 'ponder', 'hmm', 'serious'],
-  analytical: ['analytical', 'thinking', 'serious', 'focused'],
-  puzzled: ['puzzled', 'curious', 'thinking', 'confused'],
-  smug: ['smug', 'confident', 'wink', 'pleased', 'grin'],
-  worried: ['worried', 'anxious', 'nervous', 'troubled', 'sad'],
-  desperate: ['desperate', 'worried', 'cry', 'shock', 'sad'],
-  eyes_closed: ['close', 'sleep', 'sigh', 'relaxed', 'calm'],
-  look_side: ['side', 'shy', 'flustered', 'avert', 'glance'],
+  happy: ['pleased', 'happy', 'smile', 'laugh', 'joy', 'giggle'],
+  smile: ['pleased', 'smile', 'happy', 'laugh', 'joy'],
+  wink: ['wink', 'smirk', 'playful', 'pleased', 'happy'],
+  sad: ['sad', 'concern', 'down', 'cry', 'sorrow', 'melancholy', 'lonely'],
+  holding_back_tears: ['cry', 'tear', 'concern', 'sad', 'sorrow', 'worried'],
+  annoyed: ['pout', 'annoyed', 'irritated', 'enough', 'angry', 'tsun'],
+  stern: ['enough', 'stern', 'serious', 'angry', 'glare', 'frown'],
+  serious: ['serious', 'listening', 'stern', 'skeptical', 'focused'],
+  disdain: ['really', 'disdain', 'skeptical', 'glare', 'enough', 'annoyed', 'frown'],
+  blushing: ['flustered', 'shy', 'embarrassed', 'tere', 'blush'],
+  flustered: ['flustered', 'shy', 'embarrassed', 'tere', 'blush'],
+  tsundere: ['pout', 'flustered', 'annoyed', 'tsun', 'blush'],
+  surprised: ['surprise', 'surprised', 'shock', 'wow', 'startled'],
+  thinking: ['thinking', 'think', 'skeptical', 'curious', 'ponder', 'listening'],
+  analytical: ['analytical', 'listening', 'skeptical', 'thinking', 'serious', 'focused'],
+  puzzled: ['puzzled', 'really', 'skeptical', 'curious', 'thinking', 'confused'],
+  smug: ['smirk', 'smug', 'confident', 'wink', 'pleased', 'grin'],
+  worried: ['concern', 'worried', 'anxious', 'nervous', 'troubled', 'sad'],
+  desperate: ['desperate', 'concern', 'worried', 'cry', 'surprise', 'sad'],
+  eyes_closed: ['quiet relief', 'relief', 'close', 'sleep', 'sigh', 'relaxed', 'calm'],
+  look_side: ['side', 'flustered', 'shy', 'avert', 'glance'],
 };
 
 /**
- * Fuzzy-matches an OpenAmadeus `Emotion` to the best available `.exp3.json` expression name in the loaded model.
- * Returns `null` when neutral or no expression matches cleanly.
+ * Matches an OpenAmadeus `Emotion` to the best base `.exp3.json` expression in the loaded model.
+ * Excludes tiered blush overlay expressions (`Blush Clear/Soft/Warm`) so they stack independently.
  */
 export function resolveLive2DExpressionForEmotion(
   emotion: Emotion,
   availableExpressions: readonly string[],
+  context?: { isListening?: boolean },
 ): string | null {
-  if (!availableExpressions.length || emotion === 'neutral') return null;
+  if (!availableExpressions.length) return null;
+  const facial = availableExpressions.filter((name) => !isTieredBlushOverlay(name));
+  const pool = facial.length > 0 ? facial : availableExpressions;
+
+  if (emotion === 'neutral') {
+    if (context?.isListening) {
+      const listening = pool.find((name) => normalizeToken(name) === 'listening');
+      if (listening) return listening;
+    }
+    return null;
+  }
+
   const keywords = EMOTION_EXPR_KEYWORDS[emotion] ?? [];
   for (let k = 0; k < keywords.length; k++) {
     const kw = keywords[k];
-    for (let i = 0; i < availableExpressions.length; i++) {
-      const name = availableExpressions[i];
-      if (name.toLowerCase().includes(kw)) {
+    const kwNorm = normalizeToken(kw);
+    for (let i = 0; i < pool.length; i++) {
+      const name = pool[i];
+      if (normalizeToken(name) === kwNorm || name.toLowerCase().includes(kw)) {
         return name;
       }
     }
@@ -172,25 +232,157 @@ export function resolveLive2DExpressionForEmotion(
 }
 
 /**
- * Picks a motion group name from `.model3.json` for a TouchZone tap or Idle/Pose trigger.
+ * Resolves an independent tiered blush overlay (`Blush Clear` / `Blush Soft` / `Blush Warm`)
+ * stacked over the active facial expression based on `tsundereActive`, `rapport`, and `emotion`.
+ * Returns `null` on models that do not expose tiered blush overlays.
  */
-export function resolveLive2DMotionGroup(
-  trigger: { kind: 'touch'; zone: TouchZone } | { kind: 'idle' } | { kind: 'pose'; pose: CharacterPose },
-  availableGroups: readonly string[],
+export function resolveLive2DBlushExpression(
+  input: { tsundereActive?: boolean; rapport?: number; emotion?: Emotion },
+  availableExpressions: readonly string[],
 ): string | null {
-  if (!availableGroups.length) return null;
-  const lowerMap = new Map(availableGroups.map((g) => [g.toLowerCase(), g]));
+  if (!availableExpressions.length) return null;
+  let clearName: string | null = null;
+  let softName: string | null = null;
+  let warmName: string | null = null;
 
-  const pickFirst = (candidates: readonly string[]): string | null => {
-    for (let i = 0; i < candidates.length; i++) {
-      const exact = lowerMap.get(candidates[i]);
-      if (exact) return exact;
+  for (let i = 0; i < availableExpressions.length; i++) {
+    const name = availableExpressions[i];
+    const norm = normalizeToken(name);
+    if (norm === 'blushclear') clearName = name;
+    else if (norm === 'blushsoft') softName = name;
+    else if (norm === 'blushwarm') warmName = name;
+  }
+
+  // Only engage the independent blush layer on models with explicit tiered blush overlays
+  if (!softName && !warmName) return null;
+
+  const rapport = clamp01(input.rapport ?? 0.5);
+  const tsundere = Boolean(input.tsundereActive);
+  const emotion = input.emotion ?? 'neutral';
+  const isHostile = emotion === 'stern' || emotion === 'disdain' || emotion === 'annoyed';
+
+  const isWarm =
+    emotion === 'blushing' ||
+    emotion === 'flustered' ||
+    (tsundere && (rapport >= 0.55 || emotion === 'tsundere' || emotion === 'look_side')) ||
+    (rapport >= 0.8 && (emotion === 'happy' || emotion === 'smile' || emotion === 'wink'));
+
+  if (isWarm) return warmName ?? softName;
+
+  const isSoft =
+    tsundere ||
+    emotion === 'tsundere' ||
+    emotion === 'look_side' ||
+    (rapport >= 0.65 && !isHostile);
+
+  if (isSoft) return softName ?? warmName;
+
+  return clearName;
+}
+
+export type Live2DCanonicalPosture = 'Consider' | 'Lean' | 'Aside' | 'Settle';
+export type Live2DCanonicalGesture = 'hello' | 'nod' | 'tilt' | 'shake';
+export type Live2DCanonicalReaction =
+  | 'startle'
+  | 'wink'
+  | 'giggle'
+  | 'shy'
+  | 'sigh'
+  | 'Brighten'
+  | 'Flustered'
+  | 'Pleased'
+  | "I'm listening"
+  | 'Really?'
+  | 'Enough.'
+  | 'There you are';
+
+export type Live2DMotionTrigger =
+  | { kind: 'idle' }
+  | { kind: 'pose'; pose: CharacterPose }
+  | { kind: 'posture'; posture: Live2DCanonicalPosture }
+  | { kind: 'gesture'; gesture: Live2DCanonicalGesture }
+  | { kind: 'reaction'; reaction: Live2DCanonicalReaction }
+  | { kind: 'emotion'; emotion: Emotion }
+  | {
+      kind: 'activity';
+      activity: 'greeting' | 'listening' | 'thinking' | 'barge_in' | 'idle_action';
+      idleAction?: NichijouIdleAction | null;
     }
+  | { kind: 'touch'; zone: TouchZone; tier?: TouchRapportTier };
+
+export interface Live2DMotionTarget {
+  group: string;
+  index?: number;
+}
+
+const REACTION_CANDIDATES: Record<Live2DCanonicalReaction, readonly string[]> = {
+  startle: ['startle', 'shock', 'surprise'],
+  wink: ['wink', 'playful'],
+  giggle: ['giggle', 'laugh', 'happy'],
+  shy: ['shy', 'flustered'],
+  sigh: ['sigh', 'relief'],
+  Brighten: ['brighten', 'pleased', 'happy'],
+  Flustered: ['flustered', 'shy'],
+  Pleased: ['pleased', 'brighten', 'smile'],
+  "I'm listening": ['listening', 'imlistening', 'lean'],
+  'Really?': ['really', 'skeptical', 'tilt'],
+  'Enough.': ['enough', 'shake', 'angry'],
+  'There you are': ['there', 'thereyouare', 'hello'],
+};
+
+/**
+ * Resolves a trigger into a concrete `.model3.json` motion `{ group, index? }`.
+ * Searches both top-level groups and named entries inside multi-entry groups (e.g. `Posture[0..3]`),
+ * with generic substring fallback for community Live2D models.
+ */
+export function resolveLive2DMotionTarget(
+  trigger: Live2DMotionTrigger,
+  availableGroups: readonly string[],
+  motionEntries?: Record<string, readonly string[]>,
+): Live2DMotionTarget | null {
+  if (!availableGroups.length) return null;
+
+  const groupNormMap = new Map<string, string>();
+  for (let i = 0; i < availableGroups.length; i++) {
+    groupNormMap.set(normalizeToken(availableGroups[i]), availableGroups[i]);
+  }
+
+  const entryNormMap = new Map<string, Live2DMotionTarget>();
+  if (motionEntries) {
+    for (let g = 0; g < availableGroups.length; g++) {
+      const group = availableGroups[g];
+      const names = motionEntries[group];
+      if (!Array.isArray(names)) continue;
+      for (let idx = 0; idx < names.length; idx++) {
+        const norm = normalizeToken(names[idx]);
+        if (norm && !entryNormMap.has(norm)) {
+          entryNormMap.set(norm, { group, index: idx });
+        }
+      }
+    }
+  }
+
+  const pickFirst = (candidates: readonly string[]): Live2DMotionTarget | null => {
+    // 1. Exact group match (case/punctuation-insensitive)
     for (let i = 0; i < candidates.length; i++) {
-      const needle = candidates[i];
+      const norm = normalizeToken(candidates[i]);
+      const exactGroup = groupNormMap.get(norm);
+      if (exactGroup) return { group: exactGroup };
+      const exactEntry = entryNormMap.get(norm);
+      if (exactEntry) return exactEntry;
+    }
+    // 2. Substring fallback across groups and named entries
+    for (let i = 0; i < candidates.length; i++) {
+      const needle = normalizeToken(candidates[i]);
+      if (!needle) continue;
       for (let j = 0; j < availableGroups.length; j++) {
-        if (availableGroups[j].toLowerCase().includes(needle)) {
-          return availableGroups[j];
+        if (normalizeToken(availableGroups[j]).includes(needle)) {
+          return { group: availableGroups[j] };
+        }
+      }
+      for (const [entryNorm, target] of entryNormMap.entries()) {
+        if (entryNorm.includes(needle)) {
+          return target;
         }
       }
     }
@@ -198,21 +390,124 @@ export function resolveLive2DMotionGroup(
   };
 
   if (trigger.kind === 'idle') {
-    return pickFirst(['idle', 'wait', 'breath']);
+    return pickFirst(['breathe', 'idle', 'wait', 'breath']);
   }
+
+  if (trigger.kind === 'posture') {
+    const p = trigger.posture;
+    if (p === 'Consider') return pickFirst(['consider', 'think', 'posture']);
+    if (p === 'Lean') return pickFirst(['lean', 'listening', 'posture']);
+    if (p === 'Aside') return pickFirst(['aside', 'turn', 'posture']);
+    return pickFirst(['settle', 'idle', 'posture']);
+  }
+
+  if (trigger.kind === 'gesture') {
+    return pickFirst([trigger.gesture]);
+  }
+
+  if (trigger.kind === 'reaction') {
+    return pickFirst(REACTION_CANDIDATES[trigger.reaction]);
+  }
+
   if (trigger.kind === 'pose') {
-    return trigger.pose === 'crossed_arms' ? pickFirst(['crossed', 'arm', 'pose', 'tapbody']) : null;
+    if (trigger.pose === 'crossed_arms') {
+      return pickFirst(['consider', 'crossed', 'arm', 'pose', 'tapbody']);
+    }
+    if (trigger.pose === 'backview') {
+      return pickFirst(['aside', 'back', 'turn']);
+    }
+    return pickFirst(['settle']);
   }
+
+  if (trigger.kind === 'emotion') {
+    switch (trigger.emotion) {
+      case 'surprised':
+        return pickFirst(['startle', 'oh', 'notice']);
+      case 'wink':
+        return pickFirst(['wink']);
+      case 'happy':
+        return pickFirst(['pleased', 'brighten', 'giggle']);
+      case 'smile':
+        return pickFirst(['brighten', 'pleased']);
+      case 'blushing':
+      case 'flustered':
+        return pickFirst(['flustered', 'shy']);
+      case 'tsundere':
+        return pickFirst(['shy', 'flustered']);
+      case 'disdain':
+      case 'puzzled':
+        return pickFirst(['really', 'tilt']);
+      case 'stern':
+        return pickFirst(['enough', 'shake']);
+      case 'annoyed':
+        return pickFirst(['shake', 'enough']);
+      case 'eyes_closed':
+      case 'sad':
+      case 'worried':
+      case 'holding_back_tears':
+        return pickFirst(['sigh']);
+      case 'thinking':
+      case 'analytical':
+        return pickFirst(['consider', 'tilt']);
+      default:
+        return null;
+    }
+  }
+
+  if (trigger.kind === 'activity') {
+    if (trigger.activity === 'greeting') return pickFirst(['there', 'hello', 'brighten']);
+    if (trigger.activity === 'listening') return pickFirst(['lean', 'listening', 'nod']);
+    if (trigger.activity === 'thinking') return pickFirst(['consider', 'tilt']);
+    if (trigger.activity === 'barge_in') return pickFirst(['startle', 'notice']);
+    switch (trigger.idleAction) {
+      case 'subtle_sigh':
+        return pickFirst(['sigh']);
+      case 'head_tilt_curious':
+        return pickFirst(['tilt']);
+      case 'hair_tuck_sway':
+        return pickFirst(['aside', 'shy']);
+      case 'stretch_breathe':
+        return pickFirst(['settle', 'breathe']);
+      case 'glance_notes':
+        return pickFirst(['consider']);
+      default:
+        return null;
+    }
+  }
+
+  // Touch trigger: rapport-aware canonical reactions when tier is supplied, with classic Tap* fallback
+  const tier = trigger.tier;
   switch (trigger.zone) {
     case 'head':
     case 'hair':
-      return pickFirst(['taphead', 'head', 'flickhead', 'tap']);
+      if (tier === 'warm') return pickFirst(['pleased', 'giggle', 'taphead', 'head', 'flickhead', 'tap']);
+      if (tier === 'tsundere') return pickFirst(['flustered', 'shy', 'taphead', 'head', 'flickhead', 'tap']);
+      if (tier === 'guarded') return pickFirst(['startle', 'enough', 'taphead', 'head', 'flickhead', 'tap']);
+      return pickFirst(['taphead', 'head', 'flickhead', 'flustered', 'tap']);
     case 'face':
     case 'cheek':
-      return pickFirst(['tapface', 'face', 'cheek', 'taphead', 'tap']);
+      if (tier === 'warm') return pickFirst(['brighten', 'giggle', 'tapface', 'face', 'cheek', 'taphead', 'tap']);
+      if (tier === 'tsundere') return pickFirst(['flustered', 'shy', 'tapface', 'face', 'cheek', 'taphead', 'tap']);
+      if (tier === 'guarded') return pickFirst(['really', 'shake', 'tapface', 'face', 'cheek', 'taphead', 'tap']);
+      return pickFirst(['tapface', 'face', 'cheek', 'flustered', 'taphead', 'tap']);
     case 'hand':
-      return pickFirst(['taphand', 'hand', 'tapbody', 'tap']);
+      if (tier === 'warm') return pickFirst(['hello', 'pleased', 'taphand', 'hand', 'tapbody', 'tap']);
+      if (tier === 'tsundere') return pickFirst(['shy', 'flustered', 'taphand', 'hand', 'tapbody', 'tap']);
+      if (tier === 'guarded') return pickFirst(['startle', 'shake', 'taphand', 'hand', 'tapbody', 'tap']);
+      return pickFirst(['taphand', 'hand', 'hello', 'tapbody', 'tap']);
     default:
-      return pickFirst(['tapbody', 'body', 'flick', 'tap']);
+      if (tier === 'warm') return pickFirst(['nod', 'brighten', 'tapbody', 'body', 'flick', 'tap']);
+      if (tier === 'tsundere') return pickFirst(['really', 'aside', 'tapbody', 'body', 'flick', 'tap']);
+      if (tier === 'guarded') return pickFirst(['enough', 'startle', 'tapbody', 'body', 'flick', 'tap']);
+      return pickFirst(['tapbody', 'body', 'flick', 'nod', 'tap']);
   }
+}
+
+/** Backwards-compatible wrapper returning only the resolved motion group name. */
+export function resolveLive2DMotionGroup(
+  trigger: Live2DMotionTrigger,
+  availableGroups: readonly string[],
+  motionEntries?: Record<string, readonly string[]>,
+): string | null {
+  return resolveLive2DMotionTarget(trigger, availableGroups, motionEntries)?.group ?? null;
 }
