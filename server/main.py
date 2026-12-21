@@ -80,6 +80,7 @@ app.add_middleware(
         "X-TTS-Handshake-Ms",
         "X-TTS-VRAM-Action",
         "Content-Disposition",
+        "X-Live2D-Runtime-SHA256",
     ],
 )
 
