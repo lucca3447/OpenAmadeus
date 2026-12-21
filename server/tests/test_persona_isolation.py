@@ -1,11 +1,21 @@
+import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 from app.db.memory_store import MemoryStore
-from app.services.affect_engine import default_affect_state, format_affect_prompt, update_affect
-from app.services.llm.prompts import build_system_prompt, classify_turn_intent, match_lorebook
+from app.services.affect_engine import default_affect_state, format_affect_prompt, rapport_tier, update_affect
+from app.services.character_card import card_json_to_persona, export_character_card, parse_png_character_card
+from app.services.llm.prompts import (
+    _build_call_telemetry,
+    build_system_prompt,
+    classify_turn_intent,
+    invalidate_persona_lore_cache,
+    match_lorebook,
+    resolve_persona_system_prompt,
+)
 from app.services.persona_service import list_personas, load_persona, resolve_persona_id
 
 
@@ -190,6 +200,88 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
             ja_hits = store.search_exemplars("Are you busy?", n_results=2, max_distance=1.5, lang="pt", persona_id="amadeus_kurisu", require_ja=True)
             self.assertEqual(len(ja_hits), 1)
             self.assertIn("<!--ja:", ja_hits[0]["assistant"])
+
+    def test_prompt_token_budget_trilingual_and_dynamic_telemetry(self):
+        cjk_re = re.compile(r"[\u3040-\u30ff\u4e00-\u9faf]")
+
+        def est_tok(text: str) -> int:
+            cjk = len(cjk_re.findall(text))
+            return round((len(text) - cjk) / 4.0 + cjk * 0.7)
+
+        amadeus = load_persona("amadeus_kurisu")
+        # Canonical fallback systemPrompt stays in English
+        self.assertIn("March 2010", amadeus["systemPrompt"])
+        for lang in ("en", "pt", "ja"):
+            sp = resolve_persona_system_prompt(amadeus, lang)
+            core = re.sub(r"\s*<output_tags>[\s\S]*?</output_tags>\s*", "", sp)
+            self.assertGreaterEqual(est_tok(core), 450, lang)
+            self.assertLessEqual(est_tok(core), 650, lang)
+            self.assertLessEqual(est_tok(sp), 700, lang)
+            self.assertIn("<!--emotion:EMOTION,pose:POSE,camera:CAMERA-->", sp)
+        # Fallback to English when unknown language requested
+        self.assertEqual(resolve_persona_system_prompt(amadeus, "fr"), amadeus["systemPrompt"])
+
+        # Rapport tiers 1/2/3 & single-source telemetry + 3 hiatus regimes + screen evidence
+        self.assertEqual(rapport_tier(0.15), 1)
+        self.assertEqual(rapport_tier(0.55), 2)
+        self.assertEqual(rapport_tier(0.80), 3)
+
+        st_high = default_affect_state(persona_id="amadeus_kurisu", lang="pt")
+        st_high["rapport"] = 0.82
+        tel_week = _build_call_telemetry(
+            1, 0, 10 * 86400, "Entropia", "pt",
+            affect_state=st_high, persona=amadeus, operator_known=True,
+            screen_context={"active_window": "VS Code - app.py", "now_playing": "Mozart", "has_screen": True},
+        )
+        self.assertIn("Tier 3/3", tel_week)
+        self.assertIn("Hiato de 10 dia(s)", tel_week)
+        self.assertIn("[TELA/SENSORES]", tel_week)
+        self.assertGreaterEqual(est_tok(tel_week), 80)
+        self.assertLessEqual(est_tok(tel_week), 165)
+
+        tel_hours = _build_call_telemetry(2, 1, 3 * 3600, "", "pt", affect_state=st_high, persona=amadeus)
+        self.assertIn("Pausa de 3h", tel_hours)
+
+    def test_lorebook_cooldown_rapport_gate_and_ccv3_roundtrip(self):
+        invalidate_persona_lore_cache()
+        amadeus = load_persona("amadeus_kurisu")
+
+        # Generic words must not false-trigger lore_leskinen or lore_culinary
+        self.assertEqual(match_lorebook("o servidor da universidade amadeus caiu", persona=amadeus), [])
+        self.assertEqual(match_lorebook("essa receita médica venceu", persona=amadeus), [])
+
+        # lore_father_wound requires Rapport Tier 3
+        self.assertEqual(match_lorebook("meu pai me cobrou hoje", persona=amadeus, rapport_tier=1), [])
+        self.assertEqual(match_lorebook("meu pai me cobrou hoje", persona=amadeus, rapport_tier=2), [])
+        self.assertEqual(
+            [m["id"] for m in match_lorebook("meu pai me cobrou hoje", persona=amadeus, rapport_tier=3)],
+            ["lore_father_wound"],
+        )
+
+        # Session-scoped cooldown + 24h expiration via SQLite messages.recalled_memories
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            store = MemoryStore(sqlite_path=Path(tmp) / "cd.db", chroma_dir=Path(tmp) / "chroma")
+            sid = store.create_session(persona_id="amadeus_kurisu")
+            hits1 = match_lorebook("Como está a Maho?", persona=amadeus, rapport_tier=2, recent_lore_ages=store.get_recent_lore_ages(sid))
+            self.assertEqual([h["id"] for h in hits1], ["lore_maho"])
+            store.save_message(sid, "amadeus", "A Maho está bem.", recalled=["lore_maho"], persona_id="amadeus_kurisu")
+
+            ages = store.get_recent_lore_ages(sid)
+            self.assertEqual(ages.get("lore_maho"), 1)
+            self.assertEqual(match_lorebook("Como está a Maho?", persona=amadeus, rapport_tier=2, recent_lore_ages=ages), [])
+
+            # Different session or >24h hiatus does not block
+            sid2 = store.create_session(persona_id="amadeus_kurisu")
+            self.assertEqual(store.get_recent_lore_ages(sid2), {})
+            self.assertEqual(store.get_recent_lore_ages(sid, now=time.time() + 90000.0), {})
+
+        # CCv3 PNG round-trip preserves cooldownTurns & minRapportTier
+        png_bytes, _, _ = export_character_card(amadeus, fmt="png")
+        card_json, _ = parse_png_character_card(png_bytes)
+        imported = card_json_to_persona(card_json, persona_id_override="amadeus_rt_unit")
+        fw = next(e for e in imported["lorebook"] if "Nakabachi" in e["title"] or "Paterna" in e["title"])
+        self.assertEqual(fw.get("cooldownTurns"), 40)
+        self.assertEqual(fw.get("minRapportTier"), 3)
 
 
 if __name__ == "__main__":

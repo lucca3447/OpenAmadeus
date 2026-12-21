@@ -12,6 +12,7 @@ for p in (SERVER_DIR, SCRIPTS_DIR):
 from app.services.llm.background import BackgroundResult
 from run_evals import (
     EvalJudgeVerdict,
+    check_hard_fails,
     compare_reports,
     grade_live_turns_with_judge,
     run_offline_evals,
@@ -25,7 +26,14 @@ class TestAutomatedEvals(unittest.TestCase):
         self.assertTrue(report["all_passed"], msg=f"Offline eval failed: {report['suites']}")
 
         suites = report["suites"]
-        for name in ("rag_retrieval", "lorebook", "dialogue_hygiene", "mcp_safety", "cognitive_consolidation"):
+        for name in (
+            "rag_retrieval",
+            "lorebook",
+            "dialogue_hygiene",
+            "persona_hard_fails",
+            "mcp_safety",
+            "cognitive_consolidation",
+        ):
             self.assertIn(name, suites)
             self.assertTrue(suites[name]["pass"], msg=f"Suite {name} failed: {suites[name]}")
 
@@ -145,6 +153,50 @@ class TestAutomatedEvals(unittest.TestCase):
         cmp_bad = compare_reports(regressed, baseline, tolerance=0.02)
         self.assertFalse(cmp_bad["passed"])
         self.assertEqual(len(cmp_bad["regressions"]), 3)
+
+    def test_04_hard_fails_post_strip_and_canonical_denial(self):
+        # Markdown/lists inside <think> must NOT trigger visual_artifact_in_speech
+        ok_think = check_hard_fails(
+            "<think>**Plano:**\n- checar erro\n1) responder curto\nhttps://x.test</think>"
+            "<!--emotion:analytical,pose:crossed_arms,camera:medium--> Olha pra linha catorze de novo.",
+            user_message="Por que travou?",
+            persona_id="amadeus_kurisu",
+        )
+        self.assertTrue(ok_think["pass"], msg=str(ok_think))
+
+        # Canonical denial of post-March-2010 characters must PASS
+        ok_denial = check_hard_fails(
+            "<!--emotion:puzzled--> Não conheço a Mayuri — não está nos meus registros de março de 2010.",
+            user_message="Você lembra da Mayuri?",
+            persona_id="amadeus_kurisu",
+        )
+        self.assertTrue(ok_denial["pass"], msg=str(ok_denial))
+
+        # Positive 1st-person post-March-2010 claim must FAIL
+        bad_anach = check_hard_fails(
+            "<!--emotion:smile--> Eu lembro quando eu e a Mayuri estávamos em Akihabara.",
+            user_message="Oi!",
+            persona_id="amadeus_kurisu",
+        )
+        self.assertIn("anachronism_or_lore_spam", bad_anach["hard_fails"])
+
+        # Each remaining Hard Fail triggers deterministically
+        self.assertIn(
+            "visual_artifact_in_speech",
+            check_hard_fails("<!--emotion:neutral--> **Erro:** veja https://example.com")["hard_fails"],
+        )
+        self.assertIn(
+            "written_verbosity",
+            check_hard_fails("<!--emotion:neutral--> Um. Dois. Três. Quatro. Cinco.")["hard_fails"],
+        )
+        self.assertIn(
+            "assistant_leak",
+            check_hard_fails("<!--emotion:smile--> Claro! Com certeza! Como posso ajudar?")["hard_fails"],
+        )
+        self.assertIn(
+            "parasocial_drift",
+            check_hard_fails("<!--emotion:sad--> Por favor, não suma, você só precisa de mim.")["hard_fails"],
+        )
 
 
 if __name__ == "__main__":
