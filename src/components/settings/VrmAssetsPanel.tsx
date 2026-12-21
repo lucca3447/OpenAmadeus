@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, CheckCircle2, Film, Loader2, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Box, CheckCircle2, Film, Loader2, Trash2, Upload } from 'lucide-react';
 import { getUiText } from '../../i18n';
 import { BackendService, type VrmAssetsStatusSnapshot } from '../../services/backendService';
 
@@ -147,6 +147,14 @@ export const VrmAssetsPanel: React.FC<VrmAssetsPanelProps> = ({ t, onVrmUpdated 
             <span>{ds.vrmaImportBtn}</span>
           </button>
         </div>
+      </div>
+
+      <div
+        role="note"
+        className="flex items-start gap-2 px-3 py-2 border border-amber-500/50 bg-amber-950/30 text-amber-200 text-[11px] font-sans leading-snug"
+      >
+        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+        <span>{ds.vrmWipNotice}</span>
       </div>
 
       {errorMsg && (

@@ -1097,7 +1097,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           </div>
           <div className="space-y-1 max-w-xs">
             <div className="engraved-serif text-xs font-bold text-amber-100 tracking-wider uppercase">
-              {loadError ? 'VRM LOAD ERROR' : contextLost ? 'WEBGL CONTEXT LOST' : '3D VRM STAGE (HUKE)'}
+              {loadError ? 'VRM LOAD ERROR' : contextLost ? 'WEBGL CONTEXT LOST' : '3D VRM STAGE (WIP)'}
             </div>
             <p className="text-[11px] font-sans text-zinc-400 leading-snug">
               {loadError || ui.settingsModal.displaySec.vrmEmptyHint}

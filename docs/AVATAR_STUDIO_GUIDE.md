@@ -13,7 +13,7 @@ OpenAmadeus **v0.8.0** ships a unified **Avatar Studio** (`Setup → Display`) w
 | :--- | :--- | :--- | :--- |
 | **1. Living 2.5D / Classic 2D** | `sprite_25d` / `sprite_2d` | 60 FPS WebGL2 parallax shader (procedural relief or CPU-cached `.depth.png`), speech-reactive breathing, hair sway, and automatic 2D fallback. | 128×128 offscreen alpha mask (O(1), zero `gl.readPixels()`) |
 | **2. Live2D (Cubism)** | `live2d` | Clean-room WebGL2 engine running inside an isolated `<iframe sandbox="allow-scripts">` (`connect-src 'none'`, zero `CubismWebFramework`), supporting Cubism Core 4/5/6 ABI, 30 Hz physics, motion-aware blending, layered blush, vowel sync, and 8K texture downscale. | Native `.model3.json` HitAreas mapped to 7 touch zones |
-| **3. 3D VRM ("Huke" Style)** | `vrm_3d` | `@pixiv/three-vrm` + `@pixiv/three-vrm-animation`, custom anime NPR shader on `MToonMaterial` (distance-compensated outlines, subtle paper grain attenuated on the face, amber/cyan rim light, holographic micro-glitch), `.vrma` 0.5 s crossfade, and idle FPS throttling. | Three.js `Raycaster` (zero `gl.readPixels()`) |
+| **3. 3D VRM (WIP)** | `vrm_3d` | *(Work in progress — 3D model support is not yet finished)* `@pixiv/three-vrm` + `@pixiv/three-vrm-animation`, custom anime NPR shader on `MToonMaterial` (distance-compensated outlines, subtle paper grain attenuated on the face, amber/cyan rim light, holographic micro-glitch), `.vrma` 0.5 s crossfade, and idle FPS throttling. | Three.js `Raycaster` (zero `gl.readPixels()`) |
 
 All three stages share the 4-layer **AvatarBehaviorEngine** (continuous PAD + Rapport affect blending, physiological eye saccades/VOR/gaze aversion, CPU Speech-to-Face lip-sync, and Simplex posture + *Nichijou* idle routines + Rapport-scaled touch reactions).
 
@@ -49,10 +49,13 @@ Configure the driver in `Setup → Display → Speech-to-Face Driver` (and insta
 
 ### C. 3D VRM & Clean VRM 1.0 ARKit-52 Recipe (`hinzka`)
 
+> [!NOTE]
+> **Work in Progress:** 3D model (VRM) support is not finished yet and remains under active development. Some expressions, shaders, and `.vrma` animations may still require refinement.
+
 OpenAmadeus supports both **VRM 0.x** (5 standard visemes: `aa`, `ih`, `ou`, `ee`, `oh`) and **VRM 1.0** with full **ARKit-52 Perfect Sync** blendshapes.
 
 #### Quick Start (Ready-Made `.vrm`)
-1. Open **Setup → Display**, select **3D VRM (Huke)**, and click **Import .VRM** to load any local `.vrm` file (e.g. from [VRoid Hub](https://hub.vroid.com/) with download/usage permission).
+1. Open **Setup → Display**, select **3D VRM (WIP)**, and click **Import .VRM** to load any local `.vrm` file (e.g. from [VRoid Hub](https://hub.vroid.com/) with download/usage permission).
 2. *(Optional)* Click **Import .VRMA** to add `.vrma` animation clips (0.5 s crossfade; Mixamo `.fbx` clips can be converted offline using MIT-licensed `fbx2vrma-converter`). Without a clip selected, OpenAmadeus runs its built-in **Procedural Idle**.
 
 #### Clean VRM 1.0 ARKit-52 Recipe (`hinzka/52blendshapes-for-VRoid-face`)
