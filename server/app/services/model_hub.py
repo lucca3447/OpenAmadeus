@@ -52,6 +52,12 @@ _MAX_RETAINED_JOBS = 24
 QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 LIPSYNC_2D_ITEM_ID = "lipsync_2d"
 DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
+CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
+_CALLABLE_LIPSYNC_COMMIT = "08a9b3c6e31ee67f2362f2c4afc4666133f44c82"
+_CALLABLE_LIPSYNC_RAW_BASE = (
+    f"https://raw.githubusercontent.com/callabledev/callable-lipsync/{_CALLABLE_LIPSYNC_COMMIT}/models"
+)
+_SAFE_ASSET_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DEFAULT_QWEN_MODEL_ID = "lucca3447/Makise_Kurisu_Qwen3_TTS_PTBR_added"
 QWEN_MIN_FREE_MB = 10240
 QWEN_REPAIR_MIN_FREE_MB = 6144
@@ -163,6 +169,121 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
                 url="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
                 rel_dest="depth_anything_v2_small/model_quantized.onnx",
                 sha256="fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d",
+            ),
+        ),
+    ),
+    CALLABLE_LIPSYNC_ITEM_ID: HubCatalogItem(
+        id=CALLABLE_LIPSYNC_ITEM_ID,
+        tier="avatar",
+        size_mb=18,
+        languages=("pt", "en", "ja"),
+        weight_subdir="callable_lipsync",
+        requires_gpu=False,
+        files=(
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/arkit/arkit.bin",
+                rel_dest="callable_lipsync/arkit/arkit.bin",
+                sha256="0ee5604ae982349cef02995946d87f9fa4f88adc8344980003255d5c0cba4745",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/arkit/arkit.json",
+                rel_dest="callable_lipsync/arkit/arkit.json",
+                sha256="c12ef8d4ffd529045bc9c5e2be4a2a14e39dfe41ba45bec220d97138c6a0c211",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/aud.onnx",
+                rel_dest="callable_lipsync/tiny/aud.onnx",
+                sha256="eeac98ab92be9b3ee81e1f388d1729ccf8ea12641c812e58948f5280ee59519e",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/ctx.onnx",
+                rel_dest="callable_lipsync/tiny/ctx.onnx",
+                sha256="1dc07db3736feb4c90d31bd05b32e484b486004e31212190d482601dfd6b57b4",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/digit.onnx",
+                rel_dest="callable_lipsync/tiny/digit.onnx",
+                sha256="ec88800e03c5b8796f1b5f2520c69b2a6fc236154a4f739b33c3f94c28e67a81",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/face.onnx",
+                rel_dest="callable_lipsync/tiny/face.onnx",
+                sha256="0c587f823ba99485386acc8616594fea0a9e23bc70510d80238ddb6a06dfe9fc",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/fe.onnx",
+                rel_dest="callable_lipsync/tiny/fe.onnx",
+                sha256="173c9991b2fa6c4c6391849885df2fe20ae74ec66333d7640d27dffef4eab824",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/gru.onnx",
+                rel_dest="callable_lipsync/tiny/gru.onnx",
+                sha256="eaf463ca3a7bab7cdaf7ff2da0aaf906c1f8bf6f4462748db1fceba7368bf6af",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/head.onnx",
+                rel_dest="callable_lipsync/tiny/head.onnx",
+                sha256="b6b269d9b23808fbf02c2ad81ce343478273fed5f281d16bb88c4c5ba74287cf",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/meta.json",
+                rel_dest="callable_lipsync/tiny/meta.json",
+                sha256="05467b304975d3e515ab08d15dd4a64b4c8b5cc3f71eb3eed281d2dd0d223027",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/open.onnx",
+                rel_dest="callable_lipsync/tiny/open.onnx",
+                sha256="c995545a4183a16f8050c0b76fb525a277ce25716e33394db85186a27768c2bf",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/s0.onnx",
+                rel_dest="callable_lipsync/tiny/s0.onnx",
+                sha256="9e4b9f10797699b9d8716d723b9b8c0782b7f3274a08372d2e18ee91269c102e",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/s1.onnx",
+                rel_dest="callable_lipsync/tiny/s1.onnx",
+                sha256="a36d1801ac9c97698a214b8e1d51c093621e1d0ff3a1967dac956368c9cbed5b",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/t0.onnx",
+                rel_dest="callable_lipsync/tiny/t0.onnx",
+                sha256="8a43ff199b5f4a1c74e3669e8f0bd753d5d9f95b5333f374cfb7730ad36df5d2",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/t1.onnx",
+                rel_dest="callable_lipsync/tiny/t1.onnx",
+                sha256="187ad3f4635efb4dbb9fd6c5f4c0536a979ae13b51f6ff85d359eeec06fcbc2d",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/t2.onnx",
+                rel_dest="callable_lipsync/tiny/t2.onnx",
+                sha256="97c71740b26a0e4f1b9b633855a9fbf620448f73c65d9d14ba5e0262f711da36",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/t3.onnx",
+                rel_dest="callable_lipsync/tiny/t3.onnx",
+                sha256="2ed682599f486a446404d9102f25ed5eff17235560cbe066e9cbfd42faa0abbf",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/t4.onnx",
+                rel_dest="callable_lipsync/tiny/t4.onnx",
+                sha256="08aec1891a4c268bcab1e408c8ce333a29e5903b482f9bef4f4eec9dbaddc170",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/t5.onnx",
+                rel_dest="callable_lipsync/tiny/t5.onnx",
+                sha256="2724ca4ef09db798df2e59a2f67d7edd26c2216a08acd7cf4199038c3969a5b6",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/tables.bin",
+                rel_dest="callable_lipsync/tiny/tables.bin",
+                sha256="ebe246c3052bb1ae78dc6032db0933d374b6daa3aef1aec903b3198ebe68f94b",
+            ),
+            HubDownloadFile(
+                url=f"{_CALLABLE_LIPSYNC_RAW_BASE}/tiny/vqdec.onnx",
+                rel_dest="callable_lipsync/tiny/vqdec.onnx",
+                sha256="71cc57546afe0e906adf23ac254b236a1a469445a377cf5624ba9df9bacc9527",
             ),
         ),
     ),
@@ -385,6 +506,27 @@ def get_depth_anything_model_path() -> Optional[Path]:
     return resolve_hub_item_file(DEPTH_ANYTHING_ITEM_ID, 0)
 
 
+def is_callable_lipsync_installed() -> bool:
+    item = MODEL_HUB_CATALOG.get(CALLABLE_LIPSYNC_ITEM_ID)
+    if not item or not item.files:
+        return False
+    return all(resolve_hub_item_file(CALLABLE_LIPSYNC_ITEM_ID, i) is not None for i in range(len(item.files)))
+
+
+def get_callable_lipsync_asset_path(subdir: str, filename: str) -> Optional[Path]:
+    """Resolves a callable-lipsync model file strictly inside WEIGHTS_DIR/callable_lipsync/{tiny,arkit}."""
+    if subdir not in ("tiny", "arkit") or not _SAFE_ASSET_FILENAME_RE.match(filename or ""):
+        return None
+    item = MODEL_HUB_CATALOG.get(CALLABLE_LIPSYNC_ITEM_ID)
+    if not item:
+        return None
+    expected_rel = f"callable_lipsync/{subdir}/{filename}"
+    for idx, f in enumerate(item.files):
+        if f.rel_dest == expected_rel:
+            return resolve_hub_item_file(CALLABLE_LIPSYNC_ITEM_ID, idx)
+    return None
+
+
 def is_item_installed(item_id: str) -> bool:
     if item_id == "kokoro_onnx":
         return KokoroTTSManager.is_onnx_available()
@@ -396,6 +538,8 @@ def is_item_installed(item_id: str) -> bool:
         return get_lipsync_2d_model_path() is not None
     if item_id == DEPTH_ANYTHING_ITEM_ID:
         return get_depth_anything_model_path() is not None
+    if item_id == CALLABLE_LIPSYNC_ITEM_ID:
+        return is_callable_lipsync_installed()
     return False
 
 

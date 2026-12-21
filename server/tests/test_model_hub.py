@@ -35,7 +35,14 @@ class TestModelHubAndEngines(unittest.TestCase):
     def test_catalog_is_scoped_and_anti_ssrf_blocks_untrusted_urls(self):
         self.assertEqual(
             set(model_hub.MODEL_HUB_CATALOG.keys()),
-            {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local", "lipsync_2d", "depth_anything_v2_small"},
+            {
+                "kokoro_onnx",
+                "qwen3-tts-gpu",
+                "whisper_local",
+                "lipsync_2d",
+                "depth_anything_v2_small",
+                "callable_lipsync_tiny",
+            },
         )
         for avatar_id in ("lipsync_2d", "depth_anything_v2_small"):
             item = model_hub.MODEL_HUB_CATALOG[avatar_id]
@@ -44,6 +51,17 @@ class TestModelHubAndEngines(unittest.TestCase):
             self.assertEqual(len(item.files), 1)
             self.assertTrue(item.files[0].url.startswith("https://huggingface.co/"))
             self.assertIsNotNone(item.files[0].sha256)
+
+        cl_item = model_hub.MODEL_HUB_CATALOG["callable_lipsync_tiny"]
+        self.assertEqual(cl_item.tier, "avatar")
+        self.assertFalse(cl_item.requires_gpu)
+        self.assertEqual(len(cl_item.files), 21)
+        for f in cl_item.files:
+            self.assertIn(model_hub._CALLABLE_LIPSYNC_COMMIT, f.url)
+            self.assertNotIn("/main/", f.url)
+            self.assertIsNotNone(f.sha256)
+            self.assertEqual(len(f.sha256), 64)
+            model_hub.validate_hub_download_url(f.url)
             self.assertEqual(len(item.files[0].sha256), 64)
             model_hub.validate_hub_download_url(item.files[0].url)
         # Valid allowlisted HTTPS URL passes
@@ -300,9 +318,27 @@ class TestModelHubAndEngines(unittest.TestCase):
                 ids = {item["id"] for item in body["items"]}
                 self.assertEqual(
                     ids,
-                    {"kokoro_onnx", "qwen3-tts-gpu", "whisper_local", "lipsync_2d", "depth_anything_v2_small"},
+                    {
+                        "kokoro_onnx",
+                        "qwen3-tts-gpu",
+                        "whisper_local",
+                        "lipsync_2d",
+                        "depth_anything_v2_small",
+                        "callable_lipsync_tiny",
+                    },
                 )
                 self.assertIn("gpu", body)
+
+                # GET /api/assets/models/callable-lipsync/... returns 404 until downloaded & blocks traversal
+                self.assertEqual(client.get("/api/assets/models/callable-lipsync/tiny/meta.json").status_code, 404)
+                self.assertIsNone(model_hub.get_callable_lipsync_asset_path("tiny", "../secret.txt"))
+                self.assertIsNone(model_hub.get_callable_lipsync_asset_path("nano", "meta.json"))
+                cl_meta = wdir / "callable_lipsync" / "tiny" / "meta.json"
+                cl_meta.parent.mkdir(parents=True, exist_ok=True)
+                cl_meta.write_text('{"ok":true}', encoding="utf-8")
+                r_cl = client.get("/api/assets/models/callable-lipsync/tiny/meta.json")
+                self.assertEqual(r_cl.status_code, 200)
+                self.assertEqual(r_cl.json(), {"ok": True})
 
                 # GET /api/assets/models/lipsync-2d.onnx returns 404 until locally downloaded, then 200
                 self.assertEqual(client.get("/api/assets/models/lipsync-2d.onnx").status_code, 404)

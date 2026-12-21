@@ -108,3 +108,17 @@ async def serve_lipsync_2d_model() -> FileResponse:
         media_type="application/octet-stream",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@router.get("/assets/models/callable-lipsync/{subdir}/{filename}")
+async def serve_callable_lipsync_asset(subdir: str, filename: str) -> FileResponse:
+    """Serves locally downloaded callable-lipsync tiny/arkit assets strictly from WEIGHTS_DIR (404 otherwise)."""
+    asset_path = await asyncio.to_thread(model_hub.get_callable_lipsync_asset_path, subdir, filename)
+    if not asset_path:
+        raise HTTPException(status_code=404, detail="callable-lipsync asset is not installed.")
+    media_type = "application/json" if filename.endswith(".json") else "application/octet-stream"
+    return FileResponse(
+        str(asset_path),
+        media_type=media_type,
+        headers={"Cache-Control": "no-cache"},
+    )
