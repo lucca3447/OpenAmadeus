@@ -178,6 +178,9 @@ export class SpeechAudioEngine {
 
   notifyLipSync(isOpen: boolean, amplitude: number, mouthState?: MouthState): void {
     const resolvedMouth: MouthState = mouthState ?? (!isOpen ? 'closed' : amplitude > 0.45 ? 'open' : 'half');
+    if (!isOpen && resolvedMouth === 'closed' && !this.isSpeakingAudio) {
+      this.latestSpeechFrame = null;
+    }
     const quantizedAmp = isOpen ? Math.round(Math.min(1, amplitude) * 10) / 10 : 0;
     const ampBucket = Math.round(quantizedAmp * 10);
     if (resolvedMouth === this.lastLipMouth && ampBucket === this.lastLipAmpBucket) {
