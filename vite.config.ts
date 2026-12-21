@@ -1,11 +1,43 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { build as esbuild } from 'esbuild';
+
+const LIVE2D_SANDBOX_VIRTUAL_ID = 'virtual:live2d-sandbox-script';
+const LIVE2D_SANDBOX_RESOLVED_ID = `\0${LIVE2D_SANDBOX_VIRTUAL_ID}`;
+const LIVE2D_SANDBOX_ENTRY = path.resolve(__dirname, 'src/services/avatar/live2d/sandboxEntry.ts');
 
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
     react(),
+    {
+      // Bundles the clean-room Live2D sandbox runner as an inline IIFE string for <iframe sandbox="allow-scripts" srcDoc>
+      name: 'live2d-sandbox-virtual-bundle',
+      resolveId(id) {
+        if (id === LIVE2D_SANDBOX_VIRTUAL_ID) return LIVE2D_SANDBOX_RESOLVED_ID;
+        return null;
+      },
+      async load(id) {
+        if (id !== LIVE2D_SANDBOX_RESOLVED_ID) return null;
+        const result = await esbuild({
+          entryPoints: [LIVE2D_SANDBOX_ENTRY],
+          bundle: true,
+          write: false,
+          format: 'iife',
+          target: 'es2022',
+          minify: process.env.NODE_ENV === 'production',
+        });
+        const code = result.outputFiles?.[0]?.text ?? '';
+        return `export default ${JSON.stringify(code)};`;
+      },
+      handleHotUpdate(ctx) {
+        if (ctx.file.includes(path.join('services', 'avatar', 'live2d'))) {
+          const mod = ctx.server.moduleGraph.getModuleById(LIVE2D_SANDBOX_RESOLVED_ID);
+          if (mod) ctx.server.moduleGraph.invalidateModule(mod);
+        }
+      },
+    },
     {
       // Pre-bundled onnxruntime-web appends ?import to dynamic /vad/*.mjs fetches; strip it so Vite serves public/vad directly in dev.
       name: 'serve-public-vad-mjs',

@@ -301,7 +301,7 @@ export class SpeechToFaceRegistry {
   }
 
   private isVrmMode(): boolean {
-    return this.rendererMode === 'vrm_3d';
+    return this.rendererMode === 'vrm_3d' || this.rendererMode === 'live2d';
   }
 
   private getDriver(id: string): SpeechToFaceDriver | undefined {

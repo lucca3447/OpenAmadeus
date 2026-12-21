@@ -240,6 +240,15 @@ class StubDriver implements SpeechToFaceDriver {
   assert.equal(callable.enabled, false);
   assert.equal(reg.sampleAt(1.0), null);
 
+  // Live2D renderer shares the same Speech-to-Face pipeline as VRM (callable-lipsync -> HeadAudio -> wLipSync -> Formant)
+  reg.setPreference('auto');
+  callable.status = 'ready';
+  head.status = 'ready';
+  reg.setRendererMode('live2d');
+  assert.equal(callable.enabled, true);
+  assert.equal(head.enabled, false);
+  assert.equal(reg.sampleAt(1.0)?.source, 'callable_lipsync');
+
   // Reset propagates to every registered driver
   reg.reset();
   assert.equal(head.resetCount, 1);
