@@ -118,6 +118,7 @@ export const App: React.FC = () => {
     }
   });
   const [spriteRevision, setSpriteRevision] = useState<number>(1);
+  const [vrmRevision, setVrmRevision] = useState<number>(1);
   const [previewAttachment, setPreviewAttachment] = useState<PreviewableAttachment | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateInfo | null>(null);
@@ -916,13 +917,16 @@ export const App: React.FC = () => {
 
   const { isDesktop, handleToggleCompanionMode } = useDesktopCompanion({
     callState,
+    personaId: activePersonaId,
     personaName: persona.name,
     emotion: currentEmotion,
     pose: currentPose,
     camera: currentCamera,
     cameraMode: defaultCamera,
     spriteRevision,
+    vrmRevision,
     avatarRenderer,
+    affectState,
     isSpeaking,
     isListening,
     isTranscribing,
@@ -1211,6 +1215,7 @@ export const App: React.FC = () => {
               onChangeCameraMode={handleSaveDefaultCamera}
               onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
               spriteRevision={spriteRevision}
+              vrmRevision={vrmRevision}
               avatarRenderer={avatarRenderer}
               isProcessing={isProcessing}
               isThinking={isThinking}
@@ -1220,6 +1225,7 @@ export const App: React.FC = () => {
               isSpeaking={isSpeaking}
               isListening={isListening}
               scanlines={scanlines}
+              personaId={activePersonaId}
               personaName={persona.name}
               affectState={affectState}
               showEmotionHud={showEmotionHud}
@@ -1232,6 +1238,7 @@ export const App: React.FC = () => {
               <AvatarStage
                 renderer={avatarRenderer}
                 lang={uiLang}
+                personaId={activePersonaId}
                 personaName={persona.name}
                 emotion={currentEmotion}
                 pose={currentPose}
@@ -1240,6 +1247,7 @@ export const App: React.FC = () => {
                 onChangeCameraMode={handleSaveDefaultCamera}
                 onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
                 spriteRevision={spriteRevision}
+                vrmRevision={vrmRevision}
                 isListening={isListening}
                 isProcessing={isProcessing}
                 affectState={affectState}
@@ -1381,6 +1389,7 @@ export const App: React.FC = () => {
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
           onPersonasUpdated={(deletedId) => void handlePersonasUpdated(deletedId)}
           onSpritesUpdated={handleSpritesUpdated}
+          onVrmUpdated={(status) => setVrmRevision(status.revision)}
           onReopenOnboarding={() => setIsOnboardingOpen(true)}
         />
       )}

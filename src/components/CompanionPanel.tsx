@@ -14,6 +14,7 @@ interface CompanionPanelProps {
   onChangeCameraMode?: (mode: 'auto' | CameraFraming) => void;
   onOpenSpritesSetup?: () => void;
   spriteRevision?: number;
+  vrmRevision?: number;
   avatarRenderer?: AvatarRendererKind;
   isSpeaking: boolean;
   isListening: boolean;
@@ -24,6 +25,7 @@ interface CompanionPanelProps {
   bargeInNonce?: number;
   memoryPulse?: number;
   scanlines?: boolean;
+  personaId?: string;
   personaName: string;
   affectState?: AffectState | null;
   showEmotionHud?: boolean;
@@ -39,6 +41,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   onChangeCameraMode,
   onOpenSpritesSetup,
   spriteRevision = 1,
+  vrmRevision = 1,
   avatarRenderer = 'sprite_25d',
   isSpeaking,
   isListening,
@@ -49,6 +52,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   bargeInNonce,
   memoryPulse = 0,
   scanlines = false,
+  personaId,
   personaName,
   affectState,
   showEmotionHud = true,
@@ -82,6 +86,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
       <div className="relative flex-1 w-full flex items-center justify-center overflow-hidden my-3 border border-amber-900/55 bg-gradient-to-b from-[#120e0b]/90 via-[#080706]/95 to-[#050403] shadow-[inset_0_0_45px_rgba(0,0,0,0.95)]">
         <AvatarStage
           renderer={avatarRenderer}
+          personaId={personaId}
           personaName={personaName}
           emotion={emotion}
           pose={pose}
@@ -90,6 +95,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           onChangeCameraMode={onChangeCameraMode}
           onOpenSpritesSetup={onOpenSpritesSetup}
           spriteRevision={spriteRevision}
+          vrmRevision={vrmRevision}
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}

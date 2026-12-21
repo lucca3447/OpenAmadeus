@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { SpeechService } from '../services/speechService';
 import { getSpriteRuntimeConfig } from '../services/spriteCatalog';
 import type {
+  AffectState,
   AppLanguage,
   CameraFraming,
   CameraMode,
@@ -14,13 +15,16 @@ import type { DesktopCompanionAction } from '../types/desktop';
 
 interface UseDesktopCompanionParams {
   callState: 'incoming' | 'connected' | 'disconnected';
+  personaId?: string;
   personaName: string;
   emotion: Emotion;
   pose: CharacterPose;
   camera?: CameraFraming;
   cameraMode: CameraMode;
   spriteRevision: number;
+  vrmRevision?: number;
   avatarRenderer?: AvatarRendererKind;
+  affectState?: AffectState | null;
   isSpeaking: boolean;
   isListening: boolean;
   isTranscribing?: boolean;
@@ -47,13 +51,16 @@ interface UseDesktopCompanionParams {
 
 export function useDesktopCompanion({
   callState,
+  personaId = 'amadeus_kurisu',
   personaName,
   emotion,
   pose,
   camera,
   cameraMode,
   spriteRevision,
+  vrmRevision = 1,
   avatarRenderer = 'sprite_25d',
+  affectState = null,
   isSpeaking,
   isListening,
   isTranscribing = false,
@@ -182,6 +189,7 @@ export function useDesktopCompanion({
     const spriteConfig = getSpriteRuntimeConfig();
     bridge.sendCompanionState({
       callState,
+      personaId,
       personaName,
       emotion,
       pose,
@@ -206,18 +214,32 @@ export function useDesktopCompanion({
       pomodoro,
       spriteConfig,
       avatarRenderer,
+      vrmRevision,
+      affectState: affectState
+        ? {
+            pleasure: affectState.pleasure,
+            arousal: affectState.arousal,
+            dominance: affectState.dominance,
+            rapport: affectState.rapport,
+            stageLabel: affectState.stageLabel,
+            tsundereActive: affectState.tsundereActive,
+          }
+        : null,
     });
   }, [
     bridge,
     isCompanionMode,
     callState,
+    personaId,
     personaName,
     emotion,
     pose,
     camera,
     cameraMode,
     spriteRevision,
+    vrmRevision,
     avatarRenderer,
+    affectState,
     mouthState,
     isSpeaking,
     isListening,

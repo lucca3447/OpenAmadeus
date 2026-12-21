@@ -2282,4 +2282,89 @@ export class BackendService {
       return null;
     }
   }
+
+  static async getVrmStatus(): Promise<VrmAssetsStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/status`);
+      if (res.ok) return (await res.json()) as VrmAssetsStatusSnapshot;
+    } catch {
+      // ignore offline
+    }
+    return null;
+  }
+
+  static async importVrmAsset(file: File): Promise<{ imported_id: string; kind: 'models' | 'animations'; filename: string; display_name: string; bytes: number; status: VrmAssetsStatusSnapshot }> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': encodeURIComponent(file.name || 'avatar.vrm'),
+        'X-Amadeus-Request': '1',
+      },
+      body: file,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `VRM import failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as {
+      imported_id: string;
+      kind: 'models' | 'animations';
+      filename: string;
+      display_name: string;
+      bytes: number;
+      status: VrmAssetsStatusSnapshot;
+    };
+  }
+
+  static async setActiveVrmAssets(patch: {
+    model_id?: string | null;
+    animation_id?: string | null;
+  }): Promise<VrmAssetsStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed updating VRM selection (HTTP ${res.status})`);
+    }
+    return (await res.json()) as VrmAssetsStatusSnapshot;
+  }
+
+  static async deleteVrmAsset(
+    kind: 'models' | 'animations',
+    assetId: string,
+  ): Promise<VrmAssetsStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/${kind}/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed deleting VRM asset (HTTP ${res.status})`);
+    }
+    return (await res.json()) as VrmAssetsStatusSnapshot;
+  }
+}
+
+export interface VrmAssetItem {
+  id: string;
+  kind: 'models' | 'animations';
+  filename: string;
+  display_name: string;
+  bytes: number;
+  updated_at: number;
+  url: string;
+}
+
+export interface VrmAssetsStatusSnapshot {
+  active_model_id: string | null;
+  active_model_url: string | null;
+  active_animation_id: string | null;
+  active_animation_url: string | null;
+  revision: number;
+  models: VrmAssetItem[];
+  animations: VrmAssetItem[];
 }

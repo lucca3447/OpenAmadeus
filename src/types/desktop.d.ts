@@ -46,6 +46,7 @@ export interface DesktopCaptureSourcesRequest {
 
 export interface DesktopCompanionState {
   callState: 'incoming' | 'connected' | 'disconnected';
+  personaId?: string;
   personaName: string;
   emotion: string;
   pose: string;
@@ -79,7 +80,16 @@ export interface DesktopCompanionState {
     depthCount?: number;
     customManifest: unknown;
   };
-  avatarRenderer?: 'sprite_2d' | 'sprite_25d';
+  avatarRenderer?: 'sprite_2d' | 'sprite_25d' | 'vrm_3d';
+  vrmRevision?: number;
+  affectState?: {
+    pleasure: number;
+    arousal: number;
+    dominance: number;
+    rapport: number;
+    stageLabel: string;
+    tsundereActive: boolean;
+  } | null;
 }
 
 export type DesktopCompanionAction =

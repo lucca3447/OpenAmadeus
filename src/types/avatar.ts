@@ -1,6 +1,7 @@
 import type { AffectState, CameraFraming, CameraMode, CharacterPose, Emotion, MouthState } from './amadeus';
+import type { BehaviorAffectSignal } from '../services/avatar/types';
 
-export type AvatarRendererKind = 'sprite_2d' | 'sprite_25d';
+export type AvatarRendererKind = 'sprite_2d' | 'sprite_25d' | 'vrm_3d';
 export type AvatarStageVariant = 'workbench' | 'floating';
 
 export interface AvatarStageProps {
@@ -11,12 +12,14 @@ export interface AvatarStageProps {
   onChangeCameraMode?: (mode: CameraMode) => void;
   onOpenSpritesSetup?: () => void;
   spriteRevision?: number;
+  vrmRevision?: number;
+  personaId?: string;
   personaName?: string;
   isSpeaking: boolean;
   isListening?: boolean;
   isProcessing?: boolean;
   /** Optional continuous PAD + Rapport state for behavioral engines (v0.8.0+). */
-  affectState?: AffectState | null;
+  affectState?: AffectState | BehaviorAffectSignal | null;
   /** Optional flag indicating silent <think> deep reasoning is currently streaming. */
   isThinking?: boolean;
   /** Optional flag indicating an MCP tool execution is currently running. */
@@ -33,6 +36,8 @@ export interface AvatarStageProps {
   variant?: AvatarStageVariant;
   /** Invoked when the active sprite element loads, fails, or unmounts (used by alpha hit-testing). */
   onSpriteImageChange?: (img: HTMLImageElement | null, url: string, hitTarget?: HTMLElement | null) => void;
+  /** Registers an imperative 3D/Raycaster hit-tester for Floating Companion click-through (zero gl.readPixels). */
+  onHitTestRegister?: (tester: ((clientX: number, clientY: number) => boolean) | null) => void;
   className?: string;
   lang?: string;
 }

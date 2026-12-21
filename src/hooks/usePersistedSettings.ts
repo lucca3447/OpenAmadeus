@@ -181,7 +181,8 @@ export function usePersistedSettings({
 
   const [avatarRenderer, setAvatarRenderer] = useState<AvatarRendererKind>(() => {
     const saved = safeGet('amadeus_avatar_renderer');
-    return saved === 'sprite_2d' ? 'sprite_2d' : 'sprite_25d';
+    if (saved === 'sprite_2d' || saved === 'vrm_3d') return saved;
+    return 'sprite_25d';
   });
 
   const [scanlines, setScanlines] = useState<boolean>(() => safeGet('amadeus_scanlines') === 'true');

@@ -1,10 +1,15 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { getUiText } from '../../i18n';
-import type { ModelHubCatalogSnapshot, SpritesStatusSnapshot } from '../../services/backendService';
+import type {
+  ModelHubCatalogSnapshot,
+  SpritesStatusSnapshot,
+  VrmAssetsStatusSnapshot,
+} from '../../services/backendService';
 import type { AvatarRendererKind } from '../../types/avatar';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { ModelHubPanel } from './ModelHubPanel';
 import { SpritesSection } from './SpritesSection';
+import { VrmAssetsPanel } from './VrmAssetsPanel';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -21,6 +26,7 @@ interface DisplayTabProps {
   avatarRenderer?: AvatarRendererKind;
   onSelectAvatarRenderer?: (renderer: AvatarRendererKind) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
+  onVrmUpdated?: (status: VrmAssetsStatusSnapshot) => void;
   onOpenStorage?: () => void;
 }
 
@@ -37,6 +43,7 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   avatarRenderer = 'sprite_25d',
   onSelectAvatarRenderer,
   onSpritesUpdated,
+  onVrmUpdated,
   onOpenStorage,
 }) => {
   const [spritesRefreshSignal, setSpritesRefreshSignal] = useState(0);
@@ -67,11 +74,12 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
           <p className="text-[11px] font-sans text-zinc-400 leading-snug">
             {t.displaySec.living25dDesc}
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {(
               [
                 { id: 'sprite_25d', label: t.displaySec.rendererOptions.sprite_25d },
                 { id: 'sprite_2d', label: t.displaySec.rendererOptions.sprite_2d },
+                { id: 'vrm_3d', label: t.displaySec.rendererOptions.vrm_3d },
               ] as const
             ).map((opt) => (
               <button
@@ -89,6 +97,11 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
             ))}
           </div>
         </div>
+      )}
+
+      {/* Local 3D VRM / VRMA Asset Loader (Wave 2; full Avatar Studio in Wave 5) */}
+      {avatarRenderer === 'vrm_3d' && (
+        <VrmAssetsPanel t={t} onVrmUpdated={onVrmUpdated} />
       )}
 
       {/* VN Sprite Studio & Custom Avatar Packs */}

@@ -81,6 +81,7 @@ interface SettingsModalProps {
   onSelectPersona?: (personaId: string) => void;
   onPersonasUpdated?: (deletedPersonaId?: string) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
+  onVrmUpdated?: (status: import('../services/backendService').VrmAssetsStatusSnapshot) => void;
   onReopenOnboarding?: () => void;
 }
 
@@ -129,6 +130,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectPersona,
   onPersonasUpdated,
   onSpritesUpdated,
+  onVrmUpdated,
   onReopenOnboarding,
 }) => {
   const ui = getUiText(uiLang || lang);
@@ -604,6 +606,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 avatarRenderer={avatarRenderer}
                 onSelectAvatarRenderer={onSelectAvatarRenderer}
                 onSpritesUpdated={onSpritesUpdated}
+                onVrmUpdated={onVrmUpdated}
                 onOpenStorage={() => setActiveSection('system')}
               />
             )}
