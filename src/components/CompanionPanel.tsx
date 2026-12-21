@@ -18,6 +18,10 @@ interface CompanionPanelProps {
   isSpeaking: boolean;
   isListening: boolean;
   isProcessing?: boolean;
+  isThinking?: boolean;
+  isToolRunning?: boolean;
+  isVisionChecking?: boolean;
+  bargeInNonce?: number;
   memoryPulse?: number;
   scanlines?: boolean;
   personaName: string;
@@ -39,6 +43,10 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   isSpeaking,
   isListening,
   isProcessing = false,
+  isThinking = false,
+  isToolRunning = false,
+  isVisionChecking = false,
+  bargeInNonce,
   memoryPulse = 0,
   scanlines = false,
   personaName,
@@ -85,6 +93,11 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}
+          affectState={affectState}
+          isThinking={isThinking}
+          isToolRunning={isToolRunning}
+          isVisionChecking={isVisionChecking}
+          bargeInNonce={bargeInNonce}
           memoryPulse={memoryPulse}
           scanlines={scanlines}
           lang={lang}

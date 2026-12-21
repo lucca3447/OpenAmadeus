@@ -1,4 +1,5 @@
 import type { AudioTurnMetrics } from '../types/amadeus';
+import type { SpeechToFaceDriver, SpeechToFaceFrame } from './avatar/types';
 import {
   applyAffectProsody,
   formatEdgeRatePercent,
@@ -8,7 +9,7 @@ import {
   normalizeTranscriptLore,
   encodePcm16Wav,
 } from './speechDsp';
-import { SpeechAudioEngine } from './speech/audioEngine';
+import { SpeechAudioEngine, type SpeechFrameCallback } from './speech/audioEngine';
 import { MicCaptureController } from './speech/micCapture';
 import { SpeechPlaybackController } from './speech/playbackController';
 import { createSentenceSpeaker } from './speech/sentenceSpeaker';
@@ -137,6 +138,22 @@ export class SpeechService {
 
   static addLipSyncListener(cb: LipSyncCallback): () => void {
     return audioEngine.addLipSyncListener(cb);
+  }
+
+  static registerSpeechToFaceDriver(driver: SpeechToFaceDriver): void {
+    audioEngine.registerSpeechToFaceDriver(driver);
+  }
+
+  static unregisterSpeechToFaceDriver(driverId: string): void {
+    audioEngine.unregisterSpeechToFaceDriver(driverId);
+  }
+
+  static getLatestSpeechFrame(): SpeechToFaceFrame | null {
+    return audioEngine.getLatestSpeechFrame();
+  }
+
+  static addSpeechFrameListener(cb: SpeechFrameCallback): () => void {
+    return audioEngine.addSpeechFrameListener(cb);
   }
 
   static speak(text: string, options: SpeakOptions = {}): Promise<void> {

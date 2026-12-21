@@ -1,8 +1,14 @@
 import type { MouthState } from '../../types/amadeus';
+import {
+  FormantSpeechDriver,
+  LipSync2dSpeechDriver,
+  SpeechToFaceRegistry,
+} from '../avatar/speechToFaceDriver';
+import type { SpeechToFaceDriver, SpeechToFaceFrame } from '../avatar/types';
 import { BACKEND_URL } from '../backendService';
-import { classifyFormantMouth } from '../speechDsp';
-import { LipSync2dDriver } from './lipsync2dDriver';
 import type { LipSyncCallback } from './types';
+
+export type SpeechFrameCallback = (frame: SpeechToFaceFrame | null) => void;
 
 export interface AudioGraphNodes {
   ctx: AudioContext;
@@ -27,22 +33,61 @@ export class SpeechAudioEngine {
   isSpeakingAudio = false;
 
   private lipSyncListeners: Set<LipSyncCallback> = new Set();
+  private speechFrameListeners: Set<SpeechFrameCallback> = new Set();
   private lipSyncAnimFrame: number | null = null;
   private simulatedLipSyncTimeout: number | null = null;
   private lastLipMouth: MouthState = 'closed';
   private lastLipAmpBucket = -1;
-  private readonly lipsync2d = new LipSync2dDriver();
+  private latestSpeechFrame: SpeechToFaceFrame | null = null;
+  private readonly lipsync2d = new LipSync2dSpeechDriver();
+  private readonly formantFallback = new FormantSpeechDriver();
+  private readonly speechToFaceRegistry = new SpeechToFaceRegistry();
+
+  constructor() {
+    this.speechToFaceRegistry.register(this.lipsync2d);
+  }
+
+  registerSpeechToFaceDriver(driver: SpeechToFaceDriver): void {
+    this.speechToFaceRegistry.register(driver);
+  }
+
+  unregisterSpeechToFaceDriver(driverId: string): void {
+    this.speechToFaceRegistry.unregister(driverId);
+  }
+
+  getLatestSpeechFrame(): SpeechToFaceFrame | null {
+    return this.latestSpeechFrame;
+  }
+
+  addSpeechFrameListener(cb: SpeechFrameCallback): () => void {
+    this.speechFrameListeners.add(cb);
+    return () => {
+      this.speechFrameListeners.delete(cb);
+    };
+  }
+
+  private emitSpeechFrame(frame: SpeechToFaceFrame | null): void {
+    this.latestSpeechFrame = frame;
+    if (this.speechFrameListeners.size === 0) return;
+    this.speechFrameListeners.forEach((cb) => {
+      try {
+        cb(frame);
+      } catch {}
+    });
+  }
 
   setLipSync2dAvailable(available: boolean): void {
     this.lipsync2d.setModelAvailability(available, `${BACKEND_URL}/api/assets/models/lipsync-2d.onnx`);
   }
 
   pushLipSyncPcm(pcm: Float32Array, sampleRate: number, startTimeSec: number): void {
-    this.lipsync2d.pushPcm(pcm, sampleRate, startTimeSec);
+    this.speechToFaceRegistry.pushPcm(pcm, sampleRate, startTimeSec);
   }
 
   resetLipSyncStream(): void {
-    this.lipsync2d.reset();
+    this.speechToFaceRegistry.reset();
+    this.formantFallback.reset();
+    this.emitSpeechFrame(null);
   }
 
   /**
@@ -157,15 +202,18 @@ export class SpeechAudioEngine {
 
     const checkFrame = () => {
       if (!this.isSpeakingAudio) {
+        this.emitSpeechFrame(null);
         this.notifyLipSync(false, 0, 'closed');
         this.lipSyncAnimFrame = null;
         return;
       }
 
+      const nowSec = this.audioCtx?.currentTime ?? 0;
       if (this.audioCtx) {
-        const neural = this.lipsync2d.sampleAt(this.audioCtx.currentTime);
-        if (neural) {
-          this.notifyLipSync(neural.mouth !== 'closed', neural.amplitude, neural.mouth);
+        const driverFrame = this.speechToFaceRegistry.sampleAt(nowSec);
+        if (driverFrame) {
+          this.emitSpeechFrame(driverFrame);
+          this.notifyLipSync(driverFrame.mouth !== 'closed', driverFrame.amplitude, driverFrame.mouth);
           this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
           return;
         }
@@ -174,8 +222,9 @@ export class SpeechAudioEngine {
       if (this.analyser) {
         this.analyser.getByteFrequencyData(dataArray);
         const sr = this.audioCtx?.sampleRate || 24000;
-        const { mouth, amplitude } = classifyFormantMouth(dataArray, sr);
-        this.notifyLipSync(mouth !== 'closed', amplitude, mouth);
+        const formantFrame = this.formantFallback.updateFromFftBins(dataArray, sr, nowSec);
+        this.emitSpeechFrame(formantFrame);
+        this.notifyLipSync(formantFrame.mouth !== 'closed', formantFrame.amplitude, formantFrame.mouth);
       }
 
       this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
@@ -207,7 +256,9 @@ export class SpeechAudioEngine {
       } catch {}
     }
     this.activeSources.clear();
-    this.lipsync2d.reset();
+    this.speechToFaceRegistry.reset();
+    this.formantFallback.reset();
+    this.emitSpeechFrame(null);
   }
 
   waitUntilAudioTime(target: number, signal: AbortSignal): Promise<void> {

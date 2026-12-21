@@ -1000,6 +1000,14 @@ export const App: React.FC = () => {
     );
   }
 
+  const latestAmadeusMsg =
+    history.length > 0 && history[history.length - 1].sender === 'amadeus'
+      ? history[history.length - 1]
+      : null;
+  const isThinking = isProcessing && Boolean(latestAmadeusMsg?.thinking);
+  const isToolRunning = activeToolStatus?.status === 'running';
+  const isVisionChecking = proactiveStatus.state === 'checking';
+
   return (
     <div
       className="relative w-full h-[100dvh] min-h-0 flex flex-col justify-between bg-[#09090b] overflow-hidden select-none font-mono"
@@ -1205,6 +1213,9 @@ export const App: React.FC = () => {
               spriteRevision={spriteRevision}
               avatarRenderer={avatarRenderer}
               isProcessing={isProcessing}
+              isThinking={isThinking}
+              isToolRunning={isToolRunning}
+              isVisionChecking={isVisionChecking}
               memoryPulse={memoryPulse}
               isSpeaking={isSpeaking}
               isListening={isListening}
@@ -1231,6 +1242,10 @@ export const App: React.FC = () => {
                 spriteRevision={spriteRevision}
                 isListening={isListening}
                 isProcessing={isProcessing}
+                affectState={affectState}
+                isThinking={isThinking}
+                isToolRunning={isToolRunning}
+                isVisionChecking={isVisionChecking}
                 memoryPulse={memoryPulse}
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}

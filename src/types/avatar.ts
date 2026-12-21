@@ -1,4 +1,4 @@
-import type { CameraFraming, CameraMode, CharacterPose, Emotion, MouthState } from './amadeus';
+import type { AffectState, CameraFraming, CameraMode, CharacterPose, Emotion, MouthState } from './amadeus';
 
 export type AvatarRendererKind = 'sprite_2d' | 'sprite_25d';
 export type AvatarStageVariant = 'workbench' | 'floating';
@@ -15,6 +15,16 @@ export interface AvatarStageProps {
   isSpeaking: boolean;
   isListening?: boolean;
   isProcessing?: boolean;
+  /** Optional continuous PAD + Rapport state for behavioral engines (v0.8.0+). */
+  affectState?: AffectState | null;
+  /** Optional flag indicating silent <think> deep reasoning is currently streaming. */
+  isThinking?: boolean;
+  /** Optional flag indicating an MCP tool execution is currently running. */
+  isToolRunning?: boolean;
+  /** Optional flag indicating Vision Co-Pilot is actively inspecting the screen/camera. */
+  isVisionChecking?: boolean;
+  /** Optional monotonic counter bumped when user interrupts active speech (barge-in). */
+  bargeInNonce?: number;
   /** Optional externally driven mouth state (used by Floating Companion IPC snapshots). */
   mouthState?: MouthState;
   memoryPulse?: number;
