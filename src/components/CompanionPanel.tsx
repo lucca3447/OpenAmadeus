@@ -2,6 +2,7 @@
 import { Eye, EyeOff } from 'lucide-react';
 import { AffectState, CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
 import type { AvatarRendererKind } from '../types/avatar';
+import type { Live2DStatusSnapshot } from '../services/backendService';
 import { AvatarStage } from './AvatarStage';
 import { AudioOscilloscope } from './AudioOscilloscope';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
@@ -16,6 +17,7 @@ interface CompanionPanelProps {
   spriteRevision?: number;
   vrmRevision?: number;
   live2dRevision?: number;
+  onLive2DUpdated?: (status: Live2DStatusSnapshot) => void;
   avatarRenderer?: AvatarRendererKind;
   isSpeaking: boolean;
   isListening: boolean;
@@ -44,6 +46,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   spriteRevision = 1,
   vrmRevision = 1,
   live2dRevision = 1,
+  onLive2DUpdated,
   avatarRenderer = 'sprite_25d',
   isSpeaking,
   isListening,
@@ -99,6 +102,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           spriteRevision={spriteRevision}
           vrmRevision={vrmRevision}
           live2dRevision={live2dRevision}
+          onLive2DUpdated={onLive2DUpdated}
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}

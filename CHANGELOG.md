@@ -2,6 +2,21 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.8.0] - 2026-12-21
+
+### Added
+- **4-Layer Behavioral Engine (`AvatarBehaviorEngine`, 60 FPS, 0 GB Neural VRAM):** Unified renderer-agnostic behavior loop combining continuous PAD + Rapport blending (`PadToArkitBlender`, 24×4 affect matrix with viseme clamping ≤ 1.0 and mandibular exclusivity), physiological eye saccades/VOR/Poisson blinks/conversational gaze aversion (`EyesAliveController`), pluggable CPU lip-sync (`SpeechToFaceRegistry`), and Simplex posture/breathing + *Nichijou* idle routines + Rapport-scaled touch reactions (`PostureAndIdleDirector`).
+- **3D VRM "Huke" Stage (`vrm_3d`):** Lazy-loaded `@pixiv/three-vrm` + `@pixiv/three-vrm-animation` stage with custom Huke-inspired NPR shading on `MToonMaterial` (distance-compensated outlines, subtle face-attenuated paper grain, amber/cyan rim light, holographic micro-glitch), local `.vrm`/`.vrma` asset store with streaming GLB validation, 0.5 s crossfade animation mixer, Raycaster touch zones, Floating Companion hit-test (zero `gl.readPixels()`), and idle FPS throttling.
+- **Pluggable CPU Speech-to-Face Drivers & Model Hub Weights:** Added `callable-lipsync` (vendored pure-JS Apache-2.0 runtime + on-demand SHA-256 verified `callable_lipsync_tiny` weights via Model Hub), `HeadAudio` (MIT AudioWorklet), and `wLipSync` (MIT AudioWorklet), with `Auto` cascade (`callable-lipsync` when installed → `HeadAudio` → `wLipSync` → `Formant`) in VRM/Live2D and `lipsync-2d` → `Formant` in 2D/2.5D.
+- **Isolated Clean-Room Live2D Stage (`live2d`):** Clean-room WebGL2 Live2D engine running inside a network-blocked `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, `connect-src 'none'`, zero `CubismWebFramework`) supporting Cubism Core 4/5/6 ABI (Core 6.0.1), SHA-256 verified local runtime import (`CubismSdkForWeb-5-r.5.zip` / `live2dcubismcore.min.js`), hardened `.zip` model manager, 30 Hz rate-invariant physics, motion-aware blending, independent layered blush, vowel sync, 8K texture downscaling, Floating Companion hit-testing, and a quick variant switcher pill (`Open` / `Classic` / `Buttoned`) on the workbench stage.
+- **Unified Avatar Studio (`Setup → Display`) & ARKit-52 Guide:** Consolidated `sprite_25d`, `sprite_2d`, `live2d`, and `vrm_3d` into a single contextual Avatar Studio with a live active-stage/assets/driver status strip, renderer-neutral Speech-to-Face controls, discreet external-links-only Recommended Setup block, trilingual (`pt`/`en`/`ja`) copy, and [docs/AVATAR_STUDIO_GUIDE.md](docs/AVATAR_STUDIO_GUIDE.md) covering the clean VRM 1.0 ARKit-52 (`hinzka`) recipe.
+
+### Changed
+- **Release & Roadmap Metadata Alignment:** Aligned `package.json`, `package-lock.json`, `server/pyproject.toml`, `APP_VERSION`, and `electron/preload.ts` to `0.8.0` and updated `docs/ROADMAP.md` milestones.
+
+### Security
+- **100% OSI & Supply-Chain Hygiene:** Zero `live2dcubismcore.min.js`, zero `CubismWebFramework`, zero *Steins;Gate* assets, and zero `callable-lipsync` weights bundled in the repository or `dist/`; vendored audited pure-JS `callable-lipsync` runtime (absent from `package.json`/`package-lock.json`); preserved Electron hardening (`sandbox`, `contextIsolation`, `webSecurity`, `will-attach-webview` block).
+
 ## [0.7.3] - 2026-12-20
 
 ### Added

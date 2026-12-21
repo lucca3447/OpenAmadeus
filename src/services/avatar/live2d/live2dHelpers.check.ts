@@ -15,6 +15,7 @@ import {
 import {
   buildLive2DSandboxHtml,
   computeSha256Hex,
+  formatLive2DVariantLabel,
   generateLive2DSessionToken,
   LIVE2D_SANDBOX_CSP,
   parseSandboxMessage,
@@ -652,6 +653,24 @@ function makeFrame(overrides: Partial<BehaviorFrame> = {}): BehaviorFrame {
   assert.ok(Math.abs(out30) > 0.01);
   assert.ok(Math.abs(out30 - out60) < 1e-5, `30Hz (${out30}) vs 60Hz (${out60}) diverged`);
   assert.ok(Math.abs(out30 - out120) < 1e-5, `30Hz (${out30}) vs 120Hz (${out120}) diverged`);
+}
+
+// 9. Compact Live2D variant label formatting with safe empty-remainder fallback
+{
+  const undertone = ['Kurisu-08-Undertone-Open', 'Kurisu-08-Undertone-Classic', 'Kurisu-08-Undertone-Buttoned'];
+  assert.equal(formatLive2DVariantLabel(undertone[0], undertone), 'Open');
+  assert.equal(formatLive2DVariantLabel(undertone[1], undertone), 'Classic');
+  assert.equal(formatLive2DVariantLabel(undertone[2], undertone), 'Buttoned');
+
+  // Safe fallback when common prefix equals the entry name (empty remainder)
+  const baseAndExt = ['Kurisu-08', 'Kurisu-08-Open'];
+  assert.equal(formatLive2DVariantLabel('Kurisu-08', baseAndExt), 'Kurisu-08');
+  assert.equal(formatLive2DVariantLabel('Kurisu-08-Open', baseAndExt), 'Open');
+
+  // Identical names and non-word-bounded shared prefixes never chop words or return empty
+  assert.equal(formatLive2DVariantLabel('Same', ['Same', 'Same']), 'Same');
+  assert.equal(formatLive2DVariantLabel('Open', ['Open', 'Option']), 'Open');
+  assert.equal(formatLive2DVariantLabel('   ', ['a', 'b']), 'Default');
 }
 
 console.log('live2dHelpers.check.ts: all checks passed');

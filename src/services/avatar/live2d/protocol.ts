@@ -112,3 +112,45 @@ export async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
   }
   return hex;
 }
+
+const VARIANT_SEP_RE = /[-_\s/]/;
+
+/**
+ * Formats a compact display label for a Live2D `.model3.json` variant by stripping any shared
+ * word-bounded prefix across sibling entries (e.g. `Kurisu-08-Undertone-Open` -> `Open`),
+ * falling back safely to the full entry name if stripping leaves an empty string.
+ */
+export function formatLive2DVariantLabel(
+  entryName: string,
+  allEntryNames: readonly string[],
+): string {
+  const trimmed = entryName.trim();
+  if (!trimmed) return 'Default';
+  const siblings = allEntryNames.map((n) => n.trim()).filter(Boolean);
+  if (siblings.length < 2) return trimmed;
+
+  let prefix = siblings[0];
+  for (let i = 1; i < siblings.length && prefix.length > 0; i++) {
+    const other = siblings[i];
+    let j = 0;
+    const limit = Math.min(prefix.length, other.length);
+    while (j < limit && prefix[j] === other[j]) j++;
+    prefix = prefix.slice(0, j);
+  }
+
+  if (prefix.length > 0) {
+    const endsWithSep = VARIANT_SEP_RE.test(prefix[prefix.length - 1]);
+    const cleanBoundary =
+      endsWithSep ||
+      siblings.every((n) => n.length === prefix.length || VARIANT_SEP_RE.test(n[prefix.length]));
+    if (!cleanBoundary) {
+      let cut = prefix.length - 1;
+      while (cut >= 0 && !VARIANT_SEP_RE.test(prefix[cut])) cut--;
+      prefix = cut >= 0 ? prefix.slice(0, cut + 1) : '';
+    }
+  }
+
+  if (!prefix) return trimmed;
+  const rest = trimmed.slice(prefix.length).replace(/^[-_\s/]+/, '').trim();
+  return rest || trimmed;
+}

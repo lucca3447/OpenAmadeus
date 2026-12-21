@@ -20,6 +20,7 @@ import {
 import {
   buildLive2DSandboxHtml,
   computeSha256Hex,
+  formatLive2DVariantLabel,
   generateLive2DSessionToken,
   parseSandboxMessage,
 } from '../services/avatar/live2d/protocol';
@@ -72,6 +73,7 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   onChangeCameraMode,
   onOpenSpritesSetup,
   live2dRevision = 1,
+  onLive2DUpdated,
   isSpeaking,
   isListening = false,
   isProcessing = false,
@@ -98,6 +100,7 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   const [status, setStatus] = useState<Live2DStatusSnapshot | null>(null);
   const [sandboxBooted, setSandboxBooted] = useState(false);
   const [loadingModel, setLoadingModel] = useState(false);
+  const [switchingVariant, setSwitchingVariant] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadedMeta, setLoadedMeta] = useState<Live2DLoadedMeta | null>(null);
 
@@ -753,6 +756,35 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     }
   };
 
+  const handleCycleVariant = async () => {
+    if (!activeModel || activeModel.entries.length < 2 || switchingVariant) return;
+    const entries = activeModel.entries;
+    const curIdx = entries.findIndex((e) => e.model_file === activeModel.active_model_file);
+    const nextEntry = entries[(curIdx + 1) % entries.length];
+    if (!nextEntry) return;
+    setSwitchingVariant(true);
+    try {
+      const next = await BackendService.setActiveLive2DModel(activeModel.id, nextEntry.model_file);
+      setStatus(next);
+      onLive2DUpdated?.(next);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Failed switching Live2D variant.');
+    } finally {
+      setSwitchingVariant(false);
+    }
+  };
+
+  const activeVariantLabel = useMemo(() => {
+    if (!activeModel || activeModel.entries.length < 2) return null;
+    const current =
+      activeModel.entries.find((e) => e.model_file === activeModel.active_model_file) ||
+      activeModel.entries[0];
+    return formatLive2DVariantLabel(
+      current.name,
+      activeModel.entries.map((e) => e.name),
+    );
+  }, [activeModel]);
+
   const needsSetup = !runtimeInstalled || !activeModel;
 
   return (
@@ -834,9 +866,24 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         </div>
       )}
 
-      {/* Workbench Camera & Quick Info Pill */}
+      {/* Workbench Camera & Quick Variant Pill */}
       {!isFloating && loadedMeta && (
         <div className="absolute bottom-3 right-3 flex items-center gap-1.5 pointer-events-auto">
+          {activeVariantLabel && (
+            <button
+              type="button"
+              disabled={switchingVariant || loadingModel}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleCycleVariant();
+              }}
+              title={`${tSprite.live2dSwitchVariantTitle}: ${activeVariantLabel}`}
+              className="px-2 py-1 rounded bg-black/70 border border-amber-800/60 hover:border-orange-400 text-[10px] font-mono text-amber-200 inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <Layers className="w-3 h-3 text-orange-400" />
+              <span className="max-w-[96px] truncate">{activeVariantLabel.toUpperCase()}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={(e) => {

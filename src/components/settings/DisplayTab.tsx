@@ -1,4 +1,5 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { BookOpen, ExternalLink } from 'lucide-react';
 import { getUiText } from '../../i18n';
 import type {
   Live2DStatusSnapshot,
@@ -15,6 +16,13 @@ import { VrmAssetsPanel } from './VrmAssetsPanel';
 import { Live2DAssetsPanel } from './Live2DAssetsPanel';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
+
+const LIVE2D_SDK_URL = 'https://www.live2d.com/en/sdk/download/web/';
+const KURISU_08_URL = 'https://github.com/Linaqruf/kurisu-08';
+const VROID_HUB_URL = 'https://hub.vroid.com/';
+const HINZKA_ARKIT52_URL = 'https://github.com/hinzka/52blendshapes-for-VRoid-face';
+const AVATAR_STUDIO_GUIDE_URL =
+  'https://github.com/lucca3447/OpenAmadeus/blob/main/docs/AVATAR_STUDIO_GUIDE.md';
 
 interface DisplayTabProps {
   t: SettingsUi;
@@ -55,9 +63,38 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   onLive2DUpdated,
   onOpenStorage,
 }) => {
+  const ds = t.displaySec;
   const [spritesRefreshSignal, setSpritesRefreshSignal] = useState(0);
   const [callableInstalled, setCallableInstalled] = useState(false);
+  const [lipsync2dInstalled, setLipsync2dInstalled] = useState(false);
+  const [spritesStatus, setSpritesStatus] = useState<SpritesStatusSnapshot | null>(null);
+  const [vrmStatus, setVrmStatus] = useState<VrmAssetsStatusSnapshot | null>(null);
+  const [live2dStatus, setLive2dStatus] = useState<Live2DStatusSnapshot | null>(null);
   const avatarModelSigRef = useRef<string | null>(null);
+
+  const handleSpritesUpdated = useCallback(
+    (status: SpritesStatusSnapshot) => {
+      setSpritesStatus(status);
+      onSpritesUpdated?.(status);
+    },
+    [onSpritesUpdated],
+  );
+
+  const handleVrmUpdated = useCallback(
+    (status: VrmAssetsStatusSnapshot) => {
+      setVrmStatus(status);
+      onVrmUpdated?.(status);
+    },
+    [onVrmUpdated],
+  );
+
+  const handleLive2DUpdated = useCallback(
+    (status: Live2DStatusSnapshot) => {
+      setLive2dStatus(status);
+      onLive2DUpdated?.(status);
+    },
+    [onLive2DUpdated],
+  );
 
   const handleAvatarCatalogUpdated = useCallback((catalog: ModelHubCatalogSnapshot) => {
     const depthInstalled =
@@ -67,6 +104,7 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
     const callableReady =
       catalog.items.find((i) => i.id === 'callable_lipsync_tiny')?.installed ?? false;
     setCallableInstalled(callableReady);
+    setLipsync2dInstalled(lipsyncInstalled);
     const nextSig = `${depthInstalled ? 1 : 0}:${lipsyncInstalled ? 1 : 0}`;
     if (avatarModelSigRef.current === null) {
       avatarModelSigRef.current = nextSig;
@@ -78,22 +116,64 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
     }
   }, []);
 
+  const isSpriteStage = avatarRenderer === 'sprite_25d' || avatarRenderer === 'sprite_2d';
+  const isFaceDriverStage = avatarRenderer === 'vrm_3d' || avatarRenderer === 'live2d';
+
+  // Derived strictly from the active renderer's own snapshot to avoid cross-stage status flashes
+  const activeAssetsSummary = useMemo(() => {
+    if (isSpriteStage) {
+      if (!spritesStatus) return ds.statusLoading;
+      const pack = spritesStatus.active_pack_id;
+      if (avatarRenderer === 'sprite_25d' && pack !== 'hologram' && (spritesStatus.depth_count ?? 0) > 0) {
+        return `${pack} (${spritesStatus.count}/${spritesStatus.expected} · ${spritesStatus.depth_count} depth)`;
+      }
+      return pack === 'hologram'
+        ? pack
+        : `${pack} (${spritesStatus.count}/${spritesStatus.expected})`;
+    }
+    if (avatarRenderer === 'live2d') {
+      if (!live2dStatus) return ds.statusLoading;
+      if (!live2dStatus.runtime.installed) return ds.statusRuntimeMissing;
+      const rtTag = live2dStatus.runtime.verification_status === 'verified' ? 'SHA-256' : 'Trusted';
+      const modelLabel = live2dStatus.active_model?.display_name || ds.statusModelMissing;
+      return `${rtTag} · ${modelLabel}`;
+    }
+    if (!vrmStatus) return ds.statusLoading;
+    const activeModel = vrmStatus.models.find((m) => m.id === vrmStatus.active_model_id);
+    if (!activeModel) return ds.statusModelMissing;
+    const activeAnim = vrmStatus.animations.find((a) => a.id === vrmStatus.active_animation_id);
+    return `${activeModel.display_name} · ${activeAnim ? activeAnim.display_name : ds.statusProceduralIdle}`;
+  }, [avatarRenderer, ds, isSpriteStage, live2dStatus, spritesStatus, vrmStatus]);
+
+  const activeDriverSummary = useMemo(() => {
+    if (isSpriteStage) {
+      return lipsync2dInstalled ? ds.statusDriverLipsync2d : ds.statusDriverFormant;
+    }
+    if (speechDriverPreference === 'auto') {
+      return callableInstalled ? ds.statusDriverAutoCallable : ds.statusDriverAutoFallback;
+    }
+    return ds.speechDriverOptions[speechDriverPreference];
+  }, [callableInstalled, ds, isSpriteStage, lipsync2dInstalled, speechDriverPreference]);
+
   return (
     <div className="space-y-6">
-      {/* Living 2.5D vs Classic 2D Renderer */}
+      {/* Unified Avatar Studio Stage Selector & Live Status Strip */}
       {onSelectAvatarRenderer && (
-        <div className="space-y-2">
-          <span className="engraved-label block">{t.displaySec.living25dLabel}</span>
-          <p className="text-[11px] font-sans text-zinc-400 leading-snug">
-            {t.displaySec.living25dDesc}
-          </p>
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <span className="engraved-label block">{ds.avatarStudioLabel}</span>
+            <p className="text-[11px] font-sans text-zinc-400 leading-snug">
+              {ds.rendererDescs[avatarRenderer]}
+            </p>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(
               [
-                { id: 'sprite_25d', label: t.displaySec.rendererOptions.sprite_25d },
-                { id: 'sprite_2d', label: t.displaySec.rendererOptions.sprite_2d },
-                { id: 'vrm_3d', label: t.displaySec.rendererOptions.vrm_3d },
-                { id: 'live2d', label: t.displaySec.rendererOptions.live2d },
+                { id: 'sprite_25d', label: ds.rendererOptions.sprite_25d },
+                { id: 'sprite_2d', label: ds.rendererOptions.sprite_2d },
+                { id: 'live2d', label: ds.rendererOptions.live2d },
+                { id: 'vrm_3d', label: ds.rendererOptions.vrm_3d },
               ] as const
             ).map((opt) => (
               <button
@@ -110,34 +190,63 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
               </button>
             ))}
           </div>
+
+          {/* Compact Active Stage Summary Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 px-3 py-2 border border-amber-900/45 bg-zinc-950/80 font-mono text-[10px]">
+            <div className="min-w-0">
+              <span className="text-zinc-500 block">{ds.statusRendererLabel}</span>
+              <span className="text-amber-200 font-bold truncate block">
+                {ds.rendererOptions[avatarRenderer]}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="text-zinc-500 block">{ds.statusAssetsLabel}</span>
+              <span className="text-zinc-200 truncate block" title={activeAssetsSummary}>
+                {activeAssetsSummary}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="text-zinc-500 block">{ds.statusDriverLabel}</span>
+              <span className="text-emerald-300/95 truncate block" title={activeDriverSummary}>
+                {activeDriverSummary}
+              </span>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Local 3D VRM / VRMA Asset Loader (Wave 2; full Avatar Studio in Wave 5) */}
-      {avatarRenderer === 'vrm_3d' && (
-        <VrmAssetsPanel t={t} onVrmUpdated={onVrmUpdated} />
+      {/* Contextual Stage Asset Manager */}
+      {isSpriteStage && (
+        <SpritesSection
+          t={t}
+          onSpritesUpdated={handleSpritesUpdated}
+          refreshSignal={spritesRefreshSignal}
+        />
       )}
 
-      {/* Local Live2D Runtime & Model Pack Loader (Wave 4; full Avatar Studio in Wave 5) */}
       {avatarRenderer === 'live2d' && (
-        <Live2DAssetsPanel t={t} onLive2DUpdated={onLive2DUpdated} />
+        <Live2DAssetsPanel t={t} onLive2DUpdated={handleLive2DUpdated} />
       )}
 
-      {/* Temporary Wave 3 A/B Speech-to-Face Driver Selector (CPU, 0 GB VRAM) */}
-      {(avatarRenderer === 'vrm_3d' || avatarRenderer === 'live2d') && onSelectSpeechDriver && (
+      {avatarRenderer === 'vrm_3d' && (
+        <VrmAssetsPanel t={t} onVrmUpdated={handleVrmUpdated} />
+      )}
+
+      {/* Speech-to-Face CPU Driver Selector (VRM & Live2D) */}
+      {isFaceDriverStage && onSelectSpeechDriver && (
         <div className="space-y-2 pt-3 border-t border-amber-900/30">
-          <span className="engraved-label block">{t.displaySec.speechDriverLabel}</span>
+          <span className="engraved-label block">{ds.speechDriverLabel}</span>
           <p className="text-[11px] font-sans text-zinc-400 leading-snug">
-            {t.displaySec.speechDriverDesc}
+            {ds.speechDriverDesc}
           </p>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {(
               [
-                { id: 'auto', label: t.displaySec.speechDriverOptions.auto },
-                { id: 'headaudio', label: t.displaySec.speechDriverOptions.headaudio },
-                { id: 'wlipsync', label: t.displaySec.speechDriverOptions.wlipsync },
-                { id: 'callable_lipsync', label: t.displaySec.speechDriverOptions.callable_lipsync },
-                { id: 'formant', label: t.displaySec.speechDriverOptions.formant },
+                { id: 'auto', label: ds.speechDriverOptions.auto },
+                { id: 'callable_lipsync', label: ds.speechDriverOptions.callable_lipsync },
+                { id: 'headaudio', label: ds.speechDriverOptions.headaudio },
+                { id: 'wlipsync', label: ds.speechDriverOptions.wlipsync },
+                { id: 'formant', label: ds.speechDriverOptions.formant },
               ] as const
             ).map((opt) => (
               <button
@@ -156,20 +265,90 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
           </div>
           {speechDriverPreference === 'callable_lipsync' && !callableInstalled && (
             <p className="text-[11px] font-sans text-amber-300/90 leading-snug">
-              {t.displaySec.speechDriverNeedsDownload}
+              {ds.speechDriverNeedsDownload}
             </p>
           )}
         </div>
       )}
 
-      {/* VN Sprite Studio & Custom Avatar Packs */}
-      <SpritesSection
-        t={t}
-        onSpritesUpdated={onSpritesUpdated}
-        refreshSignal={spritesRefreshSignal}
-      />
+      {/* Discreet Recommended Setup (External Links Only · Zero Third-Party Bundled Assets) */}
+      <details className="border border-amber-900/45 bg-black/50 group">
+        <summary className="px-3.5 py-2.5 cursor-pointer select-none flex items-center justify-between gap-2 text-[11px] font-mono text-amber-200/90 hover:text-white">
+          <span className="inline-flex items-center gap-1.5 font-bold">
+            <BookOpen className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <span>{ds.recommendedSetupTitle}</span>
+          </span>
+          <span className="text-[10px] text-zinc-500 group-open:rotate-180 transition-transform">▾</span>
+        </summary>
+        <div className="px-3.5 pb-3.5 pt-2 border-t border-amber-900/30 space-y-3 text-[11px] font-sans text-zinc-400 leading-relaxed">
+          <div className="space-y-1">
+            <div className="font-mono text-[10px] font-bold text-orange-300 uppercase tracking-wider">
+              {ds.recommendedSetupLive2dTitle}
+            </div>
+            <p>{ds.recommendedSetupLive2dStep1}</p>
+            <p>{ds.recommendedSetupLive2dStep2}</p>
+            <p className="text-[10px] font-mono text-zinc-500">{ds.recommendedSetupLive2dCredit}</p>
+            <div className="flex flex-wrap gap-3 pt-0.5 text-[10px] font-mono">
+              <a
+                href={LIVE2D_SDK_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-orange-300 hover:text-amber-200 underline inline-flex items-center gap-1"
+              >
+                <span>{ds.recommendedSetupSdkLink}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <a
+                href={KURISU_08_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-orange-300 hover:text-amber-200 underline inline-flex items-center gap-1"
+              >
+                <span>{ds.recommendedSetupModelLink}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
+          </div>
 
-      {/* Avatar Tier Model Hub (lipsync-2d & Depth-Anything-V2 Small, 0 GB VRAM) */}
+          <div className="space-y-1 pt-2 border-t border-amber-900/25">
+            <div className="font-mono text-[10px] font-bold text-orange-300 uppercase tracking-wider">
+              {ds.recommendedSetupVrmTitle}
+            </div>
+            <p>{ds.recommendedSetupVrmDesc}</p>
+            <div className="flex flex-wrap gap-3 pt-0.5 text-[10px] font-mono">
+              <a
+                href={VROID_HUB_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-orange-300 hover:text-amber-200 underline inline-flex items-center gap-1"
+              >
+                <span>{ds.recommendedSetupVroidLink}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <a
+                href={HINZKA_ARKIT52_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-orange-300 hover:text-amber-200 underline inline-flex items-center gap-1"
+              >
+                <span>{ds.recommendedSetupHinzkaLink}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+              <a
+                href={AVATAR_STUDIO_GUIDE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-orange-300 hover:text-amber-200 underline inline-flex items-center gap-1"
+              >
+                <span>{ds.recommendedSetupGuideLink}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      {/* Avatar Tier Model Hub (callable-lipsync Tiny, lipsync-2d & Depth-Anything-V2 Small, 0 GB VRAM) */}
       <ModelHubPanel
         t={t}
         filter="avatar"
@@ -177,64 +356,67 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
         onCatalogUpdated={handleAvatarCatalogUpdated}
       />
 
-      <EngravedToggleRow
-        className=""
-        label={t.displaySec.scanlinesLabel}
-        active={scanlines}
-        onChange={(next) => {
-          if (next !== scanlines) onToggleScanlines(next);
-        }}
-      />
-
-      {onToggleEmotionHud && (
+      {/* General Display & Framing Preferences */}
+      <div className="space-y-4 pt-3 border-t border-amber-900/30">
         <EngravedToggleRow
-          className="space-y-1.5 pt-3 border-t border-amber-900/30"
-          label={t.displaySec.emotionHudLabel}
-          description={t.displaySec.emotionHudDesc}
-          active={showEmotionHud}
-          onChange={(next) => onToggleEmotionHud(next)}
+          className=""
+          label={ds.scanlinesLabel}
+          active={scanlines}
+          onChange={(next) => {
+            if (next !== scanlines) onToggleScanlines(next);
+          }}
         />
-      )}
 
-      {onToggleThinkingBubble && (
-        <EngravedToggleRow
-          className="space-y-1.5 pt-3 border-t border-amber-900/30"
-          label={t.displaySec.thinkingBubbleLabel}
-          description={t.displaySec.thinkingBubbleDesc}
-          active={showThinkingBubble}
-          onChange={(next) => onToggleThinkingBubble(next)}
-        />
-      )}
+        {onToggleEmotionHud && (
+          <EngravedToggleRow
+            className="space-y-1.5 pt-3 border-t border-amber-900/30"
+            label={ds.emotionHudLabel}
+            description={ds.emotionHudDesc}
+            active={showEmotionHud}
+            onChange={(next) => onToggleEmotionHud(next)}
+          />
+        )}
 
-      {/* Default Camera Framing */}
-      {onSaveDefaultCamera && (
-        <div className="space-y-2 pt-3 border-t border-amber-900/30">
-          <span className="engraved-label block">{t.displaySec.defaultFramingLabel}</span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {(
-              [
-                { id: 'auto', label: t.displaySec.framingOptions.auto },
-                { id: 'closeup', label: t.displaySec.framingOptions.closeup },
-                { id: 'medium', label: t.displaySec.framingOptions.medium },
-                { id: 'full', label: t.displaySec.framingOptions.full },
-              ] as const
-            ).map((cam) => (
-              <button
-                key={cam.id}
-                type="button"
-                onClick={() => onSaveDefaultCamera(cam.id)}
-                className={`py-2 px-3 border text-center font-bold transition-all ${
-                  defaultCamera === cam.id
-                    ? 'border-orange-400 bg-orange-500/20 text-amber-100'
-                    : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {cam.label}
-              </button>
-            ))}
+        {onToggleThinkingBubble && (
+          <EngravedToggleRow
+            className="space-y-1.5 pt-3 border-t border-amber-900/30"
+            label={ds.thinkingBubbleLabel}
+            description={ds.thinkingBubbleDesc}
+            active={showThinkingBubble}
+            onChange={(next) => onToggleThinkingBubble(next)}
+          />
+        )}
+
+        {/* Default Camera Framing */}
+        {onSaveDefaultCamera && (
+          <div className="space-y-2 pt-3 border-t border-amber-900/30">
+            <span className="engraved-label block">{ds.defaultFramingLabel}</span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(
+                [
+                  { id: 'auto', label: ds.framingOptions.auto },
+                  { id: 'closeup', label: ds.framingOptions.closeup },
+                  { id: 'medium', label: ds.framingOptions.medium },
+                  { id: 'full', label: ds.framingOptions.full },
+                ] as const
+              ).map((cam) => (
+                <button
+                  key={cam.id}
+                  type="button"
+                  onClick={() => onSaveDefaultCamera(cam.id)}
+                  className={`py-2 px-3 border text-center font-bold transition-all ${
+                    defaultCamera === cam.id
+                      ? 'border-orange-400 bg-orange-500/20 text-amber-100'
+                      : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {cam.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };

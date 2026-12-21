@@ -1226,6 +1226,7 @@ export const App: React.FC = () => {
               spriteRevision={spriteRevision}
               vrmRevision={vrmRevision}
               live2dRevision={live2dRevision}
+              onLive2DUpdated={(status) => setLive2dRevision(status.revision)}
               avatarRenderer={avatarRenderer}
               isProcessing={isProcessing}
               isThinking={isThinking}
@@ -1259,6 +1260,7 @@ export const App: React.FC = () => {
                 spriteRevision={spriteRevision}
                 vrmRevision={vrmRevision}
                 live2dRevision={live2dRevision}
+                onLive2DUpdated={(status) => setLive2dRevision(status.revision)}
                 isListening={isListening}
                 isProcessing={isProcessing}
                 affectState={affectState}
