@@ -22,19 +22,14 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion designed to 
 - **v0.6.1:** Proactive Co-Pilot & Natural Browsing fixes for smoother screen observation during everyday browsing.
 - **v0.6.2:** End-to-end TTFA & Voice latency optimization (streaming fail-fast with per-model/provider cooldowns, versioned fast-model priority, elimination of redundant stream-timeout retries, faster remote TTS, and expanded latency telemetry).
 - **v0.6.3:** Switched license to **AGPL-3.0-or-later**, upgraded the backend sidecar/CI/Docker runtime to **Python 3.12**, added Model Hub drift detection with 1-click repair, improved Floating Companion click-through/dragging/focus behavior, added zero-token music metadata and fullscreen game auto-pause with VRAM release, introduced Speakerphone mode, optional Wake Word gating, and a built-in Pomodoro timer, and fixed Qwen3-TTS, local Whisper, Silero VAD, and Colab tunnel issues.
+- **v0.7.0:** Unified multi-provider & local LLM layer with an explicit ordered Connection Registry, multi-key rotation, live local model discovery (Ollama, LM Studio, llama.cpp, OpenAI-compatible endpoints), redesigned Cortex UI, and automatic VRAM Guard profiles.
+- **v0.7.1:** Consolidated memory and vector storage into a single ACID `sqlite-vec` database (`amadeus.db`) with idempotent legacy migration and simplified `.zip` backups, expanded document ingestion with Kreuzberg, and hardened the release supply chain (hash-pinned Python sidecar, SHA-pinned CI workflows, Trivy security gates, and attested Windows releases).
+- **v0.7.2:** Added the Living 2.5D WebGL2 sprite renderer (`lipsync-2d` ONNX Web Worker + optional CPU `.depth.png` relief maps, 0 GB neural VRAM), Character Cards V2/V3 (`.png`/`.charx`) import/export, silent collapsible `<think>` reasoning display isolated from TTS, opt-in `amadeus-mcp` server for external coding assistants, and SHA-256 Model Hub verification.
+- **v0.7.3:** Refined the trilingual persona architecture (native PT/EN/JA prompts, compact dynamic telemetry with rapport tiers and hiatus regimes, cooldown-gated selective lorebook, contrastive voice exemplars with multilingual retrieval isolation, full Character Card V3 `extensions.openamadeus` round-trip, and automated deterministic persona hard-fail evaluations).
 
 ---
 
 ## Upcoming Releases
-
-### v0.7.0 — Unified Multi-Provider & Local LLMs, Single-File Memory, Mobile Messaging & Living 2D
-- **Unified Multi-Provider & Local LLM Support:** Seamless routing and failover across major cloud providers, multiple API keys, and local LLM servers (Ollama, LM Studio, and OpenAI-compatible endpoints) with automatic local model discovery and smart VRAM profiles alongside local voice synthesis.
-- Simplified single-file local memory architecture for faster backups and cleaner portability.
-- Broader document ingestion for study and research files.
-- Optional mobile messaging bridge (text & voice) sharing your local memory and voice pipeline — no separate mobile app required.
-- External developer-tool integration so coding assistants can trigger companion alerts and reactions.
-- Community character card import/export support and optional silent reasoning display.
-- More lively 2D sprite presentation with improved motion and speech synchronization on lightweight hardware.
 
 ### v0.8.0 — Next-Gen Avatar Studio & Expressive Behavior Engine
 - Unified **Avatar Studio** supporting multiple pluggable visual stages (2D sprites, Live2D, and 3D VRM) with local user import.
@@ -49,7 +44,7 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion designed to 
 ### v0.10.0 — Modern Tool Ecosystem, Remote GPU Pairing & Experimental Plugins
 - Updated MCP protocol compatibility, browsable tool registry integration, and lighter skill loading.
 - Guided local-network and remote GPU worker pairing (for offloading heavy models to another PC or cloud GPU).
-- Optional experimental plugins for community voice channels and GPU-accelerated animation.
+- Optional experimental plugins for community voice channels, optional mobile messaging bridges, and GPU-accelerated animation.
 
 ### v0.11.0 — Cross-Platform & Non-CUDA Acceleration
 - Native Linux and macOS (Apple Silicon) desktop packages.
