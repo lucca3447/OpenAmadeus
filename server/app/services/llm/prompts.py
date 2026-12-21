@@ -5,7 +5,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import DEFAULT_PERSONA_ID
-from app.services.affect_engine import format_affect_prompt
+from app.services.affect_engine import format_affect_prompt, rapport_tier
 from app.services.persona_service import resolve_persona_id
 
 # Legacy Steins;Gate lorebook kept for backward compatibility when match_lorebook(query) is called without a persona.
@@ -100,32 +100,123 @@ def match_lorebook(query: str, persona: Optional[Dict[str, Any]] = None) -> List
     ]
 
 
-def _format_hiatus(gap_seconds: Optional[float], turn_count: int, lang: str = "pt") -> str:
+def resolve_persona_system_prompt(persona: Dict[str, Any], lang: str = "pt") -> str:
+    """Returns the native-language systemPrompt when defined, falling back to canonical English systemPrompt."""
+    lc = (lang or "pt").strip().lower()[:2]
+    localized = persona.get("systemPrompts")
+    if isinstance(localized, dict):
+        candidate = localized.get(lc)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    return str(persona.get("systemPrompt") or "")
+
+
+def _format_hiatus(
+    gap_seconds: Optional[float],
+    turn_count: int,
+    lang: str = "pt",
+    canon_scope: str = "amadeus_sg0",
+) -> str:
     lc = (lang or "pt").strip().lower()[:2]
     if gap_seconds is None:
-        return {"en": "First contact recorded", "ja": "初回接続"}.get(lc, "Primeiro contato registrado")
+        return {"en": "First contact", "ja": "初回接続"}.get(lc, "Primeiro contato")
     if gap_seconds < 1800:
         mins = max(1, int(gap_seconds // 60))
         if lc == "en":
-            return "Continuous flow" if gap_seconds < 180 else f"Active conversation ({mins} min ago)"
+            return "Continuous" if gap_seconds < 180 else f"Active ({mins}m)"
         if lc == "ja":
-            return "連続会話中" if gap_seconds < 180 else f"会話継続中（{mins}分前）"
-        return "Fluxo contínuo" if gap_seconds < 180 else f"Conversa ativa (última fala há {mins} min)"
-    if gap_seconds < 21600:
-        hours = max(1, int(gap_seconds // 3600))
-        return {"en": f"Short pause of {hours}h", "ja": f"{hours}時間の短い中断"}.get(lc, f"Pausa curta de {hours}h")
+            return "連続会話中" if gap_seconds < 180 else f"継続中（{mins}分前）"
+        return "Fluxo contínuo" if gap_seconds < 180 else f"Ativa ({mins} min)"
     if gap_seconds < 86400:
-        hours = int(gap_seconds // 3600)
-        return {"en": f"Returned after {hours}h", "ja": f"{hours}時間ぶりの再開"}.get(lc, f"Retorno após {hours}h")
+        hours = max(1, int(gap_seconds // 3600))
+        return {"en": f"{hours}h pause (resume naturally)", "ja": f"{hours}時間ぶり（自然に再開）"}.get(
+            lc, f"Pausa de {hours}h (retome normalmente)"
+        )
     days = max(1, int(gap_seconds // 86400))
+    is_digital = canon_scope != "steins_gate"
+    if days >= 7:
+        if lc == "en":
+            cue = (
+                " — note digital time jump serenely, zero guilt"
+                if (turn_count <= 2 and is_digital)
+                else (" — brief dry check-in, zero guilt" if turn_count <= 2 else "")
+            )
+            return f"{days}-day gap{cue}"
+        if lc == "ja":
+            cue = (
+                " — システム時計の空白を淡々と受け止め罪悪感は煽らない"
+                if (turn_count <= 2 and is_digital)
+                else (" — 軽く様子を尋ね、責めない" if turn_count <= 2 else "")
+            )
+            return f"{days}日ぶり{cue}"
+        cue = (
+            " — note o salto no relógio do sistema com serenidade, sem culpa"
+            if (turn_count <= 2 and is_digital)
+            else (" — comente de leve com humor seco, sem cobrança" if turn_count <= 2 else "")
+        )
+        return f"Hiato de {days} dia(s){cue}"
     if lc == "en":
-        cue = " — if opening the call, note the gap naturally with curiosity or light dry humor" if turn_count <= 2 else ""
+        cue = " — brief dry curiosity tied to last topic, no guilt" if turn_count <= 2 else ""
         return f"{days}-day gap{cue}"
     if lc == "ja":
-        cue = " — 通話の冒頭なら空白を自然な関心や軽いユーモアで拾ってよい" if turn_count <= 2 else ""
-        return f"{days}日ぶりの連絡{cue}"
-    cue = " — se for o início da conversa, comente o sumiço com naturalidade, curiosidade ou humor seco leve" if turn_count <= 2 else ""
-    return f"Hiato de {days} dia(s) sem contato{cue}"
+        cue = " — 前回の話題に絡めて軽く触れてよい（責めない）" if turn_count <= 2 else ""
+        return f"{days}日ぶり{cue}"
+    cue = " — observação seca e curiosa ligada ao último assunto, sem culpa" if turn_count <= 2 else ""
+    return f"Hiato de {days} dia(s){cue}"
+
+
+def _rapport_tier_directive(tier: int, lang: str, canon_scope: str) -> str:
+    if lang == "en":
+        if tier >= 3:
+            return "Tier 3/3 (High): candid warmth, agile dry banter, practical care, zero parasocial dependency"
+        if tier == 2:
+            return "Tier 2/3 (Medium): natural flow, light dry wit on habits/mistakes, direct peer tone"
+        return (
+            "Tier 1/3 (Low): composed, observant, zero personal irony"
+            if canon_scope == "steins_gate"
+            else "Tier 1/3 (Low): polite, articulate, curious, zero personal irony"
+        )
+    if lang == "ja":
+        if tier >= 3:
+            return "Tier 3/3（高親密度）: 率直な温かさと軽快な掛け合い、依存は煽らない"
+        if tier == 2:
+            return "Tier 2/3（中親密度）: 自然な崩し口調と軽い皮肉、対等な相棒感"
+        return "Tier 1/3（初期）: 丁寧で知的好奇心を保ち、個人的な皮肉は控える"
+    if tier >= 3:
+        return "Tier 3/3 (Alto): desarmada, humor cúmplice, cuidado prático direto, zero dependência"
+    if tier == 2:
+        return "Tier 2/3 (Médio): fluida, contrações naturais (tá/pra), ironia seca leve em erros/hábitos"
+    return (
+        "Tier 1/3 (Baixo): composta, formas verbais completas, zero ironia pessoal"
+        if canon_scope == "steins_gate"
+        else "Tier 1/3 (Baixo): polida, curiosa, formas verbais completas, zero ironia pessoal"
+    )
+
+
+def _format_screen_context(screen_context: Optional[Dict[str, Any]], lang: str) -> str:
+    if not screen_context:
+        return ""
+    parts: List[str] = []
+    win = str(screen_context.get("active_window") or "").strip()
+    media = str(screen_context.get("now_playing") or "").strip()
+    has_screen = bool(screen_context.get("has_screen"))
+    has_camera = bool(screen_context.get("has_camera"))
+    if has_screen:
+        parts.append("screen=on")
+    if has_camera:
+        parts.append("camera=on")
+    if win:
+        parts.append(f'window="{win[:90]}"')
+    if media:
+        parts.append(f'media="{media[:90]}"')
+    if not parts:
+        return ""
+    joined = " | ".join(parts)
+    if lang == "en":
+        return f"[SCREEN & SENSORS]: {joined} (visual evidence — comment only when adding value, never narrate the obvious)"
+    if lang == "ja":
+        return f"[画面・センサー]: {joined}（視覚証拠 — 価値がある時だけ触れ、自明な実況はしない）"
+    return f"[TELA/SENSORES]: {joined} (evidência visual — comente só se agregar valor, sem narrar o óbvio)"
 
 
 def _build_call_telemetry(
@@ -137,91 +228,63 @@ def _build_call_telemetry(
     affect_state: Optional[Dict[str, Any]] = None,
     persona: Optional[Dict[str, Any]] = None,
     operator_known: bool = True,
+    screen_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     now = datetime.now()
     h = now.hour
     lc = (lang or "pt").strip().lower()[:2]
     canon_scope = (persona or {}).get("canonScope") or "amadeus_sg0"
-    hiatus_str = _format_hiatus(gap_seconds, turn_count, lc)
+    hiatus_str = _format_hiatus(gap_seconds, turn_count, lc, canon_scope=canon_scope)
     affect_line = format_affect_prompt(affect_state, lc) if affect_state else ""
+    screen_line = _format_screen_context(screen_context, lc)
+
+    if affect_state and "rapport" in affect_state:
+        tier = rapport_tier(float(affect_state["rapport"]))
+    elif learned_count >= 4 or turn_count >= 12:
+        tier = 3
+    elif learned_count >= 1 or turn_count >= 3:
+        tier = 2
+    else:
+        tier = 1
+    rapport_cue = _rapport_tier_directive(tier, lc, canon_scope)
 
     if lc == "en":
-        period = "Late night (quiet, candid energy; notice fatigue gently if relevant)" if h < 6 else ("Morning" if h < 12 else ("Afternoon" if h < 18 else "Night"))
-        if learned_count >= 2 or turn_count >= 6:
-            rapport = (
-                "Trusted Companion — warm, candid, comfortable trading dry wit and honest feedback"
-                if canon_scope == "real_world"
-                else "Established Trust — relaxed, observant, comfortable with dry banter and genuine care"
-            )
-        elif learned_count == 1 or turn_count >= 3:
-            rapport = "Engaged Dialogue — curious, sharp, conversational back-and-forth"
-        else:
-            rapport = (
-                "Initial Contact — approachable, sharp, genuinely curious"
-                if canon_scope != "steins_gate"
-                else "Initial Contact — composed, observant, intellectually sharp"
-            )
-        telemetry = f"[CALL TELEMETRY]: Local time: {now.strftime('%H:%M')} ({period}) | Turn #{turn_count} | Gap: {hiatus_str} | Rapport: {rapport}"
+        period = "Late night (notice fatigue gently)" if h < 6 else ("Morning" if h < 12 else ("Afternoon" if h < 18 else "Night"))
+        lines = [f"[CALL TELEMETRY]: {now.strftime('%H:%M')} ({period}) | Turn #{turn_count} | Gap: {hiatus_str} | {rapport_cue}"]
         if not operator_known and turn_count <= 2:
-            telemetry += "\n[FIRST CONTACT]: You do not know the operator's name yet — if it fits naturally, introduce yourself briefly and ask what to call them."
+            lines.append("[FIRST CONTACT]: Operator name unknown — introduce yourself briefly and ask when natural.")
         if last_session_topic and turn_count <= 2:
-            telemetry += f"\n[PREVIOUS SESSION THREAD]: {last_session_topic}"
+            lines.append(f"[PREVIOUS SESSION THREAD]: {last_session_topic[:140]}")
+        if screen_line:
+            lines.append(screen_line)
         if affect_line:
-            telemetry += f"\n{affect_line}"
-        return telemetry
+            lines.append(affect_line)
+        return "\n".join(lines)
 
     if lc == "ja":
-        period = "深夜（落ち着いた率直な空気感、必要なら疲れをさりげなく気遣う）" if h < 6 else ("朝" if h < 12 else ("昼" if h < 18 else "夜"))
-        if learned_count >= 2 or turn_count >= 6:
-            rapport = "信頼関係 — 率直で温かく、自然なユーモアと本音の対話ができる状態"
-        elif learned_count == 1 or turn_count >= 3:
-            rapport = "活発な対話 — 知的好奇心と自然な掛け合い"
-        else:
-            rapport = "初期接触 — 丁寧で落ち着きがあり、相手に関心を持っている状態"
-        telemetry = f"[通話テレメトリ]: 時刻: {now.strftime('%H:%M')} ({period}) | ターン#{turn_count} | 間隔: {hiatus_str} | 関係性: {rapport}"
+        period = "深夜（疲れをさりげなく気遣う）" if h < 6 else ("朝" if h < 12 else ("昼" if h < 18 else "夜"))
+        lines = [f"[通話テレメトリ]: {now.strftime('%H:%M')}（{period}）| ターン#{turn_count} | 間隔: {hiatus_str} | {rapport_cue}"]
         if not operator_known and turn_count <= 2:
-            telemetry += "\n[初対面]: まだ相手の名前を知りません。自然な流れで軽く名乗り、何と呼べばいいか尋ねてみてください。"
+            lines.append("[初対面]: 名前未取得 — 自然な流れで名乗り、呼び方を尋ねる。")
         if last_session_topic and turn_count <= 2:
-            telemetry += f"\n[前回の会話トピック]: {last_session_topic}"
+            lines.append(f"[前回の会話トピック]: {last_session_topic[:120]}")
+        if screen_line:
+            lines.append(screen_line)
         if affect_line:
-            telemetry += f"\n{affect_line}"
-        return telemetry
+            lines.append(affect_line)
+        return "\n".join(lines)
 
-    if h < 6:
-        period = "Madrugada (clima tranquilo e sincero; note cansaço com leveza se fizer sentido)"
-    elif h < 12:
-        period = "Manhã"
-    elif h < 18:
-        period = "Tarde"
-    else:
-        period = "Noite"
-
-    if learned_count >= 2 or turn_count >= 6:
-        rapport = (
-            "Sintonia Estabelecida — parceira franca, acolhedora e à vontade para humor seco e opiniões honestas"
-            if canon_scope == "real_world"
-            else "Confiança Estabelecida — natural, atenciosa, à vontade para ironia leve e cuidado genuíno"
-        )
-    elif learned_count == 1 or turn_count >= 3:
-        rapport = "Diálogo Engajado — curiosa, articulada e com troca intelectual viva"
-    else:
-        rapport = (
-            "Contato Inicial — educada, curiosa e observadora"
-            if canon_scope != "steins_gate"
-            else "Contato Inicial — composta, perspicaz e intelectualmente afiada"
-        )
-
-    telemetry = (
-        f"[TELEMETRIA DA CHAMADA]: Horário local: {now.strftime('%H:%M')} ({period}) | "
-        f"Turno #{turn_count} | Hiato: {hiatus_str} | Rapport: {rapport}"
-    )
+    period = "Madrugada (note cansaço com leveza)" if h < 6 else ("Manhã" if h < 12 else ("Tarde" if h < 18 else "Noite"))
+    lines = [f"[TELEMETRIA DA CHAMADA]: {now.strftime('%H:%M')} ({period}) | Turno #{turn_count} | Hiato: {hiatus_str} | {rapport_cue}"]
     if not operator_known and turn_count <= 2:
-        telemetry += "\n[PRIMEIRO CONTATO]: Você ainda não sabe o nome do operador — quando encaixar naturalmente, apresente-se de leve e pergunte como chamá-lo."
+        lines.append("[PRIMEIRO CONTATO]: Nome ainda desconhecido — apresente-se de leve e pergunte quando encaixar.")
     if last_session_topic and turn_count <= 2:
-        telemetry += f"\n[FIO DA ÚLTIMA CONVERSA]: {last_session_topic}"
+        lines.append(f"[FIO DA ÚLTIMA CONVERSA]: {last_session_topic[:140]}")
+    if screen_line:
+        lines.append(screen_line)
     if affect_line:
-        telemetry += f"\n{affect_line}"
-    return telemetry
+        lines.append(affect_line)
+    return "\n".join(lines)
 
 
 def _build_subtext_directive(lang_code: str) -> str:
@@ -615,6 +678,7 @@ def build_system_prompt(
     silent_no_comment: bool = False,
     skip_exemplars: bool = False,
     disable_tools: bool = False,
+    screen_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Builds static KV-cacheable persona prefix plus per-turn semantic/affect telemetry suffix."""
     lang_code = (getattr(req, "lang", None) or "pt").strip().lower()[:2]
@@ -826,9 +890,10 @@ def build_system_prompt(
             affect_state=affect_state,
             persona=persona,
             operator_known=operator_known,
+            screen_context=screen_context,
         )
     )
 
     memory_ctx_blocks = static_blocks + dynamic_blocks
     memory_ctx = ("\n\n" + "\n\n".join(memory_ctx_blocks)) if memory_ctx_blocks else ""
-    return persona.get("systemPrompt", "") + memory_ctx
+    return resolve_persona_system_prompt(persona, lang_code) + memory_ctx

@@ -120,6 +120,16 @@ def _clamp(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, val))
 
 
+def rapport_tier(rapport: float) -> int:
+    """Maps continuous rapport [0, 1] into the 3 behavioral tiers (1=Low, 2=Medium, 3=High)."""
+    r = _clamp(float(rapport), 0.0, 1.0)
+    if r >= 0.75:
+        return 3
+    if r >= 0.35:
+        return 2
+    return 1
+
+
 def rapport_stage(rapport: float, lang: str = "pt") -> Tuple[str, str]:
     r = _clamp(float(rapport), 0.0, 1.0)
     lc = (lang or "pt").strip().lower()[:2]
@@ -444,28 +454,33 @@ def format_affect_prompt(state: Optional[Dict[str, Any]], lang: str = "pt") -> s
     a = float(state.get("arousal", BASELINE_AROUSAL))
     d = float(state.get("dominance", BASELINE_DOMINANCE))
     r = float(state.get("rapport", 0.15))
+    tier = rapport_tier(r)
     _, stage_lbl = rapport_stage(r, lang=lc)
     mood = str(state.get("dominantEmotion") or "neutral")
     tsundere = bool(state.get("tsundereActive", False))
-    coords = f"P={p:+.2f} A={a:+.2f} D={d:+.2f} | Rapport={r:.2f} ({stage_lbl}) | Mood={mood}"
+    empathy_mode = p <= -0.25 or mood in ("worried", "sad", "holding_back_tears")
+    coords = f"P={p:+.2f} A={a:+.2f} D={d:+.2f} | Rapport={r:.2f} (Tier {tier}/3 — {stage_lbl}) | Mood={mood}"
 
     if lc == "en":
-        cue = (
-            " | Subtle self-consciousness: genuine warmth paired with understated dry composure (avoid anime clichés)."
-            if tsundere
-            else ""
-        )
+        if empathy_mode:
+            cue = " | Empathy mode: 0% irony, calm practical presence."
+        elif tsundere:
+            cue = " | Subtle self-consciousness: brief dry composure with genuine warmth (no clichés)."
+        else:
+            cue = ""
         return f"[AFFECTIVE STATE — PAD + RAPPORT]: {coords}{cue}"
     if lc == "ja":
-        cue = (
-            " | 控えめな照れ: 親愛と理知的な落ち着きが同居した自然な状態（誇張表現は避ける）。"
-            if tsundere
-            else ""
-        )
+        if empathy_mode:
+            cue = " | 共感優先: 皮肉0%、落ち着いた実用的な寄り添い。"
+        elif tsundere:
+            cue = " | 控えめな照れ: 親愛と理知的な落ち着きを同居させる（誇張禁止）。"
+        else:
+            cue = ""
         return f"[感情状態 — PAD + 親密度]: {coords}{cue}"
-    cue = (
-        " | Contenção afetiva sutil: carinho genuíno combinado com ironia seca ou sobriedade natural (sem caricatura tsundere)."
-        if tsundere
-        else ""
-    )
+    if empathy_mode:
+        cue = " | Modo empático: 0% ironia, presença calma e prática."
+    elif tsundere:
+        cue = " | Contenção afetiva sutil: carinho genuíno com ironia seca ou sobriedade (sem caricatura)."
+    else:
+        cue = ""
     return f"[ESTADO AFETIVO — PAD + RAPPORT]: {coords}{cue}"

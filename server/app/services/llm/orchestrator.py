@@ -438,12 +438,25 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     search_query, semantic_matches, _rec, gap_seconds, last_session_topic, _eff, _vis,
                 ) = ctx
                 is_proactive_vision = sys_ev == "vision_proactive"
+                raw_media = re.sub(r"[\x00-\x1f\x7f]+", " ", (getattr(req, "nowPlaying", None) or "")).strip()[:160]
+                safe_media = ""
+                if raw_media:
+                    is_sens_media, _ = is_sensitive_window_title(raw_media)
+                    if not is_sens_media:
+                        safe_media = raw_media
+                screen_ctx = {
+                    "active_window": _vis.get("safe_window") or "",
+                    "now_playing": safe_media,
+                    "has_screen": bool(_vis.get("screen_frames")),
+                    "has_camera": bool(_vis.get("camera_frames")),
+                }
                 system_prompt = self._build_system_prompt(
                     req, persona, semantic_matches, search_query, history_turns,
                     context_summary, gap_seconds, last_session_topic,
                     silent_no_comment=is_proactive_vision or bool(getattr(req, "silentNoComment", False)),
                     skip_exemplars=is_proactive_vision,
                     disable_tools=is_proactive_vision,
+                    screen_context=screen_ctx,
                 )
             return ctx, system_prompt
 
@@ -512,6 +525,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         silent_no_comment: bool = False,
         skip_exemplars: bool = False,
         disable_tools: bool = False,
+        screen_context: Optional[Dict[str, Any]] = None,
     ) -> str:
         eff_silent = silent_no_comment or bool(getattr(req, "silentNoComment", False))
         return build_system_prompt(
@@ -528,6 +542,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             silent_no_comment=eff_silent,
             skip_exemplars=skip_exemplars,
             disable_tools=disable_tools,
+            screen_context=screen_context,
         )
 
     async def _finalize_chat(
