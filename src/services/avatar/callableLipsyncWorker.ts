@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import * as ort from 'onnxruntime-web/wasm';
-import { Arkit, FPS, LipSync } from 'callable-lipsync';
+import { Arkit, FPS, LipSync } from './vendor/callableLipsync/index.js';
 import { resampleTo16kMono } from '../speech/lipsync2dDriver';
 import {
   deriveMouthStateFromVisemes,
