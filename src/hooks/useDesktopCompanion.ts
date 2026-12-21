@@ -23,6 +23,7 @@ interface UseDesktopCompanionParams {
   cameraMode: CameraMode;
   spriteRevision: number;
   vrmRevision?: number;
+  live2dRevision?: number;
   avatarRenderer?: AvatarRendererKind;
   affectState?: AffectState | null;
   isSpeaking: boolean;
@@ -59,6 +60,7 @@ export function useDesktopCompanion({
   cameraMode,
   spriteRevision,
   vrmRevision = 1,
+  live2dRevision = 1,
   avatarRenderer = 'sprite_25d',
   affectState = null,
   isSpeaking,
@@ -215,6 +217,7 @@ export function useDesktopCompanion({
       spriteConfig,
       avatarRenderer,
       vrmRevision,
+      live2dRevision,
       affectState: affectState
         ? {
             pleasure: affectState.pleasure,
@@ -238,6 +241,7 @@ export function useDesktopCompanion({
     cameraMode,
     spriteRevision,
     vrmRevision,
+    live2dRevision,
     avatarRenderer,
     affectState,
     mouthState,

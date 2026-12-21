@@ -80,8 +80,9 @@ export interface DesktopCompanionState {
     depthCount?: number;
     customManifest: unknown;
   };
-  avatarRenderer?: 'sprite_2d' | 'sprite_25d' | 'vrm_3d';
+  avatarRenderer?: 'sprite_2d' | 'sprite_25d' | 'vrm_3d' | 'live2d';
   vrmRevision?: number;
+  live2dRevision?: number;
   affectState?: {
     pleasure: number;
     arousal: number;

@@ -425,9 +425,11 @@ export const FloatingCompanionApp: React.FC = () => {
           renderer={
             state.avatarRenderer === 'vrm_3d'
               ? 'vrm_3d'
-              : state.avatarRenderer === 'sprite_2d'
-                ? 'sprite_2d'
-                : 'sprite_25d'
+              : state.avatarRenderer === 'live2d'
+                ? 'live2d'
+                : state.avatarRenderer === 'sprite_2d'
+                  ? 'sprite_2d'
+                  : 'sprite_25d'
           }
           variant="floating"
           personaId={state.personaId}
@@ -438,6 +440,7 @@ export const FloatingCompanionApp: React.FC = () => {
           cameraMode={cameraMode}
           spriteRevision={spriteRevision}
           vrmRevision={state.vrmRevision ?? 1}
+          live2dRevision={state.live2dRevision ?? 1}
           affectState={state.affectState ?? null}
           mouthState={state.mouthState}
           isSpeaking={state.isSpeaking}

@@ -182,7 +182,7 @@ export function usePersistedSettings({
 
   const [avatarRenderer, setAvatarRenderer] = useState<AvatarRendererKind>(() => {
     const saved = safeGet('amadeus_avatar_renderer');
-    if (saved === 'sprite_2d' || saved === 'vrm_3d') return saved;
+    if (saved === 'sprite_2d' || saved === 'vrm_3d' || saved === 'live2d') return saved;
     return 'sprite_25d';
   });
 

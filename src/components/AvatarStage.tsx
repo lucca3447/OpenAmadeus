@@ -3,6 +3,7 @@ import type { AvatarRendererKind, AvatarStageProps } from '../types/avatar';
 import { AmadeusSpriteView } from './AmadeusSpriteView';
 
 const LazyVrmAvatarStage = React.lazy(() => import('./VrmAvatarStage'));
+const LazyLive2DAvatarStage = React.lazy(() => import('./Live2DAvatarStage'));
 
 export type { AvatarRendererKind, AvatarStageProps };
 
@@ -19,6 +20,12 @@ export const AvatarStage: React.FC<PluggableAvatarStageProps> = ({
       return (
         <Suspense fallback={<div className={stageProps.className || 'w-full h-full'} />}>
           <LazyVrmAvatarStage {...stageProps} />
+        </Suspense>
+      );
+    case 'live2d':
+      return (
+        <Suspense fallback={<div className={stageProps.className || 'w-full h-full'} />}>
+          <LazyLive2DAvatarStage {...stageProps} />
         </Suspense>
       );
     case 'sprite_25d':

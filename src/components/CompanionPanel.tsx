@@ -15,6 +15,7 @@ interface CompanionPanelProps {
   onOpenSpritesSetup?: () => void;
   spriteRevision?: number;
   vrmRevision?: number;
+  live2dRevision?: number;
   avatarRenderer?: AvatarRendererKind;
   isSpeaking: boolean;
   isListening: boolean;
@@ -42,6 +43,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   onOpenSpritesSetup,
   spriteRevision = 1,
   vrmRevision = 1,
+  live2dRevision = 1,
   avatarRenderer = 'sprite_25d',
   isSpeaking,
   isListening,
@@ -96,6 +98,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           onOpenSpritesSetup={onOpenSpritesSetup}
           spriteRevision={spriteRevision}
           vrmRevision={vrmRevision}
+          live2dRevision={live2dRevision}
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}

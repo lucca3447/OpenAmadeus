@@ -85,6 +85,7 @@ interface SettingsModalProps {
   onPersonasUpdated?: (deletedPersonaId?: string) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
   onVrmUpdated?: (status: import('../services/backendService').VrmAssetsStatusSnapshot) => void;
+  onLive2DUpdated?: (status: import('../services/backendService').Live2DStatusSnapshot) => void;
   onReopenOnboarding?: () => void;
 }
 
@@ -136,6 +137,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onPersonasUpdated,
   onSpritesUpdated,
   onVrmUpdated,
+  onLive2DUpdated,
   onReopenOnboarding,
 }) => {
   const ui = getUiText(uiLang || lang);
@@ -614,6 +616,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onSelectSpeechDriver={onSelectSpeechDriver}
                 onSpritesUpdated={onSpritesUpdated}
                 onVrmUpdated={onVrmUpdated}
+                onLive2DUpdated={onLive2DUpdated}
                 onOpenStorage={() => setActiveSection('system')}
               />
             )}

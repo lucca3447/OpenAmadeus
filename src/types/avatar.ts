@@ -1,7 +1,7 @@
 import type { AffectState, CameraFraming, CameraMode, CharacterPose, Emotion, MouthState } from './amadeus';
 import type { BehaviorAffectSignal } from '../services/avatar/types';
 
-export type AvatarRendererKind = 'sprite_2d' | 'sprite_25d' | 'vrm_3d';
+export type AvatarRendererKind = 'sprite_2d' | 'sprite_25d' | 'vrm_3d' | 'live2d';
 export type AvatarStageVariant = 'workbench' | 'floating';
 
 export interface AvatarStageProps {
@@ -13,6 +13,7 @@ export interface AvatarStageProps {
   onOpenSpritesSetup?: () => void;
   spriteRevision?: number;
   vrmRevision?: number;
+  live2dRevision?: number;
   personaId?: string;
   personaName?: string;
   isSpeaking: boolean;

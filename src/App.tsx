@@ -119,6 +119,7 @@ export const App: React.FC = () => {
   });
   const [spriteRevision, setSpriteRevision] = useState<number>(1);
   const [vrmRevision, setVrmRevision] = useState<number>(1);
+  const [live2dRevision, setLive2dRevision] = useState<number>(1);
   const [previewAttachment, setPreviewAttachment] = useState<PreviewableAttachment | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateInfo | null>(null);
@@ -932,6 +933,7 @@ export const App: React.FC = () => {
     cameraMode: defaultCamera,
     spriteRevision,
     vrmRevision,
+    live2dRevision,
     avatarRenderer,
     affectState,
     isSpeaking,
@@ -1223,6 +1225,7 @@ export const App: React.FC = () => {
               onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
               spriteRevision={spriteRevision}
               vrmRevision={vrmRevision}
+              live2dRevision={live2dRevision}
               avatarRenderer={avatarRenderer}
               isProcessing={isProcessing}
               isThinking={isThinking}
@@ -1255,6 +1258,7 @@ export const App: React.FC = () => {
                 onOpenSpritesSetup={() => handleOpenSettingsWithSection('display')}
                 spriteRevision={spriteRevision}
                 vrmRevision={vrmRevision}
+                live2dRevision={live2dRevision}
                 isListening={isListening}
                 isProcessing={isProcessing}
                 affectState={affectState}
@@ -1399,6 +1403,7 @@ export const App: React.FC = () => {
           onPersonasUpdated={(deletedId) => void handlePersonasUpdated(deletedId)}
           onSpritesUpdated={handleSpritesUpdated}
           onVrmUpdated={(status) => setVrmRevision(status.revision)}
+          onLive2DUpdated={(status) => setLive2dRevision(status.revision)}
           onReopenOnboarding={() => setIsOnboardingOpen(true)}
         />
       )}
