@@ -2,6 +2,22 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.7.3] - 2026-12-20
+
+### Added
+- **Trilingual Persona Architecture (`systemPrompts` PT/EN/JA):** Refactored base prompts for `amadeus_kurisu`, `makise_kurisu`, and `amadeus_real` into compact XML blocks (450–650 token core budget) with native Portuguese, English, and Japanese variants, preserving KV-cacheable static prefix ordering and compact dynamic telemetry (`[CALL TELEMETRY]` with Rapport tiers 1–3, three hiatus `Δt` regimes, and screen/sensor evidence).
+- **Selective Cooldown-Gated Lorebook & 24 Contrastive Voice Exemplars:** Added session-scoped turn cooldowns (24h window via `messages.recalled_memories`) and `minRapportTier` gating to persona lorebooks, alongside 24 curated contrastive voice exemplars per canonical persona.
+- **Deterministic Persona Hard-Fail Gates & Multi-Turn Live Eval Runner:** Added 5 deterministic post-strip hard-fail checks (`visual_artifact_in_speech`, `written_verbosity`, `assistant_leak`, `anachronism_or_lore_spam`, `parasocial_drift`), prompt token-budget assertions, and a 6-scenario / 14-turn `--live-multiturn` runner in `server/scripts/run_evals.py`.
+
+### Changed
+- **Character Card V3 (`extensions.openamadeus`) Lossless Round-Trip:** Preserved sanitized trilingual `systemPrompts`, localized `descriptions`, and lorebook `cooldownTurns` / `minRapportTier` metadata across `.png` and `.charx` export/import round-trips, and added `systemPrompts` typing to frontend `PersonaProfile`.
+- **Backend & Release Metadata Alignment:** Aligned `APP_VERSION`, `server/pyproject.toml`, `electron/preload.ts`, and `package.json` to `0.7.3` and updated `docs/ROADMAP.md` milestones.
+
+### Fixed
+- **Multilingual Exemplar Retrieval Isolation (`sqlite-vec`):** Exhausted same-language relaxed matches before cross-language backfill in `search_exemplars()`, eliminating English 0-hit under-retrieval and preventing Portuguese exemplars from leaking into English turns when `canonicalVoice=True` (`require_ja=True`).
+- **Idempotent Exemplar Re-Seed Guard:** Hardened `seed_exemplars()` fast-path verification to check `dataset_hash` across all rows for `(persona_id, source_tag)` and verify `exemplars_vec` count parity so partial/legacy databases heal cleanly on startup.
+- **XML `<output_tags>` Remember Placeholder Filtering:** Expanded `parse_tags()` placeholder rejection in `emotion_service.py` to block echoed short PT/EN/JA template tokens (`Title|One-sentence fact|Tone`, `Título|Fato em 1 frase|Tom`, `題名|一文の事実|感情`) from polluting learned memories.
+
 ## [0.7.2] - 2026-12-20
 
 ### Added
