@@ -1,9 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 export type SidecarState = 'starting' | 'ready' | 'error' | 'stopped';
+export type SidecarStage = 'launching' | 'waiting_health' | 'ready' | 'error' | 'stopped';
 
 export interface AmadeusSidecarStatus {
   state: SidecarState;
+  stage?: SidecarStage;
   backendUrl: string;
   dataDir: string;
   logPath: string;

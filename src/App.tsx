@@ -11,11 +11,12 @@ import {
   SettingsSectionId,
   ClientTurnTelemetry,
 } from './types/amadeus';
-import type { DesktopUpdateInfo } from './types/desktop';
+import type { AmadeusSidecarStatus, DesktopUpdateInfo } from './types/desktop';
 import { SessionCache } from './services/sessionCache';
 import {
   BACKEND_URL,
   BackendService,
+  BackendConnectionState,
   BackendHealth,
   DEFAULT_PERSONA_STUB,
   type SpritesStatusSnapshot,
@@ -57,8 +58,11 @@ import { SettingsModal } from './components/SettingsModal';
 import { LegalNoticeModal } from './components/LegalNoticeModal';
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard';
 
-// Bounded cold-start retries for local FastAPI/Electron sidecar boot (non-blocking)
-const BOOT_RETRY_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
+// Fast initial boot polling (~400ms) while sidecar/local server starts, then bounded background retries
+const BOOT_FAST_POLL_MS = 400;
+const WEB_BOOT_WINDOW_MS = 10_000;
+const DESKTOP_BOOT_TIMEOUT_MS = 65_000;
+const POST_BOOT_RETRY_DELAYS_MS = [3000, 6000, 10000];
 
 export const App: React.FC = () => {
   const [callState, setCallState] = useState<'incoming' | 'connected' | 'disconnected'>('incoming');
@@ -71,7 +75,11 @@ export const App: React.FC = () => {
   const bootRetryTimerRef = useRef<number | null>(null);
 
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
-  const [backendChecked, setBackendChecked] = useState<boolean>(false);
+  const [backendState, setBackendState] = useState<BackendConnectionState>('starting');
+  const backendStateRef = useRef<BackendConnectionState>('starting');
+  backendStateRef.current = backendState;
+  const sidecarStateRef = useRef<AmadeusSidecarStatus['state'] | null>(null);
+  const wasBackendOnlineRef = useRef<boolean>(false);
   const [persona, setPersona] = useState<PersonaProfile>(DEFAULT_PERSONA_STUB);
   const [personas, setPersonas] = useState<PersonaSummary[]>([]);
   const [currentEmotion, setCurrentEmotion] = useState<Emotion>('neutral');
@@ -310,7 +318,11 @@ export const App: React.FC = () => {
       const health = precheckedHealth !== undefined ? precheckedHealth : await BackendService.checkHealth();
       if (!mountedRef.current) return;
       setBackendHealth(health);
-      setBackendChecked(true);
+      if (health) {
+        setBackendState('online');
+      } else if (wasBackendOnlineRef.current) {
+        setBackendState('offline');
+      }
       if (!health) return;
 
       const pid = targetPersonaId || activePersonaId;
@@ -353,20 +365,22 @@ export const App: React.FC = () => {
     void refreshPersonaMemories(backendHealth ?? undefined, activePersonaId);
   }, [refreshPersonaMemories, backendHealth, activePersonaId]);
 
-  const handleRetryBackend = useCallback(async () => {
-    if (bootRetryTimerRef.current !== null) {
-      window.clearTimeout(bootRetryTimerRef.current);
-      bootRetryTimerRef.current = null;
-    }
-    const health = await BackendService.checkHealth(true);
-    if (!mountedRef.current) return;
-    setBackendHealth(health);
-    setBackendChecked(true);
-    if (health) {
-      setErrorNotice(null);
+  const hydrateOnlineBackend = useCallback(
+    (health: BackendHealth, langOverride?: string) => {
+      if (!mountedRef.current) return;
+      wasBackendOnlineRef.current = true;
+      setBackendHealth(health);
+      setBackendState('online');
+      setErrorNotice((prev) => (prev === t.appNotices.backendOffline ? null : prev));
+      if (bootRetryTimerRef.current !== null) {
+        window.clearTimeout(bootRetryTimerRef.current);
+        bootRetryTimerRef.current = null;
+      }
+
+      const targetSessionId = sessionIdRef.current;
       void refreshPersonaMemories(health, activePersonaId);
-      void hydrateCognitiveState(uiLang, sessionIdRef.current, activePersonaId);
-      const retrySessionId = sessionIdRef.current;
+      const effectiveLang = normalizeAppLang(langOverride || uiLang);
+      void hydrateCognitiveState(effectiveLang, targetSessionId, activePersonaId);
       BackendService.listSessions(activePersonaId).then((remoteSessions) => {
         if (!mountedRef.current || remoteSessions === null || SessionCache.getActivePersona() !== activePersonaId) return;
         const { sessions: synced, activeCleared, freshSessionId } = SessionCache.syncRemoteSessions(
@@ -374,17 +388,44 @@ export const App: React.FC = () => {
           activePersonaId
         );
         setSessions(synced);
-        if (activeCleared && freshSessionId && sessionIdRef.current === retrySessionId) {
+        if (activeCleared && freshSessionId && sessionIdRef.current === targetSessionId) {
           sessionIdRef.current = freshSessionId;
           setSessionId(freshSessionId);
           setHistory([]);
           setCurrentSubtitle('');
         }
       });
-    } else {
-      setErrorNotice(t.appNotices.backendOffline);
+    },
+    [refreshPersonaMemories, hydrateCognitiveState, activePersonaId, uiLang, t.appNotices.backendOffline]
+  );
+
+  const hydrateOnlineBackendRef = useRef(hydrateOnlineBackend);
+  hydrateOnlineBackendRef.current = hydrateOnlineBackend;
+
+  const handleRetryBackend = useCallback(async (opts?: { silent?: boolean }) => {
+    if (bootRetryTimerRef.current !== null) {
+      window.clearTimeout(bootRetryTimerRef.current);
+      bootRetryTimerRef.current = null;
     }
-  }, [refreshPersonaMemories, hydrateCognitiveState, activePersonaId, uiLang, t.appNotices.backendOffline]);
+    if (!opts?.silent) {
+      setBackendState('starting');
+    }
+    const health = await BackendService.checkHealth(true);
+    if (!mountedRef.current) return;
+    if (health) {
+      hydrateOnlineBackend(health);
+    } else {
+      setBackendHealth(null);
+      if (sidecarStateRef.current === 'starting' && opts?.silent) {
+        setBackendState('starting');
+      } else {
+        setBackendState('offline');
+        if (!opts?.silent) {
+          setErrorNotice(t.appNotices.backendOffline);
+        }
+      }
+    }
+  }, [hydrateOnlineBackend, t.appNotices.backendOffline]);
 
   const handleSwitchPersona = useCallback(
     async (nextPersonaId: string) => {
@@ -443,50 +484,64 @@ export const App: React.FC = () => {
     [activePersonaId, handleSwitchPersona]
   );
 
-  // Boot health check (with bounded local-sidecar cold-start retry), sprite preload & session sync
+  // Keep backendState aligned if a runtime chat turn later reports backend offline
+  useEffect(() => {
+    if (backendHealth) {
+      wasBackendOnlineRef.current = true;
+      setBackendState('online');
+    } else if (wasBackendOnlineRef.current) {
+      setBackendState('offline');
+    }
+  }, [backendHealth]);
+
+  // Boot health check (fast ~400ms polling during boot window; never flashes Offline while starting)
   useEffect(() => {
     mountedRef.current = true;
     let cancelled = false;
+    const isDesktopBoot = typeof window !== 'undefined' && Boolean(window.amadeusDesktop?.isDesktop);
+    const bootStartedAt = Date.now();
+    const bootWindowMs = isDesktopBoot ? DESKTOP_BOOT_TIMEOUT_MS : WEB_BOOT_WINDOW_MS;
     preloadPrimarySprites('closeup');
 
-    const probeBackend = (attempt: number) => {
-      BackendService.checkHealth(attempt > 0).then((health) => {
+    const probeBackend = (postBootAttempt: number) => {
+      BackendService.checkHealth(true).then((health) => {
         if (cancelled || !mountedRef.current) return;
-        setBackendHealth(health);
-        setBackendChecked(true);
         if (health) {
-          if (bootRetryTimerRef.current !== null) {
-            window.clearTimeout(bootRetryTimerRef.current);
-            bootRetryTimerRef.current = null;
-          }
-          const bootSessionId = sessionIdRef.current;
-          void refreshPersonaMemories(health, activePersonaId);
           let bootLang = 'pt';
           try {
             bootLang = localStorage.getItem('amadeus_ui_lang') || 'pt';
           } catch {}
-          void hydrateCognitiveState(normalizeAppLang(bootLang), bootSessionId, activePersonaId);
-          BackendService.listSessions(activePersonaId).then((remoteSessions) => {
-            if (cancelled || !mountedRef.current || remoteSessions === null || SessionCache.getActivePersona() !== activePersonaId) return;
-            const { sessions: synced, activeCleared, freshSessionId } = SessionCache.syncRemoteSessions(
-              remoteSessions,
-              activePersonaId
-            );
-            setSessions(synced);
-            if (activeCleared && freshSessionId && sessionIdRef.current === bootSessionId) {
-              sessionIdRef.current = freshSessionId;
-              setSessionId(freshSessionId);
-              setHistory([]);
-              setCurrentSubtitle('');
-            }
-          });
-        } else if (attempt < BOOT_RETRY_DELAYS_MS.length) {
+          hydrateOnlineBackendRef.current(health, bootLang);
+          return;
+        }
+
+        // In Electron, stop polling immediately if sidecar already failed or stopped
+        if (sidecarStateRef.current === 'error' || sidecarStateRef.current === 'stopped') {
+          setBackendHealth(null);
+          setBackendState('offline');
+          return;
+        }
+
+        const elapsed = Date.now() - bootStartedAt;
+        if (elapsed < bootWindowMs) {
+          setBackendState('starting');
           bootRetryTimerRef.current = window.setTimeout(() => {
             bootRetryTimerRef.current = null;
-            if (!cancelled && mountedRef.current) {
-              probeBackend(attempt + 1);
+            if (!cancelled && mountedRef.current && backendStateRef.current !== 'online') {
+              probeBackend(0);
             }
-          }, BOOT_RETRY_DELAYS_MS[attempt]);
+          }, BOOT_FAST_POLL_MS);
+        } else {
+          setBackendHealth(null);
+          setBackendState('offline');
+          if (postBootAttempt < POST_BOOT_RETRY_DELAYS_MS.length) {
+            bootRetryTimerRef.current = window.setTimeout(() => {
+              bootRetryTimerRef.current = null;
+              if (!cancelled && mountedRef.current && backendStateRef.current !== 'online') {
+                probeBackend(postBootAttempt + 1);
+              }
+            }, POST_BOOT_RETRY_DELAYS_MS[postBootAttempt]);
+          }
         }
       });
     };
@@ -512,7 +567,7 @@ export const App: React.FC = () => {
         idleTimerRef.current = null;
       }
     };
-  }, [refreshPersonaMemories, hydrateCognitiveState]);
+  }, []);
 
   // Hydrate Sprite Studio runtime & hot-reload state when backend comes online
   useEffect(() => {
@@ -533,18 +588,33 @@ export const App: React.FC = () => {
     };
   }, [backendHealth, handleSpritesUpdated]);
 
-  // Sync with Electron desktop sidecar lifecycle (instant hydration when sidecar becomes ready)
+  // Sync with Electron desktop sidecar lifecycle (keeps 'starting' during boot; instant hydration on 'ready')
   useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
     if (!bridge) return;
     let active = true;
-    const handleSidecarStatus = (status: { state: string; error?: string | null; logPath?: string }) => {
+    const handleSidecarStatus = (status: AmadeusSidecarStatus) => {
       if (!active || !mountedRef.current) return;
-      if (status.state === 'ready') {
-        void handleRetryBackend();
-      } else if (status.state === 'error' && status.error) {
-        const logHint = status.logPath ? ` (${status.logPath})` : '';
-        setErrorNotice(`${status.error}${logHint}`);
+      sidecarStateRef.current = status.state;
+      if (status.state === 'starting') {
+        if (backendStateRef.current !== 'online') {
+          setBackendState('starting');
+        }
+      } else if (status.state === 'ready') {
+        if (backendStateRef.current !== 'online') {
+          void handleRetryBackend({ silent: true });
+        }
+      } else if (status.state === 'error' || status.state === 'stopped') {
+        if (bootRetryTimerRef.current !== null) {
+          window.clearTimeout(bootRetryTimerRef.current);
+          bootRetryTimerRef.current = null;
+        }
+        setBackendHealth(null);
+        setBackendState('offline');
+        if (status.state === 'error' && status.error) {
+          const logHint = status.logPath ? ` (${status.logPath})` : '';
+          setErrorNotice(`${status.error}${logHint}`);
+        }
       }
     };
     const unsubscribe = bridge.onSidecarStatus(handleSidecarStatus);
@@ -985,6 +1055,7 @@ export const App: React.FC = () => {
         onDecline={() => setCallState('disconnected')}
         scanlines={scanlines}
         spriteRevision={spriteRevision}
+        backendState={backendState}
       />
     );
   }
@@ -1067,7 +1138,7 @@ export const App: React.FC = () => {
         personaName={persona.name}
         onNewCall={() => handleNewSession()}
         backendHealth={backendHealth}
-        backendChecked={backendChecked}
+        backendState={backendState}
         onRetryBackend={() => void handleRetryBackend()}
         onOpenLegal={() => setIsLegalModalOpen(true)}
         voiceSettings={voiceSettings}
@@ -1151,7 +1222,7 @@ export const App: React.FC = () => {
               onOpenMemory={handleOpenMemoryModal}
               onOpenSettings={() => handleOpenSettingsWithSection('cortex')}
               backendHealth={backendHealth}
-        backendChecked={backendChecked}
+        backendState={backendState}
         onRetryBackend={() => void handleRetryBackend()}
             />
 

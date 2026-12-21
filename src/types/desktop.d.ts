@@ -1,7 +1,9 @@
 export type AmadeusSidecarState = 'starting' | 'ready' | 'error' | 'stopped';
+export type AmadeusSidecarStage = 'launching' | 'waiting_health' | 'ready' | 'error' | 'stopped';
 
 export interface AmadeusSidecarStatus {
   state: AmadeusSidecarState;
+  stage?: AmadeusSidecarStage;
   backendUrl: string;
   dataDir: string;
   logPath: string;

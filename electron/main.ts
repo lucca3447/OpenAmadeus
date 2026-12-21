@@ -594,6 +594,13 @@ function createMainWindow(ctx: RuntimeContext): BrowserWindow {
     rebuildTrayMenu();
   });
 
+  win.webContents.on('did-finish-load', () => {
+    const currentStatus = sidecar?.getStatus();
+    if (currentStatus) {
+      safeSend(win, 'amadeus:sidecar-status', currentStatus);
+    }
+  });
+
   win.on('show', rebuildTrayMenu);
   win.on('hide', rebuildTrayMenu);
   win.on('minimize', rebuildTrayMenu);

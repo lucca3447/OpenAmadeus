@@ -18,7 +18,7 @@ import { Live2DAssetsPanel } from './Live2DAssetsPanel';
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
 const LIVE2D_SDK_URL = 'https://www.live2d.com/en/sdk/download/web/';
-const KURISU_08_URL = 'https://github.com/Linaqruf/kurisu-08';
+const KURISU_MODEL_URL = 'https://github.com/Linaqruf/kurisu-04';
 const VROID_HUB_URL = 'https://hub.vroid.com/';
 const HINZKA_ARKIT52_URL = 'https://github.com/hinzka/52blendshapes-for-VRoid-face';
 const AVATAR_STUDIO_GUIDE_URL =
@@ -299,7 +299,7 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
                 <ExternalLink className="w-2.5 h-2.5" />
               </a>
               <a
-                href={KURISU_08_URL}
+                href={KURISU_MODEL_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-orange-300 hover:text-amber-200 underline inline-flex items-center gap-1"

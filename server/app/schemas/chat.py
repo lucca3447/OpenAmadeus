@@ -119,6 +119,7 @@ class ChatRequest(BaseModel):
     sessionId: Optional[str] = None
     personaId: Optional[str] = "amadeus_kurisu"
     lang: Optional[str] = "pt"
+    clientTimezone: Optional[str] = Field(default=None, max_length=64)
     canonicalVoice: Optional[bool] = False
     enableSubtext: Optional[bool] = False
     enableReasoning: Optional[bool] = False

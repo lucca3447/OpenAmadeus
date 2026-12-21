@@ -28,7 +28,7 @@ import {
 import type { DesktopUpdateInfo } from '../types/desktop';
 import type { PomodoroPresetId, PomodoroState } from '../services/pomodoro';
 import { AIStatus } from '../services/llmCatalog';
-import { BackendHealth } from '../services/backendService';
+import { BackendConnectionState, BackendHealth } from '../services/backendService';
 import { AppLanguage, ClientTurnTelemetry, LLMFallbackSettings, SettingsSectionId, VoiceSettings } from '../types/amadeus';
 import { getUiText, normalizeAppLang } from '../i18n';
 import { OpenAmadeusLockup } from './OpenAmadeusBrand';
@@ -44,7 +44,7 @@ interface CallHeaderProps {
   personaName: string;
   onNewCall?: () => void;
   backendHealth?: BackendHealth | null;
-  backendChecked?: boolean;
+  backendState?: BackendConnectionState;
   onRetryBackend?: () => void;
   onOpenLegal?: () => void;
   voiceSettings?: VoiceSettings;
@@ -121,7 +121,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
   personaName,
   onNewCall,
   backendHealth,
-  backendChecked = false,
+  backendState,
   onRetryBackend,
   onOpenLegal,
   voiceSettings,
@@ -519,27 +519,48 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           </span>
         </button>
 
-        {/* sqlite-vec + SQLite WAL indicator / Backend Offline retry pill */}
-        {backendHealth ? (
-          <span
-            title={`${t.ragStorageTitle}: sqlite-vec (${backendHealth.vectorCount ?? backendHealth.chromaCount} vetores) / SQLite (${backendHealth.totalSessions})`}
-            className="hidden 2xl:flex items-center gap-1 px-2 py-1 rounded border border-sky-500/30 bg-zinc-900/90 text-[10px] text-sky-400"
-          >
-            <Database className="w-3 h-3" />
-            <span>RAG</span>
-          </span>
-        ) : backendChecked ? (
-          <button
-            type="button"
-            onClick={onRetryBackend}
-            title={t.backendOfflineRetryTitle}
-            aria-label={t.backendOfflineRetryTitle}
-            className="flex items-center gap-1.5 px-2 py-1 rounded border border-rose-500/50 bg-rose-950/60 hover:bg-rose-900/70 text-[10px] font-bold text-rose-300 transition-colors"
-          >
-            <RefreshCw className="w-3 h-3 shrink-0" />
-            <span className="hidden sm:inline">{t.backendOfflineBadge}</span>
-          </button>
-        ) : null}
+        {/* sqlite-vec + SQLite WAL indicator / Backend Starting or Offline pill */}
+        {(() => {
+          const effectiveBackendState: BackendConnectionState =
+            backendState ?? (backendHealth ? 'online' : 'offline');
+          if (effectiveBackendState === 'online' && backendHealth) {
+            return (
+              <span
+                title={`${t.ragStorageTitle}: sqlite-vec (${backendHealth.vectorCount ?? backendHealth.chromaCount} vetores) / SQLite (${backendHealth.totalSessions})`}
+                className="hidden 2xl:flex items-center gap-1 px-2 py-1 rounded border border-sky-500/30 bg-zinc-900/90 text-[10px] text-sky-400"
+              >
+                <Database className="w-3 h-3" />
+                <span>RAG</span>
+              </span>
+            );
+          }
+          if (effectiveBackendState === 'starting') {
+            return (
+              <span
+                role="status"
+                aria-live="polite"
+                title={t.backendStartingTitle}
+                aria-label={t.backendStartingTitle}
+                className="flex items-center gap-1.5 px-2 py-1 rounded border border-amber-500/45 bg-amber-950/45 text-[10px] font-bold text-amber-300"
+              >
+                <span className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)] motion-safe:animate-pulse shrink-0" />
+                <span className="hidden sm:inline">{t.backendStartingBadge}</span>
+              </span>
+            );
+          }
+          return (
+            <button
+              type="button"
+              onClick={onRetryBackend}
+              title={t.backendOfflineRetryTitle}
+              aria-label={t.backendOfflineRetryTitle}
+              className="flex items-center gap-1.5 px-2 py-1 rounded border border-rose-500/50 bg-rose-950/60 hover:bg-rose-900/70 text-[10px] font-bold text-rose-300 transition-colors"
+            >
+              <RefreshCw className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">{t.backendOfflineBadge}</span>
+            </button>
+          );
+        })()}
 
         {/* Dual Language selectors: UI & Conversation (inline >= lg, inside overflow menu < lg) */}
         {onChangeUiLang && (

@@ -44,7 +44,7 @@ Configure the driver in `Setup → Display → Speech-to-Face Driver` (and insta
 2. **Import the Runtime (once):** Download the official **`CubismSdkForWeb-5-r.5.zip`** from [Live2D Cubism SDK for Web](https://www.live2d.com/en/sdk/download/web/) and click **Import Core JS/ZIP**.
    - OpenAmadeus safely extracts `Core/live2dcubismcore.min.js` into local `DATA_DIR` and verifies its **SHA-256** digest against the official allowlist (unlisted builds require explicit user confirmation and still execute inside the network-blocked sandbox iframe).
 3. **Import a Compiled Model Pack (`.zip`):** Click **Import Model .ZIP** and select a compiled Live2D package containing `.model3.json` and `.moc3` (skip source archives like `*-Editable.zip`).
-   - Recommended community model: **[Kurisu-08-Undertone](https://github.com/Linaqruf/kurisu-08)** (or `Linaqruf/kurisu-04`).
+   - Recommended community model: **[Linaqruf/kurisu-04](https://github.com/Linaqruf/kurisu-04)** (e.g. `Kurisu-08-Undertone.zip`).
    - When a package contains multiple `.model3.json` variants (e.g. `Open`, `Classic`, `Buttoned`), you can switch variants either in **Setup → Display** or directly from the compact pill next to the `CAMERA` control on the workbench stage.
 
 ### C. 3D VRM & Clean VRM 1.0 ARKit-52 Recipe (`hinzka`)

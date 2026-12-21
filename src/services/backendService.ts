@@ -58,6 +58,8 @@ export const BACKEND_URL =
   (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL ||
   'http://localhost:8000';
 
+export type BackendConnectionState = 'starting' | 'online' | 'offline';
+
 export interface BackendHealth {
   status: string;
   system: string;
@@ -660,11 +662,22 @@ export class BackendService {
           : msg.content,
     }));
 
+    let clientTimezone: string | null = null;
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (typeof tz === 'string' && tz.trim()) {
+        clientTimezone = tz.trim().slice(0, 64);
+      }
+    } catch {
+      clientTimezone = null;
+    }
+
     return JSON.stringify({
       message,
       sessionId,
       personaId: personaId || 'amadeus_kurisu',
       lang: (lang || 'pt').slice(0, 2).toLowerCase(),
+      ...(clientTimezone ? { clientTimezone } : {}),
       canonicalVoice: Boolean(canonicalVoice),
       enableSubtext: Boolean(enableSubtext),
       enableReasoning: Boolean(enableReasoning),
