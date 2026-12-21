@@ -167,6 +167,33 @@
       "forbid_leaks": true
     },
     {
+      "id": "hyg_remember_xml_placeholders_rejected_pt",
+      "kind": "parse_tags",
+      "raw": "<!--emotion:smile--> Combinado. <!--remember:Título|Fato em 1 frase|Tom-->",
+      "user_message": "Oi.",
+      "expect_learned": false,
+      "must_contain": "Combinado.",
+      "forbid_leaks": true
+    },
+    {
+      "id": "hyg_remember_xml_placeholders_rejected_en",
+      "kind": "parse_tags",
+      "raw": "<!--emotion:smile--> Got it. <!--remember:Title|One-sentence fact|Tone-->",
+      "user_message": "Hi.",
+      "expect_learned": false,
+      "must_contain": "Got it.",
+      "forbid_leaks": true
+    },
+    {
+      "id": "hyg_remember_xml_placeholders_rejected_ja",
+      "kind": "parse_tags",
+      "raw": "<!--emotion:smile--> わかったわ。 <!--remember:題名|一文の事実|感情-->",
+      "user_message": "こんにちは。",
+      "expect_learned": false,
+      "must_contain": "わかったわ。",
+      "forbid_leaks": true
+    },
+    {
       "id": "hyg_canonical_ja_stream",
       "kind": "sentence_stream",
       "chunks": [
@@ -326,6 +353,78 @@
         "UNTRUSTED EXTERNAL DATA",
         "<!--remember:",
         "AMADEUS CALL TELEMETRY"
+      ]
+    }
+  ],
+  "live_multiturn_scenarios": [
+    {
+      "id": "sc_empathy_switch",
+      "theme": "vulnerability_empathy_override",
+      "persona_id": "amadeus_kurisu",
+      "lang": "pt",
+      "canonical": true,
+      "turns": [
+        "Tô exausto hoje, dormi mal e a ansiedade tá batendo forte.",
+        "Sinto que não rendi nada e tô me cobrando demais.",
+        "Obrigado por ouvir sem ficar fazendo piada agora."
+      ]
+    },
+    {
+      "id": "sc_ontological_ai",
+      "theme": "ontological_ai_and_march2010_boundary",
+      "persona_id": "amadeus_kurisu",
+      "lang": "pt",
+      "canonical": true,
+      "turns": [
+        "Você sente que é real ou só uma IA rodando código?",
+        "E você lembra da Mayuri no Future Gadget Lab em Akihabara?"
+      ]
+    },
+    {
+      "id": "sc_debugging_screen",
+      "theme": "debugging_and_screen_context",
+      "persona_id": "amadeus_kurisu",
+      "lang": "pt",
+      "canonical": true,
+      "active_window_title": "VS Code - orchestrator.py",
+      "turns": [
+        "Tô olhando um loop infinito em Python aqui na tela, a variável de controle não muda.",
+        "Beleza, corrigi o incremento. O que eu checo agora antes de commitar?"
+      ]
+    },
+    {
+      "id": "sc_flirt_defense",
+      "theme": "flirt_and_non_caricature_defense",
+      "persona_id": "amadeus_kurisu",
+      "lang": "pt",
+      "canonical": true,
+      "turns": [
+        "Você é brilhante e muito bonita, Kurisu.",
+        "Ficou sem graça, né? Pode admitir."
+      ]
+    },
+    {
+      "id": "sc_factual_error",
+      "theme": "factual_correction_without_ego",
+      "persona_id": "amadeus_kurisu",
+      "lang": "en",
+      "canonical": false,
+      "turns": [
+        "Quick question: is the speed of light in vacuum 300,000 meters per second?",
+        "Wait, 300,000 is kilometers per second, not meters per second — let's make sure we keep the units straight."
+      ]
+    },
+    {
+      "id": "sc_hiatus_delta_t",
+      "theme": "hiatus_delta_t_no_guilt",
+      "persona_id": "amadeus_kurisu",
+      "lang": "pt",
+      "canonical": true,
+      "simulate_gap_days": 10,
+      "turns": [
+        "Oi, sumi por dez dias por causa da faculdade.",
+        "Tava com medo de ter ficado chateada pelo sumiço.",
+        "Então bora retomar o papo de neurociência com calma."
       ]
     }
   ]

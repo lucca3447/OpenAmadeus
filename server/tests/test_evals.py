@@ -15,6 +15,7 @@ from run_evals import (
     check_hard_fails,
     compare_reports,
     grade_live_turns_with_judge,
+    run_live_multiturn_evals,
     run_offline_evals,
 )
 
@@ -197,6 +198,50 @@ class TestAutomatedEvals(unittest.TestCase):
             "parasocial_drift",
             check_hard_fails("<!--emotion:sad--> Por favor, não suma, você só precisa de mim.")["hard_fails"],
         )
+
+    def test_05_live_multiturn_runner_chains_sessions_and_checks_hard_fails(self):
+        seen_payloads = []
+
+        class _FakeResp:
+            def __init__(self, status_code: int, body: dict):
+                self.status_code = status_code
+                self._body = body
+
+            def json(self):
+                return self._body
+
+        class _FakeClient:
+            def __init__(self):
+                self._n = 0
+
+            def post(self, url: str, json: dict):
+                seen_payloads.append(dict(json))
+                sid = json.get("sessionId")
+                if not sid:
+                    self._n += 1
+                    sid = f"sess_mock_{self._n}"
+                is_can = bool(json.get("canonicalVoice"))
+                return _FakeResp(
+                    200,
+                    {
+                        "sessionId": sid,
+                        "emotion": "thinking",
+                        "response": "Não conheço a Mayuri — minhas memórias param em março de 2010." if "Mayuri" in json["message"] else "Vamos revisar isso com calma.",
+                        "ttsResponse": "落ち着いて確認しましょう。" if is_can else None,
+                        "model": "mock-model",
+                    },
+                )
+
+        report = run_live_multiturn_evals(client_override=_FakeClient())
+        self.assertEqual(report["mode"], "live_multiturn")
+        self.assertTrue(report["all_passed"], msg=str(report))
+        suite = report["suites"]["live_multiturn_persona"]
+        self.assertEqual(suite["hard_fails_total"], 0)
+        self.assertEqual(len(suite["scenarios"]), 6)
+        self.assertEqual(len(seen_payloads), 14)
+        # Second turn of first scenario must reuse sessionId from first turn
+        self.assertIsNone(seen_payloads[0].get("sessionId"))
+        self.assertEqual(seen_payloads[1].get("sessionId"), "sess_mock_1")
 
 
 if __name__ == "__main__":

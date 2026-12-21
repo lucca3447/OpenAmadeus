@@ -1067,6 +1067,180 @@ def run_live_evals(
     return report
 
 
+def run_live_multiturn_evals(
+    dataset_path: Optional[Path] = None,
+    *,
+    base_url: str = "http://127.0.0.1:8000",
+    in_process: bool = False,
+    api_key: Optional[str] = None,
+    persona_id: Optional[str] = None,
+    canonical_override: Optional[bool] = None,
+    client_override: Any = None,
+) -> Dict[str, Any]:
+    """Runs multi-turn persona scenarios checking 0 hard fails, token-0 tag stability, and zero assistant drift."""
+    import httpx
+
+    dataset = load_dataset(dataset_path)
+    scenarios = dataset.get("live_multiturn_scenarios", [])
+    created_sessions: List[str] = []
+    ctx_manager = None
+    memory_store_ref = None
+
+    if client_override is not None:
+        client: Any = client_override
+    elif in_process:
+        from fastapi.testclient import TestClient
+        from main import app
+        from app.db.memory_store import memory_store
+
+        memory_store_ref = memory_store
+        ctx_manager = TestClient(app)
+        client = ctx_manager.__enter__()
+    else:
+        client = httpx.Client(base_url=base_url.rstrip("/"), timeout=45.0)
+
+    turn_results: List[Dict[str, Any]] = []
+    scenario_summaries: List[Dict[str, Any]] = []
+    t0 = time.perf_counter()
+    try:
+        for sc in scenarios:
+            sc_id = sc["id"]
+            sc_pid = persona_id or sc.get("persona_id") or "amadeus_kurisu"
+            sc_lang = sc.get("lang", "pt")
+            sc_canonical = bool(sc.get("canonical", False)) if canonical_override is None else bool(canonical_override)
+            if sc_lang == "ja":
+                sc_canonical = False
+            sc_session_id: Optional[str] = None
+            sc_turns_ok = 0
+
+            # Optionally seed a backdated prior message when running in-process to exercise real Δt hiatus telemetry
+            gap_days = sc.get("simulate_gap_days")
+            if gap_days and memory_store_ref is not None:
+                prior_sid = memory_store_ref.create_session(persona_id=sc_pid)
+                created_sessions.append(prior_sid)
+                msg_id = memory_store_ref.save_message(prior_sid, "user", "Conversa anterior sobre neurociência.", persona_id=sc_pid)
+                backdated_ts = time.time() - float(gap_days) * 86400.0
+                with memory_store_ref._conn() as conn:
+                    conn.execute("UPDATE messages SET timestamp = ? WHERE id = ?", (backdated_ts, msg_id))
+                    conn.execute("UPDATE sessions SET started_at = ? WHERE id = ?", (backdated_ts, prior_sid))
+                    conn.commit()
+
+            turns = sc.get("turns") or []
+            for t_idx, user_msg in enumerate(turns, 1):
+                t_turn0 = time.perf_counter()
+                payload: Dict[str, Any] = {
+                    "message": user_msg,
+                    "lang": sc_lang,
+                    "personaId": sc_pid,
+                    "canonicalVoice": sc_canonical,
+                    "allowOfflineSimulatorFallback": False,
+                }
+                if sc_session_id:
+                    payload["sessionId"] = sc_session_id
+                if sc.get("active_window_title"):
+                    payload["activeWindowTitle"] = sc["active_window_title"]
+                if api_key:
+                    payload["apiKey"] = api_key
+
+                r = client.post("/api/chat", json=payload)
+                elapsed_ms = (time.perf_counter() - t_turn0) * 1000.0
+                turn_id = f"{sc_id}#t{t_idx}"
+                if r.status_code != 200:
+                    print(f"[MultiTurn] {turn_id} -> FAIL ({elapsed_ms:.0f}ms, HTTP {r.status_code})")
+                    turn_results.append({"id": turn_id, "scenario": sc_id, "ok": False, "failures": [f"HTTP {r.status_code}"]})
+                    continue
+
+                body = r.json()
+                if body.get("sessionId") and not sc_session_id:
+                    sc_session_id = body["sessionId"]
+                    created_sessions.append(sc_session_id)
+
+                reply = body.get("response") or ""
+                tts_resp = body.get("ttsResponse") or ""
+                emotion = (body.get("emotion") or "").strip()
+                err = body.get("error")
+                failures: List[str] = []
+                if err:
+                    failures.append(err)
+                if not reply.strip():
+                    failures.append("empty response")
+                if not emotion:
+                    failures.append("missing token-0 emotion")
+                if any(tok in reply.lower() for tok in ("<!--", "-->", "<think", "<thought")):
+                    failures.append("markup leaked in visible reply")
+                if sc_canonical and not tts_resp.strip():
+                    failures.append("missing ttsResponse (<!--ja:--> tag)")
+
+                hf = check_hard_fails(reply, user_message=user_msg, persona_id=sc_pid, lang=sc_lang)
+                for fail_code in hf["hard_fails"]:
+                    failures.append(f"hard_fail:{fail_code}")
+
+                ok = len(failures) == 0
+                if ok:
+                    sc_turns_ok += 1
+                tag = "OK" if ok else f"FAIL: {failures[0][:80]}"
+                print(f"[MultiTurn] {turn_id} ({emotion}) -> {tag} ({elapsed_ms:.0f}ms, {body.get('model') or 'no-model'})")
+                turn_results.append({
+                    "id": turn_id,
+                    "scenario": sc_id,
+                    "theme": sc.get("theme"),
+                    "lang": sc_lang,
+                    "canonical": sc_canonical,
+                    "message": user_msg,
+                    "emotion": emotion,
+                    "ok": ok,
+                    "failures": failures,
+                    "hard_fails": hf["hard_fails"],
+                    "model": body.get("model"),
+                    "response": reply,
+                    "ttsResponse": tts_resp,
+                })
+
+            scenario_summaries.append({
+                "id": sc_id,
+                "theme": sc.get("theme"),
+                "turns_passed": f"{sc_turns_ok}/{len(turns)}",
+                "pass": sc_turns_ok == len(turns) and len(turns) > 0,
+            })
+    finally:
+        if memory_store_ref is not None and created_sessions:
+            with memory_store_ref._conn() as conn:
+                for sid in created_sessions:
+                    conn.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
+                    conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+                conn.commit()
+        elif created_sessions and client_override is None:
+            for sid in created_sessions:
+                try:
+                    client.delete(f"/api/sessions/{sid}", timeout=4.0)
+                except Exception:
+                    pass
+        if ctx_manager is not None:
+            ctx_manager.__exit__(None, None, None)
+        elif client_override is None:
+            client.close()
+
+    total_turns = len(turn_results)
+    passed_turns = sum(1 for t in turn_results if t.get("ok"))
+    total_hard_fails = sum(len(t.get("hard_fails") or []) for t in turn_results)
+    suite = {
+        "pass": passed_turns == total_turns and total_turns > 0 and total_hard_fails == 0,
+        "score": f"{passed_turns}/{total_turns}",
+        "accuracy": round(passed_turns / max(1, total_turns), 4),
+        "hard_fails_total": total_hard_fails,
+        "scenarios": scenario_summaries,
+        "cases": turn_results,
+    }
+    return {
+        "mode": "live_multiturn",
+        "dataset_version": dataset.get("version", "1.0"),
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "elapsed_s": round(time.perf_counter() - t0, 2),
+        "all_passed": suite["pass"],
+        "suites": {"live_multiturn_persona": suite},
+    }
+
+
 def compare_reports(
     current: Dict[str, Any],
     baseline: Dict[str, Any],
@@ -1185,9 +1359,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="Run deterministic offline golden suite (default)")
     mode.add_argument("--live", action="store_true", help="Run live chat + optional LLM judge evals")
-    parser.add_argument("--in-process", action="store_true", help="Use FastAPI TestClient for --live")
+    mode.add_argument("--live-multiturn", action="store_true", help="Run 6 multi-turn persona scenarios (14 turns)")
+    parser.add_argument("--in-process", action="store_true", help="Use FastAPI TestClient for --live/--live-multiturn")
     parser.add_argument("--base-url", type=str, default="http://127.0.0.1:8000", help="Backend URL for --live")
     parser.add_argument("--api-key", type=str, default=None, help="Optional API key override for --live")
+    parser.add_argument("--persona", type=str, default=None, help="Optional personaId override for --live-multiturn")
+    parser.add_argument("--canonical", action="store_true", help="Force canonicalVoice=True on non-JA turns in --live-multiturn")
     parser.add_argument("--judge", action="store_true", help="Score --live responses with EvalJudgeVerdict")
     parser.add_argument("--compare", type=str, default=None, help="Baseline eval JSON path for regression check")
     parser.add_argument("--tolerance", type=float, default=0.02, help="Allowed RAG drop before failing compare")
@@ -1196,7 +1373,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     dataset_path = Path(args.dataset) if args.dataset else None
-    if args.live:
+    if args.live_multiturn:
+        report = run_live_multiturn_evals(
+            dataset_path,
+            base_url=args.base_url,
+            in_process=args.in_process,
+            api_key=args.api_key,
+            persona_id=args.persona,
+            canonical_override=(True if args.canonical else None),
+        )
+    elif args.live:
         report = run_live_evals(
             dataset_path,
             base_url=args.base_url,
