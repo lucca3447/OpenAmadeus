@@ -205,6 +205,7 @@ export const App: React.FC = () => {
     voiceSettings,
     defaultCamera,
     avatarRenderer,
+    speechDriverPreference,
     scanlines,
     showEmotionHud,
     showThinkingBubble,
@@ -223,6 +224,7 @@ export const App: React.FC = () => {
     handleSelectModel,
     handleSaveDefaultCamera,
     handleSelectAvatarRenderer,
+    handleSelectSpeechDriver,
     handleSwitchViewMode,
     handleToggleSidebar,
     handleSaveApiKey,
@@ -519,6 +521,11 @@ export const App: React.FC = () => {
       if (active && st && mountedRef.current) {
         handleSpritesUpdated(st);
       }
+    });
+    void BackendService.getModelHubCatalog(false).then((cat) => {
+      if (!active || !cat || !mountedRef.current) return;
+      const callableReady = cat.items.find((i) => i.id === 'callable_lipsync_tiny')?.installed ?? false;
+      SpeechService.setCallableLipsyncAvailable(callableReady);
     });
     return () => {
       active = false;
@@ -1377,6 +1384,8 @@ export const App: React.FC = () => {
           onSaveDefaultCamera={handleSaveDefaultCamera}
           avatarRenderer={avatarRenderer}
           onSelectAvatarRenderer={handleSelectAvatarRenderer}
+          speechDriverPreference={speechDriverPreference}
+          onSelectSpeechDriver={handleSelectSpeechDriver}
           lastTurnTelemetry={lastTurnTelemetry}
           turnTelemetryHistory={turnTelemetryHistory}
           affectState={affectState}

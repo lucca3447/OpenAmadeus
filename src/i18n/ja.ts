@@ -665,6 +665,10 @@ export const JA_UI_TEXT = {
           title: 'Depth-Anything-V2 Small（CPU 量子化 ONNX）',
           desc: 'CPU サイドカー（PyTorch 不使用）で .depth.png をキャッシュ生成し、スプライトの立体 2.5D パララックスを有効化します。',
         },
+        callable_lipsync_tiny: {
+          title: 'callable-lipsync Tiny（ARKit-52 WASM · CPU）',
+          desc: 'VRM の口・顎を高表現に駆動する CPU ニューラルドライバ（Apache-2.0、約 18 MB、SHA-256 検証付きオンデマンド取得）。',
+        },
       },
     },
     displaySec: {
@@ -675,6 +679,16 @@ export const JA_UI_TEXT = {
         sprite_2d: 'クラシック 2D',
         vrm_3d: '3D VRM (HUKE)',
       },
+      speechDriverLabel: 'VRM SPEECH-TO-FACE ドライバ（CPU）',
+      speechDriverDesc: 'Auto は callable-lipsync（導入時）→ HeadAudio → wLipSync → Formant を自動選択（VRAM 0 GB）。2D/2.5D では lipsync-2d を維持します。',
+      speechDriverOptions: {
+        auto: 'Auto',
+        headaudio: 'HeadAudio',
+        wlipsync: 'wLipSync',
+        callable_lipsync: 'callable-lipsync',
+        formant: 'Formant',
+      },
+      speechDriverNeedsDownload: 'このモードを使うには下の Model Hub から callable-lipsync Tiny を導入してください（未導入時は Formant にフォールバック）。',
       vrmPanelTitle: '3D VRM ステージ（Huke調・ローカル保存）',
       vrmPanelDesc: 'ローカルの .vrm（0.x / 1.0）モデルと .vrma アニメーションを読み込みます（リポジトリ外に保存・VRAM 0 GB）。',
       vrmImportBtn: '.VRM 読み込み',

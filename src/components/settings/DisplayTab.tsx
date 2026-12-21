@@ -5,6 +5,7 @@ import type {
   SpritesStatusSnapshot,
   VrmAssetsStatusSnapshot,
 } from '../../services/backendService';
+import type { SpeechToFaceDriverPreference } from '../../services/avatar/types';
 import type { AvatarRendererKind } from '../../types/avatar';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { ModelHubPanel } from './ModelHubPanel';
@@ -25,6 +26,8 @@ interface DisplayTabProps {
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
   avatarRenderer?: AvatarRendererKind;
   onSelectAvatarRenderer?: (renderer: AvatarRendererKind) => void;
+  speechDriverPreference?: SpeechToFaceDriverPreference;
+  onSelectSpeechDriver?: (driver: SpeechToFaceDriverPreference) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
   onVrmUpdated?: (status: VrmAssetsStatusSnapshot) => void;
   onOpenStorage?: () => void;
@@ -42,11 +45,14 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   onSaveDefaultCamera,
   avatarRenderer = 'sprite_25d',
   onSelectAvatarRenderer,
+  speechDriverPreference = 'auto',
+  onSelectSpeechDriver,
   onSpritesUpdated,
   onVrmUpdated,
   onOpenStorage,
 }) => {
   const [spritesRefreshSignal, setSpritesRefreshSignal] = useState(0);
+  const [callableInstalled, setCallableInstalled] = useState(false);
   const avatarModelSigRef = useRef<string | null>(null);
 
   const handleAvatarCatalogUpdated = useCallback((catalog: ModelHubCatalogSnapshot) => {
@@ -54,6 +60,9 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
       catalog.items.find((i) => i.id === 'depth_anything_v2_small')?.installed ?? false;
     const lipsyncInstalled =
       catalog.items.find((i) => i.id === 'lipsync_2d')?.installed ?? false;
+    const callableReady =
+      catalog.items.find((i) => i.id === 'callable_lipsync_tiny')?.installed ?? false;
+    setCallableInstalled(callableReady);
     const nextSig = `${depthInstalled ? 1 : 0}:${lipsyncInstalled ? 1 : 0}`;
     if (avatarModelSigRef.current === null) {
       avatarModelSigRef.current = nextSig;
@@ -102,6 +111,45 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
       {/* Local 3D VRM / VRMA Asset Loader (Wave 2; full Avatar Studio in Wave 5) */}
       {avatarRenderer === 'vrm_3d' && (
         <VrmAssetsPanel t={t} onVrmUpdated={onVrmUpdated} />
+      )}
+
+      {/* Temporary Wave 3 A/B Speech-to-Face Driver Selector (CPU, 0 GB VRAM) */}
+      {avatarRenderer === 'vrm_3d' && onSelectSpeechDriver && (
+        <div className="space-y-2 pt-3 border-t border-amber-900/30">
+          <span className="engraved-label block">{t.displaySec.speechDriverLabel}</span>
+          <p className="text-[11px] font-sans text-zinc-400 leading-snug">
+            {t.displaySec.speechDriverDesc}
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            {(
+              [
+                { id: 'auto', label: t.displaySec.speechDriverOptions.auto },
+                { id: 'headaudio', label: t.displaySec.speechDriverOptions.headaudio },
+                { id: 'wlipsync', label: t.displaySec.speechDriverOptions.wlipsync },
+                { id: 'callable_lipsync', label: t.displaySec.speechDriverOptions.callable_lipsync },
+                { id: 'formant', label: t.displaySec.speechDriverOptions.formant },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onSelectSpeechDriver(opt.id)}
+                className={`py-2 px-2 border text-center text-[11px] font-bold transition-all ${
+                  speechDriverPreference === opt.id
+                    ? 'border-orange-400 bg-orange-500/20 text-amber-100'
+                    : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {speechDriverPreference === 'callable_lipsync' && !callableInstalled && (
+            <p className="text-[11px] font-sans text-amber-300/90 leading-snug">
+              {t.displaySec.speechDriverNeedsDownload}
+            </p>
+          )}
+        </div>
       )}
 
       {/* VN Sprite Studio & Custom Avatar Packs */}

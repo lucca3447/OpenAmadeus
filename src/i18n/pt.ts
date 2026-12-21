@@ -665,6 +665,10 @@ export const PT_UI_TEXT = {
           title: 'Depth-Anything-V2 Small (ONNX Quantizado CPU)',
           desc: 'Gera mapas .depth.png em cache no sidecar CPU (zero PyTorch) para paralaxe 2.5D real nos sprites.',
         },
+        callable_lipsync_tiny: {
+          title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
+          desc: 'Driver neural CPU (Apache-2.0, ~18 MB) baixado sob demanda com SHA-256 para boca/mandíbula expressiva no VRM.',
+        },
       },
     },
     displaySec: {
@@ -675,6 +679,16 @@ export const PT_UI_TEXT = {
         sprite_2d: 'CLÁSSICO 2D',
         vrm_3d: '3D VRM (HUKE)',
       },
+      speechDriverLabel: 'DRIVER SPEECH-TO-FACE VRM (CPU)',
+      speechDriverDesc: 'Auto usa callable-lipsync (quando instalado no Model Hub) → HeadAudio → wLipSync → Formant (0 GB VRAM). Em 2D/2.5D, lipsync-2d permanece ativo.',
+      speechDriverOptions: {
+        auto: 'Auto',
+        headaudio: 'HeadAudio',
+        wlipsync: 'wLipSync',
+        callable_lipsync: 'callable-lipsync',
+        formant: 'Formant',
+      },
+      speechDriverNeedsDownload: 'Instale callable-lipsync Tiny no Model Hub abaixo para ativar este modo (fallback automático em Formant).',
       vrmPanelTitle: 'PALCO 3D VRM (ESTILO HUKE · LOCAL)',
       vrmPanelDesc: 'Importe arquivos .vrm (0.x ou 1.0) e clipes .vrma salvos localmente fora do repositório. 0 GB de VRAM neural.',
       vrmImportBtn: 'Importar .VRM',
