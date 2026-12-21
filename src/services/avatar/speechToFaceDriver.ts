@@ -1,12 +1,16 @@
 import type { MouthState } from '../../types/amadeus';
+import type { AvatarRendererKind } from '../../types/avatar';
 import { LipSync2dDriver } from '../speech/lipsync2dDriver.ts';
 import { classifyFormantMouth } from '../speechDsp.ts';
 import { clampVisemeSum } from './padToArkitBlender.ts';
+import { filterSpeechArkitBlendshapes } from './speechToFaceFilters.ts';
 import {
   clamp01,
   createZeroVisemes,
   type SpeechToFaceCapabilities,
   type SpeechToFaceDriver,
+  type SpeechToFaceDriverInfo,
+  type SpeechToFaceDriverPreference,
   type SpeechToFaceDriverStatus,
   type SpeechToFaceFrame,
   type VrmVisemeMap,
@@ -219,18 +223,33 @@ export class FormantSpeechDriver implements SpeechToFaceDriver {
   }
 }
 
+const PREFERENCE_TO_DRIVER_ID: Record<Exclude<SpeechToFaceDriverPreference, 'auto' | 'formant'>, string> = {
+  headaudio: 'headaudio',
+  wlipsync: 'wlipsync',
+  callable_lipsync: 'callable-lipsync',
+};
+
 /**
- * Pluggable priority registry for SpeechToFaceDrivers.
- * Wave 2 drivers (`callable-lipsync` priority 100, `three-vrm-lip-sync` priority 70)
- * plug in cleanly without changing SpeechAudioEngine or AvatarBehaviorEngine callers.
+ * Pluggable priority registry for SpeechToFaceDrivers with override selection and renderer-aware routing:
+ * - `sprite_2d` / `sprite_25d`: preserves `lipsync-2d` -> `FormantSpeechDriver` (VRM drivers stay detached).
+ * - `vrm_3d` (`auto`): `callable-lipsync` (when installed via Model Hub) -> `HeadAudio` (MIT) -> `wLipSync` (MIT) -> `lipsync-2d` -> `FormantSpeechDriver`.
+ * - Explicit overrides (`headaudio`, `wlipsync`, `callable_lipsync`, `formant`) enable only the selected driver.
  */
 export class SpeechToFaceRegistry {
   private drivers: SpeechToFaceDriver[] = [];
+  private preference: SpeechToFaceDriverPreference = 'auto';
+  private rendererMode: AvatarRendererKind = 'sprite_25d';
+  private audioCtx: AudioContext | null = null;
+  private audioSourceNode: AudioNode | null = null;
 
   register(driver: SpeechToFaceDriver): void {
     this.drivers = this.drivers.filter((d) => d.id !== driver.id);
     this.drivers.push(driver);
     this.drivers.sort((a, b) => b.priority - a.priority);
+    if (this.audioCtx && this.audioSourceNode) {
+      driver.attachAudioGraph?.(this.audioCtx, this.audioSourceNode);
+    }
+    this.syncDriverStates();
   }
 
   unregister(driverId: string): void {
@@ -241,6 +260,81 @@ export class SpeechToFaceRegistry {
 
   getDrivers(): readonly SpeechToFaceDriver[] {
     return this.drivers;
+  }
+
+  getDriverInfos(): SpeechToFaceDriverInfo[] {
+    return this.drivers.map((d) => ({
+      id: d.id,
+      status: d.getStatus(),
+      active: d.isActive(),
+      capabilities: d.capabilities,
+    }));
+  }
+
+  getPreference(): SpeechToFaceDriverPreference {
+    return this.preference;
+  }
+
+  setPreference(preference: SpeechToFaceDriverPreference): void {
+    if (this.preference === preference) return;
+    this.preference = preference;
+    this.syncDriverStates();
+  }
+
+  getRendererMode(): AvatarRendererKind {
+    return this.rendererMode;
+  }
+
+  setRendererMode(mode: AvatarRendererKind): void {
+    if (this.rendererMode === mode) return;
+    this.rendererMode = mode;
+    this.syncDriverStates();
+  }
+
+  attachAudioGraph(ctx: AudioContext, sourceNode: AudioNode): void {
+    this.audioCtx = ctx;
+    this.audioSourceNode = sourceNode;
+    for (let i = 0; i < this.drivers.length; i++) {
+      this.drivers[i].attachAudioGraph?.(ctx, sourceNode);
+    }
+    this.syncDriverStates();
+  }
+
+  private isVrmMode(): boolean {
+    return this.rendererMode === 'vrm_3d';
+  }
+
+  private getDriver(id: string): SpeechToFaceDriver | undefined {
+    return this.drivers.find((d) => d.id === id);
+  }
+
+  private syncDriverStates(): void {
+    const vrm = this.isVrmMode();
+    const headAudio = this.getDriver('headaudio');
+    const wLipSync = this.getDriver('wlipsync');
+    const callable = this.getDriver('callable-lipsync');
+
+    if (!vrm || this.preference === 'formant') {
+      headAudio?.setEnabled?.(false);
+      wLipSync?.setEnabled?.(false);
+      callable?.setEnabled?.(false);
+      return;
+    }
+
+    if (this.preference === 'auto') {
+      const callableReady = callable?.getStatus() === 'ready';
+      const headUnavailable = !headAudio || headAudio.getStatus() === 'unavailable';
+      // Enable callable-lipsync in Auto (no-op unless weights are installed via Model Hub)
+      callable?.setEnabled?.(true);
+      // Keep AudioWorklets detached when callable-lipsync is ready; otherwise keep HeadAudio active (or wLipSync fallback)
+      headAudio?.setEnabled?.(!callableReady);
+      wLipSync?.setEnabled?.(!callableReady && headUnavailable);
+      return;
+    }
+
+    headAudio?.setEnabled?.(this.preference === 'headaudio');
+    wLipSync?.setEnabled?.(this.preference === 'wlipsync');
+    callable?.setEnabled?.(this.preference === 'callable_lipsync');
   }
 
   pushPcm(pcm: Float32Array, sampleRate: number, startTimeSec: number): void {
@@ -254,19 +348,79 @@ export class SpeechToFaceRegistry {
   }
 
   sampleAt(audioTimeSec: number): SpeechToFaceFrame | null {
-    for (let i = 0; i < this.drivers.length; i++) {
-      const driver = this.drivers[i];
-      if (!driver.isActive()) continue;
-      const frame = driver.sampleAt(audioTimeSec);
-      if (frame) {
-        return {
-          ...frame,
-          amplitude: clamp01(frame.amplitude),
-          visemes: clampVisemeSum(frame.visemes, 1.0),
-        };
+    if (this.preference === 'formant') {
+      return null;
+    }
+
+    const vrm = this.isVrmMode();
+
+    // In VRM auto mode, keep AudioWorklets detached once callable-lipsync is ready,
+    // and activate wLipSync lazily if HeadAudio transitions to unavailable asynchronously.
+    if (vrm && this.preference === 'auto') {
+      const callable = this.getDriver('callable-lipsync');
+      const headAudio = this.getDriver('headaudio');
+      const wLipSync = this.getDriver('wlipsync');
+      if (callable?.getStatus() === 'ready') {
+        if (headAudio?.isActive()) headAudio.setEnabled?.(false);
+        if (wLipSync?.isActive()) wLipSync.setEnabled?.(false);
+      } else if (headAudio?.getStatus() === 'unavailable' && wLipSync && !wLipSync.isActive()) {
+        wLipSync.setEnabled?.(true);
       }
     }
+
+    // 2D / 2.5D sprites preserve lipsync-2d (and any custom non-VRM drivers) while keeping VRM drivers detached
+    if (!vrm) {
+      for (let i = 0; i < this.drivers.length; i++) {
+        const driver = this.drivers[i];
+        if (driver.id === 'headaudio' || driver.id === 'wlipsync' || driver.id === 'callable-lipsync') {
+          continue;
+        }
+        if (!driver.isActive()) continue;
+        const frame = driver.sampleAt(audioTimeSec);
+        if (frame) return this.normalizeFrame(frame);
+      }
+      return null;
+    }
+
+    // Explicit VRM A/B driver override
+    if (this.preference !== 'auto') {
+      const targetId = PREFERENCE_TO_DRIVER_ID[this.preference];
+      const target = this.getDriver(targetId);
+      if (target && target.isActive()) {
+        const frame = target.sampleAt(audioTimeSec);
+        if (frame) return this.normalizeFrame(frame);
+      }
+      return null;
+    }
+
+    // VRM Auto cascade: callable-lipsync (if installed) -> HeadAudio -> wLipSync -> lipsync-2d
+    const autoOrder = ['callable-lipsync', 'headaudio', 'wlipsync', 'lipsync-2d'];
+    for (let i = 0; i < autoOrder.length; i++) {
+      const driver = this.getDriver(autoOrder[i]);
+      if (!driver || !driver.isActive()) continue;
+      const frame = driver.sampleAt(audioTimeSec);
+      if (frame) return this.normalizeFrame(frame);
+    }
+
+    // Fallback to any additional custom-registered drivers by priority
+    for (let i = 0; i < this.drivers.length; i++) {
+      const driver = this.drivers[i];
+      if (autoOrder.includes(driver.id)) continue;
+      if (!driver.isActive()) continue;
+      const frame = driver.sampleAt(audioTimeSec);
+      if (frame) return this.normalizeFrame(frame);
+    }
+
     return null;
+  }
+
+  private normalizeFrame(frame: SpeechToFaceFrame): SpeechToFaceFrame {
+    return {
+      ...frame,
+      amplitude: clamp01(frame.amplitude),
+      visemes: clampVisemeSum(frame.visemes, 1.0),
+      arkit: filterSpeechArkitBlendshapes(frame.arkit),
+    };
   }
 
   reset(): void {

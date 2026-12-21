@@ -64,13 +64,27 @@ export type VrmVisemeName = (typeof VRM_VISEME_NAMES)[number];
 export type VrmVisemeMap = Record<VrmVisemeName, number>;
 
 export type SpeechToFaceDriverStatus = 'idle' | 'loading' | 'ready' | 'unavailable';
+export type SpeechToFaceDriverPreference =
+  | 'auto'
+  | 'headaudio'
+  | 'wlipsync'
+  | 'callable_lipsync'
+  | 'formant';
 export type SpeechToFaceSource =
   | 'callable_lipsync'
+  | 'headaudio'
   | 'wlipsync'
   | 'lipsync2d'
   | 'formant'
   | 'external'
   | 'silent';
+
+export interface SpeechToFaceDriverInfo {
+  id: string;
+  status: SpeechToFaceDriverStatus;
+  active: boolean;
+  capabilities: SpeechToFaceCapabilities;
+}
 
 export interface SpeechToFaceCapabilities {
   mouth3Stage: boolean;
@@ -101,6 +115,8 @@ export interface SpeechToFaceDriver {
   pushPcm(pcm: Float32Array, sampleRate: number, startTimeSec: number): void;
   sampleAt(audioTimeSec: number): SpeechToFaceFrame | null;
   reset(): void;
+  attachAudioGraph?(ctx: AudioContext, sourceNode: AudioNode): void;
+  setEnabled?(enabled: boolean): void;
   dispose?(): void;
 }
 

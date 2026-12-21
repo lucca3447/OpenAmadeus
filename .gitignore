@@ -69,8 +69,9 @@ CONTEXT.md
 .private/
 
 
-# Silero VAD + onnxruntime assets (copied by scripts/copy-vad-assets.mjs on npm install)
+# Silero VAD + onnxruntime + HeadAudio worklet assets (copied by scripts/copy-vad-assets.mjs on npm install)
 public/vad/
+public/lipsync/
 
 # Local test videos and scratch audio artifacts
 videosteste/

@@ -1,10 +1,19 @@
 import type { MouthState } from '../../types/amadeus';
+import type { AvatarRendererKind } from '../../types/avatar';
+import { CallableLipsyncSpeechDriver } from '../avatar/callableLipsyncDriver';
+import { HeadAudioSpeechDriver } from '../avatar/headAudioDriver';
 import {
   FormantSpeechDriver,
   LipSync2dSpeechDriver,
   SpeechToFaceRegistry,
 } from '../avatar/speechToFaceDriver';
-import type { SpeechToFaceDriver, SpeechToFaceFrame } from '../avatar/types';
+import type {
+  SpeechToFaceDriver,
+  SpeechToFaceDriverInfo,
+  SpeechToFaceDriverPreference,
+  SpeechToFaceFrame,
+} from '../avatar/types';
+import { WLipSyncSpeechDriver } from '../avatar/wLipSyncDriver';
 import { BACKEND_URL } from '../backendService';
 import type { LipSyncCallback } from './types';
 
@@ -39,11 +48,17 @@ export class SpeechAudioEngine {
   private lastLipMouth: MouthState = 'closed';
   private lastLipAmpBucket = -1;
   private latestSpeechFrame: SpeechToFaceFrame | null = null;
+  private readonly headAudioDriver = new HeadAudioSpeechDriver();
+  private readonly wLipSyncDriver = new WLipSyncSpeechDriver();
+  private readonly callableLipsyncDriver = new CallableLipsyncSpeechDriver();
   private readonly lipsync2d = new LipSync2dSpeechDriver();
   private readonly formantFallback = new FormantSpeechDriver();
   private readonly speechToFaceRegistry = new SpeechToFaceRegistry();
 
   constructor() {
+    this.speechToFaceRegistry.register(this.callableLipsyncDriver);
+    this.speechToFaceRegistry.register(this.headAudioDriver);
+    this.speechToFaceRegistry.register(this.wLipSyncDriver);
     this.speechToFaceRegistry.register(this.lipsync2d);
   }
 
@@ -53,6 +68,29 @@ export class SpeechAudioEngine {
 
   unregisterSpeechToFaceDriver(driverId: string): void {
     this.speechToFaceRegistry.unregister(driverId);
+  }
+
+  setSpeechDriverPreference(preference: SpeechToFaceDriverPreference): void {
+    this.speechToFaceRegistry.setPreference(preference);
+  }
+
+  getSpeechDriverPreference(): SpeechToFaceDriverPreference {
+    return this.speechToFaceRegistry.getPreference();
+  }
+
+  setActiveAvatarRenderer(renderer: AvatarRendererKind): void {
+    this.speechToFaceRegistry.setRendererMode(renderer);
+  }
+
+  getSpeechDriverInfos(): SpeechToFaceDriverInfo[] {
+    return this.speechToFaceRegistry.getDriverInfos();
+  }
+
+  setCallableLipsyncAvailable(available: boolean): void {
+    this.callableLipsyncDriver.setModelAvailability(
+      available,
+      `${BACKEND_URL}/api/assets/models/callable-lipsync`,
+    );
   }
 
   getLatestSpeechFrame(): SpeechToFaceFrame | null {
@@ -131,6 +169,9 @@ export class SpeechAudioEngine {
       this.safetyLimiter.connect(this.masterGain);
       this.masterGain.connect(this.analyser);
       this.analyser.connect(this.audioCtx.destination);
+
+      // Attach read-only AudioWorklet taps (only activated when VRM mode & selected driver enable them)
+      this.speechToFaceRegistry.attachAudioGraph(this.audioCtx, this.masterGain);
     }
     if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
@@ -205,6 +246,8 @@ export class SpeechAudioEngine {
 
     const checkFrame = () => {
       if (!this.isSpeakingAudio) {
+        this.speechToFaceRegistry.reset();
+        this.formantFallback.reset();
         this.emitSpeechFrame(null);
         this.notifyLipSync(false, 0, 'closed');
         this.lipSyncAnimFrame = null;

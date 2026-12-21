@@ -1,5 +1,11 @@
 import type { AudioTurnMetrics } from '../types/amadeus';
-import type { SpeechToFaceDriver, SpeechToFaceFrame } from './avatar/types';
+import type { AvatarRendererKind } from '../types/avatar';
+import type {
+  SpeechToFaceDriver,
+  SpeechToFaceDriverInfo,
+  SpeechToFaceDriverPreference,
+  SpeechToFaceFrame,
+} from './avatar/types';
 import {
   applyAffectProsody,
   formatEdgeRatePercent,
@@ -83,6 +89,26 @@ export class SpeechService {
 
   static setLipSync2dAvailable(available: boolean): void {
     audioEngine.setLipSync2dAvailable(available);
+  }
+
+  static setCallableLipsyncAvailable(available: boolean): void {
+    audioEngine.setCallableLipsyncAvailable(available);
+  }
+
+  static setSpeechDriverPreference(preference: SpeechToFaceDriverPreference): void {
+    audioEngine.setSpeechDriverPreference(preference);
+  }
+
+  static getSpeechDriverPreference(): SpeechToFaceDriverPreference {
+    return audioEngine.getSpeechDriverPreference();
+  }
+
+  static setActiveAvatarRenderer(renderer: AvatarRendererKind): void {
+    audioEngine.setActiveAvatarRenderer(renderer);
+  }
+
+  static getSpeechDriverInfos(): SpeechToFaceDriverInfo[] {
+    return audioEngine.getSpeechDriverInfos();
   }
 
   static getMicAnalyser(): AnalyserNode | null {

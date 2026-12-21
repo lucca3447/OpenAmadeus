@@ -1,5 +1,6 @@
 import type { CanonicalEmotion, Emotion } from '../../types/amadeus';
 import { normalizeEmotion } from '../spriteCatalog.ts';
+import { filterSpeechArkitBlendshapes } from './speechToFaceFilters.ts';
 import {
   ARKIT_52_NAMES,
   clamp01,
@@ -203,12 +204,13 @@ export function enforceMandibularExclusivity(
   }
 
   const visemes = clampVisemeSum(speechFrame.visemes, 1.0);
-  const speechArkitJaw = speechFrame.arkit?.jawOpen;
+  const filteredSpeechArkit = filterSpeechArkitBlendshapes(speechFrame.arkit);
+  const speechArkitJaw = filteredSpeechArkit?.jawOpen;
   const visemeJawProxy = Math.max(visemes.aa, visemes.oh * 0.85, visemes.ee * 0.45, visemes.ih * 0.35);
 
-  // Merge non-jaw ARKit channels from speech driver (e.g. callable-lipsync) additively with clamp
-  if (speechFrame.arkit) {
-    for (const [k, v] of Object.entries(speechFrame.arkit)) {
+  // Merge non-jaw lower-face ARKit channels from speech driver additively with clamp
+  if (filteredSpeechArkit) {
+    for (const [k, v] of Object.entries(filteredSpeechArkit)) {
       if (k === 'jawOpen' || typeof v !== 'number') continue;
       const key = k as ArkitBlendshapeName;
       out[key] = clamp01((out[key] ?? 0) + v);
