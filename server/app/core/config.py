@@ -17,6 +17,7 @@ load_dotenv(SERVER_DIR / ".env")
 
 DATA_DIR = Path((os.environ.get("AMADEUS_DATA_DIR") or "").strip() or str(SERVER_DIR / "data"))
 SPRITES_DIR = DATA_DIR / "sprites"
+VRM_AVATARS_DIR = DATA_DIR / "avatars" / "vrm"
 PUBLIC_SPRITES_DIR = REPO_ROOT / "public" / "assets" / "sprites"
 PERSONAS_DIR = SERVER_DIR / "personas"
 CUSTOM_PERSONAS_DIR = DATA_DIR / "personas"
@@ -100,6 +101,7 @@ GRAPH_RECALL_TIMEOUT_SEC: float = float(os.environ.get("AMADEUS_GRAPH_TIMEOUT_SE
 # Ensure runtime directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SPRITES_DIR.mkdir(parents=True, exist_ok=True)
+VRM_AVATARS_DIR.mkdir(parents=True, exist_ok=True)
 CUSTOM_PERSONAS_DIR.mkdir(parents=True, exist_ok=True)
 for _readonly_dir in (PERSONAS_DIR, TRAINING_DIR):
     try:

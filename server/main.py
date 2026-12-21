@@ -35,6 +35,8 @@ _CSRF_ACTION_PREFIXES = (
     "/voice/unload",
     "/api/sprites/",
     "/sprites/",
+    "/api/avatars/",
+    "/avatars/",
     "/api/llm/",
     "/llm/",
     "/api/sensors/release-vram",
