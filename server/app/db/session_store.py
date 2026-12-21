@@ -137,6 +137,44 @@ class SessionStoreMixin:
                 for row in rows
             ]
 
+    def get_recent_lore_ages(
+        self,
+        session_id: Optional[str],
+        *,
+        max_age_sec: float = 86400.0,
+        lookback_turns: int = 45,
+        now: Optional[float] = None,
+    ) -> Dict[str, int]:
+        """Returns {recalled_id: turns_ago} (1=previous assistant turn) within current session and <= max_age_sec."""
+        if not session_id or lookback_turns <= 0:
+            return {}
+        cutoff = float(now if now is not None else time.time()) - max(0.0, float(max_age_sec))
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT recalled_memories
+                FROM messages
+                WHERE session_id = ? AND sender != 'user' AND timestamp >= ?
+                ORDER BY timestamp DESC, rowid DESC
+                LIMIT ?
+                """,
+                (session_id, cutoff, int(lookback_turns)),
+            ).fetchall()
+        ages: Dict[str, int] = {}
+        for turn_ago, (raw_rec,) in enumerate(rows, start=1):
+            if not raw_rec:
+                continue
+            try:
+                ids = json.loads(raw_rec)
+            except Exception:
+                continue
+            if not isinstance(ids, list):
+                continue
+            for mid in ids:
+                if isinstance(mid, str) and mid and mid not in ages:
+                    ages[mid] = turn_ago
+        return ages
+
     def list_sessions(self, persona_id: Optional[str] = None) -> List[Dict[str, Any]]:
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         with self._conn() as conn:

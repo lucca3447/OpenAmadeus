@@ -483,15 +483,30 @@ def _map_character_book_to_lorebook(raw_book: Any) -> List[Dict[str, Any]]:
         # Escape every trigger key literally so matching runs in predictable linear time.
         safe_pattern = "|".join(re.escape(k) for k in safe_keys)
         title = _clean_text(entry.get("name") or entry.get("comment") or safe_keys[0], 120)
+        entry_ext = entry.get("extensions") if isinstance(entry.get("extensions"), dict) else {}
+        oa_entry_ext = entry_ext.get("openamadeus") if isinstance(entry_ext.get("openamadeus"), dict) else {}
+        try:
+            cooldown_turns = max(0, min(200, int(oa_entry_ext.get("cooldownTurns") or 0)))
+        except (TypeError, ValueError):
+            cooldown_turns = 0
+        try:
+            min_rapport_tier = max(1, min(3, int(oa_entry_ext.get("minRapportTier") or 1)))
+        except (TypeError, ValueError):
+            min_rapport_tier = 1
         idx = len(lorebook) + 1
-        lorebook.append({
+        lore_item: Dict[str, Any] = {
             "id": f"lore_{idx:03d}",
             "title": title,
             "pattern": safe_pattern,
             "keys": safe_keys,
             "content": content,
             "emotionalWeight": "Lorebook",
-        })
+        }
+        if cooldown_turns > 0:
+            lore_item["cooldownTurns"] = cooldown_turns
+        if min_rapport_tier > 1:
+            lore_item["minRapportTier"] = min_rapport_tier
+        lorebook.append(lore_item)
 
     return lorebook
 
@@ -827,11 +842,24 @@ def _build_character_book_for_export(persona: Dict[str, Any]) -> Optional[Dict[s
         keys = _extract_keys_from_lore_entry(item)
         if not content or not keys:
             continue
+        try:
+            cooldown_turns = max(0, min(200, int(item.get("cooldownTurns") or 0)))
+        except (TypeError, ValueError):
+            cooldown_turns = 0
+        try:
+            min_rapport_tier = max(1, min(3, int(item.get("minRapportTier") or 1)))
+        except (TypeError, ValueError):
+            min_rapport_tier = 1
+        oa_lore_ext: Dict[str, Any] = {}
+        if cooldown_turns > 0:
+            oa_lore_ext["cooldownTurns"] = cooldown_turns
+        if min_rapport_tier > 1:
+            oa_lore_ext["minRapportTier"] = min_rapport_tier
         entries.append({
             "id": idx,
             "keys": keys,
             "content": content,
-            "extensions": {},
+            "extensions": {"openamadeus": oa_lore_ext} if oa_lore_ext else {},
             "enabled": True,
             "insertion_order": idx,
             "case_sensitive": False,

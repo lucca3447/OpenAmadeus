@@ -24,6 +24,7 @@ from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona, resolve_persona_id
 from app.services.affect_engine import (
     pad_distance_from_baseline,
+    rapport_tier,
     update_affect,
 )
 from app.services.emotion_service import (
@@ -350,7 +351,14 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             search_query = req.message
             if is_system_event and history_turns:
                 search_query = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), req.message)
-            semantic_matches = match_lorebook(search_query, persona=persona) + memory_store.search_memories(
+            active_rapport_tier = rapport_tier(float((affect_state or {}).get("rapport", 0.15)))
+            recent_lore_ages = memory_store.get_recent_lore_ages(session_id)
+            semantic_matches = match_lorebook(
+                search_query,
+                persona=persona,
+                rapport_tier=active_rapport_tier,
+                recent_lore_ages=recent_lore_ages,
+            ) + memory_store.search_memories(
                 search_query,
                 max_kurisu=2,
                 max_learned=2,

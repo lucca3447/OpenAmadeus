@@ -22,7 +22,7 @@ LOREBOOK: List[Tuple[str, str, re.Pattern, str]] = [
      "Plano final concebido pelo Okabe do futuro (2025) para enganar o seu 'eu' do passado e o próprio mundo sem alterar os fatos observados em 28 de julho no Radio Kaikan, alcançando a linha Steins Gate (1.048596%)."),
 ]
 
-_COMPILED_PERSONA_LORE: Dict[str, List[Tuple[str, str, re.Pattern, str, str]]] = {}
+_COMPILED_PERSONA_LORE: Dict[str, List[Tuple[str, str, re.Pattern, str, str, int, int]]] = {}
 
 
 def invalidate_persona_lore_cache(persona_id: Optional[str] = None) -> None:
@@ -56,20 +56,28 @@ def classify_turn_intent(query: str) -> str:
     return "casual"
 
 
-def _get_persona_lore_entries(persona: Dict[str, Any]) -> List[Tuple[str, str, re.Pattern, str, str]]:
+def _get_persona_lore_entries(persona: Dict[str, Any]) -> List[Tuple[str, str, re.Pattern, str, str, int, int]]:
     pid = str(persona.get("id") or DEFAULT_PERSONA_ID)
     raw_entries = persona.get("lorebook")
     if raw_entries is None:
-        return [(lid, title, pat, content, "Canônico") for lid, title, pat, content in LOREBOOK]
+        return [(lid, title, pat, content, "Canônico", 0, 1) for lid, title, pat, content in LOREBOOK]
     cache_key = f"{pid}:{len(raw_entries)}"
     cached = _COMPILED_PERSONA_LORE.get(cache_key)
     if cached is not None:
         return cached
-    compiled: List[Tuple[str, str, re.Pattern, str, str]] = []
+    compiled: List[Tuple[str, str, re.Pattern, str, str, int, int]] = []
     for item in raw_entries:
         pat_str = item.get("pattern") or ""
         if not pat_str:
             continue
+        try:
+            cooldown = max(0, int(item.get("cooldownTurns") or 0))
+        except (TypeError, ValueError):
+            cooldown = 0
+        try:
+            min_tier = max(1, min(3, int(item.get("minRapportTier") or 1)))
+        except (TypeError, ValueError):
+            min_tier = 1
         try:
             compiled.append((
                 str(item.get("id") or "lore"),
@@ -77,6 +85,8 @@ def _get_persona_lore_entries(persona: Dict[str, Any]) -> List[Tuple[str, str, r
                 re.compile(pat_str, re.I),
                 str(item.get("content") or ""),
                 str(item.get("emotionalWeight") or "Canônico"),
+                cooldown,
+                min_tier,
             ))
         except re.error:
             continue
@@ -84,8 +94,15 @@ def _get_persona_lore_entries(persona: Dict[str, Any]) -> List[Tuple[str, str, r
     return compiled
 
 
-def match_lorebook(query: str, persona: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
-    """Matches lorebook entries strictly within the active persona's epistemic boundary."""
+def match_lorebook(
+    query: str,
+    persona: Optional[Dict[str, Any]] = None,
+    *,
+    rapport_tier: Optional[int] = None,
+    recent_lore_ages: Optional[Dict[str, int]] = None,
+    max_entries: int = 3,
+) -> List[Dict[str, str]]:
+    """Matches lorebook entries strictly within persona boundary, Rapport tier gate, and per-entry turn cooldown."""
     q = query or ""
     if persona is None:
         return [
@@ -93,11 +110,21 @@ def match_lorebook(query: str, persona: Optional[Dict[str, Any]] = None) -> List
             for lid, title, pat, content in LOREBOOK
             if pat.search(q)
         ]
-    return [
-        {"id": lid, "title": title, "content": content, "emotionalWeight": emo_w, "source": "lorebook"}
-        for lid, title, pat, content, emo_w in _get_persona_lore_entries(persona)
-        if pat.search(q)
-    ]
+    hits: List[Dict[str, str]] = []
+    for lid, title, pat, content, emo_w, cooldown_turns, min_tier in _get_persona_lore_entries(persona):
+        if rapport_tier is not None and rapport_tier < min_tier:
+            continue
+        if cooldown_turns > 0 and recent_lore_ages:
+            last_age = recent_lore_ages.get(lid)
+            if last_age is not None and last_age <= cooldown_turns:
+                continue
+        if pat.search(q):
+            hits.append(
+                {"id": lid, "title": title, "content": content, "emotionalWeight": emo_w, "source": "lorebook"}
+            )
+            if max_entries > 0 and len(hits) >= max_entries:
+                break
+    return hits
 
 
 def resolve_persona_system_prompt(persona: Dict[str, Any], lang: str = "pt") -> str:
@@ -839,8 +866,8 @@ def build_system_prompt(
         try:
             exemplars = mem_store.search_exemplars(
                 search_query,
-                n_results=2,
-                max_distance=1.25,
+                n_results=3,
+                max_distance=1.15,
                 lang=lang_code,
                 persona_id=persona_id,
                 intent=turn_intent,
