@@ -2,7 +2,7 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
-## [0.8.0] - 2026-12-21
+## [0.8.0] - 2026-12-22
 
 ### Added
 - **4-Layer Behavioral Engine (`AvatarBehaviorEngine`, 60 FPS, 0 GB Neural VRAM):** Unified renderer-agnostic behavior loop combining continuous PAD + Rapport blending (`PadToArkitBlender`, 24×4 affect matrix with viseme clamping ≤ 1.0 and mandibular exclusivity), physiological eye saccades/VOR/Poisson blinks/conversational gaze aversion (`EyesAliveController`), pluggable CPU lip-sync (`SpeechToFaceRegistry`), and Simplex posture/breathing + *Nichijou* idle routines + Rapport-scaled touch reactions (`PostureAndIdleDirector`).
@@ -13,6 +13,14 @@ All notable changes to OpenAmadeus are documented in this file.
 
 ### Changed
 - **Release & Roadmap Metadata Alignment:** Aligned `package.json`, `package-lock.json`, `server/pyproject.toml`, `APP_VERSION`, and `electron/preload.ts` to `0.8.0` and updated `docs/ROADMAP.md` milestones.
+- **Documentation & Community Attribution:** Updated `README.md` screenshots for `v0.8.0` and refreshed community model attribution links (including `kurisu-04`) across `README.md` and `docs/AVATAR_STUDIO_GUIDE.md`.
+
+### Fixed
+- **Boot State & Client-Local Per-Turn Clock:** Added a `starting` sidecar boot state in Electron/UI and per-turn client-local timezone clock support (`tzdata>=2024.1`, covered by `test_temporal_clock.py`).
+- **Floating Companion Cold-Start Sync:** Synced initial Companion state via a pull/request-state handshake on cold start.
+- **Companion Live2D Lip-Sync:** Driven Companion lip-sync from `externalMouthState` and a hidden-window timer so mouth motion stays active reliably.
+- **Pomodoro Duplicate Announcements:** Moved transition announcements out of `setState` updaters in `usePomodoro` to prevent duplicate messages.
+- **Laptop Viewport Layout:** Prevented `CallHeader` overflow and tightened `CompanionPanel` spacing on smaller viewports.
 
 ### Security
 - **100% OSI & Supply-Chain Hygiene:** Zero `live2dcubismcore.min.js`, zero `CubismWebFramework`, zero *Steins;Gate* assets, and zero `callable-lipsync` weights bundled in the repository or `dist/`; vendored audited pure-JS `callable-lipsync` runtime (absent from `package.json`/`package-lock.json`); preserved Electron hardening (`sandbox`, `contextIsolation`, `webSecurity`, `will-attach-webview` block).
