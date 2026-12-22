@@ -2,6 +2,7 @@
 import { Eye, EyeOff } from 'lucide-react';
 import { AffectState, CameraFraming, Emotion, CharacterPose } from '../types/amadeus';
 import type { AvatarRendererKind } from '../types/avatar';
+import type { Live2DStatusSnapshot } from '../services/backendService';
 import { AvatarStage } from './AvatarStage';
 import { AudioOscilloscope } from './AudioOscilloscope';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
@@ -14,12 +15,20 @@ interface CompanionPanelProps {
   onChangeCameraMode?: (mode: 'auto' | CameraFraming) => void;
   onOpenSpritesSetup?: () => void;
   spriteRevision?: number;
+  vrmRevision?: number;
+  live2dRevision?: number;
+  onLive2DUpdated?: (status: Live2DStatusSnapshot) => void;
   avatarRenderer?: AvatarRendererKind;
   isSpeaking: boolean;
   isListening: boolean;
   isProcessing?: boolean;
+  isThinking?: boolean;
+  isToolRunning?: boolean;
+  isVisionChecking?: boolean;
+  bargeInNonce?: number;
   memoryPulse?: number;
   scanlines?: boolean;
+  personaId?: string;
   personaName: string;
   affectState?: AffectState | null;
   showEmotionHud?: boolean;
@@ -35,12 +44,20 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   onChangeCameraMode,
   onOpenSpritesSetup,
   spriteRevision = 1,
+  vrmRevision = 1,
+  live2dRevision = 1,
+  onLive2DUpdated,
   avatarRenderer = 'sprite_25d',
   isSpeaking,
   isListening,
   isProcessing = false,
+  isThinking = false,
+  isToolRunning = false,
+  isVisionChecking = false,
+  bargeInNonce,
   memoryPulse = 0,
   scanlines = false,
+  personaId,
   personaName,
   affectState,
   showEmotionHud = true,
@@ -50,7 +67,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   const t = getUiText(lang).companion;
   const fmtAxis = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
   return (
-    <div className="hidden lg:flex w-80 xl:w-96 border-l border-orange-500/30 chalkboard-grid bg-[#0a090b]/95 flex-col items-center justify-between p-4 relative shrink-0 select-none font-mono">
+    <div className="hidden lg:flex w-80 xl:w-96 min-h-0 overflow-hidden border-l border-orange-500/30 chalkboard-grid bg-[#0a090b]/95 flex-col items-center justify-between p-3 2xl:p-4 relative shrink-0 select-none font-mono">
       {/* Subtle Top Radial Spotlight */}
       <div className="absolute inset-x-0 top-0 h-40 bg-[radial-gradient(ellipse_at_50%_0%,rgba(249,115,22,0.12),transparent_70%)] pointer-events-none" />
 
@@ -71,9 +88,10 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
       </div>
 
       {/* Center Precision Optical Stage Frame (Centered Sprite + Top Position Controls) */}
-      <div className="relative flex-1 w-full flex items-center justify-center overflow-hidden my-3 border border-amber-900/55 bg-gradient-to-b from-[#120e0b]/90 via-[#080706]/95 to-[#050403] shadow-[inset_0_0_45px_rgba(0,0,0,0.95)]">
+      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden my-2 2xl:my-3 border border-amber-900/55 bg-gradient-to-b from-[#120e0b]/90 via-[#080706]/95 to-[#050403] shadow-[inset_0_0_45px_rgba(0,0,0,0.95)]">
         <AvatarStage
           renderer={avatarRenderer}
+          personaId={personaId}
           personaName={personaName}
           emotion={emotion}
           pose={pose}
@@ -82,9 +100,17 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           onChangeCameraMode={onChangeCameraMode}
           onOpenSpritesSetup={onOpenSpritesSetup}
           spriteRevision={spriteRevision}
+          vrmRevision={vrmRevision}
+          live2dRevision={live2dRevision}
+          onLive2DUpdated={onLive2DUpdated}
           isSpeaking={isSpeaking}
           isListening={isListening}
           isProcessing={isProcessing}
+          affectState={affectState}
+          isThinking={isThinking}
+          isToolRunning={isToolRunning}
+          isVisionChecking={isVisionChecking}
+          bargeInNonce={bargeInNonce}
           memoryPulse={memoryPulse}
           scanlines={scanlines}
           lang={lang}
@@ -93,12 +119,12 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
       </div>
 
       {/* Bottom Acoustic Oscilloscope & Engraved Telemetry Readout */}
-      <div className="relative z-10 w-full space-y-2.5">
+      <div className="relative z-10 shrink-0 w-full space-y-2 2xl:space-y-2.5">
         <AudioOscilloscope
           isActive={isSpeaking}
           isListening={isListening}
           lang={lang}
-          className="h-14 w-full"
+          className="h-12 2xl:h-14 w-full"
         />
 
         {showEmotionHud ? (

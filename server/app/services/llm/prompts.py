@@ -1,8 +1,9 @@
 """Persona-aware system prompt, epistemic lorebook, intent routing, telemetry, and grounded initiative builders."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import DEFAULT_PERSONA_ID
 from app.services.affect_engine import format_affect_prompt, rapport_tier
@@ -246,6 +247,48 @@ def _format_screen_context(screen_context: Optional[Dict[str, Any]], lang: str) 
     return f"[TELA/SENSORES]: {joined} (evidência visual — comente só se agregar valor, sem narrar o óbvio)"
 
 
+_WEEKDAYS: Dict[str, Tuple[str, ...]] = {
+    "pt": ("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"),
+    "en": ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
+    "ja": ("月", "火", "水", "木", "金", "土", "日"),
+}
+_SAFE_TZ_RE = re.compile(r"^[A-Za-z0-9_/+.-]{1,64}$")
+
+
+def resolve_local_datetime(
+    tz_name: Optional[str] = None,
+    now_utc: Optional[datetime] = None,
+) -> Tuple[datetime, str]:
+    """Resolves a timezone-aware local datetime from an IANA tz name, safely falling back to host local time."""
+    if now_utc is None:
+        base_utc = datetime.now(timezone.utc)
+    elif now_utc.tzinfo is None:
+        base_utc = now_utc.replace(tzinfo=timezone.utc)
+    else:
+        base_utc = now_utc.astimezone(timezone.utc)
+
+    local_dt: Optional[datetime] = None
+    raw_tz = (tz_name or "").strip()
+    if raw_tz and _SAFE_TZ_RE.fullmatch(raw_tz):
+        try:
+            local_dt = base_utc.astimezone(ZoneInfo(raw_tz))
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            local_dt = None
+
+    if local_dt is None:
+        local_dt = base_utc.astimezone()
+
+    offset = local_dt.utcoffset()
+    if offset is None:
+        offset_str = "UTC+00:00"
+    else:
+        total_mins = int(offset.total_seconds() // 60)
+        sign = "+" if total_mins >= 0 else "-"
+        abs_mins = abs(total_mins)
+        offset_str = f"UTC{sign}{abs_mins // 60:02d}:{abs_mins % 60:02d}"
+    return local_dt, offset_str
+
+
 def _build_call_telemetry(
     turn_count: int,
     learned_count: int,
@@ -256,10 +299,15 @@ def _build_call_telemetry(
     persona: Optional[Dict[str, Any]] = None,
     operator_known: bool = True,
     screen_context: Optional[Dict[str, Any]] = None,
+    client_timezone: Optional[str] = None,
+    now_utc: Optional[datetime] = None,
 ) -> str:
-    now = datetime.now()
+    now, utc_offset = resolve_local_datetime(client_timezone, now_utc=now_utc)
     h = now.hour
     lc = (lang or "pt").strip().lower()[:2]
+    weekday = _WEEKDAYS.get(lc, _WEEKDAYS["pt"])[now.weekday()]
+    date_iso = now.strftime("%Y-%m-%d")
+    clock_hm = now.strftime("%H:%M")
     canon_scope = (persona or {}).get("canonScope") or "amadeus_sg0"
     hiatus_str = _format_hiatus(gap_seconds, turn_count, lc, canon_scope=canon_scope)
     affect_line = format_affect_prompt(affect_state, lc) if affect_state else ""
@@ -277,7 +325,10 @@ def _build_call_telemetry(
 
     if lc == "en":
         period = "Late night (notice fatigue gently)" if h < 6 else ("Morning" if h < 12 else ("Afternoon" if h < 18 else "Night"))
-        lines = [f"[CALL TELEMETRY]: {now.strftime('%H:%M')} ({period}) | Turn #{turn_count} | Gap: {hiatus_str} | {rapport_cue}"]
+        lines = [
+            f"[CALL TELEMETRY]: Live local clock (authoritative — overrides prior chat times or 2010 persona lore): "
+            f"{date_iso} ({weekday}) {clock_hm} {utc_offset} ({period}) | Turn #{turn_count} | Gap: {hiatus_str} | {rapport_cue}"
+        ]
         if not operator_known and turn_count <= 2:
             lines.append("[FIRST CONTACT]: Operator name unknown — introduce yourself briefly and ask when natural.")
         if last_session_topic and turn_count <= 2:
@@ -290,7 +341,10 @@ def _build_call_telemetry(
 
     if lc == "ja":
         period = "深夜（疲れをさりげなく気遣う）" if h < 6 else ("朝" if h < 12 else ("昼" if h < 18 else "夜"))
-        lines = [f"[通話テレメトリ]: {now.strftime('%H:%M')}（{period}）| ターン#{turn_count} | 間隔: {hiatus_str} | {rapport_cue}"]
+        lines = [
+            f"[通話テレメトリ]: 現在の現地時刻（最新・優先 — 過去ログや2010年設定より優先）: "
+            f"{date_iso}（{weekday}）{clock_hm} {utc_offset}（{period}）| ターン#{turn_count} | 間隔: {hiatus_str} | {rapport_cue}"
+        ]
         if not operator_known and turn_count <= 2:
             lines.append("[初対面]: 名前未取得 — 自然な流れで名乗り、呼び方を尋ねる。")
         if last_session_topic and turn_count <= 2:
@@ -302,7 +356,10 @@ def _build_call_telemetry(
         return "\n".join(lines)
 
     period = "Madrugada (note cansaço com leveza)" if h < 6 else ("Manhã" if h < 12 else ("Tarde" if h < 18 else "Noite"))
-    lines = [f"[TELEMETRIA DA CHAMADA]: {now.strftime('%H:%M')} ({period}) | Turno #{turn_count} | Hiato: {hiatus_str} | {rapport_cue}"]
+    lines = [
+        f"[TELEMETRIA DA CHAMADA]: Relógio local atual (autoritativo — prevalece sobre horários no histórico ou marco de 2010): "
+        f"{date_iso} ({weekday}) {clock_hm} {utc_offset} ({period}) | Turno #{turn_count} | Hiato: {hiatus_str} | {rapport_cue}"
+    ]
     if not operator_known and turn_count <= 2:
         lines.append("[PRIMEIRO CONTATO]: Nome ainda desconhecido — apresente-se de leve e pergunte quando encaixar.")
     if last_session_topic and turn_count <= 2:
@@ -486,10 +543,13 @@ def _offline_system_event_reply(
     last_session_topic: str,
     lang: str = "pt",
     persona: Optional[Dict[str, Any]] = None,
+    client_timezone: Optional[str] = None,
+    now_utc: Optional[datetime] = None,
 ) -> Tuple[str, str]:
     last_user = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), "")
     snippet = (last_user[:48] + "...") if len(last_user) > 48 else last_user
-    h = datetime.now().hour
+    local_now, _ = resolve_local_datetime(client_timezone, now_utc=now_utc)
+    h = local_now.hour
     lc = (lang or "pt").strip().lower()[:2]
     canon_scope = (persona or {}).get("canonScope") or "amadeus_sg0"
 
@@ -706,6 +766,7 @@ def build_system_prompt(
     skip_exemplars: bool = False,
     disable_tools: bool = False,
     screen_context: Optional[Dict[str, Any]] = None,
+    now_utc: Optional[datetime] = None,
 ) -> str:
     """Builds static KV-cacheable persona prefix plus per-turn semantic/affect telemetry suffix."""
     lang_code = (getattr(req, "lang", None) or "pt").strip().lower()[:2]
@@ -918,6 +979,8 @@ def build_system_prompt(
             persona=persona,
             operator_known=operator_known,
             screen_context=screen_context,
+            client_timezone=getattr(req, "clientTimezone", None),
+            now_utc=now_utc,
         )
     )
 

@@ -58,13 +58,15 @@ const INITIAL_STATE: DesktopCompanionState = {
 export const FloatingCompanionApp: React.FC = () => {
   const bridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
   const [state, setState] = useState<DesktopCompanionState>(INITIAL_STATE);
+  const [hasSyncedState, setHasSyncedState] = useState(!bridge);
   const [showQuickInput, setShowQuickInput] = useState(false);
   const [draft, setDraft] = useState('');
   const quickInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 128x128 alpha hit-test mask & IPC drag refs (zero React re-renders on mousemove, zero gl.readPixels)
+  // 128x128 alpha hit-test mask (2D/2.5D) & Raycaster hit-tester (VRM 3D) — zero gl.readPixels
   const spriteImgRef = useRef<HTMLImageElement | null>(null);
   const spriteHitElRef = useRef<HTMLElement | null>(null);
+  const customHitTesterRef = useRef<((clientX: number, clientY: number) => boolean) | null>(null);
   const alphaMaskRef = useRef<Uint8Array | null>(null);
   const alphaMaskCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const isDraggingRef = useRef(false);
@@ -79,6 +81,13 @@ export const FloatingCompanionApp: React.FC = () => {
       bridge.setCompanionIgnoreMouseEvents(ignore);
     },
     [bridge],
+  );
+
+  const handleHitTestRegister = useCallback(
+    (tester: ((clientX: number, clientY: number) => boolean) | null) => {
+      customHitTesterRef.current = tester;
+    },
+    [],
   );
 
   const handleSpriteImageChange = useCallback(
@@ -128,6 +137,11 @@ export const FloatingCompanionApp: React.FC = () => {
       const el = document.elementFromPoint(clientX, clientY);
       if (el?.closest('[data-companion-opaque="true"]')) {
         applyIgnoreMouse(false);
+        return;
+      }
+
+      if (customHitTesterRef.current) {
+        applyIgnoreMouse(!customHitTesterRef.current(clientX, clientY));
         return;
       }
 
@@ -225,7 +239,9 @@ export const FloatingCompanionApp: React.FC = () => {
 
   useEffect(() => {
     if (!bridge) return;
-    return bridge.onCompanionState((next) => {
+    let active = true;
+    const applyState = (next: DesktopCompanionState | null) => {
+      if (!active || !next) return;
       if (next.spriteConfig) {
         configureSpriteRuntime({
           backendBaseUrl: next.spriteConfig.backendBaseUrl,
@@ -236,7 +252,16 @@ export const FloatingCompanionApp: React.FC = () => {
         });
       }
       setState(next);
-    });
+      setHasSyncedState(true);
+    };
+    const unsubscribe = bridge.onCompanionState(applyState);
+    void bridge.getCompanionState?.().then(applyState);
+    // Always request a live snapshot once subscribed so cold-start Companion never misses initial avatarRenderer
+    bridge.sendCompanionAction({ type: 'request-state' });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [bridge]);
 
   const emotion = (state.emotion || 'neutral') as Emotion;
@@ -408,22 +433,39 @@ export const FloatingCompanionApp: React.FC = () => {
         onPointerCancel={handleDragPointerEnd}
         className="cursor-grab active:cursor-grabbing flex-1 min-h-0 flex items-center justify-center overflow-hidden py-1"
       >
-        <AvatarStage
-          renderer={state.avatarRenderer === 'sprite_2d' ? 'sprite_2d' : 'sprite_25d'}
-          variant="floating"
-          personaName={state.personaName}
-          emotion={emotion}
-          pose={pose}
-          camera={camera}
-          cameraMode={cameraMode}
-          spriteRevision={spriteRevision}
-          mouthState={state.mouthState}
-          isSpeaking={state.isSpeaking}
-          isListening={state.isListening}
-          isProcessing={state.isProcessing}
-          onSpriteImageChange={handleSpriteImageChange}
-          lang={state.uiLang}
-        />
+        {hasSyncedState ? (
+          <AvatarStage
+            renderer={
+              state.avatarRenderer === 'vrm_3d'
+                ? 'vrm_3d'
+                : state.avatarRenderer === 'live2d'
+                  ? 'live2d'
+                  : state.avatarRenderer === 'sprite_2d'
+                    ? 'sprite_2d'
+                    : 'sprite_25d'
+            }
+            variant="floating"
+            personaId={state.personaId}
+            personaName={state.personaName}
+            emotion={emotion}
+            pose={pose}
+            camera={camera}
+            cameraMode={cameraMode}
+            spriteRevision={spriteRevision}
+            vrmRevision={state.vrmRevision ?? 1}
+            live2dRevision={state.live2dRevision ?? 1}
+            affectState={state.affectState ?? null}
+            mouthState={state.mouthState}
+            isSpeaking={state.isSpeaking}
+            isListening={state.isListening}
+            isProcessing={state.isProcessing}
+            onSpriteImageChange={handleSpriteImageChange}
+            onHitTestRegister={handleHitTestRegister}
+            lang={state.uiLang}
+          />
+        ) : (
+          <div className="w-full h-full" />
+        )}
       </div>
 
       {/* Bottom High-Contrast Subtitle & Quick Input Card */}

@@ -1,6 +1,7 @@
 ﻿import React, { useEffect, useState } from 'react';
 import { Phone, PhoneOff } from 'lucide-react';
 import { PersonaProfile } from '../types/amadeus';
+import type { BackendConnectionState } from '../services/backendService';
 import { resolveKurisuSprite } from '../services/spriteCatalog';
 import { LabBackground } from './LabBackground';
 import { getUiText } from '../i18n';
@@ -12,6 +13,7 @@ interface IncomingCallScreenProps {
   onDecline: () => void;
   scanlines?: boolean;
   spriteRevision?: number;
+  backendState?: BackendConnectionState;
   lang?: string;
 }
 
@@ -21,6 +23,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   onDecline,
   scanlines = false,
   spriteRevision = 1,
+  backendState,
   lang,
 }) => {
   const t = getUiText(lang).incoming;
@@ -91,6 +94,16 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
           <div className="text-[11px] text-zinc-400 max-w-sm px-4 font-sans">
             {t.neuralSubtitle}
           </div>
+          {backendState === 'starting' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="inline-flex items-center gap-1.5 mt-2 px-2.5 py-0.5 rounded-full border border-amber-500/35 bg-amber-950/35 text-[10px] text-amber-300/90 font-mono"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 motion-safe:animate-pulse shrink-0" />
+              <span>{t.backendStartingHint}</span>
+            </div>
+          )}
         </div>
       </div>
 

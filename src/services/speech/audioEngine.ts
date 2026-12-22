@@ -1,8 +1,23 @@
 import type { MouthState } from '../../types/amadeus';
+import type { AvatarRendererKind } from '../../types/avatar';
+import { CallableLipsyncSpeechDriver } from '../avatar/callableLipsyncDriver';
+import { HeadAudioSpeechDriver } from '../avatar/headAudioDriver';
+import {
+  FormantSpeechDriver,
+  LipSync2dSpeechDriver,
+  SpeechToFaceRegistry,
+} from '../avatar/speechToFaceDriver';
+import type {
+  SpeechToFaceDriver,
+  SpeechToFaceDriverInfo,
+  SpeechToFaceDriverPreference,
+  SpeechToFaceFrame,
+} from '../avatar/types';
+import { WLipSyncSpeechDriver } from '../avatar/wLipSyncDriver';
 import { BACKEND_URL } from '../backendService';
-import { classifyFormantMouth } from '../speechDsp';
-import { LipSync2dDriver } from './lipsync2dDriver';
 import type { LipSyncCallback } from './types';
+
+export type SpeechFrameCallback = (frame: SpeechToFaceFrame | null) => void;
 
 export interface AudioGraphNodes {
   ctx: AudioContext;
@@ -27,22 +42,92 @@ export class SpeechAudioEngine {
   isSpeakingAudio = false;
 
   private lipSyncListeners: Set<LipSyncCallback> = new Set();
+  private speechFrameListeners: Set<SpeechFrameCallback> = new Set();
   private lipSyncAnimFrame: number | null = null;
+  private lipSyncTimer: number | null = null;
+  private lipSyncVisibilityCleanup: (() => void) | null = null;
   private simulatedLipSyncTimeout: number | null = null;
   private lastLipMouth: MouthState = 'closed';
   private lastLipAmpBucket = -1;
-  private readonly lipsync2d = new LipSync2dDriver();
+  private latestSpeechFrame: SpeechToFaceFrame | null = null;
+  private readonly headAudioDriver = new HeadAudioSpeechDriver();
+  private readonly wLipSyncDriver = new WLipSyncSpeechDriver();
+  private readonly callableLipsyncDriver = new CallableLipsyncSpeechDriver();
+  private readonly lipsync2d = new LipSync2dSpeechDriver();
+  private readonly formantFallback = new FormantSpeechDriver();
+  private readonly speechToFaceRegistry = new SpeechToFaceRegistry();
+
+  constructor() {
+    this.speechToFaceRegistry.register(this.callableLipsyncDriver);
+    this.speechToFaceRegistry.register(this.headAudioDriver);
+    this.speechToFaceRegistry.register(this.wLipSyncDriver);
+    this.speechToFaceRegistry.register(this.lipsync2d);
+  }
+
+  registerSpeechToFaceDriver(driver: SpeechToFaceDriver): void {
+    this.speechToFaceRegistry.register(driver);
+  }
+
+  unregisterSpeechToFaceDriver(driverId: string): void {
+    this.speechToFaceRegistry.unregister(driverId);
+  }
+
+  setSpeechDriverPreference(preference: SpeechToFaceDriverPreference): void {
+    this.speechToFaceRegistry.setPreference(preference);
+  }
+
+  getSpeechDriverPreference(): SpeechToFaceDriverPreference {
+    return this.speechToFaceRegistry.getPreference();
+  }
+
+  setActiveAvatarRenderer(renderer: AvatarRendererKind): void {
+    this.speechToFaceRegistry.setRendererMode(renderer);
+  }
+
+  getSpeechDriverInfos(): SpeechToFaceDriverInfo[] {
+    return this.speechToFaceRegistry.getDriverInfos();
+  }
+
+  setCallableLipsyncAvailable(available: boolean): void {
+    this.callableLipsyncDriver.setModelAvailability(
+      available,
+      `${BACKEND_URL}/api/assets/models/callable-lipsync`,
+    );
+  }
+
+  getLatestSpeechFrame(): SpeechToFaceFrame | null {
+    return this.latestSpeechFrame;
+  }
+
+  addSpeechFrameListener(cb: SpeechFrameCallback): () => void {
+    this.speechFrameListeners.add(cb);
+    return () => {
+      this.speechFrameListeners.delete(cb);
+    };
+  }
+
+  private emitSpeechFrame(frame: SpeechToFaceFrame | null): void {
+    this.latestSpeechFrame = frame;
+    if (this.speechFrameListeners.size === 0) return;
+    this.speechFrameListeners.forEach((cb) => {
+      try {
+        cb(frame);
+      } catch {}
+    });
+  }
 
   setLipSync2dAvailable(available: boolean): void {
     this.lipsync2d.setModelAvailability(available, `${BACKEND_URL}/api/assets/models/lipsync-2d.onnx`);
   }
 
   pushLipSyncPcm(pcm: Float32Array, sampleRate: number, startTimeSec: number): void {
-    this.lipsync2d.pushPcm(pcm, sampleRate, startTimeSec);
+    this.speechToFaceRegistry.pushPcm(pcm, sampleRate, startTimeSec);
   }
 
   resetLipSyncStream(): void {
-    this.lipsync2d.reset();
+    this.speechToFaceRegistry.reset();
+    this.formantFallback.reset();
+    this.emitSpeechFrame(null);
   }
 
   /**
@@ -86,6 +171,9 @@ export class SpeechAudioEngine {
       this.safetyLimiter.connect(this.masterGain);
       this.masterGain.connect(this.analyser);
       this.analyser.connect(this.audioCtx.destination);
+
+      // Attach read-only AudioWorklet taps (only activated when VRM mode & selected driver enable them)
+      this.speechToFaceRegistry.attachAudioGraph(this.audioCtx, this.masterGain);
     }
     if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
@@ -133,6 +221,9 @@ export class SpeechAudioEngine {
 
   notifyLipSync(isOpen: boolean, amplitude: number, mouthState?: MouthState): void {
     const resolvedMouth: MouthState = mouthState ?? (!isOpen ? 'closed' : amplitude > 0.45 ? 'open' : 'half');
+    if (!isOpen && resolvedMouth === 'closed' && !this.isSpeakingAudio) {
+      this.latestSpeechFrame = null;
+    }
     const quantizedAmp = isOpen ? Math.round(Math.min(1, amplitude) * 10) / 10 : 0;
     const ampBucket = Math.round(quantizedAmp * 10);
     if (resolvedMouth === this.lastLipMouth && ampBucket === this.lastLipAmpBucket) {
@@ -151,22 +242,54 @@ export class SpeechAudioEngine {
    * Monitors real acoustic audio formants (F1/F2 vowel bands) via FFT and drives 3-stage lip-sync mouth frames
    */
   startLipSyncMonitoring(): void {
-    if (this.lipSyncAnimFrame) return;
+    if (this.lipSyncAnimFrame !== null || this.lipSyncTimer !== null) return;
 
     const dataArray = new Uint8Array(this.analyser?.frequencyBinCount || 256);
 
-    const checkFrame = () => {
-      if (!this.isSpeakingAudio) {
-        this.notifyLipSync(false, 0, 'closed');
+    const stopLoop = () => {
+      if (this.lipSyncAnimFrame !== null) {
+        cancelAnimationFrame(this.lipSyncAnimFrame);
         this.lipSyncAnimFrame = null;
+      }
+      if (this.lipSyncTimer !== null) {
+        clearTimeout(this.lipSyncTimer);
+        this.lipSyncTimer = null;
+      }
+      if (this.lipSyncVisibilityCleanup) {
+        this.lipSyncVisibilityCleanup();
+        this.lipSyncVisibilityCleanup = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      // Chromium suspends rAF on hidden BrowserWindows (Companion Mode hides mainWindow)
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.lipSyncTimer = window.setTimeout(checkFrame, 33);
+      } else {
+        this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+      }
+    };
+
+    const checkFrame = () => {
+      this.lipSyncAnimFrame = null;
+      this.lipSyncTimer = null;
+
+      if (!this.isSpeakingAudio) {
+        this.speechToFaceRegistry.reset();
+        this.formantFallback.reset();
+        this.emitSpeechFrame(null);
+        this.notifyLipSync(false, 0, 'closed');
+        stopLoop();
         return;
       }
 
+      const nowSec = this.audioCtx?.currentTime ?? 0;
       if (this.audioCtx) {
-        const neural = this.lipsync2d.sampleAt(this.audioCtx.currentTime);
-        if (neural) {
-          this.notifyLipSync(neural.mouth !== 'closed', neural.amplitude, neural.mouth);
-          this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+        const driverFrame = this.speechToFaceRegistry.sampleAt(nowSec);
+        if (driverFrame) {
+          this.emitSpeechFrame(driverFrame);
+          this.notifyLipSync(driverFrame.mouth !== 'closed', driverFrame.amplitude, driverFrame.mouth);
+          scheduleNext();
           return;
         }
       }
@@ -174,14 +297,34 @@ export class SpeechAudioEngine {
       if (this.analyser) {
         this.analyser.getByteFrequencyData(dataArray);
         const sr = this.audioCtx?.sampleRate || 24000;
-        const { mouth, amplitude } = classifyFormantMouth(dataArray, sr);
-        this.notifyLipSync(mouth !== 'closed', amplitude, mouth);
+        const formantFrame = this.formantFallback.updateFromFftBins(dataArray, sr, nowSec);
+        this.emitSpeechFrame(formantFrame);
+        this.notifyLipSync(formantFrame.mouth !== 'closed', formantFrame.amplitude, formantFrame.mouth);
       }
 
-      this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+      scheduleNext();
     };
 
-    this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+    if (typeof document !== 'undefined') {
+      const onVisibilityChange = () => {
+        if (!this.isSpeakingAudio) return;
+        if (document.hidden && this.lipSyncAnimFrame !== null) {
+          cancelAnimationFrame(this.lipSyncAnimFrame);
+          this.lipSyncAnimFrame = null;
+          this.lipSyncTimer = window.setTimeout(checkFrame, 33);
+        } else if (!document.hidden && this.lipSyncTimer !== null) {
+          clearTimeout(this.lipSyncTimer);
+          this.lipSyncTimer = null;
+          this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      this.lipSyncVisibilityCleanup = () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      };
+    }
+
+    scheduleNext();
   }
 
   scheduleSimulatedLipClose(delayMs: number): void {
@@ -207,7 +350,9 @@ export class SpeechAudioEngine {
       } catch {}
     }
     this.activeSources.clear();
-    this.lipsync2d.reset();
+    this.speechToFaceRegistry.reset();
+    this.formantFallback.reset();
+    this.emitSpeechFrame(null);
   }
 
   waitUntilAudioTime(target: number, signal: AbortSignal): Promise<void> {

@@ -58,6 +58,8 @@ export const BACKEND_URL =
   (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env?.VITE_API_URL ||
   'http://localhost:8000';
 
+export type BackendConnectionState = 'starting' | 'online' | 'offline';
+
 export interface BackendHealth {
   status: string;
   system: string;
@@ -660,11 +662,22 @@ export class BackendService {
           : msg.content,
     }));
 
+    let clientTimezone: string | null = null;
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (typeof tz === 'string' && tz.trim()) {
+        clientTimezone = tz.trim().slice(0, 64);
+      }
+    } catch {
+      clientTimezone = null;
+    }
+
     return JSON.stringify({
       message,
       sessionId,
       personaId: personaId || 'amadeus_kurisu',
       lang: (lang || 'pt').slice(0, 2).toLowerCase(),
+      ...(clientTimezone ? { clientTimezone } : {}),
       canonicalVoice: Boolean(canonicalVoice),
       enableSubtext: Boolean(enableSubtext),
       enableReasoning: Boolean(enableReasoning),
@@ -2282,4 +2295,279 @@ export class BackendService {
       return null;
     }
   }
+
+  static async getVrmStatus(): Promise<VrmAssetsStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/status`);
+      if (res.ok) return (await res.json()) as VrmAssetsStatusSnapshot;
+    } catch {
+      // ignore offline
+    }
+    return null;
+  }
+
+  static async importVrmAsset(file: File): Promise<{ imported_id: string; kind: 'models' | 'animations'; filename: string; display_name: string; bytes: number; status: VrmAssetsStatusSnapshot }> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': encodeURIComponent(file.name || 'avatar.vrm'),
+        'X-Amadeus-Request': '1',
+      },
+      body: file,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `VRM import failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as {
+      imported_id: string;
+      kind: 'models' | 'animations';
+      filename: string;
+      display_name: string;
+      bytes: number;
+      status: VrmAssetsStatusSnapshot;
+    };
+  }
+
+  static async setActiveVrmAssets(patch: {
+    model_id?: string | null;
+    animation_id?: string | null;
+  }): Promise<VrmAssetsStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed updating VRM selection (HTTP ${res.status})`);
+    }
+    return (await res.json()) as VrmAssetsStatusSnapshot;
+  }
+
+  static async deleteVrmAsset(
+    kind: 'models' | 'animations',
+    assetId: string,
+  ): Promise<VrmAssetsStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/${kind}/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed deleting VRM asset (HTTP ${res.status})`);
+    }
+    return (await res.json()) as VrmAssetsStatusSnapshot;
+  }
+
+  static async getLive2DStatus(): Promise<Live2DStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/avatars/live2d/status`);
+      if (res.ok) return (await res.json()) as Live2DStatusSnapshot;
+    } catch {
+      // ignore offline
+    }
+    return null;
+  }
+
+  static async importLive2DRuntime(
+    file: File,
+    options?: { allowUnverified?: boolean },
+  ): Promise<Live2DRuntimeImportResult> {
+    const qs = options?.allowUnverified ? '?allow_unverified=true' : '';
+    const res = await fetch(`${BACKEND_URL}/api/avatars/live2d/runtime/import${qs}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Live2D-Filename': encodeURIComponent(file.name || 'live2dcubismcore.min.js'),
+        ...(options?.allowUnverified ? { 'X-Allow-Unverified-Runtime': 'true' } : {}),
+        'X-Amadeus-Request': '1',
+      },
+      body: file,
+    });
+    if (res.status === 409) {
+      const data = await res.json().catch(() => null);
+      if (data?.code === 'unverified_runtime_hash' && typeof data?.sha256 === 'string') {
+        return {
+          ok: false,
+          needsConfirmation: true,
+          sha256: data.sha256,
+          detail: data.detail || 'Unverified Live2D runtime hash.',
+        };
+      }
+      throw new Error(data?.detail || 'Live2D runtime verification conflict (HTTP 409)');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Live2D runtime import failed (HTTP ${res.status})`);
+    }
+    const payload = (await res.json()) as { ok: true; status: Live2DStatusSnapshot };
+    return { ok: true, status: payload.status };
+  }
+
+  static async deleteLive2DRuntime(): Promise<Live2DStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/live2d/runtime`, {
+      method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed removing Live2D runtime (HTTP ${res.status})`);
+    }
+    return (await res.json()) as Live2DStatusSnapshot;
+  }
+
+  static async fetchLive2DRuntimeBuffer(revision = 1): Promise<{ buffer: ArrayBuffer; sha256Header: string }> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/live2d/runtime?v=${revision}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed loading Live2D runtime (HTTP ${res.status})`);
+    }
+    const sha256Header = (res.headers.get('X-Live2D-Runtime-SHA256') || '').toLowerCase();
+    const buffer = await res.arrayBuffer();
+    return { buffer, sha256Header };
+  }
+
+  static async importLive2DModelZip(file: File): Promise<{ ok: true; model: Live2DModelInfo; status: Live2DStatusSnapshot }> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/live2d/models/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Live2D-Filename': encodeURIComponent(file.name || 'live2d_model.zip'),
+        'X-Amadeus-Request': '1',
+      },
+      body: file,
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Live2D ZIP import failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { ok: true; model: Live2DModelInfo; status: Live2DStatusSnapshot };
+  }
+
+  static async setActiveLive2DModel(
+    modelId: string | null,
+    modelFile?: string | null,
+  ): Promise<Live2DStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/live2d/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+      body: JSON.stringify({
+        model_id: modelId,
+        ...(modelFile !== undefined ? { model_file: modelFile } : {}),
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed selecting Live2D model (HTTP ${res.status})`);
+    }
+    return (await res.json()) as Live2DStatusSnapshot;
+  }
+
+  static async deleteLive2DModel(modelId: string): Promise<Live2DStatusSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/avatars/live2d/models/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Amadeus-Request': '1' },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed removing Live2D model (HTTP ${res.status})`);
+    }
+    return (await res.json()) as Live2DStatusSnapshot;
+  }
+
+  static async fetchLive2DAssetBuffer(modelId: string, relPath: string, revision = 1): Promise<ArrayBuffer> {
+    const encodedPath = relPath
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    const res = await fetch(`${BACKEND_URL}/api/assets/live2d/${encodeURIComponent(modelId)}/${encodedPath}?v=${revision}`);
+    if (!res.ok) {
+      throw new Error(`Failed loading Live2D asset "${relPath}" (HTTP ${res.status})`);
+    }
+    return await res.arrayBuffer();
+  }
 }
+
+export interface VrmAssetItem {
+  id: string;
+  kind: 'models' | 'animations';
+  filename: string;
+  display_name: string;
+  bytes: number;
+  updated_at: number;
+  url: string;
+}
+
+export interface VrmAssetsStatusSnapshot {
+  active_model_id: string | null;
+  active_model_url: string | null;
+  active_animation_id: string | null;
+  active_animation_url: string | null;
+  revision: number;
+  models: VrmAssetItem[];
+  animations: VrmAssetItem[];
+}
+
+export interface Live2DRuntimeInfo {
+  installed: boolean;
+  runtime_kind: 'cubism_core' | 'purism_core';
+  display_name: string | null;
+  sha256: string | null;
+  verification_status: 'verified' | 'user_trusted' | 'missing' | string;
+  sdk_label: string | null;
+  bytes: number;
+  imported_at: number;
+  url: string | null;
+}
+
+export interface Live2DModelEntry {
+  model_file: string;
+  name: string;
+  moc_version: number;
+  texture_count: number;
+  has_physics: boolean;
+  expressions: string[];
+  motion_groups: Record<string, number>;
+  motion_count: number;
+  hit_areas: string[];
+}
+
+export interface Live2DModelInfo {
+  id: string;
+  display_name: string;
+  bytes: number;
+  file_count: number;
+  active_model_file: string;
+  model_url: string | null;
+  entries: Live2DModelEntry[];
+  moc_version: number;
+  has_physics: boolean;
+  expressions: string[];
+  motion_groups: Record<string, number>;
+  motion_count: number;
+  hit_areas: string[];
+  imported_at: number;
+}
+
+export interface Live2DStatusSnapshot {
+  revision: number;
+  runtime: Live2DRuntimeInfo;
+  supported_runtime_kinds: string[];
+  active_model_id: string | null;
+  active_model: Live2DModelInfo | null;
+  models: Live2DModelInfo[];
+  storage_dir: string;
+  limits: {
+    max_zip_mb: number;
+    max_uncompressed_mb: number;
+    max_files: number;
+  };
+}
+
+export type Live2DRuntimeImportResult =
+  | { ok: true; status: Live2DStatusSnapshot }
+  | { ok: false; needsConfirmation: true; sha256: string; detail: string };

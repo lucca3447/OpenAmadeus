@@ -9,9 +9,11 @@ import {
 } from './sidecarConfig';
 
 export type SidecarState = 'starting' | 'ready' | 'error' | 'stopped';
+export type SidecarStage = 'launching' | 'waiting_health' | 'ready' | 'error' | 'stopped';
 
 export interface SidecarStatus {
   state: SidecarState;
+  stage?: SidecarStage;
   backendUrl: string;
   dataDir: string;
   logPath: string;
@@ -100,6 +102,7 @@ export class SidecarManager {
     this.backendUrl = `http://127.0.0.1:${opts.backendPort}`;
     this.status = {
       state: 'starting',
+      stage: 'launching',
       backendUrl: this.backendUrl,
       dataDir: opts.dataDir,
       logPath: opts.logPath,
@@ -124,7 +127,7 @@ export class SidecarManager {
     if (this.opts.attachExisting && (await probeAmadeusHealth(this.backendUrl, 1200))) {
       logger.info('sidecar', `Attached to existing OpenAmadeus backend at ${this.backendUrl}`);
       this.owned = false;
-      this.setStatus({ state: 'ready', pid: null, error: null });
+      this.setStatus({ state: 'ready', stage: 'ready', pid: null, error: null });
       return this.getStatus();
     }
 
@@ -138,7 +141,7 @@ export class SidecarManager {
     if (resolved.kind === 'python' && resolved.args[0] && !fs.existsSync(resolved.args[0])) {
       const msg = `Sidecar launcher script not found: ${resolved.args[0]}`;
       logger.error('sidecar', msg);
-      this.setStatus({ state: 'error', pid: null, error: msg });
+      this.setStatus({ state: 'error', stage: 'error', pid: null, error: msg });
       return this.getStatus();
     }
 
@@ -172,7 +175,7 @@ export class SidecarManager {
     this.owned = true;
     this.stopping = false;
     this.stderrTail.length = 0;
-    this.setStatus({ state: 'starting', pid: child.pid ?? null, error: null });
+    this.setStatus({ state: 'starting', stage: 'waiting_health', pid: child.pid ?? null, error: null });
 
     logger.attachStream(child.stdout, 'sidecar:out', 'INFO');
     logger.attachStream(child.stderr, 'sidecar:err', 'INFO', (line) => {
@@ -189,7 +192,7 @@ export class SidecarManager {
       earlyExitError = msg;
       logger.error('sidecar', msg);
       if (!this.stopping) {
-        this.setStatus({ state: 'error', pid: null, error: msg });
+        this.setStatus({ state: 'error', stage: 'error', pid: null, error: msg });
       }
     });
 
@@ -203,9 +206,9 @@ export class SidecarManager {
         const msg = `Sidecar exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'})${tail ? `: ${tail}` : ''}`;
         earlyExitError = msg;
         logger.error('sidecar', msg);
-        this.setStatus({ state: 'error', pid: null, error: msg });
+        this.setStatus({ state: 'error', stage: 'error', pid: null, error: msg });
       } else {
-        this.setStatus({ state: 'stopped', pid: null });
+        this.setStatus({ state: 'stopped', stage: 'stopped', pid: null });
       }
     });
 
@@ -222,7 +225,7 @@ export class SidecarManager {
       }
       if (await probeAmadeusHealth(this.backendUrl, 1200)) {
         logger.info('sidecar', `FastAPI sidecar ready at ${this.backendUrl} (PID ${child.pid ?? 'unknown'})`);
-        this.setStatus({ state: 'ready', pid: child.pid ?? null, error: null });
+        this.setStatus({ state: 'ready', stage: 'ready', pid: child.pid ?? null, error: null });
         return this.getStatus();
       }
       await sleep(delayMs);
@@ -231,7 +234,7 @@ export class SidecarManager {
 
     const timeoutMsg = `Sidecar did not respond on ${this.backendUrl}/api/health within ${Math.round((this.opts.coldStartTimeoutMs ?? DEFAULT_COLD_START_TIMEOUT_MS) / 1000)}s`;
     logger.error('sidecar', timeoutMsg);
-    this.setStatus({ state: 'error', error: timeoutMsg });
+    this.setStatus({ state: 'error', stage: 'error', error: timeoutMsg });
     return this.getStatus();
   }
 
@@ -247,14 +250,14 @@ export class SidecarManager {
 
     const proc = this.child;
     if (!proc || !this.owned) {
-      this.setStatus({ state: 'stopped', pid: null });
+      this.setStatus({ state: 'stopped', stage: 'stopped', pid: null });
       return;
     }
 
     const pid = proc.pid;
     if (proc.exitCode !== null || proc.signalCode !== null) {
       this.child = null;
-      this.setStatus({ state: 'stopped', pid: null });
+      this.setStatus({ state: 'stopped', stage: 'stopped', pid: null });
       return;
     }
 
@@ -300,7 +303,7 @@ export class SidecarManager {
     }
 
     this.child = null;
-    this.setStatus({ state: 'stopped', pid: null });
+    this.setStatus({ state: 'stopped', stage: 'stopped', pid: null });
     logger.info('sidecar', 'Sidecar shutdown complete.');
   }
 }

@@ -14,3 +14,4 @@ numpy>=1.26.0
 kreuzberg==4.10.4
 Pillow>=10.0.0
 mcp>=2.3.0
+tzdata>=2024.1

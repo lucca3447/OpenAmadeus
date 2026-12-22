@@ -1,7 +1,9 @@
 export type AmadeusSidecarState = 'starting' | 'ready' | 'error' | 'stopped';
+export type AmadeusSidecarStage = 'launching' | 'waiting_health' | 'ready' | 'error' | 'stopped';
 
 export interface AmadeusSidecarStatus {
   state: AmadeusSidecarState;
+  stage?: AmadeusSidecarStage;
   backendUrl: string;
   dataDir: string;
   logPath: string;
@@ -46,6 +48,7 @@ export interface DesktopCaptureSourcesRequest {
 
 export interface DesktopCompanionState {
   callState: 'incoming' | 'connected' | 'disconnected';
+  personaId?: string;
   personaName: string;
   emotion: string;
   pose: string;
@@ -79,7 +82,17 @@ export interface DesktopCompanionState {
     depthCount?: number;
     customManifest: unknown;
   };
-  avatarRenderer?: 'sprite_2d' | 'sprite_25d';
+  avatarRenderer?: 'sprite_2d' | 'sprite_25d' | 'vrm_3d' | 'live2d';
+  vrmRevision?: number;
+  live2dRevision?: number;
+  affectState?: {
+    pleasure: number;
+    arousal: number;
+    dominance: number;
+    rapport: number;
+    stageLabel: string;
+    tsundereActive: boolean;
+  } | null;
 }
 
 export type DesktopCompanionAction =
@@ -89,6 +102,7 @@ export type DesktopCompanionAction =
   | { type: 'send-message'; text: string }
   | { type: 'react-screen' }
   | { type: 'cycle-proactive' }
+  | { type: 'request-state' }
   | { type: 'exit' };
 
 export interface DesktopUpdateInfo {
@@ -128,6 +142,7 @@ export interface AmadeusDesktopBridge {
   toggleCompanionMode(): Promise<boolean>;
   setCompanionMode(active: boolean): Promise<boolean>;
   getCompanionMode(): Promise<boolean>;
+  getCompanionState?(): Promise<DesktopCompanionState | null>;
   onCompanionModeChanged(listener: (active: boolean) => void): () => void;
   sendCompanionState(state: DesktopCompanionState): void;
   onCompanionState(listener: (state: DesktopCompanionState) => void): () => void;

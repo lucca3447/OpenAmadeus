@@ -27,6 +27,7 @@ import {
   VoiceEngineStatus,
 } from '../types/amadeus';
 import type { AvatarRendererKind } from '../types/avatar';
+import type { SpeechToFaceDriverPreference } from '../services/avatar/types';
 import { SpeechService } from '../services/speechService';
 import { findEnabledGroqKey } from '../services/llmCatalog';
 import {
@@ -65,6 +66,8 @@ interface SettingsModalProps {
   onSaveDefaultCamera?: (camera: 'auto' | 'closeup' | 'medium' | 'full') => void;
   avatarRenderer?: AvatarRendererKind;
   onSelectAvatarRenderer?: (renderer: AvatarRendererKind) => void;
+  speechDriverPreference?: SpeechToFaceDriverPreference;
+  onSelectSpeechDriver?: (driver: SpeechToFaceDriverPreference) => void;
   lang?: string;
   uiLang?: AppLanguage;
   onChangeUiLang?: (lang: AppLanguage) => void;
@@ -81,6 +84,8 @@ interface SettingsModalProps {
   onSelectPersona?: (personaId: string) => void;
   onPersonasUpdated?: (deletedPersonaId?: string) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
+  onVrmUpdated?: (status: import('../services/backendService').VrmAssetsStatusSnapshot) => void;
+  onLive2DUpdated?: (status: import('../services/backendService').Live2DStatusSnapshot) => void;
   onReopenOnboarding?: () => void;
 }
 
@@ -113,6 +118,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveDefaultCamera,
   avatarRenderer = 'sprite_25d',
   onSelectAvatarRenderer,
+  speechDriverPreference = 'auto',
+  onSelectSpeechDriver,
   lang,
   uiLang,
   onChangeUiLang,
@@ -129,6 +136,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectPersona,
   onPersonasUpdated,
   onSpritesUpdated,
+  onVrmUpdated,
+  onLive2DUpdated,
   onReopenOnboarding,
 }) => {
   const ui = getUiText(uiLang || lang);
@@ -603,7 +612,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onSaveDefaultCamera={onSaveDefaultCamera}
                 avatarRenderer={avatarRenderer}
                 onSelectAvatarRenderer={onSelectAvatarRenderer}
+                speechDriverPreference={speechDriverPreference}
+                onSelectSpeechDriver={onSelectSpeechDriver}
                 onSpritesUpdated={onSpritesUpdated}
+                onVrmUpdated={onVrmUpdated}
+                onLive2DUpdated={onLive2DUpdated}
                 onOpenStorage={() => setActiveSection('system')}
               />
             )}

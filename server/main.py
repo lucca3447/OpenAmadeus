@@ -35,6 +35,8 @@ _CSRF_ACTION_PREFIXES = (
     "/voice/unload",
     "/api/sprites/",
     "/sprites/",
+    "/api/avatars/",
+    "/avatars/",
     "/api/llm/",
     "/llm/",
     "/api/sensors/release-vram",
@@ -78,6 +80,7 @@ app.add_middleware(
         "X-TTS-Handshake-Ms",
         "X-TTS-VRAM-Action",
         "Content-Disposition",
+        "X-Live2D-Runtime-SHA256",
     ],
 )
 

@@ -1,9 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 export type SidecarState = 'starting' | 'ready' | 'error' | 'stopped';
+export type SidecarStage = 'launching' | 'waiting_health' | 'ready' | 'error' | 'stopped';
 
 export interface AmadeusSidecarStatus {
   state: SidecarState;
+  stage?: SidecarStage;
   backendUrl: string;
   dataDir: string;
   logPath: string;
@@ -29,7 +31,7 @@ function subscribeChannel<T>(channel: string, listener: (payload: T) => void): (
 const backendUrl = readArg('--amadeus-backend-url=', 'http://127.0.0.1:8000');
 const dataDir = readArg('--amadeus-data-dir=', '');
 const logPath = readArg('--amadeus-log-path=', '');
-const appVersion = readArg('--amadeus-app-version=', '0.7.3');
+const appVersion = readArg('--amadeus-app-version=', '0.8.0');
 
 contextBridge.exposeInMainWorld('amadeusDesktop', {
   isDesktop: true as const,
@@ -76,6 +78,7 @@ contextBridge.exposeInMainWorld('amadeusDesktop', {
   setCompanionMode: (active: boolean): Promise<boolean> =>
     ipcRenderer.invoke('amadeus:set-companion-mode', active),
   getCompanionMode: (): Promise<boolean> => ipcRenderer.invoke('amadeus:get-companion-mode'),
+  getCompanionState: (): Promise<unknown> => ipcRenderer.invoke('amadeus:get-companion-state'),
   onCompanionModeChanged: (listener: (active: boolean) => void): (() => void) =>
     subscribeChannel('amadeus:companion-mode-changed', listener),
   sendCompanionState: (state: unknown) => {

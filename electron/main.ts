@@ -361,6 +361,7 @@ function setCompanionMode(active: boolean): boolean {
     logger?.info('electron', 'Switched to Floating Companion Mode.');
   } else {
     companionDragState = null;
+    lastCompanionState = null;
     if (companionWindow && !companionWindow.isDestroyed()) {
       companionWindow.setFocusable(false);
       savedCompanionBounds = companionWindow.getBounds();
@@ -594,6 +595,13 @@ function createMainWindow(ctx: RuntimeContext): BrowserWindow {
     rebuildTrayMenu();
   });
 
+  win.webContents.on('did-finish-load', () => {
+    const currentStatus = sidecar?.getStatus();
+    if (currentStatus) {
+      safeSend(win, 'amadeus:sidecar-status', currentStatus);
+    }
+  });
+
   win.on('show', rebuildTrayMenu);
   win.on('hide', rebuildTrayMenu);
   win.on('minimize', rebuildTrayMenu);
@@ -718,6 +726,7 @@ function registerIpcHandlers(): void {
     setCompanionMode(Boolean(active)),
   );
   ipcMain.handle('amadeus:get-companion-mode', () => companionModeActive);
+  ipcMain.handle('amadeus:get-companion-state', () => lastCompanionState);
 
   ipcMain.on('amadeus:companion-state', (_event, state: unknown) => {
     lastCompanionState = state;

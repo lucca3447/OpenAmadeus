@@ -1,4 +1,11 @@
 import type { AudioTurnMetrics } from '../types/amadeus';
+import type { AvatarRendererKind } from '../types/avatar';
+import type {
+  SpeechToFaceDriver,
+  SpeechToFaceDriverInfo,
+  SpeechToFaceDriverPreference,
+  SpeechToFaceFrame,
+} from './avatar/types';
 import {
   applyAffectProsody,
   formatEdgeRatePercent,
@@ -8,7 +15,7 @@ import {
   normalizeTranscriptLore,
   encodePcm16Wav,
 } from './speechDsp';
-import { SpeechAudioEngine } from './speech/audioEngine';
+import { SpeechAudioEngine, type SpeechFrameCallback } from './speech/audioEngine';
 import { MicCaptureController } from './speech/micCapture';
 import { SpeechPlaybackController } from './speech/playbackController';
 import { createSentenceSpeaker } from './speech/sentenceSpeaker';
@@ -84,6 +91,26 @@ export class SpeechService {
     audioEngine.setLipSync2dAvailable(available);
   }
 
+  static setCallableLipsyncAvailable(available: boolean): void {
+    audioEngine.setCallableLipsyncAvailable(available);
+  }
+
+  static setSpeechDriverPreference(preference: SpeechToFaceDriverPreference): void {
+    audioEngine.setSpeechDriverPreference(preference);
+  }
+
+  static getSpeechDriverPreference(): SpeechToFaceDriverPreference {
+    return audioEngine.getSpeechDriverPreference();
+  }
+
+  static setActiveAvatarRenderer(renderer: AvatarRendererKind): void {
+    audioEngine.setActiveAvatarRenderer(renderer);
+  }
+
+  static getSpeechDriverInfos(): SpeechToFaceDriverInfo[] {
+    return audioEngine.getSpeechDriverInfos();
+  }
+
   static getMicAnalyser(): AnalyserNode | null {
     return micCapture.getMicAnalyser();
   }
@@ -137,6 +164,22 @@ export class SpeechService {
 
   static addLipSyncListener(cb: LipSyncCallback): () => void {
     return audioEngine.addLipSyncListener(cb);
+  }
+
+  static registerSpeechToFaceDriver(driver: SpeechToFaceDriver): void {
+    audioEngine.registerSpeechToFaceDriver(driver);
+  }
+
+  static unregisterSpeechToFaceDriver(driverId: string): void {
+    audioEngine.unregisterSpeechToFaceDriver(driverId);
+  }
+
+  static getLatestSpeechFrame(): SpeechToFaceFrame | null {
+    return audioEngine.getLatestSpeechFrame();
+  }
+
+  static addSpeechFrameListener(cb: SpeechFrameCallback): () => void {
+    return audioEngine.addSpeechFrameListener(cb);
   }
 
   static speak(text: string, options: SpeakOptions = {}): Promise<void> {

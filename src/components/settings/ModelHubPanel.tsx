@@ -67,6 +67,8 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     SpeechService.setLocalSttAvailable(localStt);
     const lipsyncReady = data.items.find((i) => i.id === 'lipsync_2d')?.installed ?? false;
     SpeechService.setLipSync2dAvailable(lipsyncReady);
+    const callableReady = data.items.find((i) => i.id === 'callable_lipsync_tiny')?.installed ?? false;
+    SpeechService.setCallableLipsyncAvailable(callableReady);
     onCatalogUpdatedRef.current?.(data);
   }, []);
 

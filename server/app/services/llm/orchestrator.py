@@ -688,12 +688,25 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 with memory_store.connection_scope():
                     tts_resp = None
                     if is_system_event:
+                        req_tz = getattr(req, "clientTimezone", None)
                         clean_text, emotion = _offline_system_event_reply(
-                            system_event, history_turns, gap_seconds, last_session_topic, req.lang or "pt", persona=persona
+                            system_event,
+                            history_turns,
+                            gap_seconds,
+                            last_session_topic,
+                            req.lang or "pt",
+                            persona=persona,
+                            client_timezone=req_tz,
                         )
                         if canonical_voice:
                             tts_resp, _ = _offline_system_event_reply(
-                                system_event, history_turns, gap_seconds, last_session_topic, "ja", persona=persona
+                                system_event,
+                                history_turns,
+                                gap_seconds,
+                                last_session_topic,
+                                "ja",
+                                persona=persona,
+                                client_timezone=req_tz,
                             )
                         learned = None
                     else:

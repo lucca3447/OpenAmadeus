@@ -26,15 +26,11 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion designed to 
 - **v0.7.1:** Consolidated memory and vector storage into a single ACID `sqlite-vec` database (`amadeus.db`) with idempotent legacy migration and simplified `.zip` backups, expanded document ingestion with Kreuzberg, and hardened the release supply chain (hash-pinned Python sidecar, SHA-pinned CI workflows, Trivy security gates, and attested Windows releases).
 - **v0.7.2:** Added the Living 2.5D WebGL2 sprite renderer (`lipsync-2d` ONNX Web Worker + optional CPU `.depth.png` relief maps, 0 GB neural VRAM), Character Cards V2/V3 (`.png`/`.charx`) import/export, silent collapsible `<think>` reasoning display isolated from TTS, opt-in `amadeus-mcp` server for external coding assistants, and SHA-256 Model Hub verification.
 - **v0.7.3:** Refined the trilingual persona architecture (native PT/EN/JA prompts, compact dynamic telemetry with rapport tiers and hiatus regimes, cooldown-gated selective lorebook, contrastive voice exemplars with multilingual retrieval isolation, full Character Card V3 `extensions.openamadeus` round-trip, and automated deterministic persona hard-fail evaluations).
+- **v0.8.0:** Delivered the 60 FPS 4-layer `AvatarBehaviorEngine` (0 GB neural VRAM), early 3D VRM stage (WIP; `@pixiv/three-vrm`, `.vrma` crossfade, Raycaster touch zones), isolated clean-room WebGL2 Live2D stage (`<iframe sandbox="allow-scripts">`, SHA-256 verified Cubism Core 4/5/6, quick variant switching), pluggable CPU Speech-to-Face cascade (`callable-lipsync` via Model Hub → `HeadAudio` → `wLipSync` → `Formant`), unified **Avatar Studio** UI, and the VRM 1.0 ARKit-52 guide ([docs/AVATAR_STUDIO_GUIDE.md](AVATAR_STUDIO_GUIDE.md)).
 
 ---
 
 ## Upcoming Releases
-
-### v0.8.0 — Next-Gen Avatar Studio & Expressive Behavior Engine
-- Unified **Avatar Studio** supporting multiple pluggable visual stages (2D sprites, Live2D, and 3D VRM) with local user import.
-- Continuous behavior engine driving natural eye contact, subtle micro-expressions, organic idle routines, and interactive reactions tied to emotional state and rapport.
-- Custom anime-inspired 3D stylization designed to run smoothly without competing for local AI VRAM.
 
 ### v0.9.0 — Faster Offline Speech & Study Workflows
 - Expanded CPU-friendly offline speech recognition and lightweight voice synthesis options in the Model Hub.

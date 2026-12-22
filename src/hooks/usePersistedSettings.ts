@@ -8,6 +8,7 @@ import {
   VoiceSettings,
 } from '../types/amadeus';
 import type { AvatarRendererKind } from '../types/avatar';
+import type { SpeechToFaceDriverPreference } from '../services/avatar/types';
 import {
   AIProvider,
   AIStatus,
@@ -181,8 +182,30 @@ export function usePersistedSettings({
 
   const [avatarRenderer, setAvatarRenderer] = useState<AvatarRendererKind>(() => {
     const saved = safeGet('amadeus_avatar_renderer');
-    return saved === 'sprite_2d' ? 'sprite_2d' : 'sprite_25d';
+    if (saved === 'sprite_2d' || saved === 'vrm_3d' || saved === 'live2d') return saved;
+    return 'sprite_25d';
   });
+
+  const [speechDriverPreference, setSpeechDriverPreference] = useState<SpeechToFaceDriverPreference>(() => {
+    const saved = safeGet('amadeus_speech_driver');
+    if (
+      saved === 'headaudio' ||
+      saved === 'wlipsync' ||
+      saved === 'callable_lipsync' ||
+      saved === 'formant'
+    ) {
+      return saved;
+    }
+    return 'auto';
+  });
+
+  useEffect(() => {
+    SpeechService.setActiveAvatarRenderer(avatarRenderer);
+  }, [avatarRenderer]);
+
+  useEffect(() => {
+    SpeechService.setSpeechDriverPreference(speechDriverPreference);
+  }, [speechDriverPreference]);
 
   const [scanlines, setScanlines] = useState<boolean>(() => safeGet('amadeus_scanlines') === 'true');
   const [showEmotionHud, setShowEmotionHud] = useState<boolean>(() => {
@@ -404,6 +427,11 @@ export function usePersistedSettings({
     safeSet('amadeus_avatar_renderer', renderer);
   }, []);
 
+  const handleSelectSpeechDriver = useCallback((driver: SpeechToFaceDriverPreference) => {
+    setSpeechDriverPreference(driver);
+    safeSet('amadeus_speech_driver', driver);
+  }, []);
+
   const handleSwitchViewMode = useCallback((mode: 'terminal' | 'call') => {
     setViewMode(mode);
     safeSet('amadeus_view_mode', mode);
@@ -603,6 +631,7 @@ export function usePersistedSettings({
     voiceSettings,
     defaultCamera,
     avatarRenderer,
+    speechDriverPreference,
     scanlines,
     showEmotionHud,
     showThinkingBubble,
@@ -622,6 +651,7 @@ export function usePersistedSettings({
     handleSelectModel,
     handleSaveDefaultCamera,
     handleSelectAvatarRenderer,
+    handleSelectSpeechDriver,
     handleSwitchViewMode,
     handleToggleSidebar,
     handleSaveApiKey,

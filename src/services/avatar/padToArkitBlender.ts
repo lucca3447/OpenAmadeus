@@ -1,0 +1,321 @@
+import type { CanonicalEmotion, Emotion } from '../../types/amadeus';
+import { normalizeEmotion } from '../spriteCatalog.ts';
+import { filterSpeechArkitBlendshapes } from './speechToFaceFilters.ts';
+import {
+  ARKIT_52_NAMES,
+  clamp01,
+  clampRange,
+  createZeroArkitBlendshapes,
+  createZeroVisemes,
+  type ArkitBlendshapeMap,
+  type ArkitBlendshapeName,
+  type BehaviorAffectSignal,
+  type SpeechToFaceFrame,
+  type VrmVisemeMap,
+} from './types.ts';
+
+/**
+ * 24x4 PAD+Rapport Mood Floor matrix (adapted in AGPL-3.0 spirit from Animama's PAD->ARKit mapping).
+ * Columns: [pleasure (-1..1), arousal (-1..1), dominance (-1..1), rapportCentered (-0.5..0.5)].
+ */
+export const PAD_ARKIT_MATRIX: ReadonlyArray<
+  readonly [ArkitBlendshapeName, number, number, number, number]
+> = [
+  ['mouthSmileLeft', 0.42, 0.06, 0.04, 0.22],
+  ['mouthSmileRight', 0.42, 0.06, 0.04, 0.22],
+  ['cheekSquintLeft', 0.28, 0.08, 0.0, 0.16],
+  ['cheekSquintRight', 0.28, 0.08, 0.0, 0.16],
+  ['mouthFrownLeft', -0.4, -0.05, -0.08, -0.1],
+  ['mouthFrownRight', -0.4, -0.05, -0.08, -0.1],
+  ['browInnerUp', -0.26, 0.14, -0.24, 0.05],
+  ['browDownLeft', -0.22, 0.2, 0.26, -0.14],
+  ['browDownRight', -0.22, 0.2, 0.26, -0.14],
+  ['browOuterUpLeft', 0.14, 0.24, -0.06, 0.08],
+  ['browOuterUpRight', 0.14, 0.24, -0.06, 0.08],
+  ['eyeWideLeft', 0.05, 0.34, -0.06, 0.0],
+  ['eyeWideRight', 0.05, 0.34, -0.06, 0.0],
+  ['eyeSquintLeft', -0.12, 0.12, 0.22, 0.08],
+  ['eyeSquintRight', -0.12, 0.12, 0.22, 0.08],
+  ['noseSneerLeft', -0.24, 0.16, 0.18, -0.12],
+  ['noseSneerRight', -0.24, 0.16, 0.18, -0.12],
+  ['mouthPressLeft', -0.14, 0.12, 0.18, -0.06],
+  ['mouthPressRight', -0.14, 0.12, 0.18, -0.06],
+  ['mouthPucker', -0.05, 0.1, 0.08, 0.06],
+  ['mouthDimpleLeft', 0.18, 0.04, 0.14, 0.12],
+  ['mouthDimpleRight', 0.18, 0.04, 0.14, 0.12],
+  ['mouthShrugUpper', -0.16, 0.08, 0.12, -0.08],
+  ['jawOpen', 0.04, 0.16, -0.04, 0.0],
+] as const;
+
+type EmotionPeakMap = Partial<Record<ArkitBlendshapeName, number>>;
+
+/** Reactive peak deltas for all 14 canonical OpenAmadeus emotions. */
+const CANONICAL_EMOTION_PEAKS: Record<CanonicalEmotion, EmotionPeakMap> = {
+  neutral: {},
+  happy: {
+    mouthSmileLeft: 0.65,
+    mouthSmileRight: 0.65,
+    cheekSquintLeft: 0.45,
+    cheekSquintRight: 0.45,
+    browOuterUpLeft: 0.18,
+    browOuterUpRight: 0.18,
+  },
+  wink: {
+    eyeBlinkRight: 0.95,
+    cheekSquintRight: 0.45,
+    mouthSmileLeft: 0.52,
+    mouthSmileRight: 0.62,
+    browOuterUpLeft: 0.24,
+  },
+  annoyed: {
+    browDownLeft: 0.68,
+    browDownRight: 0.68,
+    eyeSquintLeft: 0.34,
+    eyeSquintRight: 0.34,
+    noseSneerLeft: 0.28,
+    noseSneerRight: 0.28,
+    mouthFrownLeft: 0.32,
+    mouthFrownRight: 0.32,
+    mouthPressLeft: 0.36,
+    mouthPressRight: 0.36,
+  },
+  worried: {
+    browInnerUp: 0.64,
+    browDownLeft: 0.18,
+    browDownRight: 0.18,
+    eyeWideLeft: 0.24,
+    eyeWideRight: 0.24,
+    mouthFrownLeft: 0.38,
+    mouthFrownRight: 0.38,
+    mouthStretchLeft: 0.2,
+    mouthStretchRight: 0.2,
+  },
+  sad: {
+    browInnerUp: 0.72,
+    mouthFrownLeft: 0.58,
+    mouthFrownRight: 0.58,
+    mouthShrugLower: 0.28,
+    eyeSquintLeft: 0.16,
+    eyeSquintRight: 0.16,
+  },
+  stern: {
+    browDownLeft: 0.58,
+    browDownRight: 0.58,
+    eyeSquintLeft: 0.28,
+    eyeSquintRight: 0.28,
+    mouthPressLeft: 0.48,
+    mouthPressRight: 0.48,
+    mouthRollLower: 0.18,
+  },
+  blushing: {
+    browInnerUp: 0.34,
+    cheekSquintLeft: 0.32,
+    cheekSquintRight: 0.32,
+    mouthPucker: 0.24,
+    mouthPressLeft: 0.22,
+    mouthPressRight: 0.22,
+    mouthSmileLeft: 0.18,
+    mouthSmileRight: 0.18,
+  },
+  thinking: {
+    browDownLeft: 0.32,
+    browOuterUpRight: 0.34,
+    eyeSquintLeft: 0.22,
+    mouthPressLeft: 0.26,
+    mouthPressRight: 0.18,
+    mouthLeft: 0.18,
+  },
+  eyes_closed: {
+    eyeBlinkLeft: 1.0,
+    eyeBlinkRight: 1.0,
+    mouthSmileLeft: 0.12,
+    mouthSmileRight: 0.12,
+  },
+  surprised: {
+    browInnerUp: 0.75,
+    browOuterUpLeft: 0.7,
+    browOuterUpRight: 0.7,
+    eyeWideLeft: 0.78,
+    eyeWideRight: 0.78,
+    jawOpen: 0.42,
+  },
+  holding_back_tears: {
+    browInnerUp: 0.82,
+    eyeSquintLeft: 0.48,
+    eyeSquintRight: 0.48,
+    mouthFrownLeft: 0.52,
+    mouthFrownRight: 0.52,
+    mouthPressLeft: 0.38,
+    mouthPressRight: 0.38,
+    mouthShrugLower: 0.42,
+  },
+  disdain: {
+    browDownLeft: 0.36,
+    browOuterUpRight: 0.28,
+    eyeSquintLeft: 0.44,
+    eyeSquintRight: 0.44,
+    noseSneerLeft: 0.42,
+    noseSneerRight: 0.18,
+    mouthDimpleRight: 0.36,
+    mouthFrownLeft: 0.24,
+  },
+  analytical: {
+    browDownLeft: 0.26,
+    browDownRight: 0.18,
+    eyeSquintLeft: 0.24,
+    eyeSquintRight: 0.24,
+    mouthPressLeft: 0.22,
+    mouthPressRight: 0.22,
+  },
+};
+
+/** Clamps VRM 5-viseme weights so their sum never exceeds `maxSum` (default 1.0). */
+export function clampVisemeSum(visemes: VrmVisemeMap, maxSum = 1.0): VrmVisemeMap {
+  const aa = clamp01(visemes.aa);
+  const ih = clamp01(visemes.ih);
+  const ou = clamp01(visemes.ou);
+  const ee = clamp01(visemes.ee);
+  const oh = clamp01(visemes.oh);
+  const total = aa + ih + ou + ee + oh;
+  if (total <= maxSum || total <= 1e-6) {
+    return { aa, ih, ou, ee, oh };
+  }
+  const scale = maxSum / total;
+  return {
+    aa: aa * scale,
+    ih: ih * scale,
+    ou: ou * scale,
+    ee: ee * scale,
+    oh: oh * scale,
+  };
+}
+
+/**
+ * Enforces mandibular exclusivity: never stack emotional `jawOpen` on top of speech `jawOpen` or `aa`/`oh` visemes.
+ * When speech owns the jaw, speech jaw takes precedence and `aa`/`oh` visemes are capped so jaw + viseme never double-open.
+ */
+export function enforceMandibularExclusivity(
+  blendshapes: ArkitBlendshapeMap,
+  speechFrame: SpeechToFaceFrame | null | undefined,
+): { blendshapes: ArkitBlendshapeMap; visemes: VrmVisemeMap } {
+  const out = { ...blendshapes };
+  if (!speechFrame || speechFrame.source === 'silent') {
+    return { blendshapes: out, visemes: createZeroVisemes() };
+  }
+
+  const visemes = clampVisemeSum(speechFrame.visemes, 1.0);
+  const filteredSpeechArkit = filterSpeechArkitBlendshapes(speechFrame.arkit);
+  const speechArkitJaw = filteredSpeechArkit?.jawOpen;
+  const visemeJawProxy = Math.max(visemes.aa, visemes.oh * 0.85, visemes.ee * 0.45, visemes.ih * 0.35);
+
+  // Merge non-jaw lower-face ARKit channels from speech driver additively with clamp
+  if (filteredSpeechArkit) {
+    for (const [k, v] of Object.entries(filteredSpeechArkit)) {
+      if (k === 'jawOpen' || typeof v !== 'number') continue;
+      const key = k as ArkitBlendshapeName;
+      out[key] = clamp01((out[key] ?? 0) + v);
+    }
+  }
+
+  const hasSpeechJaw =
+    (typeof speechArkitJaw === 'number' && speechArkitJaw > 0.01) || visemeJawProxy > 0.01;
+
+  if (hasSpeechJaw) {
+    // Exclusivity: replace (do not add) emotional jawOpen with speech jaw
+    const speechJaw = typeof speechArkitJaw === 'number' ? clamp01(speechArkitJaw) : clamp01(visemeJawProxy);
+    out.jawOpen = speechJaw;
+    // Prevent simultaneous ARKit jawOpen + VRM aa/oh double-opening on hybrid rigs
+    const maxOpenViseme = Math.max(0, 1.0 - speechJaw * 0.5);
+    const openSum = visemes.aa + visemes.oh;
+    if (openSum > maxOpenViseme && openSum > 1e-6) {
+      const s = maxOpenViseme / openSum;
+      visemes.aa *= s;
+      visemes.oh *= s;
+    }
+  }
+
+  return { blendshapes: out, visemes: clampVisemeSum(visemes, 1.0) };
+}
+
+/**
+ * Layer 1: Continuous Affect -> ARKit-52 blender.
+ * Combines 24x4 PAD+Rapport Mood Floor with intensity-scaled reactive emotion peaks.
+ */
+export class PadToArkitBlender {
+  private smoothed: ArkitBlendshapeMap = createZeroArkitBlendshapes();
+
+  reset(): void {
+    this.smoothed = createZeroArkitBlendshapes();
+  }
+
+  step(
+    affect: BehaviorAffectSignal | null | undefined,
+    emotion: Emotion,
+    emotionIntensity: number,
+    extraDeltas: Partial<Record<ArkitBlendshapeName, number>> | null,
+    dtSec: number,
+  ): ArkitBlendshapeMap {
+    const dt = clampRange(dtSec, 0, 0.05);
+    const target = createZeroArkitBlendshapes();
+
+    // 1. Mood Floor from (Pleasure, Arousal, Dominance, Rapport)
+    if (affect) {
+      const p = clampRange(affect.pleasure, -1, 1);
+      const a = clampRange(affect.arousal, -1, 1);
+      const d = clampRange(affect.dominance, -1, 1);
+      const rCentered = clampRange(affect.rapport, 0, 1) - 0.5;
+
+      for (let i = 0; i < PAD_ARKIT_MATRIX.length; i++) {
+        const [name, wp, wa, wd, wr] = PAD_ARKIT_MATRIX[i];
+        const raw = p * wp + a * wa + d * wd + rCentered * wr;
+        if (raw > 0) {
+          target[name] = clamp01(target[name] + raw);
+        }
+      }
+
+      if (affect.tsundereActive) {
+        target.browDownLeft = clamp01(target.browDownLeft + 0.16);
+        target.browDownRight = clamp01(target.browDownRight + 0.16);
+        target.mouthPucker = clamp01(target.mouthPucker + 0.14);
+        target.cheekSquintLeft = clamp01(target.cheekSquintLeft + 0.14);
+        target.cheekSquintRight = clamp01(target.cheekSquintRight + 0.14);
+      }
+    }
+
+    // 2. Reactive Emotion Peaks (scaled by intensity)
+    const canonical = normalizeEmotion(emotion);
+    const peaks = CANONICAL_EMOTION_PEAKS[canonical];
+    const intensity = clamp01(emotionIntensity);
+    for (const [k, delta] of Object.entries(peaks)) {
+      if (typeof delta !== 'number') continue;
+      const key = k as ArkitBlendshapeName;
+      target[key] = clamp01(target[key] + delta * intensity);
+    }
+
+    // 3. Optional extra additive deltas (e.g., Layer 4 touch reaction)
+    if (extraDeltas) {
+      for (const [k, delta] of Object.entries(extraDeltas)) {
+        if (typeof delta !== 'number') continue;
+        const key = k as ArkitBlendshapeName;
+        target[key] = clamp01(target[key] + delta);
+      }
+    }
+
+    // 4. Exponential attack (faster) / release (smoother) damping
+    const attackAlpha = 1 - Math.exp(-dt * 12);
+    const releaseAlpha = 1 - Math.exp(-dt * 6.5);
+    const next = createZeroArkitBlendshapes();
+
+    for (let i = 0; i < ARKIT_52_NAMES.length; i++) {
+      const key = ARKIT_52_NAMES[i];
+      const prevVal = this.smoothed[key];
+      const targetVal = target[key];
+      const alpha = targetVal >= prevVal ? attackAlpha : releaseAlpha;
+      const blended = prevVal + (targetVal - prevVal) * alpha;
+      next[key] = clamp01(blended);
+    }
+
+    this.smoothed = next;
+    return { ...next };
+  }
+}

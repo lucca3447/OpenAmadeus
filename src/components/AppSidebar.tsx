@@ -10,7 +10,7 @@ import {
   Database,
 } from 'lucide-react';
 import { CallSession } from '../types/amadeus';
-import { BackendHealth } from '../services/backendService';
+import { BackendConnectionState, BackendHealth } from '../services/backendService';
 import { getUiText, getBcp47Lang } from '../i18n';
 import { OpenAmadeusMark } from './OpenAmadeusBrand';
 
@@ -25,7 +25,7 @@ interface AppSidebarProps {
   onOpenMemory: () => void;
   onOpenSettings: () => void;
   backendHealth?: BackendHealth | null;
-  backendChecked?: boolean;
+  backendState?: BackendConnectionState;
   onRetryBackend?: () => void;
   lang?: string;
 }
@@ -41,7 +41,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onOpenMemory,
   onOpenSettings,
   backendHealth,
-  backendChecked = false,
+  backendState,
   onRetryBackend,
   lang,
 }) => {
@@ -243,26 +243,40 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         </button>
 
         <div className="pt-2 border-t border-amber-900/30 flex items-center justify-between text-[10px] text-zinc-400 px-1 font-mono">
-          {backendHealth ? (
-            <span className="flex items-center gap-1.5">
-              <Database className="w-3 h-3 text-orange-400" />
-              <span>{`SQLITE-VEC (${backendHealth.vectorCount ?? backendHealth.chromaCount})`}</span>
-            </span>
-          ) : backendChecked ? (
-            <button
-              type="button"
-              onClick={onRetryBackend}
-              className="flex items-center gap-1.5 text-rose-400 hover:text-rose-200 transition-colors"
-            >
-              <Database className="w-3 h-3" />
-              <span>{t.backendOffline}</span>
-            </button>
-          ) : (
-            <span className="flex items-center gap-1.5 text-zinc-500">
-              <Database className="w-3 h-3" />
-              <span>...</span>
-            </span>
-          )}
+          {(() => {
+            const effectiveBackendState: BackendConnectionState =
+              backendState ?? (backendHealth ? 'online' : 'offline');
+            if (effectiveBackendState === 'online' && backendHealth) {
+              return (
+                <span className="flex items-center gap-1.5">
+                  <Database className="w-3 h-3 text-orange-400" />
+                  <span>{`SQLITE-VEC (${backendHealth.vectorCount ?? backendHealth.chromaCount})`}</span>
+                </span>
+              );
+            }
+            if (effectiveBackendState === 'starting') {
+              return (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-1.5 text-amber-300/90"
+                >
+                  <span className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)] motion-safe:animate-pulse shrink-0" />
+                  <span>{t.backendStarting}</span>
+                </span>
+              );
+            }
+            return (
+              <button
+                type="button"
+                onClick={onRetryBackend}
+                className="flex items-center gap-1.5 text-rose-400 hover:text-rose-200 transition-colors"
+              >
+                <Database className="w-3 h-3" />
+                <span>{t.backendOffline}</span>
+              </button>
+            );
+          })()}
           <span className="inline-flex items-center gap-1.5 engraved-serif text-[9px] text-orange-400/90 tracking-widest font-bold">
             <OpenAmadeusMark showDockAccent className="w-3.5 h-3.5 shrink-0" />
             <span>OPENAMADEUS</span>
