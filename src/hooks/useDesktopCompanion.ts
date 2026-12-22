@@ -11,7 +11,7 @@ import type {
   MouthState,
 } from '../types/amadeus';
 import type { AvatarRendererKind } from '../types/avatar';
-import type { DesktopCompanionAction } from '../types/desktop';
+import type { DesktopCompanionAction, DesktopCompanionState } from '../types/desktop';
 
 interface UseDesktopCompanionParams {
   callState: 'incoming' | 'connected' | 'disconnected';
@@ -124,11 +124,57 @@ export function useDesktopCompanion({
     };
   }, [bridge]);
 
+  const buildSnapshot = (): DesktopCompanionState => ({
+    callState,
+    personaId,
+    personaName,
+    emotion,
+    pose,
+    camera,
+    cameraMode,
+    mouthState,
+    isSpeaking,
+    isListening,
+    isTranscribing,
+    isProcessing,
+    subtitle,
+    interimTranscript,
+    micError,
+    uiLang,
+    showEmotionHud,
+    screenActive,
+    visionPaused,
+    proactiveMode,
+    proactiveChecking,
+    isGamePaused,
+    nowPlaying,
+    pomodoro,
+    spriteConfig: getSpriteRuntimeConfig(),
+    avatarRenderer,
+    vrmRevision,
+    live2dRevision,
+    affectState: affectState
+      ? {
+          pleasure: affectState.pleasure,
+          arousal: affectState.arousal,
+          dominance: affectState.dominance,
+          rapport: affectState.rapport,
+          stageLabel: affectState.stageLabel,
+          tsundereActive: affectState.tsundereActive,
+        }
+      : null,
+  });
+  const buildSnapshotRef = useRef(buildSnapshot);
+  buildSnapshotRef.current = buildSnapshot;
+
   useEffect(() => {
     if (!bridge) return;
     return bridge.onCompanionAction((action: DesktopCompanionAction) => {
       const current = actionsRef.current;
       switch (action.type) {
+        case 'request-state':
+          bridge.sendCompanionState(buildSnapshotRef.current());
+          break;
         case 'accept-call':
           if (current.callState !== 'connected') current.onAcceptCall();
           break;
@@ -188,47 +234,7 @@ export function useDesktopCompanion({
   // Push compact visual snapshot to Companion window whenever active state changes
   useEffect(() => {
     if (!bridge || !isCompanionMode) return;
-    const spriteConfig = getSpriteRuntimeConfig();
-    bridge.sendCompanionState({
-      callState,
-      personaId,
-      personaName,
-      emotion,
-      pose,
-      camera,
-      cameraMode,
-      mouthState,
-      isSpeaking,
-      isListening,
-      isTranscribing,
-      isProcessing,
-      subtitle,
-      interimTranscript,
-      micError,
-      uiLang,
-      showEmotionHud,
-      screenActive,
-      visionPaused,
-      proactiveMode,
-      proactiveChecking,
-      isGamePaused,
-      nowPlaying,
-      pomodoro,
-      spriteConfig,
-      avatarRenderer,
-      vrmRevision,
-      live2dRevision,
-      affectState: affectState
-        ? {
-            pleasure: affectState.pleasure,
-            arousal: affectState.arousal,
-            dominance: affectState.dominance,
-            rapport: affectState.rapport,
-            stageLabel: affectState.stageLabel,
-            tsundereActive: affectState.tsundereActive,
-          }
-        : null,
-    });
+    bridge.sendCompanionState(buildSnapshotRef.current());
   }, [
     bridge,
     isCompanionMode,

@@ -102,6 +102,7 @@ export type DesktopCompanionAction =
   | { type: 'send-message'; text: string }
   | { type: 'react-screen' }
   | { type: 'cycle-proactive' }
+  | { type: 'request-state' }
   | { type: 'exit' };
 
 export interface DesktopUpdateInfo {
@@ -141,6 +142,7 @@ export interface AmadeusDesktopBridge {
   toggleCompanionMode(): Promise<boolean>;
   setCompanionMode(active: boolean): Promise<boolean>;
   getCompanionMode(): Promise<boolean>;
+  getCompanionState?(): Promise<DesktopCompanionState | null>;
   onCompanionModeChanged(listener: (active: boolean) => void): () => void;
   sendCompanionState(state: DesktopCompanionState): void;
   onCompanionState(listener: (state: DesktopCompanionState) => void): () => void;

@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld('amadeusDesktop', {
   setCompanionMode: (active: boolean): Promise<boolean> =>
     ipcRenderer.invoke('amadeus:set-companion-mode', active),
   getCompanionMode: (): Promise<boolean> => ipcRenderer.invoke('amadeus:get-companion-mode'),
+  getCompanionState: (): Promise<unknown> => ipcRenderer.invoke('amadeus:get-companion-state'),
   onCompanionModeChanged: (listener: (active: boolean) => void): (() => void) =>
     subscribeChannel('amadeus:companion-mode-changed', listener),
   sendCompanionState: (state: unknown) => {
