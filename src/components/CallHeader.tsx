@@ -230,9 +230,9 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
     .join(' • ');
 
   return (
-    <header className="relative z-30 h-14 border-b border-orange-500/30 bg-[#0d0c0e]/95 backdrop-blur-md px-2.5 sm:px-4 flex items-center justify-between gap-2 font-mono select-none min-w-0">
+    <header className="relative z-30 h-14 shrink-0 border-b border-orange-500/30 bg-[#0d0c0e]/95 backdrop-blur-md px-2.5 sm:px-4 flex items-center justify-between gap-2 font-mono select-none min-w-0">
       {/* Left: Sidebar Toggle & OpenAmadeus Clockwork Brand */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
         {onToggleSidebar && viewMode === 'terminal' && (
           <button
             type="button"
@@ -245,9 +245,9 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           </button>
         )}
 
-        <div className="flex flex-col justify-center min-w-0">
-          <OpenAmadeusLockup tight className="h-[22px] sm:h-[32px] w-auto shrink-0" title="OpenAmadeus" />
-          <span className="hidden sm:block text-[8px] text-zinc-400 font-mono leading-none mt-0.5 uppercase tracking-widest truncate max-w-[165px] md:max-w-[210px] lg:max-w-[230px] 2xl:max-w-none">
+        <div className="flex flex-col justify-center shrink-0">
+          <OpenAmadeusLockup tight className="h-[22px] sm:h-[28px] w-auto shrink-0" title="OpenAmadeus" />
+          <span className="hidden min-[1900px]:block text-[8px] text-zinc-400 font-mono leading-none mt-0.5 uppercase tracking-widest truncate max-w-[200px]">
             {isCalling ? `NEURAL WORKBENCH • ${personaName.toUpperCase()} (${formatTimer(elapsedSeconds)})` : 'NEURAL COMPANION ARCHITECTURE'}
           </span>
         </div>
@@ -290,7 +290,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
       </div>
 
       {/* Right: Interactive Subsystem Status Pills & Workbench Controls */}
-      <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
+      <div className="flex items-center gap-1 min-[1900px]:gap-1.5 text-xs shrink-0">
         {isGamePaused && (
           <span
             title="Fullscreen game detected — proactive checks paused & local VRAM freed"
@@ -303,7 +303,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         {!isGamePaused && nowPlaying && (
           <span
             title={nowPlaying}
-            className="hidden 2xl:inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-[170px]"
+            className="hidden min-[1900px]:inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-[130px]"
           >
             <Music className="w-3 h-3 text-orange-400 shrink-0" />
             <span className="truncate">{nowPlaying}</span>
@@ -401,7 +401,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           type="button"
           onClick={() => onOpenSettingsWithSection?.('cortex')}
           title={llmPillTooltip}
-          className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded border transition-colors max-w-[195px] ${
+          className={`hidden lg:flex items-center gap-1.5 px-2 py-1 rounded border transition-colors max-w-[155px] 2xl:max-w-[170px] ${
             aiStatus.kind === 'error'
               ? 'bg-rose-950/50 border-rose-500/50 hover:border-rose-400'
               : 'bg-zinc-900/90 border-zinc-800 hover:border-orange-500/50'
@@ -423,17 +423,17 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         </button>
 
         {/* TTS Subsystem Pill */}
-        <div className="hidden 2xl:flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors">
+        <div className="hidden 2xl:flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors">
           <button
             type="button"
             onClick={() => onOpenSettingsWithSection?.('voice')}
             title={t.openAudioTitle}
             className="flex items-center gap-1.5"
           >
-            <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-            <span className="text-[11px] text-zinc-200 font-medium">{activeEngineLabel}</span>
+            <Volume2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="text-[11px] text-zinc-200 font-medium whitespace-nowrap">{activeEngineLabel}</span>
             <span
-              className={`text-[9px] px-1.5 py-0.2 rounded border uppercase ${
+              className={`hidden min-[1900px]:inline text-[9px] px-1.5 py-0.2 rounded border uppercase ${
                 isTtsStrict
                   ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                   : 'bg-zinc-800 text-zinc-400 border-zinc-700'
@@ -475,12 +475,12 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           })()}
         </div>
 
-        {/* Whisper STT Subsystem Pill */}
+        {/* Vision Subsystem Pill */}
         <button
           type="button"
           onClick={() => onOpenSettingsWithSection?.('vision')}
           title={getUiText(effectiveUiLang).vision.headerPillTitle}
-          className={`hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded border transition-colors ${
+          className={`hidden xl:flex items-center gap-1.5 px-2 py-1 rounded border transition-colors ${
             visionLive
               ? 'bg-sky-950/60 border-sky-400/60 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.25)]'
               : 'bg-zinc-900/90 border-zinc-800 hover:border-orange-500/50 text-zinc-200'
@@ -504,7 +504,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
           type="button"
           onClick={() => onOpenSettingsWithSection?.('whisper')}
           title="Configurar Whisper STT, Chave Dedicada e VAD"
-          className="hidden 2xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors"
+          className="hidden min-[1900px]:flex items-center gap-1.5 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 hover:border-orange-500/50 transition-colors"
         >
           <Mic className="w-3.5 h-3.5 text-emerald-400" />
           <span className="text-[11px] text-zinc-200 font-medium">Whisper</span>
@@ -601,8 +601,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
                 : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-orange-400'
             }`}
           >
-            <span className="2xl:hidden">JP</span>
-            <span className="hidden 2xl:inline">{t.jpVoiceBadge}</span>
+            <span>JP</span>
           </button>
         )}
 
@@ -619,7 +618,6 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             }`}
           >
             <Tv className="w-3.5 h-3.5" />
-            <span className="hidden 2xl:inline">CRT</span>
           </button>
         )}
 
@@ -633,7 +631,6 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             className="hidden xl:flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 text-zinc-300 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[11px] font-bold"
           >
             <PictureInPicture2 className="w-3.5 h-3.5 text-orange-400" />
-            <span className="hidden 2xl:inline">{t.companionToggleBadge}</span>
           </button>
         )}
 
@@ -672,7 +669,6 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             className="hidden xl:flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-zinc-800 text-zinc-400 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[11px] font-bold"
           >
             <Scale className="w-3.5 h-3.5 text-orange-400" />
-            <span className="hidden 2xl:inline">LEGAL</span>
           </button>
         )}
 
@@ -685,12 +681,11 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             className="hidden xl:flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:text-orange-400 hover:border-orange-500/50 transition-colors text-[10px] font-bold"
           >
             <RefreshCw className="w-3 h-3 text-orange-400" />
-            <span className="hidden 2xl:inline">REINICIAR</span>
           </button>
         )}
 
-        {/* Responsive Overflow Controls Menu (< xl) */}
-        <div ref={moreMenuRef} className="relative xl:hidden">
+        {/* Responsive Overflow Controls Menu (< 1900px) */}
+        <div ref={moreMenuRef} className="relative min-[1900px]:hidden">
           <button
             type="button"
             onClick={() => setMoreMenuOpen((prev) => !prev)}
@@ -765,6 +760,47 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
                   </span>
                 </button>
               </div>
+
+              {/* Status Indicators (shown in menu when hidden inline) */}
+              {(() => {
+                const isBackendOnline =
+                  (backendState ?? (backendHealth ? 'online' : 'offline')) === 'online' && Boolean(backendHealth);
+                const showNowPlayingInMenu = !isGamePaused && Boolean(nowPlaying);
+                if (!isGamePaused && !showNowPlayingInMenu && !isBackendOnline) return null;
+                const rowVisibility = showNowPlayingInMenu
+                  ? ''
+                  : isGamePaused && !isBackendOnline
+                    ? 'xl:hidden'
+                    : '2xl:hidden';
+                return (
+                  <div className={`${rowVisibility} flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-900/35`}>
+                    {isGamePaused && (
+                      <span className="xl:hidden inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold uppercase tracking-wider">
+                        <Gamepad2 className="w-3 h-3 shrink-0" />
+                        <span>VRAM FREE</span>
+                      </span>
+                    )}
+                    {isBackendOnline && backendHealth && (
+                      <span
+                        title={`${t.ragStorageTitle}: sqlite-vec (${backendHealth.vectorCount ?? backendHealth.chromaCount} vetores) / SQLite (${backendHealth.totalSessions})`}
+                        className="2xl:hidden inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-500/30 bg-zinc-900/90 text-[10px] text-sky-400"
+                      >
+                        <Database className="w-3 h-3 shrink-0" />
+                        <span>RAG ({backendHealth.vectorCount ?? backendHealth.chromaCount})</span>
+                      </span>
+                    )}
+                    {showNowPlayingInMenu && nowPlaying && (
+                      <span
+                        title={nowPlaying}
+                        className="min-[1900px]:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-full min-w-0"
+                      >
+                        <Music className="w-3 h-3 text-orange-400 shrink-0" />
+                        <span className="truncate">{nowPlaying}</span>
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Languages (shown inside menu < lg) */}
               {(onChangeUiLang || onChangeConvLang) && (
@@ -874,7 +910,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
             type="button"
             onClick={() => onOpenSettingsWithSection('cortex')}
             title={t.openSetupTitle}
-            className="copper-capsule px-2 sm:px-3 py-1 flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-bold text-amber-200"
+            className="copper-capsule px-2 sm:px-3 py-1 flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-bold text-amber-200 shrink-0"
           >
             <Sliders className="w-3.5 h-3.5 text-orange-400 shrink-0" />
             <span>SETUP</span>
