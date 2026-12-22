@@ -67,7 +67,17 @@ export function usePomodoro({
   setSessions,
   speak,
 }: UsePomodoroParams) {
-  const [state, setState] = useState<PomodoroState>(() => createPomodoroState('25/5'));
+  const [hookState, setHookState] = useState<{
+    timer: PomodoroState;
+    transitionSeq: number;
+    lastTransition: 'to_break' | 'to_focus' | null;
+  }>(() => ({
+    timer: createPomodoroState('25/5'),
+    transitionSeq: 0,
+    lastTransition: null,
+  }));
+  const state = hookState.timer;
+  const handledTransitionSeqRef = useRef(0);
 
   const latestRef = useRef({
     callState,
@@ -186,50 +196,78 @@ export function usePomodoro({
     ],
   );
 
+  // Fire transition announcement once per committed phase change (never inside setState updaters)
+  useEffect(() => {
+    if (!hookState.lastTransition || hookState.transitionSeq <= handledTransitionSeqRef.current) {
+      return;
+    }
+    handledTransitionSeqRef.current = hookState.transitionSeq;
+    void announceTransition(hookState.lastTransition);
+  }, [hookState.transitionSeq, hookState.lastTransition, announceTransition]);
+
   // 1-second zero-token countdown tick
   useEffect(() => {
     if (state.phase === 'idle' || state.isPaused) return;
     const timer = window.setInterval(() => {
-      setState((prev) => {
-        if (prev.phase === 'idle' || prev.isPaused) return prev;
-        if (prev.remainingSec > 1) {
-          return { ...prev, remainingSec: prev.remainingSec - 1 };
+      setHookState((prev) => {
+        if (prev.timer.phase === 'idle' || prev.timer.isPaused) return prev;
+        if (prev.timer.remainingSec > 1) {
+          return {
+            ...prev,
+            timer: { ...prev.timer, remainingSec: prev.timer.remainingSec - 1 },
+          };
         }
-        const { next, transition } = advancePomodoroPhase(prev);
-        void announceTransition(transition);
-        return next;
+        const { next, transition } = advancePomodoroPhase(prev.timer);
+        return {
+          timer: next,
+          transitionSeq: prev.transitionSeq + 1,
+          lastTransition: transition,
+        };
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [state.phase, state.isPaused, announceTransition]);
+  }, [state.phase, state.isPaused]);
 
   const start = useCallback(() => {
-    setState((prev) =>
-      prev.phase === 'idle' ? startPomodoroFocus(prev) : { ...prev, isPaused: false },
-    );
+    setHookState((prev) => ({
+      ...prev,
+      timer:
+        prev.timer.phase === 'idle'
+          ? startPomodoroFocus(prev.timer)
+          : { ...prev.timer, isPaused: false },
+    }));
   }, []);
 
   const togglePause = useCallback(() => {
-    setState((prev) =>
-      prev.phase === 'idle' ? startPomodoroFocus(prev) : { ...prev, isPaused: !prev.isPaused },
-    );
+    setHookState((prev) => ({
+      ...prev,
+      timer:
+        prev.timer.phase === 'idle'
+          ? startPomodoroFocus(prev.timer)
+          : { ...prev.timer, isPaused: !prev.timer.isPaused },
+    }));
   }, []);
 
   const skip = useCallback(() => {
-    setState((prev) => {
-      if (prev.phase === 'idle') return startPomodoroFocus(prev);
-      const { next, transition } = advancePomodoroPhase(prev);
-      void announceTransition(transition);
-      return next;
+    setHookState((prev) => {
+      if (prev.timer.phase === 'idle') {
+        return { ...prev, timer: startPomodoroFocus(prev.timer) };
+      }
+      const { next, transition } = advancePomodoroPhase(prev.timer);
+      return {
+        timer: next,
+        transitionSeq: prev.transitionSeq + 1,
+        lastTransition: transition,
+      };
     });
-  }, [announceTransition]);
+  }, []);
 
   const reset = useCallback(() => {
-    setState((prev) => createPomodoroState(prev.presetId));
+    setHookState((prev) => ({ ...prev, timer: createPomodoroState(prev.timer.presetId) }));
   }, []);
 
   const selectPreset = useCallback((presetId: PomodoroPresetId) => {
-    setState(createPomodoroState(presetId));
+    setHookState((prev) => ({ ...prev, timer: createPomodoroState(presetId) }));
   }, []);
 
   const formattedClock = formatPomodoroClock(state.remainingSec);
