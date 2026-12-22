@@ -76,5 +76,6 @@ To unlock full 52-blendshape Perfect Sync (subtle lip pucker/funnel, jaw lateral
 ## 4. Credits & Compliance Notice
 
 - **Live2D Community Model Credit:** `Kurisu 08 by @linaqruf_ × Astra · STEINS;GATE fan model` (free community fan model; follow the author's non-commercial / attribution terms and do not redistribute).
+- **3D VRM Preview Model Credit:** [Makise Kurisu / 牧瀬紅莉栖](https://hub.vroid.com/en/characters/8276698905559025084/models/7316914820220871940) (Lab Coat) by [er123wjenny](https://hub.vroid.com/en/users/27870955) (VRoid Hub; external model loaded locally, follow the author's terms and do not redistribute).
 - **ARKit-52 Blendshape Resource:** [`hinzka/52blendshapes-for-VRoid-face`](https://github.com/hinzka/52blendshapes-for-VRoid-face).
 - **IP & OSI Compliance:** OpenAmadeus is licensed under **AGPL-3.0-or-later**. No *Steins;Gate* sprites, audio, 3D/Live2D models, or Live2D Cubism SDK files (`live2dcubismcore.min.js` / `CubismWebFramework`) are included in this repository or its releases. All third-party assets remain exclusively on the user's local machine under `DATA_DIR`.
