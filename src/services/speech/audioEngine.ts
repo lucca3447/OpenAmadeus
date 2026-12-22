@@ -44,6 +44,8 @@ export class SpeechAudioEngine {
   private lipSyncListeners: Set<LipSyncCallback> = new Set();
   private speechFrameListeners: Set<SpeechFrameCallback> = new Set();
   private lipSyncAnimFrame: number | null = null;
+  private lipSyncTimer: number | null = null;
+  private lipSyncVisibilityCleanup: (() => void) | null = null;
   private simulatedLipSyncTimeout: number | null = null;
   private lastLipMouth: MouthState = 'closed';
   private lastLipAmpBucket = -1;
@@ -240,17 +242,44 @@ export class SpeechAudioEngine {
    * Monitors real acoustic audio formants (F1/F2 vowel bands) via FFT and drives 3-stage lip-sync mouth frames
    */
   startLipSyncMonitoring(): void {
-    if (this.lipSyncAnimFrame) return;
+    if (this.lipSyncAnimFrame !== null || this.lipSyncTimer !== null) return;
 
     const dataArray = new Uint8Array(this.analyser?.frequencyBinCount || 256);
 
+    const stopLoop = () => {
+      if (this.lipSyncAnimFrame !== null) {
+        cancelAnimationFrame(this.lipSyncAnimFrame);
+        this.lipSyncAnimFrame = null;
+      }
+      if (this.lipSyncTimer !== null) {
+        clearTimeout(this.lipSyncTimer);
+        this.lipSyncTimer = null;
+      }
+      if (this.lipSyncVisibilityCleanup) {
+        this.lipSyncVisibilityCleanup();
+        this.lipSyncVisibilityCleanup = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      // Chromium suspends rAF on hidden BrowserWindows (Companion Mode hides mainWindow)
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.lipSyncTimer = window.setTimeout(checkFrame, 33);
+      } else {
+        this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+      }
+    };
+
     const checkFrame = () => {
+      this.lipSyncAnimFrame = null;
+      this.lipSyncTimer = null;
+
       if (!this.isSpeakingAudio) {
         this.speechToFaceRegistry.reset();
         this.formantFallback.reset();
         this.emitSpeechFrame(null);
         this.notifyLipSync(false, 0, 'closed');
-        this.lipSyncAnimFrame = null;
+        stopLoop();
         return;
       }
 
@@ -260,7 +289,7 @@ export class SpeechAudioEngine {
         if (driverFrame) {
           this.emitSpeechFrame(driverFrame);
           this.notifyLipSync(driverFrame.mouth !== 'closed', driverFrame.amplitude, driverFrame.mouth);
-          this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+          scheduleNext();
           return;
         }
       }
@@ -273,10 +302,29 @@ export class SpeechAudioEngine {
         this.notifyLipSync(formantFrame.mouth !== 'closed', formantFrame.amplitude, formantFrame.mouth);
       }
 
-      this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+      scheduleNext();
     };
 
-    this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+    if (typeof document !== 'undefined') {
+      const onVisibilityChange = () => {
+        if (!this.isSpeakingAudio) return;
+        if (document.hidden && this.lipSyncAnimFrame !== null) {
+          cancelAnimationFrame(this.lipSyncAnimFrame);
+          this.lipSyncAnimFrame = null;
+          this.lipSyncTimer = window.setTimeout(checkFrame, 33);
+        } else if (!document.hidden && this.lipSyncTimer !== null) {
+          clearTimeout(this.lipSyncTimer);
+          this.lipSyncTimer = null;
+          this.lipSyncAnimFrame = requestAnimationFrame(checkFrame);
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      this.lipSyncVisibilityCleanup = () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      };
+    }
+
+    scheduleNext();
   }
 
   scheduleSimulatedLipClose(delayMs: number): void {

@@ -32,6 +32,8 @@ import {
   resolveModelRenderOrders,
   sortDrawableIndicesByRenderOrder,
 } from './webgl2Renderer.ts';
+import { AvatarBehaviorEngine } from '../avatarBehaviorEngine.ts';
+import { createExternalMouthSpeechFrame } from '../speechToFaceDriver.ts';
 import { createZeroArkitBlendshapes, type BehaviorFrame } from '../types.ts';
 import type { Live2DCoreModel, Live2DHitRegion } from './types.ts';
 
@@ -671,6 +673,42 @@ function makeFrame(overrides: Partial<BehaviorFrame> = {}): BehaviorFrame {
   assert.equal(formatLive2DVariantLabel('Same', ['Same', 'Same']), 'Same');
   assert.equal(formatLive2DVariantLabel('Open', ['Open', 'Option']), 'Open');
   assert.equal(formatLive2DVariantLabel('   ', ['a', 'b']), 'Default');
+}
+
+// 10. Floating Companion external mouthState drives Live2D ParamMouthOpenY & vowel params
+{
+  const engine = new AvatarBehaviorEngine({ seed: 42 });
+  const avail = new Set(['ParamMouthOpenY', 'ParamA', 'ParamO', 'ParamSilence']);
+  const sample = (mouth: 'closed' | 'half' | 'open', amp: number, t: number) => {
+    const speechFrame = createExternalMouthSpeechFrame(mouth, amp, t);
+    const frame = engine.step(
+      {
+        affect: null,
+        emotion: 'neutral',
+        pose: 'default',
+        isSpeaking: true,
+        isListening: false,
+        isProcessing: false,
+        pointerX: 0,
+        pointerY: 0,
+        speechFrame,
+      },
+      1 / 60,
+    );
+    return mapBehaviorFrameToCubismParams(frame, { availableParamIds: avail });
+  };
+
+  const openParams = sample('open', 0.85, 0.1);
+  const halfParams = sample('half', 0.44, 0.2);
+  const closedParams = sample('closed', 0, 0.3);
+
+  assert.ok(openParams.ParamMouthOpenY > 0.5, `open mouth should open widely, got ${openParams.ParamMouthOpenY}`);
+  assert.ok(
+    halfParams.ParamMouthOpenY > 0.1 && halfParams.ParamMouthOpenY < openParams.ParamMouthOpenY,
+    `half mouth should sit between closed and open, got ${halfParams.ParamMouthOpenY}`,
+  );
+  assert.equal(closedParams.ParamMouthOpenY, 0, 'closed external mouth should reset ParamMouthOpenY to 0');
+  assert.ok(openParams.ParamA > 0.2, `open mouth should drive ParamA, got ${openParams.ParamA}`);
 }
 
 console.log('live2dHelpers.check.ts: all checks passed');

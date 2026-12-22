@@ -5,6 +5,7 @@ import type { CameraFraming, CameraMode } from '../types/amadeus';
 import type { AvatarStageProps } from '../types/avatar';
 import { getUiText } from '../i18n';
 import { AvatarBehaviorEngine } from '../services/avatar/avatarBehaviorEngine';
+import { createExternalMouthSpeechFrame } from '../services/avatar/speechToFaceDriver';
 import { resolveTouchRapportTier } from '../services/avatar/postureAndIdleDirector';
 import { computeVrmTargetFps } from '../services/avatar/vrmRaycastZones';
 import {
@@ -633,7 +634,20 @@ export const Live2DAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       const frameDt = Math.min(0.05, Math.max(0.004, (nowMs - lastRenderMs) / 1000));
       lastRenderMs = nowMs;
 
-      const speechFrame = p.isSpeaking ? SpeechService.getLatestSpeechFrame() : null;
+      let speechFrame = null;
+      if (p.isSpeaking) {
+        if (p.externalMouthState !== undefined) {
+          const amp =
+            p.externalMouthState === 'open'
+              ? 0.85
+              : p.externalMouthState === 'half'
+                ? 0.44
+                : 0;
+          speechFrame = createExternalMouthSpeechFrame(p.externalMouthState, amp, nowMs / 1000);
+        } else {
+          speechFrame = SpeechService.getLatestSpeechFrame();
+        }
+      }
       const frame = engine.step(
         {
           affect: p.affectState ?? null,
