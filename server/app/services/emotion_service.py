@@ -97,10 +97,9 @@ def strip_thinking_tags(raw: Optional[str]) -> str:
 
 def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[str, str, Optional[LearnedMemoryInfo]]:
     """
-    Parses both <!--emotion:xxx--> and <!--remember:title|content|emotion-->
-    after stripping any internal reasoning/thinking blocks.
-    Sanitizes stage directions, handles piped/multi-token tags (e.g. happy|smile),
-    and maps user action intents to appropriate Kurisu sprites.
+    Parses <!--emotion:xxx--> after stripping internal reasoning/thinking blocks and
+    defensively stripping any stray/injected <!--remember:...--> tags (memory consolidation
+    now runs exclusively via CognitiveWorker).
     """
     clean = strip_thinking_tags(raw)
     learned_info = None
@@ -108,25 +107,8 @@ def parse_tags(raw: Optional[str], user_message: Optional[str] = None) -> Tuple[
     if not clean or is_scratchpad_or_reasoning(clean):
         return "", "neutral", None
 
-    # 1. Parse remember tag (supports variable spaces, missing colon, 2 or 3+ pipe-separated fields, and malformed closers like >>)
-    remember_raw = re.search(r"<!--\s*remember(?:\s*:\s*|\s+)([\s\S]*?)\s*(?:-->|-+>|>+|$)", clean, re.IGNORECASE)
-    if remember_raw:
-        parts = [p.strip() for p in remember_raw.group(1).split("|")]
-        if len(parts) >= 2:
-            title = parts[0]
-            content = parts[1] if len(parts) == 2 else " | ".join(parts[1:-1]).strip()
-            emo_w = (parts[-1] if len(parts) >= 3 else "") or "Factual"
-            placeholder_re = r"(?i)^(t[íi]tulo(?:\s+curto)?|fato\s+(?:memorizado|em\s+1\s+frase)|sentimento|tom|short\s+title|title|fact\s+in\s+full\s+sentence|one-sentence\s+fact|sentiment|tone|タイトル|題名|事実|一文の事実|感情)$"
-            noise_re = r"(?i)\b(testou a capacidade|testando.*rea[çc][õo]es|teste de debugging|neurocientista kurisu|amadeus kurisu)\b"
-            if (
-                title
-                and content
-                and not re.match(placeholder_re, title)
-                and not re.match(placeholder_re, content)
-                and not re.search(noise_re, f"{title} {content}")
-            ):
-                learned_info = LearnedMemoryInfo(title=title, content=content, emotionalWeight=emo_w)
-        clean = re.sub(r"<!--\s*remember(?:\s*:|\s)[\s\S]*?(?:-->|-+>|>+|$)", "", clean, flags=re.IGNORECASE)
+    # 1. Defensively strip any stray/injected remember tags (durable facts consolidate via CognitiveWorker)
+    clean = re.sub(r"<!--\s*remember(?:\s*:|\s)[\s\S]*?(?:-->|-+>|>+|$)", "", clean, flags=re.IGNORECASE)
 
     # 2. Parse emotion tag (isolated <!--emotion:...--> or composite <!--emotion:tsundere,pose:...-->)
     emotion = "neutral"

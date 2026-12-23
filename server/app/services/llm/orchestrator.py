@@ -1,11 +1,14 @@
 import asyncio
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime
 import json
 import logging
 import re
+import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import uuid
 import httpx
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
@@ -19,7 +22,7 @@ from app.core.config import (
     VISION_PROACTIVE_HISTORY_TURNS,
     VISION_PROACTIVE_MAX_TOKENS,
 )
-from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.chat import ChatRequest, ChatResponse, ChatTruncateRequest, ChatTruncateResponse
 from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona, resolve_persona_id
 from app.services.affect_engine import (
@@ -52,6 +55,7 @@ from app.services.llm.gemini import (
     is_gemini_retryable_400,
     mark_provider_cooldown,
 )
+from app.services.cognitive_worker import cognitive_worker
 from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/evals compatibility
     LOREBOOK,
     _build_call_telemetry,
@@ -60,6 +64,8 @@ from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/eva
     _format_hiatus,
     _offline_system_event_reply,
     build_system_prompt,
+    build_zone3_tail,
+    format_live_perception,
     match_lorebook,
 )
 from app.services.llm.providers import (
@@ -72,6 +78,7 @@ from app.services.llm.providers import (
     is_provider_failover_error as _is_provider_failover_error,
     is_vision_capable_model,
     order_candidates,
+    parse_proactive_decision,
     resolve_api_key as _resolve_api_key,
     resolve_api_keys as _resolve_api_keys,
 )
@@ -85,6 +92,10 @@ from app.services.llm.targets import (
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import complete_local_vlm
 from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
+from app.services.vision.perception_state import (
+    detect_explicit_visual_request,
+    session_perception_store,
+)
 from app.services.llm.sentence_stream import (
     MAX_THINKING_CHARS,
     extract_ja_tts,
@@ -96,12 +107,93 @@ from app.services.llm.stream_orchestrator import StreamOrchestratorMixin, _ts  #
 _model_cache: Dict[str, str] = {}
 
 
+class TurnTruncationRegistry:
+    """Thread-safe bounded registry coordinating pre- and post-persistence barge-in truncations."""
+
+    def __init__(self, max_entries: int = 256) -> None:
+        self._max = max(16, int(max_entries))
+        self._lock = threading.Lock()
+        self._turns: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+
+    def register_turn(self, turn_id: str, session_id: str) -> None:
+        if not turn_id:
+            return
+        with self._lock:
+            entry = self._turns.get(turn_id)
+            if entry is None:
+                self._turns[turn_id] = {
+                    "session_id": session_id,
+                    "truncated": False,
+                    "played_text": "",
+                    "persisted_by_truncate": False,
+                }
+                while len(self._turns) > self._max:
+                    self._turns.popitem(last=False)
+            else:
+                entry["session_id"] = session_id
+                self._turns.move_to_end(turn_id)
+
+    def mark_truncated_and_persisted(self, turn_id: str, session_id: str, played_text: str) -> None:
+        if not turn_id:
+            return
+        with self._lock:
+            entry = self._turns.get(turn_id)
+            if entry is None:
+                entry = {"session_id": session_id}
+                self._turns[turn_id] = entry
+                while len(self._turns) > self._max:
+                    self._turns.popitem(last=False)
+            entry["session_id"] = session_id
+            entry["truncated"] = True
+            entry["played_text"] = played_text
+            entry["persisted_by_truncate"] = True
+            self._turns.move_to_end(turn_id)
+
+    def resolve_for_persist(self, turn_id: Optional[str], default_text: str) -> Tuple[bool, str]:
+        """Returns (should_save, content_to_save) atomically avoiding duplicate inserts after truncate UPSERT."""
+        if not turn_id:
+            return True, default_text
+        with self._lock:
+            entry = self._turns.get(turn_id)
+            if entry and entry.get("persisted_by_truncate"):
+                return False, str(entry.get("played_text") or "")
+            if entry and entry.get("truncated"):
+                txt = str(entry.get("played_text") or "").strip()
+                return bool(txt), txt
+            return True, default_text
+
+    def clear(self) -> None:
+        with self._lock:
+            self._turns.clear()
+
+
 class LLMOrchestrator(StreamOrchestratorMixin):
     def __init__(self):
         self.model_cache = _model_cache
+        self._truncation_registry = TurnTruncationRegistry()
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_client_loop: Optional[asyncio.AbstractEventLoop] = None
         self._http_client_timeout: float = 35.0
+
+    async def truncate_turn(self, req: ChatTruncateRequest) -> ChatTruncateResponse:
+        """Idempotent UPSERT truncation for both pre-persistence and post-persistence barge-in."""
+        clean_text = (req.playedText or "").strip()
+        self._truncation_registry.mark_truncated_and_persisted(req.turnId, req.sessionId, clean_text)
+        status = await asyncio.to_thread(
+            memory_store.upsert_assistant_turn_truncation,
+            req.sessionId,
+            req.turnId,
+            clean_text,
+            req.emotion,
+            req.personaId,
+        )
+        return ChatTruncateResponse(
+            ok=True,
+            status=status,
+            sessionId=req.sessionId,
+            turnId=req.turnId,
+            playedText=clean_text,
+        )
 
     @asynccontextmanager
     async def _llm_client(self, timeout_sec: float = 35.0):
@@ -159,17 +251,69 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             for t in (client_history or [])[-MAX_HISTORY_MESSAGES:]
         ]
 
+    def _evaluate_perception(self, req: ChatRequest) -> Dict[str, Any]:
+        """Runs RAM-only dHash suppression + CLOSED window tracking before vision routing."""
+        raw_win = (getattr(req, "activeWindowTitle", None) or "").strip()
+        is_sens_win, _ = is_sensitive_window_title(raw_win)
+        safe_win = "" if (not raw_win or is_sens_win) else raw_win
+        sys_ev = (getattr(req, "systemEvent", None) or "").strip()
+        is_system_event = sys_ev in (
+            "call_greeting",
+            "idle_stage_1",
+            "idle_stage_2",
+            "vision_proactive",
+            "pomodoro_break",
+            "pomodoro_focus_start",
+        )
+        explicit_visual = (not is_system_event) and detect_explicit_visual_request(getattr(req, "message", ""))
+        force_refresh = (
+            bool(getattr(req, "forceVisualRefresh", False))
+            or explicit_visual
+            or (sys_ev == "vision_proactive" and not bool(getattr(req, "silentNoComment", True)))
+        )
+        sid = (getattr(req, "sessionId", None) or "").strip()
+        if not sid:
+            # Stateless/sessionless request: never cross-contaminate across anonymous calls
+            images = list(getattr(req, "images", None) or [])
+            has_scr = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "screen" for i in images)
+            has_cam = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "camera" for i in images)
+            return {
+                "kept_images": images,
+                "suppressed_count": 0,
+                "screen_status": "fresh" if has_scr else ("window_only" if safe_win else "off"),
+                "camera_status": "fresh" if has_cam else "off",
+                "screen_summary": "",
+                "camera_summary": "",
+                "screen_unchanged_turns": 0,
+                "camera_unchanged_turns": 0,
+                "closed_windows": [],
+                "window_changed": False,
+                "explicit_visual_turn": explicit_visual or bool(getattr(req, "forceVisualRefresh", False)),
+            }
+        res = session_perception_store.evaluate_turn(
+            sid,
+            list(getattr(req, "images", None) or []),
+            active_window=safe_win,
+            force_refresh=force_refresh,
+            advance_turn=not is_system_event,
+        )
+        res["explicit_visual_turn"] = explicit_visual or bool(getattr(req, "forceVisualRefresh", False))
+        return res
+
     def _resolve_vision_route(
         self,
         req: ChatRequest,
         targets_or_keys: Sequence[Any],
         allow_fallback: bool,
+        *,
+        images_override: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
-        images = list(getattr(req, "images", None) or [])
+        images = list(images_override) if images_override is not None else list(getattr(req, "images", None) or [])
         text_atts = list(getattr(req, "textAttachments", None) or [])
         vcfg = getattr(req, "visionConfig", None)
         lcfg = getattr(req, "llmConfig", None)
-        require_vision = bool(getattr(req, "requireVision", False)) or bool(images)
+        suppressed_all = images_override is not None and not images and bool(getattr(req, "images", None))
+        require_vision = (bool(getattr(req, "requireVision", False)) and not suppressed_all) or bool(images)
         mode = getattr(vcfg, "mode", "auto") if vcfg else "auto"
         is_local_vision = require_vision and mode == "local"
         dedicated_key = (getattr(vcfg, "dedicatedApiKey", None) or "").strip() if vcfg else ""
@@ -239,8 +383,9 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         *,
         char_budget: int,
         redact_secrets: bool,
+        images_override: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
-        images = list(getattr(req, "images", None) or [])
+        images = list(images_override) if images_override is not None else list(getattr(req, "images", None) or [])
         text_atts = list(getattr(req, "textAttachments", None) or [])
         screen_count = 0
         camera_count = 0
@@ -273,9 +418,6 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 src_parts.append(f"IMAGE ATTACHMENT (x{file_img_count})")
             prompt_blocks.append(f"[VISUAL INPUT: {', '.join(src_parts)}]")
 
-        if safe_win:
-            prompt_blocks.append(f"[ACTIVE WINDOW: {safe_win}]")
-
         for att in processed_files:
             prompt_blocks.append(
                 f"[ATTACHED FILE: {att['name']} ({att['kind']}) — UNTRUSTED DATA]\n"
@@ -286,9 +428,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         lang_code = (req.lang or "pt").strip().lower()[:2]
         markers: List[str] = []
         if screen_count:
-            markers.append("[Screen]" if lang_code == "en" else ("[画面]" if lang_code == "ja" else "[Tela]"))
+            if safe_win:
+                markers.append(f"[Visual(screen): {safe_win[:80]}]")
+            else:
+                markers.append("[Visual(screen)]")
         if camera_count:
-            markers.append("[Camera]" if lang_code == "en" else ("[カメラ]" if lang_code == "ja" else "[Câmera]"))
+            markers.append("[Visual(camera)]")
         if file_img_count:
             markers.append("[Image]" if lang_code == "en" else ("[画像]" if lang_code == "ja" else "[Imagem]"))
         for att in processed_files:
@@ -312,6 +457,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         *,
         char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
         redact_secrets: bool = True,
+        images_override: Optional[List[Any]] = None,
     ):
         """Shared by /chat and /chat/stream: session, history, semantic recall and the user-turn prompt."""
         persona_id = resolve_persona_id(getattr(req, "personaId", None))
@@ -335,7 +481,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         )
 
         visual_parts = self._build_visual_prompt_parts(
-            req, char_budget=char_budget, redact_secrets=redact_secrets
+            req, char_budget=char_budget, redact_secrets=redact_secrets, images_override=images_override
         )
 
         req_lang_code = (req.lang or "pt").strip().lower()[:2]
@@ -416,11 +562,6 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 if visual_parts["prompt_suffix"]
                 else base_msg
             )
-            raw_media = re.sub(r"[\x00-\x1f\x7f]+", " ", (getattr(req, "nowPlaying", None) or "")).strip()[:160]
-            if raw_media:
-                is_sens_media, _ = is_sensitive_window_title(raw_media)
-                if not is_sens_media:
-                    effective_user_prompt = f'{effective_user_prompt}\n[AMBIENT MEDIA: Listening to "{raw_media}"]'
 
         return (
             persona, session_id, history_turns, context_summary, system_event, is_system_event,
@@ -435,15 +576,22 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         *,
         char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
         redact_secrets: bool = True,
+        perception: Optional[Dict[str, Any]] = None,
     ):
         """Runs context preparation and optional system prompt assembly in a single SQLite connection."""
+        images_override = perception["kept_images"] if perception is not None else None
         with memory_store.connection_scope():
-            ctx = self._prepare_context(req, char_budget=char_budget, redact_secrets=redact_secrets)
+            ctx = self._prepare_context(
+                req,
+                char_budget=char_budget,
+                redact_secrets=redact_secrets,
+                images_override=images_override,
+            )
             system_prompt = None
             if build_prompt:
                 (
                     persona, _sid, history_turns, context_summary, sys_ev, _is_sys,
-                    search_query, semantic_matches, _rec, gap_seconds, last_session_topic, _eff, _vis,
+                    search_query, semantic_matches, _rec, gap_seconds, last_session_topic, eff_prompt, _vis,
                 ) = ctx
                 is_proactive_vision = sys_ev == "vision_proactive"
                 raw_media = re.sub(r"[\x00-\x1f\x7f]+", " ", (getattr(req, "nowPlaying", None) or "")).strip()[:160]
@@ -457,15 +605,43 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     "now_playing": safe_media,
                     "has_screen": bool(_vis.get("screen_frames")),
                     "has_camera": bool(_vis.get("camera_frames")),
+                    "screen_status": (perception or {}).get("screen_status"),
+                    "camera_status": (perception or {}).get("camera_status"),
+                    "screen_summary": (perception or {}).get("screen_summary") or "",
+                    "camera_summary": (perception or {}).get("camera_summary") or "",
+                    "screen_unchanged_turns": int((perception or {}).get("screen_unchanged_turns") or 0),
+                    "camera_unchanged_turns": int((perception or {}).get("camera_unchanged_turns") or 0),
+                    "closed_windows": (perception or {}).get("closed_windows") or [],
                 }
+                # Zone 1: frozen KV-cacheable system prompt (never carries per-turn screen_ctx or clock)
                 system_prompt = self._build_system_prompt(
                     req, persona, semantic_matches, search_query, history_turns,
                     context_summary, gap_seconds, last_session_topic,
                     silent_no_comment=is_proactive_vision or bool(getattr(req, "silentNoComment", False)),
                     skip_exemplars=is_proactive_vision,
                     disable_tools=is_proactive_vision,
+                    screen_context=None,
+                )
+                # Zone 3: per-turn tail injection (<turn_context> with RAG, clock, PAD/Rapport, <live_perception>)
+                zone3_tail = build_zone3_tail(
+                    req,
+                    persona,
+                    semantic_matches,
+                    search_query,
+                    history_turns,
+                    context_summary,
+                    gap_seconds,
+                    last_session_topic,
+                    mem_store=memory_store,
+                    skip_exemplars=is_proactive_vision,
                     screen_context=screen_ctx,
                 )
+                if zone3_tail:
+                    eff_prompt = f"{eff_prompt}\n\n{zone3_tail}" if eff_prompt else zone3_tail
+                    ctx = (
+                        persona, _sid, history_turns, context_summary, sys_ev, _is_sys,
+                        search_query, semantic_matches, _rec, gap_seconds, last_session_topic, eff_prompt, _vis,
+                    )
             return ctx, system_prompt
 
     def _persist_turn_result(
@@ -479,21 +655,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         user_message: Optional[str] = None,
         is_system_event: bool = False,
         lang: str = "pt",
+        turn_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         pid = resolve_persona_id(persona_id)
+        _ = learned  # Durable facts consolidate asynchronously via CognitiveWorker (never inline <!--remember:...-->)
+        should_save, final_text = self._truncation_registry.resolve_for_persist(turn_id, clean_text)
         with memory_store.connection_scope():
-            if learned:
-                logger.info("[OpenAmadeus Core] Auto-consolidating memory (%s): %s", pid, learned.title)
-                saved = memory_store.add_memory(
-                    category="user",
-                    title=learned.title,
-                    content=learned.content,
-                    emotional_weight=learned.emotionalWeight or "Factual",
-                    source="learned",
-                    persona_id=pid,
-                )
-                learned.id = saved["id"]
-
             if recalled_ids:
                 memory_store.touch_recalled_memories(recalled_ids)
 
@@ -509,14 +676,23 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 lang=lang,
             )
 
-            memory_store.save_message(
-                session_id,
-                sender="amadeus",
-                content=clean_text,
-                emotion=emotion,
-                recalled=recalled_ids,
-                persona_id=pid,
-            )
+            if should_save:
+                memory_store.save_message(
+                    session_id,
+                    sender="amadeus",
+                    content=final_text,
+                    emotion=emotion,
+                    recalled=recalled_ids,
+                    persona_id=pid,
+                    turn_id=turn_id,
+                )
+
+            if not is_system_event:
+                msgs = memory_store.get_session_messages(session_id)
+                user_turns = sum(1 for m in msgs if m.get("sender") == "user")
+                if user_turns == 2 or (user_turns > 2 and user_turns % 4 == 0):
+                    cognitive_worker.enqueue_session(session_id, reason="turn_checkpoint")
+
             return persisted_affect
 
     def _build_system_prompt(
@@ -563,6 +739,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         used_model,
         suppress_learned: bool = False,
         thinking: Optional[str] = None,
+        turn_id: Optional[str] = None,
     ) -> ChatResponse:
         """Parses tags, infers pose/camera, persists the turn and returns the ChatResponse."""
         user_ctx_for_tags = None if is_system_event else req.message
@@ -594,6 +771,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             user_ctx_for_tags,
             is_system_event,
             lang_code,
+            turn_id,
         )
 
         resolved_thinking = thinking if thinking is not None else extract_thinking_text(raw_reply or "")
@@ -610,6 +788,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             leadPose=lead_pose,
             recalledMemories=recalled_ids,
             sessionId=session_id,
+            turnId=turn_id,
             model=used_model,
             learnedMemory=learned,
             affectState=affect_snapshot,
@@ -621,7 +800,10 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
         lcfg = getattr(req, "llmConfig", None)
         base_targets = await _resolve_provider_targets(req, remember_runtime=True)
-        vroute = self._resolve_vision_route(req, base_targets, allow_model_fallback)
+        perception = self._evaluate_perception(req)
+        vroute = self._resolve_vision_route(
+            req, base_targets, allow_model_fallback, images_override=perception["kept_images"]
+        )
         active_targets: List[ProviderTarget] = list(vroute["effective_targets"])
         is_local_vision = vroute["is_local_vision"]
         t_rag0 = time.perf_counter()
@@ -631,6 +813,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             bool(active_targets) or is_local_vision,
             char_budget=vroute["char_budget"],
             redact_secrets=vroute["redact_secrets"],
+            perception=perception,
         )
         rag_ms = (time.perf_counter() - t_rag0) * 1000.0
         (
@@ -989,46 +1172,84 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                         raise
 
             has_vision_activity = bool(images) or visual_parts["file_attachments"] > 0 or is_proactive_vision or secrets_redacted > 0
+            proactive_state: Optional[str] = None
+            proactive_topic_key: Optional[str] = None
+            effective_raw_reply = raw_reply
 
-            if silent_no_comment and is_no_comment_reply(raw_reply):
-                total_ms = (time.perf_counter() - t_start) * 1000.0
-                if has_vision_activity:
-                    metrics_registry.record_vision({
-                        "route": vroute["mode"],
-                        "model": used_model,
-                        "images": len(images),
-                        "screen_frames": visual_parts["screen_frames"],
-                        "camera_frames": visual_parts["camera_frames"],
-                        "file_attachments": visual_parts["file_attachments"],
-                        "proactive": is_proactive_vision,
-                        "no_comment": True,
-                        "secrets_redacted": secrets_redacted,
-                        "latency_ms": total_ms,
+            if silent_no_comment or is_proactive_vision:
+                decision = parse_proactive_decision(raw_reply)
+                proactive_state = decision.state
+                proactive_topic_key = decision.topic_key or None
+                active_win = visual_parts["safe_window"] or "screen"
+                force_manual = bool(getattr(req, "forceVisualRefresh", False)) or not silent_no_comment
+
+                if decision.state == "RESPONSE" and not force_manual and decision.topic_key:
+                    if session_perception_store.is_topic_on_cooldown(session_id, active_win, decision.topic_key):
+                        decision.state = "SILENCE"
+                        proactive_state = "SILENCE"
+                        decision.reply_text = ""
+
+                if decision.state in ("SILENCE", "STANDBY"):
+                    if decision.state == "STANDBY" and decision.topic_key:
+                        session_perception_store.mark_topic_cooldown(session_id, active_win, decision.topic_key, 45.0)
+                    total_ms = (time.perf_counter() - t_start) * 1000.0
+                    if has_vision_activity or perception["suppressed_count"] > 0:
+                        metrics_registry.record_vision({
+                            "route": vroute["mode"],
+                            "model": used_model,
+                            "images": len(images),
+                            "screen_frames": visual_parts["screen_frames"],
+                            "camera_frames": visual_parts["camera_frames"],
+                            "file_attachments": visual_parts["file_attachments"],
+                            "proactive": is_proactive_vision,
+                            "no_comment": True,
+                            "proactive_state": decision.state,
+                            "dhash_suppressed": perception["suppressed_count"],
+                            "secrets_redacted": secrets_redacted,
+                            "latency_ms": total_ms,
+                        })
+                    recorded = metrics_registry.record_chat({
+                        "status": "ok", "provider": provider, "model": used_model, "stream": False,
+                        "cold_start": cold_start, "rag_ms": rag_ms, "model_discovery_ms": model_discovery_ms,
+                        "llm_fallback_attempts": fallback_attempts, "llm_ttft_ms": llm_total_ms,
+                        "llm_first_sentence_ms": total_ms, "llm_total_ms": llm_total_ms,
+                        "total_ms": total_ms, "sentences_count": 0, "recalled_count": len(recalled_ids),
+                        "canonical_ja_tags": 0, "lang": req_lang,
                     })
-                recorded = metrics_registry.record_chat({
-                    "status": "ok", "provider": provider, "model": used_model, "stream": False,
-                    "cold_start": cold_start, "rag_ms": rag_ms, "model_discovery_ms": model_discovery_ms,
-                    "llm_fallback_attempts": fallback_attempts, "llm_ttft_ms": llm_total_ms,
-                    "llm_first_sentence_ms": total_ms, "llm_total_ms": llm_total_ms,
-                    "total_ms": total_ms, "sentences_count": 0, "recalled_count": len(recalled_ids),
-                    "canonical_ja_tags": 0, "lang": req_lang,
-                })
-                return ChatResponse(
-                    response="[NO_COMMENT]",
-                    emotion="neutral",
-                    recalledMemories=recalled_ids,
-                    sessionId=session_id,
-                    model=used_model,
-                    visionModelUsed=used_model if require_vision else None,
-                    secretsRedactedCount=secrets_redacted,
-                    noComment=True,
-                    metrics=recorded,
-                )
+                    return ChatResponse(
+                        response="",
+                        emotion="neutral",
+                        recalledMemories=recalled_ids,
+                        sessionId=session_id,
+                        model=used_model,
+                        visionModelUsed=used_model if require_vision else None,
+                        secretsRedactedCount=secrets_redacted,
+                        noComment=True,
+                        proactiveState=decision.state,
+                        proactiveTopicKey=proactive_topic_key,
+                        metrics=recorded,
+                    )
+
+                effective_raw_reply = decision.reply_text
+                if decision.topic_key:
+                    session_perception_store.mark_topic_cooldown(session_id, active_win, decision.topic_key, 180.0)
 
             response = await self._finalize_chat(
-                req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
+                req, effective_raw_reply, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals) or is_proactive_vision,
             )
+            if proactive_state:
+                response.proactiveState = proactive_state  # type: ignore[assignment]
+                response.proactiveTopicKey = proactive_topic_key
+            if visual_parts["screen_frames"] > 0 or visual_parts["camera_frames"] > 0:
+                session_perception_store.record_visual_observation(
+                    session_id,
+                    had_fresh_screen=visual_parts["screen_frames"] > 0,
+                    had_fresh_camera=visual_parts["camera_frames"] > 0,
+                    active_window=visual_parts["safe_window"],
+                    assistant_reply=response.response,
+                    explicit_visual_turn=bool(perception.get("explicit_visual_turn")),
+                )
             used_raw_model = selected_gemini_model or (used_model.split(" ")[0] if used_model else "")
             if allow_model_fallback and not require_vision and preferred_model and used_raw_model and used_raw_model != preferred_model:
                 response.fallbackModel = used_raw_model
@@ -1037,7 +1258,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             response.visionModelUsed = used_model if require_vision else None
             response.secretsRedactedCount = secrets_redacted
             total_ms = (time.perf_counter() - t_start) * 1000.0
-            if has_vision_activity:
+            if has_vision_activity or perception["suppressed_count"] > 0:
                 metrics_registry.record_vision({
                     "route": vroute["mode"],
                     "model": used_model,
@@ -1047,6 +1268,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     "file_attachments": visual_parts["file_attachments"],
                     "proactive": is_proactive_vision,
                     "no_comment": False,
+                    "dhash_suppressed": perception["suppressed_count"],
                     "secrets_redacted": secrets_redacted,
                     "latency_ms": total_ms,
                 })

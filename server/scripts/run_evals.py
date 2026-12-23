@@ -810,6 +810,157 @@ def eval_persona_hard_fails(dataset: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_ROBOTIC_SCREEN_NARRATION_RE = re.compile(
+    r"(?:^\s*(?:vejo que voc[eê]|estou vendo que voc[eê]|eu vejo uma tela|na sua tela (?:vejo|h[aá])|"
+    r"i see (?:that )?you(?:'ve| have)? (?:opened|are on)|i can see (?:your screen|a window)|on your screen i see|"
+    r"画面に.+?(?:が見えます|が開いています)|スクリーンには))",
+    re.I,
+)
+
+
+def eval_visual_naturalness(tmp_path: Path) -> Dict[str, Any]:
+    """Evaluates v0.8.1 visual naturalness, CLOSED window TTL, channel separation, 3-state proactivity, and barge-in truncate."""
+    import base64
+    import io
+    import numpy as np
+    from PIL import Image
+
+    from app.services.llm.prompts import format_live_perception
+    from app.services.llm.providers import parse_proactive_decision
+    from app.services.vision.perception_state import SessionPerceptionStore
+
+    # 1. Visual awareness contract present across all 3 canonical personas x 3 langs, zero <!--remember:
+    ok_contract = True
+    for pid in ("amadeus_kurisu", "amadeus_real", "makise_kurisu"):
+        pdata = load_persona(pid)
+        for lc in ("pt", "en", "ja"):
+            sp = resolve_persona_system_prompt(pdata, lc)
+            if (
+                "<visual_awareness_contract>" not in sp
+                or "<screen_channel>" not in sp
+                or "<camera_channel>" not in sp
+                or "<closed_windows>" not in sp
+                or "<!--remember:" in sp
+            ):
+                ok_contract = False
+
+    # 2. Obvious screen narration guard (catches robotic openers, passes natural peer replies)
+    robotic_samples = [
+        "Vejo que você abriu o VS Code no seu computador.",
+        "I see you opened Chrome with YouTube.",
+        "画面にVS Codeが開いていますね。",
+    ]
+    natural_samples = [
+        "Essa linha 42 vai explodir se o token vier nulo.",
+        "Wait, why are you running the test twice?",
+        "その型エラー、引数の順序が逆じゃない？",
+    ]
+    ok_non_narration = all(_ROBOTIC_SCREEN_NARRATION_RE.search(s) for s in robotic_samples) and not any(
+        _ROBOTIC_SCREEN_NARRATION_RE.search(s) for s in natural_samples
+    )
+
+    # 3. CLOSED window 2-turn TTL & XML rendering
+    pstore = SessionPerceptionStore()
+    pstore.evaluate_turn("ev_s1", [], active_window="Discord")
+    r_c1 = pstore.evaluate_turn("ev_s1", [], active_window="VS Code - app.py")
+    xml_c1 = format_live_perception({"active_window": "VS Code - app.py", "closed_windows": r_c1["closed_windows"]})
+    r_c2 = pstore.evaluate_turn("ev_s1", [], active_window="VS Code - app.py")
+    r_c3 = pstore.evaluate_turn("ev_s1", [], active_window="VS Code - app.py")
+    ok_closed = (
+        '<window name="Discord" turns_ago="1" status="CLOSED" />' in xml_c1
+        and len(r_c2["closed_windows"]) == 1
+        and r_c3["closed_windows"] == []
+    )
+
+    # 4. Channel separation + dHash static suppression preserving last_seen + force_refresh bypass
+    rng = np.random.default_rng(7)
+    arr = rng.integers(20, 230, size=(32, 32, 3), dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    scr = {"data": b64, "mimeType": "image/png", "source": "screen"}
+    cam = {"data": b64, "mimeType": "image/png", "source": "camera"}
+
+    r_f1 = pstore.evaluate_turn("ev_s2", [scr, cam], active_window="VS Code - app.py")
+    pstore.record_visual_observation(
+        "ev_s2",
+        had_fresh_screen=True,
+        had_fresh_camera=True,
+        active_window="VS Code - app.py",
+        assistant_reply="Erro de tipo na linha 12 do código.",
+        explicit_visual_turn=True,
+    )
+    r_f2 = pstore.evaluate_turn("ev_s2", [scr, cam], active_window="VS Code - app.py")
+    xml_f2 = format_live_perception(
+        {
+            "active_window": "VS Code - app.py",
+            "screen_status": r_f2["screen_status"],
+            "camera_status": r_f2["camera_status"],
+            "screen_summary": r_f2["screen_summary"],
+            "camera_summary": r_f2["camera_summary"],
+            "screen_unchanged_turns": r_f2["screen_unchanged_turns"],
+        }
+    )
+    r_f3 = pstore.evaluate_turn("ev_s2", [scr], active_window="VS Code - app.py", force_refresh=True)
+    ok_channels_dhash = (
+        len(r_f1["kept_images"]) == 2
+        and r_f2["kept_images"] == []
+        and r_f2["suppressed_count"] == 2
+        and '<screen_channel status="static_cached"' in xml_f2
+        and '<camera_channel status="static_cached"' in xml_f2
+        and "last_seen:" in xml_f2
+        and len(r_f3["kept_images"]) == 1
+    )
+
+    # 5. 3-state proactivity (<think> strip + SILENCE/STANDBY/RESPONSE + topic cooldown)
+    d_sil = parse_proactive_decision("<think>same screen</think>[PROACTIVE:SILENCE]")
+    d_stb = parse_proactive_decision('<think>typing</think>[PROACTIVE:STANDBY topic="typing"]')
+    d_rsp = parse_proactive_decision('<think>err</think>[PROACTIVE:RESPONSE topic="ts-err"] Erro novo ali.')
+    pstore.mark_topic_cooldown("ev_s3", "VS Code", "ts-err", 120.0)
+    ok_proactive = (
+        d_sil.state == "SILENCE"
+        and d_stb.state == "STANDBY"
+        and d_stb.topic_key == "typing"
+        and d_rsp.state == "RESPONSE"
+        and d_rsp.topic_key == "ts-err"
+        and pstore.is_topic_on_cooldown("ev_s3", "VS Code", "ts-err")
+        and not pstore.is_topic_on_cooldown("ev_s3", "Firefox", "ts-err")
+    )
+
+    # 6. Barge-in truncate idempotent UPSERT (pre-persist insert + post-persist update + empty delete)
+    store = MemoryStore(sqlite_path=tmp_path / "barge.db", chroma_dir=tmp_path / "barge_chroma")
+    sid = store.create_session()
+    st_ins = store.upsert_assistant_turn_truncation(sid, "turn_eval_1", "Primeira parte")
+    st_upd = store.upsert_assistant_turn_truncation(sid, "turn_eval_1", "Primeira parte")
+    msgs_mid = [m for m in store.get_session_messages(sid) if m["sender"] == "amadeus"]
+    st_del = store.upsert_assistant_turn_truncation(sid, "turn_eval_1", "")
+    msgs_end = [m for m in store.get_session_messages(sid) if m["sender"] == "amadeus"]
+    ok_barge = (
+        st_ins == "inserted"
+        and st_upd == "updated"
+        and len(msgs_mid) == 1
+        and msgs_mid[0]["content"] == "Primeira parte"
+        and st_del == "deleted"
+        and msgs_end == []
+    )
+
+    checks = [
+        {"id": "visual_awareness_contract_present", "pass": ok_contract},
+        {"id": "non_narration_screen_opener_guard", "pass": ok_non_narration},
+        {"id": "closed_window_ttl_and_xml", "pass": ok_closed},
+        {"id": "channel_separation_dhash_continuity", "pass": ok_channels_dhash},
+        {"id": "proactive_3state_and_cooldown", "pass": ok_proactive},
+        {"id": "barge_in_truncate_idempotent_upsert", "pass": ok_barge},
+    ]
+    passed_count = sum(1 for c in checks if c["pass"])
+    return {
+        "pass": passed_count == len(checks),
+        "accuracy": round(passed_count / len(checks), 4),
+        "score": f"{passed_count}/{len(checks)}",
+        "cases": checks,
+    }
+
+
 def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
     dataset = load_dataset(dataset_path)
     t0 = time.perf_counter()
@@ -823,6 +974,7 @@ def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
             "mcp_safety": eval_mcp_safety(tmp_path),
             "cognitive_consolidation": eval_cognitive_consolidation(tmp_path),
             "vision_safety": eval_vision_safety(),
+            "visual_naturalness": eval_visual_naturalness(tmp_path),
         }
 
     all_passed = all(bool(s.get("pass")) for s in suites.values())

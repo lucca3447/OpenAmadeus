@@ -18,9 +18,21 @@ export interface PcmTimeline {
   primed: boolean;
 }
 
+export interface SentenceLedgerMeta {
+  turnId: string;
+  index: number;
+  displayedText: string;
+}
+
 export interface SentenceSpeaker {
   /** Prefetches /tts in queue order and plays after the previous sentence; onAudible runs when this sentence starts sounding. */
-  enqueue(text: string, onAudible?: () => void, emotion?: string, overrideOpts?: Partial<SpeakOptions>): void;
+  enqueue(
+    text: string,
+    onAudible?: () => void,
+    emotion?: string,
+    overrideOpts?: Partial<SpeakOptions>,
+    ledgerMeta?: SentenceLedgerMeta
+  ): void;
   /** Plays a pre-fetched/cached Response (such as a micro-filler) onto the shared timeline without interrupting anything. */
   enqueueCachedResponse(res: Response, onAudible?: () => void): void;
   /** No more sentences: resolves options.onEnd (and optional onSettled) after the last audio finishes or aborts. */
@@ -53,6 +65,7 @@ export interface SpeakOptions {
   onEnd?: () => void;
   onError?: (errMessage: string) => void;
   onMetrics?: (metrics: AudioTurnMetrics) => void;
+  onAudioWindow?: (startSec: number, endSec: number, completed?: boolean) => void;
 }
 
 export interface MicConfig {

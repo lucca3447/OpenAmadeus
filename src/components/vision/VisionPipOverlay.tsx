@@ -32,6 +32,8 @@ interface VisionPipOverlayProps {
   proactivePausedReason?: string | null;
   onCycleProactiveMode?: () => void;
   onReactNow?: () => void;
+  lookNowArmed?: boolean;
+  onLookNow?: () => void;
   lang?: string;
 }
 
@@ -79,6 +81,8 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
   proactivePausedReason,
   onCycleProactiveMode,
   onReactNow,
+  lookNowArmed = false,
+  onLookNow,
   lang,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -224,6 +228,22 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
                       ? t.coPilotCheckingBadge
                       : `${t.coPilotWatchingBadge} (${proactiveMode === 'voice' ? 'VOZ' : 'TXT'})`}
                 </span>
+              </button>
+            )}
+            {onLookNow && !isPaused && (
+              <button
+                type="button"
+                onClick={onLookNow}
+                title={t.lookNowTitle}
+                aria-pressed={lookNowArmed}
+                className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[9px] font-mono shrink-0 transition-colors ${
+                  lookNowArmed
+                    ? 'border-sky-400 bg-sky-950/60 text-sky-200 shadow-[0_0_8px_rgba(56,189,248,0.35)]'
+                    : 'border-zinc-700 bg-black/50 text-zinc-300 hover:border-sky-500/70 hover:text-sky-200'
+                }`}
+              >
+                <Eye className="w-2.5 h-2.5 shrink-0" />
+                <span>{t.lookNowBtn}</span>
               </button>
             )}
             {onReactNow && !isPaused && (

@@ -23,6 +23,8 @@ interface ChromiumAudioConstraints extends MediaTrackConstraints {
 export class MicCaptureController {
   private readonly engine: SpeechAudioEngine;
   private readonly onBargeIn: () => void;
+  private readonly onSoftDuck?: () => void;
+  private readonly onRestoreDuck?: () => void;
   private readonly pcmBuffer = new PcmCaptureBuffer();
 
   private recognition: any = null;
@@ -88,9 +90,16 @@ export class MicCaptureController {
   private onUtteranceEndCb: (() => void) | null = null;
   private onTranscribingCb: ((transcribing: boolean) => void) | null = null;
 
-  constructor(engine: SpeechAudioEngine, onBargeIn: () => void) {
+  constructor(
+    engine: SpeechAudioEngine,
+    onBargeIn: () => void,
+    onSoftDuck?: () => void,
+    onRestoreDuck?: () => void
+  ) {
     this.engine = engine;
     this.onBargeIn = onBargeIn;
+    this.onSoftDuck = onSoftDuck;
+    this.onRestoreDuck = onRestoreDuck;
   }
 
   consumeLastSttMs(): number | null {
@@ -836,6 +845,10 @@ export class MicCaptureController {
           : isSpeaking
             ? 180
             : 65;
+        if (this.micMode === 'hands_free' && speakingNow && !this.hasVocalActivity && now - this.voiceStartTime < minHoldMs) {
+          // Brief backchannel onset: soft-duck TTS (-12 dB / 250-350 ms) before escalating to full barge-in
+          this.onSoftDuck?.();
+        }
         if (now - this.voiceStartTime >= minHoldMs) {
           if (!this.hasVocalActivity) {
             this.hasVocalActivity = true;
@@ -857,6 +870,10 @@ export class MicCaptureController {
         if (!this.hasVocalActivity && this.voiceStartTime > 0) {
           this.pcmBuffer.foldAbandonedOnsetToPreRoll();
           this.voicedDurationMs = 0;
+          if (this.micMode === 'hands_free' && speakingNow) {
+            // Brief backchannel ended below minHoldMs -> restore full volume smoothly
+            this.onRestoreDuck?.();
+          }
         }
         this.voiceStartTime = 0;
 

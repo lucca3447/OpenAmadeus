@@ -350,6 +350,8 @@ export interface AIResult {
   visionModelUsed?: string;
   secretsRedactedCount?: number;
   noComment?: boolean;
+  proactiveState?: 'SILENCE' | 'STANDBY' | 'RESPONSE';
+  proactiveTopicKey?: string;
 }
 
 export const OFFLINE_ONLY_OPTION: ModelOption = {

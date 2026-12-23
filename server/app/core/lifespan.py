@@ -126,7 +126,7 @@ async def lifespan(app: FastAPI):
         from app.services.qwen_tts.qwen_manager import QwenTTSManager
         from app.services.rvc.rvc_manager import RVCManager
         await mcp_registry.shutdown()
-        await cognitive_worker.stop()
+        await cognitive_worker.stop(flush_timeout_sec=5.0)
         await aclose_background_client()
         await orchestrator.aclose()
         await QwenTTSManager.shutdown()

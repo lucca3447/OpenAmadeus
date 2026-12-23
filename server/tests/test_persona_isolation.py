@@ -235,9 +235,10 @@ class TestPersonaIsolationAndNaturalness(unittest.TestCase):
         )
         self.assertIn("Tier 3/3", tel_week)
         self.assertIn("Hiato de 10 dia(s)", tel_week)
-        self.assertIn("[TELA/SENSORES]", tel_week)
+        self.assertIn("<live_perception>", tel_week)
+        self.assertIn('<screen_channel status="fresh" window="VS Code - app.py"', tel_week)
         self.assertGreaterEqual(est_tok(tel_week), 80)
-        self.assertLessEqual(est_tok(tel_week), 165)
+        self.assertLessEqual(est_tok(tel_week), 185)
 
         tel_hours = _build_call_telemetry(2, 1, 3 * 3600, "", "pt", affect_state=st_high, persona=amadeus)
         self.assertIn("Pausa de 3h", tel_hours)

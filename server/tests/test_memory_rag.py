@@ -180,44 +180,29 @@ class TestMemoryRAG(unittest.TestCase):
             mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
             self.assertEqual(mode.lower(), "wal")
 
-        # 1. Standard 3 fields
-        _, _, l1 = parse_tags("Certo! <!--remember: Café | Gosta de café sem açúcar | Simpatia -->")
-        self.assertIsNotNone(l1)
-        self.assertEqual(l1.title, "Café")
-        self.assertEqual(l1.content, "Gosta de café sem açúcar")
-        self.assertEqual(l1.emotionalWeight, "Simpatia")
-
-        # 2. Only 2 fields (no emotion field)
-        _, _, l2 = parse_tags("Entendi. <!-- remember : Linguagem | Usa Python e TypeScript -->")
-        self.assertIsNotNone(l2)
-        self.assertEqual(l2.title, "Linguagem")
-        self.assertEqual(l2.content, "Usa Python e TypeScript")
-        self.assertEqual(l2.emotionalWeight, "Factual")
-
-        # 3. Extra pipe inside content (4 fields -> middle joined)
-        _, _, l3 = parse_tags("Anotado. <!--remember: Stack | Frontend: React | Backend: FastAPI | Curiosidade-->")
-        self.assertIsNotNone(l3)
-        self.assertEqual(l3.title, "Stack")
-        self.assertEqual(l3.content, "Frontend: React | Backend: FastAPI")
-        self.assertEqual(l3.emotionalWeight, "Curiosidade")
-
-        # 4. Template placeholder rejected
-        _, _, l4 = parse_tags("Olá! <!--remember: título curto | fato memorizado | sentimento-->")
-        self.assertIsNone(l4)
-
-        # 5. Malformed tag without colon and closed with >> is stripped from dialogue and meta-testing noise is rejected
-        clean5, _, l5 = parse_tags(
-            "O que exatamente você espera que eu lembre? <!--remember operador testou a capacidade de memória em sessões diferentes|testou a capacidade de memória persistente|Curiosidade>>"
-        )
-        self.assertNotIn("<!--", clean5)
-        self.assertNotIn(">>", clean5)
-        self.assertIsNone(l5)
-
-        # 6. Malformed tag without colon + >> but with a valid personal fact still parses and strips cleanly
-        clean6, _, l6 = parse_tags("Anotado! <!--remember Cidade do Operador|O operador mora em Santa Bárbara, Bahia|Curiosidade>>")
-        self.assertEqual(clean6, "Anotado!")
-        self.assertIsNotNone(l6)
-        self.assertEqual(l6.title, "Cidade do Operador")
+        # <!--remember:...--> is stripped defensively from spoken output and never extracted inline (CognitiveWorker owns persistence)
+        for idx, (raw_in, expected_clean) in enumerate(
+            [
+                ("Certo! <!--remember: Café | Gosta de café sem açúcar | Simpatia -->", "Certo!"),
+                ("Entendi. <!-- remember : Linguagem | Usa Python e TypeScript -->", "Entendi."),
+                ("Anotado. <!--remember: Stack | Frontend: React | Backend: FastAPI | Curiosidade-->", "Anotado."),
+                ("Olá! <!--remember: título curto | fato memorizado | sentimento-->", "Olá!"),
+                (
+                    "O que exatamente você espera que eu lembre? <!--remember operador testou a capacidade de memória em sessões diferentes|testou a capacidade de memória persistente|Curiosidade>>",
+                    "O que exatamente você espera que eu lembre?",
+                ),
+                (
+                    "Anotado! <!--remember Cidade do Operador|O operador mora em Santa Bárbara, Bahia|Curiosidade>>",
+                    "Anotado!",
+                ),
+            ],
+            1,
+        ):
+            clean, _, learned = parse_tags(raw_in)
+            self.assertEqual(clean, expected_clean, f"case {idx}")
+            self.assertNotIn("<!--", clean)
+            self.assertNotIn(">>", clean)
+            self.assertIsNone(learned, f"case {idx} must not emit inline learnedMemory")
 
     def test_09_rolling_context_summary_and_db_history_resolution(self):
         from app.services.llm.orchestrator import LLMOrchestrator

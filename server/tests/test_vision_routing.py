@@ -180,10 +180,10 @@ class TestVisionRouting(unittest.TestCase):
         self.assertIn("[REDACTED:API_KEY]", user_msg["content"][0]["text"])
         self.assertNotIn("sk-proj-supersecret1234567890", user_msg["content"][0]["text"])
 
-        # Verify SQLite persisted ONLY compact marker, never base64 nor attachment body
+        # Verify SQLite persisted ONLY compact visual synthesis marker, never base64 nor attachment body
         saved = memory_store.get_session_messages(data["sessionId"])
         user_saved = [m for m in saved if m["sender"] == "user"][-1]["content"]
-        self.assertIn("[Tela]", user_saved)
+        self.assertIn("[Visual(screen)]", user_saved)
         self.assertIn("[Anexo: app.py]", user_saved)
         self.assertNotIn(TINY_PNG_B64, user_saved)
         self.assertNotIn("REDACTED", user_saved)

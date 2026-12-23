@@ -214,11 +214,11 @@ COGNITIVE_SWEEP_INTERVAL_SEC: float = 30.0
 def get_cognitive_idle_sec() -> float:
     raw = (os.environ.get("AMADEUS_IDLE_CONSOLIDATE_SEC") or "").strip()
     if not raw:
-        return 300.0
+        return 90.0
     try:
         return max(5.0, float(raw))
     except ValueError:
-        return 300.0
+        return 90.0
 
 
 # MCP Client & Agent Tool Execution (v0.4.0)

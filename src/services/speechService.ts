@@ -17,6 +17,7 @@ import {
 } from './speechDsp';
 import { SpeechAudioEngine, type SpeechFrameCallback } from './speech/audioEngine';
 import { MicCaptureController } from './speech/micCapture';
+import { PlayedAudioLedger, type PlayedAudioSnapshot } from './speech/playedAudioLedger';
 import { SpeechPlaybackController } from './speech/playbackController';
 import { createSentenceSpeaker } from './speech/sentenceSpeaker';
 import type {
@@ -44,6 +45,7 @@ export type {
   LipSyncCallback,
   MicConfig,
   PcmTimeline,
+  PlayedAudioSnapshot,
   SentenceSpeaker,
   SpeakOptions,
   SpeechCallback,
@@ -52,7 +54,29 @@ export type {
 
 const audioEngine = new SpeechAudioEngine();
 const playback = new SpeechPlaybackController(audioEngine);
-const micCapture = new MicCaptureController(audioEngine, () => playback.stopSpeaking());
+const playedLedger = new PlayedAudioLedger();
+let bargeInHandler: ((snapshot: PlayedAudioSnapshot) => void) | null = null;
+
+function handleStopWithLedger(): PlayedAudioSnapshot | null {
+  const snap = playedLedger.snapshotPlayed(audioEngine.getCurrentTime());
+  playedLedger.clear();
+  playback.stopSpeaking();
+  if (snap && bargeInHandler) {
+    try {
+      bargeInHandler(snap);
+    } catch {}
+  }
+  return snap;
+}
+
+const micCapture = new MicCaptureController(
+  audioEngine,
+  () => {
+    handleStopWithLedger();
+  },
+  () => audioEngine.softDuck(300),
+  () => audioEngine.restoreDuck()
+);
 
 /**
  * Compatible static facade over modular speech capture, Web Audio DSP/lip-sync,
@@ -187,7 +211,21 @@ export class SpeechService {
   }
 
   static createSentenceSpeaker(options: SpeakOptions): SentenceSpeaker {
-    return createSentenceSpeaker(audioEngine, playback, options);
+    return createSentenceSpeaker(audioEngine, playback, options, playedLedger);
+  }
+
+  static beginTurnLedger(turnId: string, sessionId: string): void {
+    playedLedger.beginTurn(turnId, sessionId);
+  }
+
+  static clearTurnLedger(turnId?: string): void {
+    if (!turnId || playedLedger.getActiveTurnId() === turnId) {
+      playedLedger.clear();
+    }
+  }
+
+  static setBargeInHandler(cb: ((snapshot: PlayedAudioSnapshot) => void) | null): void {
+    bargeInHandler = cb;
   }
 
   static fetchCachedFiller(
@@ -202,7 +240,7 @@ export class SpeechService {
     return playback.warmFillerCache(options, variant);
   }
 
-  static stopSpeaking(): void {
-    playback.stopSpeaking();
+  static stopSpeaking(): PlayedAudioSnapshot | null {
+    return handleStopWithLedger();
   }
 }

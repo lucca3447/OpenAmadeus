@@ -75,9 +75,14 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             emotion TEXT,
             recalled_memories TEXT,
             timestamp REAL,
+            turn_id TEXT,
             FOREIGN KEY (session_id) REFERENCES sessions (id)
         )
     """)
+    cursor.execute("PRAGMA table_info(messages)")
+    msg_cols = {row[1] for row in cursor.fetchall()}
+    if "turn_id" not in msg_cols:
+        cursor.execute("ALTER TABLE messages ADD COLUMN turn_id TEXT")
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS memories (
             id TEXT PRIMARY KEY,
@@ -134,6 +139,7 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_superseded ON memories(superseded_by)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_ts ON messages(session_id, timestamp)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_sender_ts ON messages(sender, timestamp)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_turn ON messages(session_id, turn_id)")
     cursor.execute(
         """
         CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(

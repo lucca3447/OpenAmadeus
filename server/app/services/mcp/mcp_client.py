@@ -543,7 +543,7 @@ class MCPRegistry:
         return any(t.risk_level != "blocked" for t in self._tools.values())
 
     def list_tools(self) -> List[ToolSpec]:
-        return list(self._tools.values())
+        return [self._tools[k] for k in sorted(self._tools.keys())]
 
     def list_servers(self) -> List[Dict[str, Any]]:
         servers = [
@@ -573,10 +573,18 @@ class MCPRegistry:
         return bool(conn is not None and getattr(conn, "is_first_party_web_media", False))
 
     def to_openai_tools(self) -> List[Dict[str, Any]]:
-        return [t.to_openai_tool() for t in self._tools.values() if t.risk_level != "blocked"]
+        return [
+            self._tools[k].to_openai_tool()
+            for k in sorted(self._tools.keys())
+            if self._tools[k].risk_level != "blocked"
+        ]
 
     def to_gemini_declarations(self) -> List[Dict[str, Any]]:
-        return [t.to_gemini_declaration() for t in self._tools.values() if t.risk_level != "blocked"]
+        return [
+            self._tools[k].to_gemini_declaration()
+            for k in sorted(self._tools.keys())
+            if self._tools[k].risk_level != "blocked"
+        ]
 
     def state_snapshot(self) -> Dict[str, int]:
         return {

@@ -100,8 +100,10 @@ class TestLLMProvidersAndVision(unittest.IsolatedAsyncioTestCase):
             mcp_reg=_DummyMcp(),
             silent_no_comment=True,
         )
-        self.assertIn("[NO_COMMENT]", prompt)
+        self.assertIn("[PROACTIVE:SILENCE]", prompt)
         self.assertTrue(is_no_comment_reply("<!--emotion:neutral--> [NO_COMMENT]"))
+        self.assertTrue(is_no_comment_reply("<think>nada novo</think> [PROACTIVE:SILENCE]"))
+        self.assertTrue(is_no_comment_reply('<think>digitando</think> [PROACTIVE:STANDBY topic="typing"]'))
 
         calls = []
 

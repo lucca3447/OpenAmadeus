@@ -931,6 +931,20 @@ export const App: React.FC = () => {
     speak,
   });
 
+  const historyLenRef = useRef<number>(history.length);
+  historyLenRef.current = history.length;
+
+  useEffect(() => {
+    const onPageHide = () => {
+      const sid = sessionIdRef.current;
+      if (sid && historyLenRef.current > 0) {
+        void BackendService.closeSession(sid);
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, []);
+
   const handleCycleProactiveMode = useCallback(() => {
     const cur = vision.visionSettings.proactiveMode;
     const next = cur === 'off' ? 'voice' : cur === 'voice' ? 'silent' : 'off';
@@ -1514,6 +1528,8 @@ export const App: React.FC = () => {
         proactivePausedReason={proactivePausedReason}
         onCycleProactiveMode={handleCycleProactiveMode}
         onReactNow={triggerManualProactiveCheck}
+        lookNowArmed={vision.lookNowArmed}
+        onLookNow={vision.armLookNow}
         lang={uiLang}
       />
 
