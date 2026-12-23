@@ -287,6 +287,8 @@ export interface BackendChatResponse {
   visionModelUsed?: string;
   secretsRedactedCount?: number;
   noComment?: boolean;
+  proactiveState?: 'SILENCE' | 'STANDBY' | 'RESPONSE';
+  proactiveTopicKey?: string;
   /** true when the stream was cancelled (barge-in / new message) before any sentence arrived */
   aborted?: boolean;
 }
@@ -1197,6 +1199,8 @@ export class BackendService {
         visionModelUsed: backendRes.visionModelUsed,
         secretsRedactedCount: backendRes.secretsRedactedCount,
         noComment: backendRes.noComment,
+        proactiveState: backendRes.proactiveState,
+        proactiveTopicKey: backendRes.proactiveTopicKey,
       };
     } catch (err: any) {
       const errMsg = err?.message || String(err);

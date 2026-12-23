@@ -1011,7 +1011,7 @@ export const PT_UI_TEXT = {
       noneConsented: 'Nenhum (pedirá permissão na 1ª vez)',
       revokeConsentBtn: 'Revogar Consentimentos',
       proactiveSectionLabel: 'Co-Pilot Proativo (Opt-In)',
-      proactiveSectionDesc: 'Observa a tela compartilhada com Canvas Diff (tela parada = 0 chamadas) e filtro silencioso [NO_COMMENT].',
+      proactiveSectionDesc: 'Observa a tela compartilhada com Canvas Diff (tela parada = 0 chamadas) e filtro em 3 estados (SILENCE / STANDBY / RESPONSE).',
       proactiveOff: 'DESLIGADO',
       proactiveSilent: 'LEGENDA SILENCIOSA',
       proactiveVoice: 'VOZ + LEGENDA',

@@ -1011,7 +1011,7 @@ export const JA_UI_TEXT = {
       noneConsented: 'なし（初回利用時に確認）',
       revokeConsentBtn: '同意を取り消す',
       proactiveSectionLabel: 'プロアクティブ・コパイロット (任意)',
-      proactiveSectionDesc: 'Canvas Diffで変化時のみ画面を観察（静止画面=0回）し、不要時は [NO_COMMENT] で沈黙します。',
+      proactiveSectionDesc: 'Canvas Diffで変化時のみ画面を観察（静止画面=0回）し、3状態フィルター（SILENCE / STANDBY / RESPONSE）で静かに待機します。',
       proactiveOff: 'オフ',
       proactiveSilent: '字幕のみ',
       proactiveVoice: '音声＋字幕',

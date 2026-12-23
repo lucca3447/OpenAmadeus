@@ -136,6 +136,35 @@ class TestVisionPerceptionV081(unittest.TestCase):
         self.assertTrue(detect_explicit_visual_request("画面を見てくれる？"))
         self.assertFalse(detect_explicit_visual_request("Qual a capital da França?"))
 
+    def test_06_proactive_3state_parser_strips_thinking_and_enforces_topic_cooldown(self):
+        from app.services.llm.providers import parse_proactive_decision
+
+        d1 = parse_proactive_decision("<think>Checking screen...</think>\n[PROACTIVE:SILENCE]")
+        self.assertEqual(d1.state, "SILENCE")
+        self.assertEqual(d1.reply_text, "")
+
+        d2 = parse_proactive_decision('<think>User is typing</think>[PROACTIVE:STANDBY topic="npm-build"]')
+        self.assertEqual(d2.state, "STANDBY")
+        self.assertEqual(d2.topic_key, "npm-build")
+
+        d3 = parse_proactive_decision(
+            '<think>New stacktrace!</think>[PROACTIVE:RESPONSE topic="ts-error"] <!--emotion:analytical--> Esse erro na linha 12 parece tipo nulo.'
+        )
+        self.assertEqual(d3.state, "RESPONSE")
+        self.assertEqual(d3.topic_key, "ts-error")
+        self.assertIn("linha 12", d3.reply_text)
+
+        # Legacy [NO_COMMENT] still maps cleanly to SILENCE
+        self.assertEqual(parse_proactive_decision("[NO_COMMENT]").state, "SILENCE")
+
+        # Window + topic cooldown
+        store = SessionPerceptionStore()
+        self.assertFalse(store.is_topic_on_cooldown("s9", "VS Code", "ts-error"))
+        store.mark_topic_cooldown("s9", "VS Code", "ts-error", 120.0)
+        self.assertTrue(store.is_topic_on_cooldown("s9", "VS Code", "ts-error"))
+        self.assertFalse(store.is_topic_on_cooldown("s9", "VS Code", "other-topic"))
+        self.assertFalse(store.is_topic_on_cooldown("s9", "Firefox", "ts-error"))
+
 
 if __name__ == "__main__":
     unittest.main()

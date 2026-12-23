@@ -75,6 +75,7 @@ from app.services.llm.providers import (
     is_provider_failover_error as _is_provider_failover_error,
     is_vision_capable_model,
     order_candidates,
+    parse_proactive_decision,
     resolve_api_key as _resolve_api_key,
     resolve_api_keys as _resolve_api_keys,
 )
@@ -1080,46 +1081,75 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                         raise
 
             has_vision_activity = bool(images) or visual_parts["file_attachments"] > 0 or is_proactive_vision or secrets_redacted > 0
+            proactive_state: Optional[str] = None
+            proactive_topic_key: Optional[str] = None
+            effective_raw_reply = raw_reply
 
-            if silent_no_comment and is_no_comment_reply(raw_reply):
-                total_ms = (time.perf_counter() - t_start) * 1000.0
-                if has_vision_activity:
-                    metrics_registry.record_vision({
-                        "route": vroute["mode"],
-                        "model": used_model,
-                        "images": len(images),
-                        "screen_frames": visual_parts["screen_frames"],
-                        "camera_frames": visual_parts["camera_frames"],
-                        "file_attachments": visual_parts["file_attachments"],
-                        "proactive": is_proactive_vision,
-                        "no_comment": True,
-                        "secrets_redacted": secrets_redacted,
-                        "latency_ms": total_ms,
+            if silent_no_comment or is_proactive_vision:
+                decision = parse_proactive_decision(raw_reply)
+                proactive_state = decision.state
+                proactive_topic_key = decision.topic_key or None
+                active_win = visual_parts["safe_window"] or "screen"
+                force_manual = bool(getattr(req, "forceVisualRefresh", False)) or not silent_no_comment
+
+                if decision.state == "RESPONSE" and not force_manual and decision.topic_key:
+                    if session_perception_store.is_topic_on_cooldown(session_id, active_win, decision.topic_key):
+                        decision.state = "SILENCE"
+                        proactive_state = "SILENCE"
+                        decision.reply_text = ""
+
+                if decision.state in ("SILENCE", "STANDBY"):
+                    if decision.state == "STANDBY" and decision.topic_key:
+                        session_perception_store.mark_topic_cooldown(session_id, active_win, decision.topic_key, 45.0)
+                    total_ms = (time.perf_counter() - t_start) * 1000.0
+                    if has_vision_activity or perception["suppressed_count"] > 0:
+                        metrics_registry.record_vision({
+                            "route": vroute["mode"],
+                            "model": used_model,
+                            "images": len(images),
+                            "screen_frames": visual_parts["screen_frames"],
+                            "camera_frames": visual_parts["camera_frames"],
+                            "file_attachments": visual_parts["file_attachments"],
+                            "proactive": is_proactive_vision,
+                            "no_comment": True,
+                            "proactive_state": decision.state,
+                            "dhash_suppressed": perception["suppressed_count"],
+                            "secrets_redacted": secrets_redacted,
+                            "latency_ms": total_ms,
+                        })
+                    recorded = metrics_registry.record_chat({
+                        "status": "ok", "provider": provider, "model": used_model, "stream": False,
+                        "cold_start": cold_start, "rag_ms": rag_ms, "model_discovery_ms": model_discovery_ms,
+                        "llm_fallback_attempts": fallback_attempts, "llm_ttft_ms": llm_total_ms,
+                        "llm_first_sentence_ms": total_ms, "llm_total_ms": llm_total_ms,
+                        "total_ms": total_ms, "sentences_count": 0, "recalled_count": len(recalled_ids),
+                        "canonical_ja_tags": 0, "lang": req_lang,
                     })
-                recorded = metrics_registry.record_chat({
-                    "status": "ok", "provider": provider, "model": used_model, "stream": False,
-                    "cold_start": cold_start, "rag_ms": rag_ms, "model_discovery_ms": model_discovery_ms,
-                    "llm_fallback_attempts": fallback_attempts, "llm_ttft_ms": llm_total_ms,
-                    "llm_first_sentence_ms": total_ms, "llm_total_ms": llm_total_ms,
-                    "total_ms": total_ms, "sentences_count": 0, "recalled_count": len(recalled_ids),
-                    "canonical_ja_tags": 0, "lang": req_lang,
-                })
-                return ChatResponse(
-                    response="[NO_COMMENT]",
-                    emotion="neutral",
-                    recalledMemories=recalled_ids,
-                    sessionId=session_id,
-                    model=used_model,
-                    visionModelUsed=used_model if require_vision else None,
-                    secretsRedactedCount=secrets_redacted,
-                    noComment=True,
-                    metrics=recorded,
-                )
+                    return ChatResponse(
+                        response="",
+                        emotion="neutral",
+                        recalledMemories=recalled_ids,
+                        sessionId=session_id,
+                        model=used_model,
+                        visionModelUsed=used_model if require_vision else None,
+                        secretsRedactedCount=secrets_redacted,
+                        noComment=True,
+                        proactiveState=decision.state,
+                        proactiveTopicKey=proactive_topic_key,
+                        metrics=recorded,
+                    )
+
+                effective_raw_reply = decision.reply_text
+                if decision.topic_key:
+                    session_perception_store.mark_topic_cooldown(session_id, active_win, decision.topic_key, 180.0)
 
             response = await self._finalize_chat(
-                req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
+                req, effective_raw_reply, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals) or is_proactive_vision,
             )
+            if proactive_state:
+                response.proactiveState = proactive_state  # type: ignore[assignment]
+                response.proactiveTopicKey = proactive_topic_key
             if visual_parts["screen_frames"] > 0 or visual_parts["camera_frames"] > 0:
                 session_perception_store.record_visual_observation(
                     session_id,

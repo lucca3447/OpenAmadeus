@@ -361,6 +361,7 @@ export function useVisionCoPilot({
           vision: {
             images,
             visionConfig: snap.buildVisionRequestConfig(),
+            forceVisualRefresh: forceManual,
             silentNoComment: !forceManual,
             proactiveStyle: style,
             activeWindowTitle: win?.title || undefined,
@@ -382,7 +383,13 @@ export function useVisionCoPilot({
           return;
         }
 
-        if (result.noComment || !result.response || result.response === '[NO_COMMENT]') {
+        if (
+          result.noComment ||
+          result.proactiveState === 'SILENCE' ||
+          result.proactiveState === 'STANDBY' ||
+          !result.response ||
+          result.response === '[NO_COMMENT]'
+        ) {
           setProactiveStatus({ state: 'watching', detail: null });
           return;
         }

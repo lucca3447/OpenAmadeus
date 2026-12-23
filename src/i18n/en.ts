@@ -1011,7 +1011,7 @@ export const EN_UI_TEXT = {
       noneConsented: 'None (will prompt on first use)',
       revokeConsentBtn: 'Revoke Consents',
       proactiveSectionLabel: 'Proactive Co-Pilot (Opt-In)',
-      proactiveSectionDesc: 'Watches shared screen with Canvas Diff (static screen = 0 calls) and silent [NO_COMMENT] filter.',
+      proactiveSectionDesc: 'Watches shared screen with Canvas Diff (static screen = 0 calls) and 3-state attention filter (SILENCE / STANDBY / RESPONSE).',
       proactiveOff: 'OFF',
       proactiveSilent: 'SILENT SUBTITLE',
       proactiveVoice: 'VOICE + SUBTITLE',

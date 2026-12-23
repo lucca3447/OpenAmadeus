@@ -1,9 +1,11 @@
 """Unified LLM provider payload builders, vision filtering, discovery and completion."""
 
+from dataclasses import dataclass
+import json
 import os
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 import httpx
 
 from app.core.config import (
@@ -11,6 +13,7 @@ from app.core.config import (
     LLM_MAX_CANDIDATES_PER_PROVIDER,
 )
 from app.services.emotion_service import is_scratchpad_or_reasoning, sanitize_repetitive_openers, strip_thinking_tags
+from app.services.llm.sentence_stream import strip_thinking_blocks
 from app.services.llm.catalog import discover_connection_models, get_candidate_ids_for_turn
 from app.services.llm.codecs import (
     apply_groq_latency_params,
@@ -38,10 +41,64 @@ from app.services.llm.targets import (
 
 ImageInput = Union[str, Dict[str, Any], Any]
 _NO_COMMENT_RE = re.compile(r"^\s*(?:<!--[\s\S]*?-->\s*)*(?:\[\s*NO_COMMENT\s*\]|NO_COMMENT)\s*$", re.I)
+_PROACTIVE_TAG_RE = re.compile(
+    r"^\s*(?:<!--[\s\S]*?-->\s*)*\[\s*PROACTIVE\s*:\s*(SILENCE|STANDBY|RESPONSE)(?:\s+topic\s*=\s*(?:\"([^\"]{1,80})\"|'([^']{1,80})'|([^\s\]]{1,80})))?\s*\]\s*([\s\S]*)$",
+    re.I,
+)
 _VISION_RE = re.compile(
     r"(vision|llama-4|scout|maverick|pixtral|gpt-4o|claude-3|gemini|gemma[-_]?[34]|qwen.*vl|\bvl\b|llava|minicpm|moondream|internvl|molmo)",
     re.I,
 )
+
+
+@dataclass
+class ProactiveDecision:
+    state: Literal["SILENCE", "STANDBY", "RESPONSE"]
+    topic_key: str = ""
+    reply_text: str = ""
+
+
+def parse_proactive_decision(raw_text: Optional[str]) -> ProactiveDecision:
+    """
+    Parses 3-state proactive vision output (SILENCE / STANDBY / RESPONSE + optional topic_key),
+    always stripping <think>/<thought>/<internal> blocks first and remaining backward-compatible with [NO_COMMENT].
+    """
+    visible = strip_thinking_blocks(raw_text or "").strip()
+    if not visible or _NO_COMMENT_RE.match(visible):
+        return ProactiveDecision(state="SILENCE", topic_key="", reply_text="")
+
+    m = _PROACTIVE_TAG_RE.match(visible)
+    if m:
+        st = m.group(1).upper()
+        topic = (m.group(2) or m.group(3) or m.group(4) or "").strip()
+        rest = (m.group(5) or "").strip()
+        if st == "SILENCE":
+            return ProactiveDecision(state="SILENCE", topic_key=topic, reply_text="")
+        if st == "STANDBY":
+            return ProactiveDecision(state="STANDBY", topic_key=topic or "general", reply_text="")
+        if not rest or _NO_COMMENT_RE.match(rest):
+            return ProactiveDecision(state="SILENCE", topic_key=topic, reply_text="")
+        return ProactiveDecision(state="RESPONSE", topic_key=topic or "general", reply_text=rest)
+
+    # Optional structured JSON fallback: {"state": "STANDBY", "topic_key": "...", "reply": "..."}
+    if visible.startswith("{") and visible.endswith("}"):
+        try:
+            obj = json.loads(visible)
+            if isinstance(obj, dict) and str(obj.get("state") or "").upper() in ("SILENCE", "STANDBY", "RESPONSE"):
+                st = str(obj["state"]).upper()
+                topic = str(obj.get("topic_key") or obj.get("topic") or "").strip()[:80]
+                reply = str(obj.get("reply") or obj.get("response") or "").strip()
+                if st == "RESPONSE" and reply:
+                    return ProactiveDecision(state="RESPONSE", topic_key=topic or "general", reply_text=reply)
+                return ProactiveDecision(
+                    state="STANDBY" if st == "STANDBY" else "SILENCE",
+                    topic_key=topic,
+                    reply_text="",
+                )
+        except Exception:
+            pass
+
+    return ProactiveDecision(state="RESPONSE", topic_key="general", reply_text=visible)
 
 
 def is_vision_capable_model(provider: str, model: str) -> bool:
@@ -123,7 +180,7 @@ def is_provider_failover_error(err: GeminiError) -> bool:
 
 
 def is_no_comment_reply(raw_text: Optional[str]) -> bool:
-    return bool(_NO_COMMENT_RE.match(raw_text or ""))
+    return parse_proactive_decision(raw_text).state in ("SILENCE", "STANDBY")
 
 
 def order_candidates(candidates: List[str], cached: Optional[str], preferred: str) -> List[str]:

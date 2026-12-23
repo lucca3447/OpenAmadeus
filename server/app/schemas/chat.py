@@ -166,6 +166,8 @@ class ChatResponse(BaseModel):
     visionModelUsed: Optional[str] = None
     secretsRedactedCount: int = 0
     noComment: bool = False
+    proactiveState: Optional[Literal["SILENCE", "STANDBY", "RESPONSE"]] = None
+    proactiveTopicKey: Optional[str] = None
     learnedMemory: Optional[LearnedMemoryInfo] = None
     error: Optional[str] = None
     metrics: Optional[Dict[str, Any]] = None
