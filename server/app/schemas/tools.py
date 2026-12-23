@@ -17,6 +17,15 @@ def build_tool_full_name(server_id: str, mcp_name: str) -> str:
     return cleaned or "mcp_tool"
 
 
+def _canonicalize_schema(value: Any) -> Any:
+    """Recursively sorts dict keys so tool schemas stay byte-identical across runs (KV-cache safe)."""
+    if isinstance(value, dict):
+        return {k: _canonicalize_schema(value[k]) for k in sorted(value.keys())}
+    if isinstance(value, list):
+        return [_canonicalize_schema(item) for item in value]
+    return value
+
+
 class ToolSpec(BaseModel):
     """Registered MCP tool descriptor with fail-closed local policy classification."""
 
@@ -38,7 +47,7 @@ class ToolSpec(BaseModel):
             "function": {
                 "name": self.full_name,
                 "description": (self.description or self.mcp_name)[:512],
-                "parameters": params,
+                "parameters": _canonicalize_schema(params),
             },
         }
 
@@ -50,7 +59,7 @@ class ToolSpec(BaseModel):
         clean_params = sanitize_gemini_schema(self.input_schema or {})
         # Gemini v1beta rejects OBJECT schemas that declare no properties
         if clean_params.get("properties"):
-            decl["parameters"] = clean_params
+            decl["parameters"] = _canonicalize_schema(clean_params)
         return decl
 
 

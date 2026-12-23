@@ -37,7 +37,8 @@ export interface SidecarManagerOptions {
 }
 
 const DEFAULT_COLD_START_TIMEOUT_MS = 60_000;
-const DEFAULT_GRACEFUL_STOP_TIMEOUT_MS = 4_000;
+// Allow >= 6s so CognitiveWorker bounded shutdown drain (5s) + uvicorn teardown finish cleanly.
+const DEFAULT_GRACEFUL_STOP_TIMEOUT_MS = 7_000;
 const STDERR_TAIL_LIMIT = 20;
 
 async function probeAmadeusHealth(backendUrl: string, timeoutMs: number = 1500): Promise<boolean> {

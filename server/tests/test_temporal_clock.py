@@ -8,6 +8,7 @@ from app.services.llm.prompts import (
     _build_call_telemetry,
     _offline_system_event_reply,
     build_system_prompt,
+    build_zone3_tail,
     resolve_local_datetime,
 )
 from app.services.llm.targets import ProviderTarget
@@ -70,17 +71,18 @@ class TestTemporalClockAndKvCache(unittest.TestCase):
         t1 = datetime(2026, 12, 21, 22, 30, tzinfo=timezone.utc)  # 19:30 BRT
         t2 = datetime(2026, 12, 21, 22, 47, tzinfo=timezone.utc)  # 19:47 BRT
 
-        p1 = build_system_prompt(
+        p1 = build_zone3_tail(
             req1, _TEST_PERSONA, [], req1.message, [], "", None, "",
-            mem_store=store, mcp_reg=mcp, now_utc=t1,
+            mem_store=store, now_utc=t1,
         )
-        p2 = build_system_prompt(
+        p2 = build_zone3_tail(
             req2, _TEST_PERSONA, [], req2.message,
             [{"role": "user", "content": "Que horas são?"}, {"role": "assistant", "content": "19:30."}],
             "", 1020.0, "",
-            mem_store=store, mcp_reg=mcp, now_utc=t2,
+            mem_store=store, now_utc=t2,
         )
 
+        self.assertIn("<turn_context>", p1)
         self.assertIn("2026-12-21 (Seg) 19:30 UTC-03:00 (Noite)", p1)
         self.assertIn("2026-12-21 (Seg) 19:47 UTC-03:00 (Noite)", p2)
         self.assertNotIn("19:30", p2)
@@ -133,11 +135,11 @@ class TestTemporalClockAndKvCache(unittest.TestCase):
     def test_04_static_kv_cache_prefix_unchanged_across_turns_and_timezones(self):
         store = _DummyMemoryStore()
         mcp = _DummyMcpRegistry()
-        marker = "[TELEMETRIA DA CHAMADA]"
 
         req_a = ChatRequest(message="Oi", lang="pt", clientTimezone="America/Sao_Paulo")
         req_b = ChatRequest(message="Tudo bem?", lang="pt", clientTimezone="Asia/Tokyo")
 
+        # Zone 1 (system prompt) must remain 100% byte-identical across turns and timezones
         p_a = build_system_prompt(
             req_a, _TEST_PERSONA, [], req_a.message, [], "", None, "",
             mem_store=store, mcp_reg=mcp,
@@ -150,14 +152,25 @@ class TestTemporalClockAndKvCache(unittest.TestCase):
             mem_store=store, mcp_reg=mcp,
             now_utc=datetime(2026, 12, 21, 23, 45, tzinfo=timezone.utc),
         )
+        self.assertEqual(p_a, p_b)
+        self.assertNotIn("UTC", p_a)
+        self.assertNotIn("2026-12-21", p_a)
+        self.assertNotIn("[TELEMETRIA DA CHAMADA]", p_a)
 
-        prefix_a, _, dyn_a = p_a.partition(marker)
-        prefix_b, _, dyn_b = p_b.partition(marker)
-
-        self.assertEqual(prefix_a, prefix_b)
-        self.assertNotIn("UTC", prefix_a)
-        self.assertNotIn("2026-12-21", prefix_a)
-        self.assertNotEqual(dyn_a, dyn_b)
+        # Zone 3 (<turn_context>) carries the per-turn dynamic clock/telemetry
+        z3_a = build_zone3_tail(
+            req_a, _TEST_PERSONA, [], req_a.message, [], "", None, "",
+            mem_store=store, now_utc=datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc),
+        )
+        z3_b = build_zone3_tail(
+            req_b, _TEST_PERSONA, [], req_b.message,
+            [{"role": "user", "content": "Oi"}, {"role": "assistant", "content": "Oi."}],
+            "", 3600.0, "",
+            mem_store=store, now_utc=datetime(2026, 12, 21, 23, 45, tzinfo=timezone.utc),
+        )
+        self.assertNotEqual(z3_a, z3_b)
+        self.assertIn("[TELEMETRIA DA CHAMADA]", z3_a)
+        self.assertIn("UTC+09:00", z3_b)
 
     def test_05_offline_greeting_uses_client_timezone_hour(self):
         # 2026-12-21 06:30 UTC -> 03:30 in Sao Paulo (late night < 6h), 15:30 in Tokyo (afternoon)
@@ -179,9 +192,14 @@ class TestTemporalClockAndKvCache(unittest.TestCase):
         import app.services.llm.stream_orchestrator as stream_mod
 
         captured_prompts = []
+        captured_user_prompts = []
 
         async def _fake_stream_target_candidates(_client, _target, _cands, _allow_fb, **kwargs):
             captured_prompts.append(kwargs.get("system_prompt") or "")
+            msgs = kwargs.get("messages") or []
+            if msgs:
+                last_c = msgs[-1].get("content", "")
+                captured_user_prompts.append(last_c if isinstance(last_c, str) else str(last_c))
             yield ("model", "mock-model")
             yield ("delta", "<!--emotion:smile,pose:default,camera:closeup--> Agora são dezenove horas.")
 
@@ -222,8 +240,11 @@ class TestTemporalClockAndKvCache(unittest.TestCase):
 
         asyncio.run(_run())
         self.assertEqual(len(captured_prompts), 1)
-        self.assertIn("UTC+09:00", captured_prompts[0])
-        self.assertIn("[TELEMETRIA DA CHAMADA]", captured_prompts[0])
+        self.assertNotIn("[TELEMETRIA DA CHAMADA]", captured_prompts[0])
+        self.assertEqual(len(captured_user_prompts), 1)
+        self.assertIn("<turn_context>", captured_user_prompts[0])
+        self.assertIn("UTC+09:00", captured_user_prompts[0])
+        self.assertIn("[TELEMETRIA DA CHAMADA]", captured_user_prompts[0])
 
 
 if __name__ == "__main__":

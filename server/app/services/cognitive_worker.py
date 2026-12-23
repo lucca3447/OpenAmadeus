@@ -220,7 +220,21 @@ class CognitiveWorker:
             self._idle_sweep_loop(), name="amadeus-cognitive-idle-sweep"
         )
 
-    async def stop(self) -> None:
+    async def stop(self, flush_timeout_sec: float = 0.0) -> None:
+        if flush_timeout_sec > 0 and self._running and self._queue is not None and not self._is_circuit_open():
+            # Drain queued + recent unconsolidated short sessions on graceful shutdown when a BG provider is active.
+            if get_active_bg_target_count() > 0:
+                try:
+                    def _find_recent() -> List[str]:
+                        with self._store.connection_scope():
+                            return self._store.list_idle_unconsolidated_sessions(0.0, limit=2)
+
+                    for sid in await asyncio.to_thread(_find_recent):
+                        self.enqueue_session(sid, reason="shutdown")
+                    await asyncio.wait_for(self._queue.join(), timeout=float(flush_timeout_sec))
+                except (asyncio.TimeoutError, Exception):
+                    pass
+
         self._running = False
         tasks = [t for t in (self._idle_task, self._worker_task) if t is not None]
         for task in tasks:

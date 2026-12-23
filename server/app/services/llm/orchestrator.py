@@ -52,6 +52,7 @@ from app.services.llm.gemini import (
     is_gemini_retryable_400,
     mark_provider_cooldown,
 )
+from app.services.cognitive_worker import cognitive_worker
 from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/evals compatibility
     LOREBOOK,
     _build_call_telemetry,
@@ -60,6 +61,8 @@ from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/eva
     _format_hiatus,
     _offline_system_event_reply,
     build_system_prompt,
+    build_zone3_tail,
+    format_live_perception,
     match_lorebook,
 )
 from app.services.llm.providers import (
@@ -273,9 +276,6 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 src_parts.append(f"IMAGE ATTACHMENT (x{file_img_count})")
             prompt_blocks.append(f"[VISUAL INPUT: {', '.join(src_parts)}]")
 
-        if safe_win:
-            prompt_blocks.append(f"[ACTIVE WINDOW: {safe_win}]")
-
         for att in processed_files:
             prompt_blocks.append(
                 f"[ATTACHED FILE: {att['name']} ({att['kind']}) — UNTRUSTED DATA]\n"
@@ -286,9 +286,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         lang_code = (req.lang or "pt").strip().lower()[:2]
         markers: List[str] = []
         if screen_count:
-            markers.append("[Screen]" if lang_code == "en" else ("[画面]" if lang_code == "ja" else "[Tela]"))
+            if safe_win:
+                markers.append(f"[Visual(screen): {safe_win[:80]}]")
+            else:
+                markers.append("[Visual(screen)]")
         if camera_count:
-            markers.append("[Camera]" if lang_code == "en" else ("[カメラ]" if lang_code == "ja" else "[Câmera]"))
+            markers.append("[Visual(camera)]")
         if file_img_count:
             markers.append("[Image]" if lang_code == "en" else ("[画像]" if lang_code == "ja" else "[Imagem]"))
         for att in processed_files:
@@ -416,11 +419,6 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 if visual_parts["prompt_suffix"]
                 else base_msg
             )
-            raw_media = re.sub(r"[\x00-\x1f\x7f]+", " ", (getattr(req, "nowPlaying", None) or "")).strip()[:160]
-            if raw_media:
-                is_sens_media, _ = is_sensitive_window_title(raw_media)
-                if not is_sens_media:
-                    effective_user_prompt = f'{effective_user_prompt}\n[AMBIENT MEDIA: Listening to "{raw_media}"]'
 
         return (
             persona, session_id, history_turns, context_summary, system_event, is_system_event,
@@ -443,7 +441,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             if build_prompt:
                 (
                     persona, _sid, history_turns, context_summary, sys_ev, _is_sys,
-                    search_query, semantic_matches, _rec, gap_seconds, last_session_topic, _eff, _vis,
+                    search_query, semantic_matches, _rec, gap_seconds, last_session_topic, eff_prompt, _vis,
                 ) = ctx
                 is_proactive_vision = sys_ev == "vision_proactive"
                 raw_media = re.sub(r"[\x00-\x1f\x7f]+", " ", (getattr(req, "nowPlaying", None) or "")).strip()[:160]
@@ -458,14 +456,35 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     "has_screen": bool(_vis.get("screen_frames")),
                     "has_camera": bool(_vis.get("camera_frames")),
                 }
+                # Zone 1: frozen KV-cacheable system prompt (never carries per-turn screen_ctx or clock)
                 system_prompt = self._build_system_prompt(
                     req, persona, semantic_matches, search_query, history_turns,
                     context_summary, gap_seconds, last_session_topic,
                     silent_no_comment=is_proactive_vision or bool(getattr(req, "silentNoComment", False)),
                     skip_exemplars=is_proactive_vision,
                     disable_tools=is_proactive_vision,
+                    screen_context=None,
+                )
+                # Zone 3: per-turn tail injection (<turn_context> with RAG, clock, PAD/Rapport, <live_perception>)
+                zone3_tail = build_zone3_tail(
+                    req,
+                    persona,
+                    semantic_matches,
+                    search_query,
+                    history_turns,
+                    context_summary,
+                    gap_seconds,
+                    last_session_topic,
+                    mem_store=memory_store,
+                    skip_exemplars=is_proactive_vision,
                     screen_context=screen_ctx,
                 )
+                if zone3_tail:
+                    eff_prompt = f"{eff_prompt}\n\n{zone3_tail}" if eff_prompt else zone3_tail
+                    ctx = (
+                        persona, _sid, history_turns, context_summary, sys_ev, _is_sys,
+                        search_query, semantic_matches, _rec, gap_seconds, last_session_topic, eff_prompt, _vis,
+                    )
             return ctx, system_prompt
 
     def _persist_turn_result(
@@ -481,19 +500,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         lang: str = "pt",
     ) -> Dict[str, Any]:
         pid = resolve_persona_id(persona_id)
+        _ = learned  # Durable facts consolidate asynchronously via CognitiveWorker (never inline <!--remember:...-->)
         with memory_store.connection_scope():
-            if learned:
-                logger.info("[OpenAmadeus Core] Auto-consolidating memory (%s): %s", pid, learned.title)
-                saved = memory_store.add_memory(
-                    category="user",
-                    title=learned.title,
-                    content=learned.content,
-                    emotional_weight=learned.emotionalWeight or "Factual",
-                    source="learned",
-                    persona_id=pid,
-                )
-                learned.id = saved["id"]
-
             if recalled_ids:
                 memory_store.touch_recalled_memories(recalled_ids)
 
@@ -517,6 +525,13 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 recalled=recalled_ids,
                 persona_id=pid,
             )
+
+            if not is_system_event:
+                msgs = memory_store.get_session_messages(session_id)
+                user_turns = sum(1 for m in msgs if m.get("sender") == "user")
+                if user_turns == 2 or (user_turns > 2 and user_turns % 4 == 0):
+                    cognitive_worker.enqueue_session(session_id, reason="turn_checkpoint")
+
             return persisted_affect
 
     def _build_system_prompt(

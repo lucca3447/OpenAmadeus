@@ -509,48 +509,63 @@ class TestPromptOrderingAndEndpoints(unittest.TestCase):
             {"role": "assistant", "content": "Olá."},
         ]
 
-        # 1. Core Memory populated -> sits at end of static KV prefix, BEFORE dynamic blocks; skips get_learned_context
+        from app.services.llm.prompts import build_zone3_tail
+
+        # 1. Core Memory populated -> sits at end of static Zone-1 KV prefix; dynamic blocks live in Zone-3 <turn_context>
         with patch.object(memory_store, "get_core_memory_snapshot", return_value={"operator_profile": {"content": "Lucca"}, "current_projects": {"content": "Amadeus"}}), \
              patch.object(memory_store, "format_core_memory_block", side_effect=lambda lc: f"[CORE MEMORY {lc}]:\n- operator_profile: Lucca"), \
              patch.object(memory_store, "get_learned_context", side_effect=AssertionError("should bypass get_learned_context when Core Memory is populated")), \
              patch.object(memory_store, "search_exemplars", return_value=[]):
+            pt_req = ChatRequest(message="Explique", lang="pt", canonicalVoice=True)
+            en_req = ChatRequest(message="Explain", lang="en", canonicalVoice=False)
             pt_prompt = orch_module.orchestrator._build_system_prompt(
-                ChatRequest(message="Explique", lang="pt", canonicalVoice=True),
-                persona, semantic_matches, "Explique", history, "Resumo prévio.", 120.0, "Tópico anterior",
+                pt_req, persona, semantic_matches, "Explique", history, "Resumo prévio.", 120.0, "Tópico anterior",
+            )
+            pt_z3 = build_zone3_tail(
+                pt_req, persona, semantic_matches, "Explique", history, "Resumo prévio.", 120.0, "Tópico anterior",
+                mem_store=memory_store,
             )
             en_prompt = orch_module.orchestrator._build_system_prompt(
-                ChatRequest(message="Explain", lang="en", canonicalVoice=False),
-                persona, semantic_matches, "Explain", history, "Prior summary.", 120.0, "Prev topic",
+                en_req, persona, semantic_matches, "Explain", history, "Prior summary.", 120.0, "Prev topic",
+            )
+            en_z3 = build_zone3_tail(
+                en_req, persona, semantic_matches, "Explain", history, "Prior summary.", 120.0, "Prev topic",
+                mem_store=memory_store,
             )
 
         self.assertLess(pt_prompt.index("BASE_SYSTEM_PROMPT"), pt_prompt.index("PT_LANG_PROFILE"))
         self.assertLess(pt_prompt.index("PT_LANG_PROFILE"), pt_prompt.index("CANONICAL_VOICE_PROMPT"))
         self.assertLess(pt_prompt.index("CANONICAL_VOICE_PROMPT"), pt_prompt.index("[CORE MEMORY pt]"))
-        self.assertLess(pt_prompt.index("[CORE MEMORY pt]"), pt_prompt.index("MEMÓRIAS E REFERÊNCIAS RESGATADAS"))
-        self.assertLess(pt_prompt.index("MEMÓRIAS E REFERÊNCIAS RESGATADAS"), pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"))
-        self.assertLess(pt_prompt.index("RESUMO DO CONTEXTO ANTERIOR"), pt_prompt.index("[TELEMETRIA DA CHAMADA]"))
-        self.assertIn("Tier ", pt_prompt)
-        self.assertIn("[ESTADO AFETIVO — PAD + RAPPORT]", pt_prompt)
+        self.assertNotIn("[TELEMETRIA DA CHAMADA]", pt_prompt)
+
+        self.assertIn("<turn_context>", pt_z3)
+        self.assertLess(pt_z3.index("MEMÓRIAS E REFERÊNCIAS RESGATADAS"), pt_z3.index("RESUMO DO CONTEXTO ANTERIOR"))
+        self.assertLess(pt_z3.index("RESUMO DO CONTEXTO ANTERIOR"), pt_z3.index("[TELEMETRIA DA CHAMADA]"))
+        self.assertIn("Tier ", pt_z3)
+        self.assertIn("[ESTADO AFETIVO — PAD + RAPPORT]", pt_z3)
 
         self.assertLess(en_prompt.index("BASE_SYSTEM_PROMPT"), en_prompt.index("EN_LANG_PROFILE"))
         self.assertLess(en_prompt.index("EN_LANG_PROFILE"), en_prompt.index("[LANGUAGE ANCHOR]"))
         self.assertLess(en_prompt.index("[LANGUAGE ANCHOR]"), en_prompt.index("[CORE MEMORY en]"))
-        self.assertLess(en_prompt.index("[CORE MEMORY en]"), en_prompt.index("RECALLED PERSONA MEMORIES"))
-        self.assertLess(en_prompt.index("RECALLED PERSONA MEMORIES"), en_prompt.index("[CALL TELEMETRY]"))
+        self.assertLess(en_z3.index("RECALLED PERSONA MEMORIES"), en_z3.index("[CALL TELEMETRY]"))
 
-        # 2. Core Memory empty -> falls back seamlessly to get_learned_context()
+        # 2. Core Memory empty -> Zone 3 falls back seamlessly to get_learned_context()
         fallback_facts = [{"id": "mem_f1", "title": "Café", "content": "Toma café preto sem açúcar."}]
         with patch.object(memory_store, "get_core_memory_snapshot", return_value={}), \
              patch.object(memory_store, "format_core_memory_block", return_value=""), \
              patch.object(memory_store, "get_learned_context", return_value=fallback_facts) as mock_learned, \
              patch.object(memory_store, "search_exemplars", return_value=[]):
+            fb_req = ChatRequest(message="Oi", lang="pt")
             fb_prompt = orch_module.orchestrator._build_system_prompt(
-                ChatRequest(message="Oi", lang="pt"),
-                persona, semantic_matches, "Oi", history, "", None, "",
+                fb_req, persona, semantic_matches, "Oi", history, "", None, "",
+            )
+            fb_z3 = build_zone3_tail(
+                fb_req, persona, semantic_matches, "Oi", history, "", None, "",
+                mem_store=memory_store,
             )
         mock_learned.assert_called_once()
         self.assertNotIn("[CORE MEMORY", fb_prompt)
-        self.assertIn("Toma café preto sem açúcar.", fb_prompt)
+        self.assertIn("Toma café preto sem açúcar.", fb_z3)
 
     def test_02_endpoints_and_lifespan_lifecycle(self):
         metrics_registry.reset()
@@ -598,6 +613,53 @@ class TestPromptOrderingAndEndpoints(unittest.TestCase):
         self.assertIn("Operator: Eu prefiro café preto.", prompt)
         self.assertIn("Assistant (", prompt)
         self.assertIn("Eu adoro Dr Pepper!", prompt)
+
+    def test_mcp_tool_schemas_deterministic_ordering(self):
+        from app.services.mcp.mcp_client import MCPRegistry
+
+        reg_a = MCPRegistry()
+        reg_b = MCPRegistry()
+        raw_z = {"name": "zeta", "description": "Z", "inputSchema": {"type": "object", "properties": {"b": {"type": "string"}, "a": {"type": "string"}}}}
+        raw_a = {"name": "alpha", "description": "A", "inputSchema": {"type": "object", "properties": {"y": {"type": "number"}, "x": {"type": "number"}}}}
+        reg_a.register_external_connection("srv", object(), [raw_z, raw_a], read_only_tools=["zeta", "alpha"])
+        reg_b.register_external_connection("srv", object(), [raw_a, raw_z], read_only_tools=["alpha", "zeta"])
+
+        self.assertEqual(json.dumps(reg_a.to_openai_tools()), json.dumps(reg_b.to_openai_tools()))
+        self.assertEqual(json.dumps(reg_a.to_gemini_declarations()), json.dumps(reg_b.to_gemini_declarations()))
+        self.assertEqual([t["function"]["name"] for t in reg_a.to_openai_tools()], ["srv__alpha", "srv__zeta"])
+
+    def test_shutdown_drain_flushes_short_unconsolidated_session(self):
+        from app.schemas.cognitive import SleepTimeConsolidation
+        from app.services.llm.background import BackgroundResult
+        import app.services.cognitive_worker as cw_mod
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as td:
+                store = MemoryStore(sqlite_path=Path(td) / "amadeus.db", chroma_dir=Path(td) / "chroma")
+                sid = store.create_session()
+                store.save_message(sid, "user", "Meu aniversário é 12 de maio.")
+                store.save_message(sid, "amadeus", "Anotado!")
+                processed = []
+
+                async def _fake_complete(_prompt, _model, **_kwargs):
+                    processed.append(sid)
+                    return BackgroundResult(
+                        data=SleepTimeConsolidation(session_summary="Aniversário em 12 de maio."),
+                        provider="mock",
+                        model="mock-bg",
+                        latency_ms=10.0,
+                        schema_retries=0,
+                        failovers=0,
+                    )
+
+                worker = CognitiveWorker(store=store, complete_fn=_fake_complete, sweep_interval_sec=60.0)
+                worker.start()
+                with patch.object(cw_mod, "get_active_bg_target_count", return_value=1):
+                    await worker.stop(flush_timeout_sec=3.0)
+                self.assertEqual(processed, [sid])
+                self.assertIsNotNone(store.get_session_consolidation_state(sid)["lastConsolidatedMsgId"])
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

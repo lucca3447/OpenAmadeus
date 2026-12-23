@@ -191,6 +191,20 @@ def _normalize_image(img: ImageInput) -> Tuple[str, str, str]:
     return "image/png", raw_str, f"data:image/png;base64,{raw_str}"
 
 
+def _history_text_only(content: Any) -> str:
+    """Zone-2 invariant: prior history turns are strictly text-only (never re-send image blobs)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [
+            str(p.get("text") or "")
+            for p in content
+            if isinstance(p, dict) and p.get("type") == "text" and p.get("text")
+        ]
+        return "\n".join(texts).strip()
+    return str(content or "")
+
+
 def build_openai_messages(
     system_prompt: str,
     history_turns: List[Dict[str, str]],
@@ -200,7 +214,8 @@ def build_openai_messages(
     messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for turn in history_turns:
         role = "user" if turn["role"] == "user" else "assistant"
-        content = sanitize_repetitive_openers(turn["content"]) if role == "assistant" else turn["content"]
+        raw_text = _history_text_only(turn.get("content", ""))
+        content = sanitize_repetitive_openers(raw_text) if role == "assistant" else raw_text
         messages.append({"role": role, "content": content})
 
     if images:
@@ -222,7 +237,8 @@ def build_gemini_contents(
     contents: List[Dict[str, Any]] = []
     for turn in history_turns:
         role = "model" if turn["role"] in ("model", "assistant") else "user"
-        text = sanitize_repetitive_openers(turn["content"]) if role == "model" else turn["content"]
+        raw_text = _history_text_only(turn.get("content", ""))
+        text = sanitize_repetitive_openers(raw_text) if role == "model" else raw_text
         if contents and contents[-1]["role"] == role:
             contents[-1]["parts"][0]["text"] += "\n" + text
         else:
