@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from typing import Any, Dict, List, Optional
+import uuid
 import httpx
 
 from app.core.config import (
@@ -16,6 +17,7 @@ from app.core.config import (
 )
 from app.db.memory_store import memory_store
 from app.schemas.chat import ChatRequest, ChatResponse
+from app.services.persona_service import resolve_persona_id
 from app.services.emotion_service import (
     infer_pose_and_camera,
     infer_sentence_shift,
@@ -148,6 +150,9 @@ class StreamOrchestratorMixin:
         ) = ctx
         rag_ms = (time.perf_counter() - t_rag0) * 1000.0
         req_lang = (req.lang or "pt").strip().lower()[:2]
+        turn_id = f"turn_{uuid.uuid4().hex[:12]}"
+        self._truncation_registry.register_turn(turn_id, session_id)
+        yield {"event": "turn", "turnId": turn_id, "sessionId": session_id}
 
         first_target = active_targets[0] if active_targets else None
         provider = "local_vlm" if is_local_vision else (first_target.provider if first_target else "offline")
@@ -679,6 +684,7 @@ class StreamOrchestratorMixin:
                 req, raw, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals),
                 thinking=final_thinking,
+                turn_id=turn_id,
             )
             if visual_parts["screen_frames"] > 0 or visual_parts["camera_frames"] > 0:
                 session_perception_store.record_visual_observation(
@@ -749,19 +755,25 @@ class StreamOrchestratorMixin:
             if not recorded_metric:
                 _record_stream("aborted")
             if not completed and spoken:
-                try:
-                    await asyncio.shield(
-                        asyncio.to_thread(
-                            memory_store.save_message,
-                            session_id,
-                            "amadeus",
-                            " ".join(spoken),
-                            first_emotion,
-                            recalled_ids,
+                should_save, content_to_save = self._truncation_registry.resolve_for_persist(
+                    turn_id, " ".join(spoken)
+                )
+                if should_save and content_to_save.strip():
+                    try:
+                        await asyncio.shield(
+                            asyncio.to_thread(
+                                memory_store.save_message,
+                                session_id,
+                                "amadeus",
+                                content_to_save,
+                                first_emotion,
+                                recalled_ids,
+                                resolve_persona_id(getattr(req, "personaId", None)),
+                                turn_id,
+                            )
                         )
-                    )
-                except asyncio.CancelledError:
-                    pass
+                    except asyncio.CancelledError:
+                        pass
 
     async def stream_chat_sse(self, req: ChatRequest):
         """SSE framing for stream_chat: `event: <name>` + `data: <json>`."""

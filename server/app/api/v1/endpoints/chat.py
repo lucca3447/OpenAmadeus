@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
-from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.chat import ChatRequest, ChatResponse, ChatTruncateRequest, ChatTruncateResponse
 from app.services.llm.orchestrator import orchestrator
 
 router = APIRouter()
@@ -17,3 +17,7 @@ async def chat_stream(req: ChatRequest):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+@router.post("/chat/truncate", response_model=ChatTruncateResponse)
+async def chat_truncate(req: ChatTruncateRequest):
+    return await orchestrator.truncate_turn(req)

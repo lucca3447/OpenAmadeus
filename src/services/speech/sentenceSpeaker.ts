@@ -1,7 +1,8 @@
 import { normalizeForSpeech } from '../speechDsp';
 import type { SpeechAudioEngine } from './audioEngine';
 import type { SpeechPlaybackController } from './playbackController';
-import type { PcmTimeline, SentenceSpeaker, SpeakOptions } from './types';
+import type { PlayedAudioLedger } from './playedAudioLedger';
+import type { PcmTimeline, SentenceLedgerMeta, SentenceSpeaker, SpeakOptions } from './types';
 import { speakWebSpeech } from './webSpeechFallback';
 
 /**
@@ -11,7 +12,8 @@ import { speakWebSpeech } from './webSpeechFallback';
 export function createSentenceSpeaker(
   engine: SpeechAudioEngine,
   playback: SpeechPlaybackController,
-  options: SpeakOptions
+  options: SpeakOptions,
+  ledger?: PlayedAudioLedger
 ): SentenceSpeaker {
   const ctrl = playback.beginTimelineSession();
   const { signal } = ctrl;
@@ -42,11 +44,25 @@ export function createSentenceSpeaker(
   );
 
   return {
-    enqueue: (text, onAudible, emotion, overrideOpts) => {
+    enqueue: (text, onAudible, emotion, overrideOpts, ledgerMeta?: SentenceLedgerMeta) => {
       const sentenceOpts: SpeakOptions = {
         ...options,
         ...(overrideOpts || {}),
         ...(emotion ? { emotion } : {}),
+        ...(ledger && ledgerMeta
+          ? {
+              onAudioWindow: (startSec: number, endSec: number, completed?: boolean) => {
+                ledger.recordSentenceWindow(
+                  ledgerMeta.turnId,
+                  ledgerMeta.index,
+                  ledgerMeta.displayedText,
+                  startSec,
+                  endSec,
+                  Boolean(completed)
+                );
+              },
+            }
+          : {}),
       };
       const clean = normalizeForSpeech(text, sentenceOpts.lang);
       if (!clean) {
@@ -56,6 +72,10 @@ export function createSentenceSpeaker(
             if (!started && onAudible) {
               started = true;
               options.onStart?.();
+            }
+            if (ledger && ledgerMeta) {
+              const t = engine.getCurrentTime();
+              ledger.recordSentenceWindow(ledgerMeta.turnId, ledgerMeta.index, ledgerMeta.displayedText, t, t, true);
             }
             onAudible?.();
           }
@@ -138,8 +158,23 @@ export function createSentenceSpeaker(
           if (canFallbackWebSpeech) {
             await engine.waitUntilAudioTime(timeline.next, signal);
             if (signal.aborted) return;
+            const wsStart = engine.getCurrentTime();
+            const estDur = Math.max(0.6, clean.length / 14);
+            sentenceOpts.onAudioWindow?.(wsStart, wsStart + estDur, false);
             await new Promise<void>((resolve) =>
-              speakWebSpeech(engine, clean, { ...sentenceOpts, onStart: reveal, onEnd: resolve }, signal)
+              speakWebSpeech(
+                engine,
+                clean,
+                {
+                  ...sentenceOpts,
+                  onStart: reveal,
+                  onEnd: () => {
+                    sentenceOpts.onAudioWindow?.(wsStart, Math.max(wsStart + 0.1, engine.getCurrentTime()), true);
+                    resolve();
+                  },
+                },
+                signal
+              )
             );
             return;
           }

@@ -85,9 +85,11 @@ class SessionStoreMixin:
         emotion: Optional[str] = None,
         recalled: Optional[List[str]] = None,
         persona_id: Optional[str] = None,
+        turn_id: Optional[str] = None,
     ) -> str:
         msg_id = f"msg_{int(time.time() * 1000)}_{os.urandom(2).hex()}"
         pid = resolve_persona_id(persona_id)
+        clean_turn_id = (turn_id or "").strip()[:80] or None
         with self._conn() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT id FROM sessions WHERE id = ?", (session_id,))
@@ -105,11 +107,63 @@ class SessionStoreMixin:
                 )
 
             cursor.execute(
-                "INSERT INTO messages (id, session_id, sender, content, emotion, recalled_memories, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (msg_id, session_id, sender, content, emotion or "neutral", json.dumps(recalled or []), time.time()),
+                "INSERT INTO messages (id, session_id, sender, content, emotion, recalled_memories, timestamp, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (msg_id, session_id, sender, content, emotion or "neutral", json.dumps(recalled or []), time.time(), clean_turn_id),
             )
             conn.commit()
         return msg_id
+
+    def upsert_assistant_turn_truncation(
+        self,
+        session_id: str,
+        turn_id: str,
+        played_text: str,
+        emotion: Optional[str] = None,
+        persona_id: Optional[str] = None,
+    ) -> str:
+        """
+        Idempotent UPSERT for barge-in truncation keyed by (session_id, turn_id):
+        - If an assistant row already exists for turn_id: UPDATE content (or DELETE when played_text is empty).
+        - If no row exists yet (pre-persistence or empty-abort finally): INSERT played_text when non-empty.
+        """
+        clean_turn_id = (turn_id or "").strip()[:80]
+        if not session_id or not clean_turn_id:
+            return "ignored"
+        clean_text = (played_text or "").strip()
+        pid = resolve_persona_id(persona_id)
+
+        with self._conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id FROM messages WHERE session_id = ? AND turn_id = ? AND sender = 'amadeus' ORDER BY rowid DESC LIMIT 1",
+                (session_id, clean_turn_id),
+            )
+            row = cursor.fetchone()
+            if row:
+                if not clean_text:
+                    cursor.execute("DELETE FROM messages WHERE session_id = ? AND turn_id = ? AND sender = 'amadeus'", (session_id, clean_turn_id))
+                    conn.commit()
+                    return "deleted"
+                cursor.execute("UPDATE messages SET content = ? WHERE id = ?", (clean_text, row[0]))
+                conn.commit()
+                return "updated"
+
+            if not clean_text:
+                return "noop_empty"
+
+            cursor.execute("SELECT id FROM sessions WHERE id = ?", (session_id,))
+            if not cursor.fetchone():
+                cursor.execute(
+                    "INSERT INTO sessions (id, started_at, persona_id) VALUES (?, ?, ?)",
+                    (session_id, time.time(), pid),
+                )
+            msg_id = f"msg_{int(time.time() * 1000)}_{os.urandom(2).hex()}"
+            cursor.execute(
+                "INSERT INTO messages (id, session_id, sender, content, emotion, recalled_memories, timestamp, turn_id) VALUES (?, ?, 'amadeus', ?, ?, '[]', ?, ?)",
+                (msg_id, session_id, clean_text, emotion or "neutral", time.time(), clean_turn_id),
+            )
+            conn.commit()
+            return "inserted"
 
     def delete_session(self, session_id: str) -> bool:
         with self._conn() as conn:

@@ -161,6 +161,7 @@ class ChatResponse(BaseModel):
     leadPose: Optional[str] = None
     recalledMemories: List[str]
     sessionId: Optional[str] = None
+    turnId: Optional[str] = None
     model: Optional[str] = None
     fallbackModel: Optional[str] = None
     visionModelUsed: Optional[str] = None
@@ -174,3 +175,19 @@ class ChatResponse(BaseModel):
     affectState: Optional[Dict[str, Any]] = None
     toolEvents: List[Dict[str, Any]] = Field(default_factory=list)
     pendingApprovals: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ChatTruncateRequest(BaseModel):
+    sessionId: str = Field(..., min_length=1, max_length=120)
+    turnId: str = Field(..., min_length=1, max_length=80)
+    playedText: str = Field(default="", max_length=16_000)
+    emotion: Optional[str] = Field(default=None, max_length=40)
+    personaId: Optional[str] = Field(default=None, max_length=80)
+
+
+class ChatTruncateResponse(BaseModel):
+    ok: bool = True
+    status: str
+    sessionId: str
+    turnId: str
+    playedText: str

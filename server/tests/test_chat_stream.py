@@ -82,9 +82,10 @@ class TestChatStream(unittest.TestCase):
         with mock_groq(lambda r: httpx.Response(200, content=body)):
             ev = read_events(self.client, self.payload())
         names = [e["event"] for e in ev]
-        self.assertEqual(names[0], "meta")
-        self.assertEqual(ev[0]["emotion"], "smug")
-        self.assertEqual(ev[0]["pose"], "crossed_arms")
+        self.assertEqual(names[0], "turn")
+        self.assertEqual(names[1], "meta")
+        self.assertEqual(ev[1]["emotion"], "smug")
+        self.assertEqual(ev[1]["pose"], "crossed_arms")
         self.assertEqual(names[-1], "done")
         self.assertEqual(names.count("meta"), 1)
         self.assertGreaterEqual(names.count("sentence"), 2)
@@ -111,8 +112,8 @@ class TestChatStream(unittest.TestCase):
     def test_error_before_any_sentence_returns_done_with_error(self):
         with mock_groq(lambda r: httpx.Response(401, text="invalid key")):
             ev = read_events(self.client, self.payload(allowModelFallback=False))
-        self.assertEqual([e["event"] for e in ev], ["done"])
-        self.assertTrue(ev[0]["response"]["error"])
+        self.assertEqual([e["event"] for e in ev], ["turn", "done"])
+        self.assertTrue(ev[-1]["response"]["error"])
 
     def test_cut_stream_keeps_spoken_sentences_without_done(self):
         head = sse("<!--emotion:annoyed--> Primeira frase completa e audível. Segunda frase também completa. ")
@@ -255,8 +256,8 @@ class TestChatStream(unittest.TestCase):
         with patch.object(orch_module.httpx, "AsyncClient", bad_factory):
             ev_bad = read_events(self.client, self.payload(apiKey="AIza_test_badkey_0002"))
         self.assertEqual(len(invalid_calls), 1)
-        self.assertEqual([e["event"] for e in ev_bad], ["done"])
-        self.assertTrue(ev_bad[0]["response"]["error"])
+        self.assertEqual([e["event"] for e in ev_bad], ["turn", "done"])
+        self.assertTrue(ev_bad[-1]["response"]["error"])
 
     def test_env_cross_provider_failover_groq_429_to_gemini(self):
         from app.services.llm.gemini import clear_gemini_model_cache

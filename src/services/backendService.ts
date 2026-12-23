@@ -543,6 +543,7 @@ export interface PersonaImportResult {
 }
 
 export interface ChatStreamHandlers {
+  onTurnStart?: (turnId: string, sessionId?: string) => void;
   onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
   onThinking?: (text: string) => void;
   onThinkingReset?: () => void;
@@ -558,6 +559,7 @@ export interface ChatStreamHandlers {
 
 export class BackendService {
   private static chatStreamCtrl: AbortController | null = null;
+  private static pendingTruncatePromise: Promise<void> | null = null;
   private static activeConnections: LlmConnection[] = [];
   private static activeSelectedConnectionId: string | null = null;
   private static activeLlmConfig: LlmRequestConfigPayload | null = null;
@@ -778,6 +780,42 @@ export class BackendService {
   }
 
   /**
+   * Synchronizes interrupted assistant playback with SQLite (idempotent UPSERT).
+   * Stored in `pendingTruncatePromise` so the next `queryChatStream` awaits completion first.
+   */
+  static truncateTurn(
+    sessionId: string,
+    turnId: string,
+    playedText: string,
+    emotion?: string,
+    personaId?: string
+  ): Promise<void> {
+    if (!sessionId || !turnId) return Promise.resolve();
+    const task = fetch(`${BACKEND_URL}/api/chat/truncate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+      keepalive: true,
+      body: JSON.stringify({
+        sessionId,
+        turnId,
+        playedText,
+        ...(emotion ? { emotion } : {}),
+        ...(personaId ? { personaId } : {}),
+      }),
+    })
+      .then(() => undefined)
+      .catch(() => undefined);
+
+    const tracked = task.finally(() => {
+      if (this.pendingTruncatePromise === tracked) {
+        this.pendingTruncatePromise = null;
+      }
+    });
+    this.pendingTruncatePromise = tracked;
+    return tracked;
+  }
+
+  /**
    * SSE variant of queryChat (v0.2.2). Throws only when nothing was received (caller falls back to queryChat);
    * a stream cut after the first sentence resolves with the sentences already delivered.
    */
@@ -800,6 +838,9 @@ export class BackendService {
     enableReasoning: boolean = false
   ): Promise<BackendChatResponse> {
     this.cancelChatStream();
+    if (this.pendingTruncatePromise) {
+      await this.pendingTruncatePromise;
+    }
     const ctrl = new AbortController();
     this.chatStreamCtrl = ctrl;
 
@@ -827,7 +868,11 @@ export class BackendService {
     const processSseBlock = (block: string) => {
       const ev = parseSseJsonBlock(block);
       if (!ev) return;
-      if (ev.event === 'meta') {
+      if (ev.event === 'turn') {
+        if (typeof ev.turnId === 'string' && ev.turnId) {
+          handlers.onTurnStart?.(ev.turnId, typeof ev.sessionId === 'string' ? ev.sessionId : undefined);
+        }
+      } else if (ev.event === 'meta') {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
         handlers.onMeta?.(lastMeta);
       } else if (ev.event === 'thinking') {

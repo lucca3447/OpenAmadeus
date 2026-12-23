@@ -37,6 +37,8 @@ export class SpeechAudioEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private safetyLimiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
+  private duckGain: GainNode | null = null;
+  private duckRestoreTimer: number | null = null;
 
   readonly activeSources: Set<AudioBufferSourceNode> = new Set();
   isSpeakingAudio = false;
@@ -161,6 +163,10 @@ export class SpeechAudioEngine {
       this.masterGain = this.audioCtx.createGain();
       this.masterGain.gain.value = 1.0;
 
+      // Dedicated ducking gain (-12 dB / 250-350 ms) for brief backchannels without clobbering master volume
+      this.duckGain = this.audioCtx.createGain();
+      this.duckGain.gain.value = 1.0;
+
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 512;
       this.analyser.smoothingTimeConstant = 0.65;
@@ -169,7 +175,8 @@ export class SpeechAudioEngine {
       this.makeUpGain.connect(this.compressor);
       this.compressor.connect(this.safetyLimiter);
       this.safetyLimiter.connect(this.masterGain);
-      this.masterGain.connect(this.analyser);
+      this.masterGain.connect(this.duckGain);
+      this.duckGain.connect(this.analyser);
       this.analyser.connect(this.audioCtx.destination);
 
       // Attach read-only AudioWorklet taps (only activated when VRM mode & selected driver enable them)
@@ -191,6 +198,40 @@ export class SpeechAudioEngine {
    * Ensures the AudioContext is created and awaits resume() with a short timeout so
    * background/Companion/Global PTT capture does not stay stuck in a suspended state.
    */
+  getCurrentTime(): number {
+    return this.audioCtx?.currentTime ?? 0;
+  }
+
+  /** Soft-ducks TTS playback by -12 dB (0.25 linear) for 250-350 ms on brief backchannel onset. */
+  softDuck(holdMs = 300): void {
+    if (!this.audioCtx || !this.duckGain) return;
+    const now = this.audioCtx.currentTime;
+    try {
+      this.duckGain.gain.cancelScheduledValues(now);
+      this.duckGain.gain.setTargetAtTime(0.25, now, 0.015);
+    } catch {}
+    if (this.duckRestoreTimer !== null) {
+      window.clearTimeout(this.duckRestoreTimer);
+    }
+    this.duckRestoreTimer = window.setTimeout(() => {
+      this.duckRestoreTimer = null;
+      this.restoreDuck();
+    }, Math.max(250, Math.min(350, holdMs)));
+  }
+
+  restoreDuck(): void {
+    if (this.duckRestoreTimer !== null) {
+      window.clearTimeout(this.duckRestoreTimer);
+      this.duckRestoreTimer = null;
+    }
+    if (!this.audioCtx || !this.duckGain) return;
+    const now = this.audioCtx.currentTime;
+    try {
+      this.duckGain.gain.cancelScheduledValues(now);
+      this.duckGain.gain.setTargetAtTime(1.0, now, 0.045);
+    } catch {}
+  }
+
   async ensureAudioContextResumed(timeoutMs = 600): Promise<AudioGraphNodes> {
     const nodes = this.ensureAudioContext();
     if (nodes.ctx.state === 'suspended') {

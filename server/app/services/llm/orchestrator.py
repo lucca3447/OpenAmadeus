@@ -1,11 +1,14 @@
 import asyncio
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime
 import json
 import logging
 import re
+import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import uuid
 import httpx
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
@@ -19,7 +22,7 @@ from app.core.config import (
     VISION_PROACTIVE_HISTORY_TURNS,
     VISION_PROACTIVE_MAX_TOKENS,
 )
-from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.chat import ChatRequest, ChatResponse, ChatTruncateRequest, ChatTruncateResponse
 from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona, resolve_persona_id
 from app.services.affect_engine import (
@@ -104,12 +107,93 @@ from app.services.llm.stream_orchestrator import StreamOrchestratorMixin, _ts  #
 _model_cache: Dict[str, str] = {}
 
 
+class TurnTruncationRegistry:
+    """Thread-safe bounded registry coordinating pre- and post-persistence barge-in truncations."""
+
+    def __init__(self, max_entries: int = 256) -> None:
+        self._max = max(16, int(max_entries))
+        self._lock = threading.Lock()
+        self._turns: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+
+    def register_turn(self, turn_id: str, session_id: str) -> None:
+        if not turn_id:
+            return
+        with self._lock:
+            entry = self._turns.get(turn_id)
+            if entry is None:
+                self._turns[turn_id] = {
+                    "session_id": session_id,
+                    "truncated": False,
+                    "played_text": "",
+                    "persisted_by_truncate": False,
+                }
+                while len(self._turns) > self._max:
+                    self._turns.popitem(last=False)
+            else:
+                entry["session_id"] = session_id
+                self._turns.move_to_end(turn_id)
+
+    def mark_truncated_and_persisted(self, turn_id: str, session_id: str, played_text: str) -> None:
+        if not turn_id:
+            return
+        with self._lock:
+            entry = self._turns.get(turn_id)
+            if entry is None:
+                entry = {"session_id": session_id}
+                self._turns[turn_id] = entry
+                while len(self._turns) > self._max:
+                    self._turns.popitem(last=False)
+            entry["session_id"] = session_id
+            entry["truncated"] = True
+            entry["played_text"] = played_text
+            entry["persisted_by_truncate"] = True
+            self._turns.move_to_end(turn_id)
+
+    def resolve_for_persist(self, turn_id: Optional[str], default_text: str) -> Tuple[bool, str]:
+        """Returns (should_save, content_to_save) atomically avoiding duplicate inserts after truncate UPSERT."""
+        if not turn_id:
+            return True, default_text
+        with self._lock:
+            entry = self._turns.get(turn_id)
+            if entry and entry.get("persisted_by_truncate"):
+                return False, str(entry.get("played_text") or "")
+            if entry and entry.get("truncated"):
+                txt = str(entry.get("played_text") or "").strip()
+                return bool(txt), txt
+            return True, default_text
+
+    def clear(self) -> None:
+        with self._lock:
+            self._turns.clear()
+
+
 class LLMOrchestrator(StreamOrchestratorMixin):
     def __init__(self):
         self.model_cache = _model_cache
+        self._truncation_registry = TurnTruncationRegistry()
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_client_loop: Optional[asyncio.AbstractEventLoop] = None
         self._http_client_timeout: float = 35.0
+
+    async def truncate_turn(self, req: ChatTruncateRequest) -> ChatTruncateResponse:
+        """Idempotent UPSERT truncation for both pre-persistence and post-persistence barge-in."""
+        clean_text = (req.playedText or "").strip()
+        self._truncation_registry.mark_truncated_and_persisted(req.turnId, req.sessionId, clean_text)
+        status = await asyncio.to_thread(
+            memory_store.upsert_assistant_turn_truncation,
+            req.sessionId,
+            req.turnId,
+            clean_text,
+            req.emotion,
+            req.personaId,
+        )
+        return ChatTruncateResponse(
+            ok=True,
+            status=status,
+            sessionId=req.sessionId,
+            turnId=req.turnId,
+            playedText=clean_text,
+        )
 
     @asynccontextmanager
     async def _llm_client(self, timeout_sec: float = 35.0):
@@ -571,9 +655,11 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         user_message: Optional[str] = None,
         is_system_event: bool = False,
         lang: str = "pt",
+        turn_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         pid = resolve_persona_id(persona_id)
         _ = learned  # Durable facts consolidate asynchronously via CognitiveWorker (never inline <!--remember:...-->)
+        should_save, final_text = self._truncation_registry.resolve_for_persist(turn_id, clean_text)
         with memory_store.connection_scope():
             if recalled_ids:
                 memory_store.touch_recalled_memories(recalled_ids)
@@ -590,14 +676,16 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 lang=lang,
             )
 
-            memory_store.save_message(
-                session_id,
-                sender="amadeus",
-                content=clean_text,
-                emotion=emotion,
-                recalled=recalled_ids,
-                persona_id=pid,
-            )
+            if should_save:
+                memory_store.save_message(
+                    session_id,
+                    sender="amadeus",
+                    content=final_text,
+                    emotion=emotion,
+                    recalled=recalled_ids,
+                    persona_id=pid,
+                    turn_id=turn_id,
+                )
 
             if not is_system_event:
                 msgs = memory_store.get_session_messages(session_id)
@@ -651,6 +739,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         used_model,
         suppress_learned: bool = False,
         thinking: Optional[str] = None,
+        turn_id: Optional[str] = None,
     ) -> ChatResponse:
         """Parses tags, infers pose/camera, persists the turn and returns the ChatResponse."""
         user_ctx_for_tags = None if is_system_event else req.message
@@ -682,6 +771,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             user_ctx_for_tags,
             is_system_event,
             lang_code,
+            turn_id,
         )
 
         resolved_thinking = thinking if thinking is not None else extract_thinking_text(raw_reply or "")
@@ -698,6 +788,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             leadPose=lead_pose,
             recalledMemories=recalled_ids,
             sessionId=session_id,
+            turnId=turn_id,
             model=used_model,
             learnedMemory=learned,
             affectState=affect_snapshot,

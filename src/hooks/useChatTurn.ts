@@ -231,6 +231,8 @@ export function useChatTurn(params: UseChatTurnParams) {
       voiceSettings.enabled && voiceSettings.autoSpeak ? SpeechService.createSentenceSpeaker(speakOpts) : null;
     const sentAt = performance.now();
     const aiMsgId = newId();
+    let serverTurnId: string | null = null;
+    let bargeInTriggered = false;
     let streamedAny = false;
     let streamDone = false;
     let streamedToolEvents: ToolExecutionEvent[] = [];
@@ -324,6 +326,32 @@ export function useChatTurn(params: UseChatTurnParams) {
                 prev.some((p) => p.id === appr.id) ? prev : [...prev, appr]
               );
             },
+            onTurnStart: (srvTurnId, srvSessionId) => {
+              if (!isTurnActive() || bargeInTriggered) return;
+              serverTurnId = srvTurnId;
+              const effectiveSid = srvSessionId || turnSessionId;
+              SpeechService.beginTurnLedger(srvTurnId, effectiveSid);
+              SpeechService.setBargeInHandler((snap) => {
+                if (snap.turnId !== srvTurnId || bargeInTriggered) return;
+                bargeInTriggered = true;
+                cancelPendingFiller();
+                if (activeTurnIdRef.current === turnId) {
+                  activeTurnIdRef.current += 1;
+                }
+                const truncatedText = snap.playedText;
+                setCurrentSubtitle(truncatedText);
+                setHistory((prev) => {
+                  const existing = prev.find((m) => m.id === aiMsgId);
+                  if (!existing) return prev;
+                  const nextList = truncatedText
+                    ? prev.map((m) => (m.id === aiMsgId ? { ...m, content: truncatedText } : m))
+                    : prev.filter((m) => m.id !== aiMsgId);
+                  SessionCache.saveActiveSession(effectiveSid, nextList);
+                  return nextList;
+                });
+                void BackendService.truncateTurn(effectiveSid, srvTurnId, truncatedText, undefined, personaId);
+              });
+            },
             onMeta: (m) => {
               if (!isTurnActive()) return;
               currentMeta = { ...currentMeta, emotion: m.emotion, pose: m.pose, camera: m.camera };
@@ -363,8 +391,8 @@ export function useChatTurn(params: UseChatTurnParams) {
                 return nextList;
               });
             },
-            onSentence: (sentence, _index, visual, ttsText) => {
-              if (!isTurnActive() || (!sentence && !ttsText)) return;
+            onSentence: (sentence, sentenceIndex, visual, ttsText) => {
+              if (!isTurnActive() || bargeInTriggered || (!sentence && !ttsText)) return;
               cancelPendingFiller();
               streamedAny = true;
               if (ttsText) {
@@ -433,19 +461,23 @@ export function useChatTurn(params: UseChatTurnParams) {
                   return nextList;
                 });
               };
+              const ledgerMeta =
+                serverTurnId && sentence
+                  ? { turnId: serverTurnId, index: sentenceIndex, displayedText: sentence }
+                  : undefined;
               if (canonicalJp) {
                 if (ttsText) {
-                  if (speaker) speaker.enqueue(ttsText, reveal, visual?.emotion);
+                  if (speaker) speaker.enqueue(ttsText, reveal, visual?.emotion, undefined, ledgerMeta);
                   else reveal();
                 } else if (accumulatedTtsText) {
-                  if (speaker) speaker.enqueue('', reveal, visual?.emotion);
+                  if (speaker) speaker.enqueue('', reveal, visual?.emotion, undefined, ledgerMeta);
                   else reveal();
                 } else {
-                  if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, getConvSpeakFallback());
+                  if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, getConvSpeakFallback(), ledgerMeta);
                   else reveal();
                 }
               } else {
-                if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion);
+                if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, undefined, ledgerMeta);
                 else reveal();
               }
             },
@@ -571,7 +603,8 @@ export function useChatTurn(params: UseChatTurnParams) {
         };
         const finalizeStreamedTurn = () => {
           streamDone = true;
-          if (!mountedRef.current || sessionIdRef.current !== turnSessionId) return;
+          if (serverTurnId) SpeechService.clearTurnLedger(serverTurnId);
+          if (!mountedRef.current || sessionIdRef.current !== turnSessionId || bargeInTriggered) return;
           if (activeTurnIdRef.current === turnId) {
             setCurrentEmotion(result.emotion);
             if (result.pose) setCurrentPose(result.pose);

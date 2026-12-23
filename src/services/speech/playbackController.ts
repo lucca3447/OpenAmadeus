@@ -244,12 +244,21 @@ export class SpeechPlaybackController {
         signal.removeEventListener('abort', onAbort);
       };
 
+      let recordedOriginSec = 0;
+      let recordedEndSec = 0;
+
       audio.onplay = () => {
         this.engine.isSpeakingAudio = true;
         this.engine.resetLipSyncStream();
         const playOriginSec = ctx.currentTime - (audio.currentTime || 0);
+        recordedOriginSec = playOriginSec;
+        const estDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 2.0;
+        recordedEndSec = playOriginSec + estDur;
+        options.onAudioWindow?.(recordedOriginSec, recordedEndSec, false);
         void decodePromise.then((decoded) => {
           if (!decoded || signal.aborted || !this.engine.isSpeakingAudio) return;
+          recordedEndSec = playOriginSec + decoded.duration;
+          options.onAudioWindow?.(recordedOriginSec, recordedEndSec, false);
           const mono = decoded.getChannelData(0);
           this.engine.pushLipSyncPcm(mono, decoded.sampleRate, playOriginSec);
         });
@@ -259,6 +268,9 @@ export class SpeechPlaybackController {
 
       audio.onended = () => {
         detachHandlers();
+        if (recordedOriginSec > 0 || recordedEndSec > 0) {
+          options.onAudioWindow?.(recordedOriginSec, Math.max(recordedEndSec, ctx.currentTime), true);
+        }
         if (!timeline) {
           this.engine.isSpeakingAudio = false;
           this.engine.notifyLipSync(false, 0);
@@ -435,6 +447,8 @@ export class SpeechPlaybackController {
           hasStarted = true;
           this.engine.isSpeakingAudio = true;
           this.engine.startLipSyncMonitoring();
+          const sentenceStartSec = nextStartTime;
+          options.onAudioWindow?.(sentenceStartSec, sentenceStartSec + audioBuffer.duration, false);
           if (timeline) {
             // Reveal (subtitle/state) when this sentence is actually audible, not when it is scheduled
             const audibleInMs = Math.max(0, (nextStartTime - now) * 1000);
@@ -450,6 +464,7 @@ export class SpeechPlaybackController {
         }
 
         nextStartTime += audioBuffer.duration;
+        options.onAudioWindow?.(nextStartTime - audioBuffer.duration, nextStartTime, false);
         if (timeline) {
           timeline.next = nextStartTime;
           timeline.primed = true;
@@ -574,6 +589,7 @@ export class SpeechPlaybackController {
     }
 
     this.engine.isSpeakingAudio = false;
+    this.engine.restoreDuck();
     this.engine.notifyLipSync(false, 0);
     this.engine.stopActiveSources();
     this.engine.resetLipSyncStream();
