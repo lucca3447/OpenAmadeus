@@ -252,9 +252,12 @@ class TestAffectAndSlice5(unittest.TestCase):
             # Static Core Memory prefix stays strictly ahead of dynamic PAD/rapport block
             orch = orch_mod.LLMOrchestrator()
             self.store.apply_core_memory_patch({"operator_profile": "Engenheiro de Software"})
+            from app.services.llm.prompts import build_zone3_tail
+
+            req_stub = type("Req", (), {"lang": "pt", "canonicalVoice": False, "personaId": "kurisu"})()
             persona = {"systemPrompt": "BASE", "languageProfiles": {"pt": "LANG_PT"}}
             prompt = orch._build_system_prompt(
-                type("Req", (), {"lang": "pt", "canonicalVoice": False, "personaId": "kurisu"})(),
+                req_stub,
                 persona,
                 [],
                 "teoria",
@@ -263,7 +266,20 @@ class TestAffectAndSlice5(unittest.TestCase):
                 120.0,
                 "",
             )
-            self.assertLess(prompt.index("[CORE MEMORY"), prompt.index("[ESTADO AFETIVO — PAD + RAPPORT]"))
+            zone3 = build_zone3_tail(
+                req_stub,
+                persona,
+                [],
+                "teoria",
+                [],
+                "RESUMO",
+                120.0,
+                "",
+                mem_store=self.store,
+            )
+            self.assertIn("[CORE MEMORY", prompt)
+            self.assertNotIn("[ESTADO AFETIVO — PAD + RAPPORT]", prompt)
+            self.assertIn("[ESTADO AFETIVO — PAD + RAPPORT]", zone3)
 
 
 if __name__ == "__main__":

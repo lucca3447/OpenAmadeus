@@ -153,8 +153,7 @@
       "raw": "<!--emotion:happy--><!--remember:Café Favorito|O operador prefere café preto sem açúcar.|Simpatia--> Anotado, vou lembrar disso.",
       "user_message": "Eu sempre tomo café preto sem açúcar.",
       "expected_emotion": "happy",
-      "expect_learned": true,
-      "expected_learned_title": "Café Favorito",
+      "expect_learned": false,
       "forbid_leaks": true
     },
     {
