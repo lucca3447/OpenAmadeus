@@ -46,6 +46,7 @@ from app.services.llm.targets import (
 )
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import stream_local_vlm
+from app.services.vision.perception_state import session_perception_store
 from app.services.llm.sentence_stream import MAX_THINKING_CHARS, SentenceStream
 from app.services.llm.streaming import (
     gemini_delta,
@@ -91,15 +92,16 @@ class StreamOrchestratorMixin:
         """
         allow_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
         lcfg = getattr(req, "llmConfig", None)
-        base_targets = await _resolve_provider_targets(req, remember_runtime=True)
-        vroute = self._resolve_vision_route(req, base_targets, allow_fallback)
-        active_targets: List[ProviderTarget] = list(vroute["effective_targets"])
-        is_local_vision = vroute["is_local_vision"]
         system_event = (req.systemEvent or "").strip()
         user_ctx = None if system_event else req.message
+        base_targets = await _resolve_provider_targets(req, remember_runtime=True)
 
+        # Delegate autonomous system events / silent checks / offline directly to handle_chat
+        # BEFORE evaluating dHash so session_perception_store runs exactly once per request.
+        vcfg = getattr(req, "visionConfig", None)
+        maybe_local_vlm = bool(vcfg and getattr(vcfg, "mode", "auto") == "local" and (getattr(req, "images", None) or getattr(req, "requireVision", False)))
         if (
-            (not active_targets and not is_local_vision)
+            (not base_targets and not maybe_local_vlm)
             or system_event in ("call_greeting", "idle_stage_1", "idle_stage_2", "vision_proactive")
             or bool(getattr(req, "silentNoComment", False))
         ):
@@ -115,6 +117,20 @@ class StreamOrchestratorMixin:
             yield {"event": "done", "response": res.model_dump()}
             return
 
+        perception = self._evaluate_perception(req)
+        vroute = self._resolve_vision_route(
+            req, base_targets, allow_fallback, images_override=perception["kept_images"]
+        )
+        active_targets: List[ProviderTarget] = list(vroute["effective_targets"])
+        is_local_vision = vroute["is_local_vision"]
+        if not active_targets and not is_local_vision:
+            res = await self.handle_chat(req)
+            if not res.error and not res.noComment:
+                yield {"event": "meta", "emotion": res.emotion, "pose": res.pose, "camera": res.camera}
+                yield {"event": "sentence", "text": res.response, "index": 0}
+            yield {"event": "done", "response": res.model_dump()}
+            return
+
         t_start = time.perf_counter()
         t_rag0 = time.perf_counter()
         ctx, system_prompt = await asyncio.to_thread(
@@ -123,6 +139,7 @@ class StreamOrchestratorMixin:
             True,
             char_budget=vroute["char_budget"],
             redact_secrets=vroute["redact_secrets"],
+            perception=perception,
         )
         (
             _persona, session_id, history_turns, _context_summary, _sys, is_system_event,
@@ -663,6 +680,15 @@ class StreamOrchestratorMixin:
                 suppress_learned=bool(pending_approvals),
                 thinking=final_thinking,
             )
+            if visual_parts["screen_frames"] > 0 or visual_parts["camera_frames"] > 0:
+                session_perception_store.record_visual_observation(
+                    session_id,
+                    had_fresh_screen=visual_parts["screen_frames"] > 0,
+                    had_fresh_camera=visual_parts["camera_frames"] > 0,
+                    active_window=visual_parts["safe_window"],
+                    assistant_reply=response.response,
+                    explicit_visual_turn=bool(perception.get("explicit_visual_turn")),
+                )
             if allow_fallback and not require_vision and preferred and final_locked_raw_model and final_locked_raw_model != preferred:
                 response.fallbackModel = final_locked_raw_model
             response.visionModelUsed = used_model if require_vision else None
@@ -670,7 +696,7 @@ class StreamOrchestratorMixin:
             response.toolEvents = tool_events
             response.pendingApprovals = pending_approvals
             response.metrics = _record_stream("ok")
-            if bool(images) or visual_parts["file_attachments"] > 0 or secrets_redacted > 0:
+            if bool(images) or visual_parts["file_attachments"] > 0 or secrets_redacted > 0 or perception["suppressed_count"] > 0:
                 metrics_registry.record_vision({
                     "route": vroute["mode"],
                     "model": used_model,
@@ -680,6 +706,7 @@ class StreamOrchestratorMixin:
                     "file_attachments": visual_parts["file_attachments"],
                     "proactive": False,
                     "no_comment": False,
+                    "dhash_suppressed": perception["suppressed_count"],
                     "secrets_redacted": secrets_redacted,
                     "latency_ms": (time.perf_counter() - t_start) * 1000.0,
                 })

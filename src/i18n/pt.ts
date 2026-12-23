@@ -956,6 +956,8 @@ export const PT_UI_TEXT = {
     coPilotToggleTitle: 'Alternar Co-Pilot Proativo (Off → Voz → Silencioso)',
     coPilotReactNowTitle: 'Pedir comentário imediato sobre a tela atual',
     coPilotReactNowBtn: 'Comentar',
+    lookNowTitle: 'Forçar leitura visual fresca no próximo turno (Alt+L)',
+    lookNowBtn: 'Olhar agora',
     previewAttachmentTitle: 'Clique para inspecionar anexo',
     removeAttachmentTitle: 'Remover',
     extractingFileLabel: 'Extraindo arquivo...',

@@ -120,7 +120,9 @@ class MetricsRegistry:
                 "local_vlm_turns": 0,
                 "proactive_checks": 0,
                 "proactive_no_comment": 0,
+                "proactive_standby": 0,
                 "proactive_spoken": 0,
+                "dhash_suppressed": 0,
                 "secrets_redacted": 0,
             }
 
@@ -306,6 +308,8 @@ class MetricsRegistry:
             "file_attachments": int(event.get("file_attachments") or 0),
             "proactive": bool(event.get("proactive", False)),
             "no_comment": bool(event.get("no_comment", False)),
+            "proactive_state": event.get("proactive_state"),
+            "dhash_suppressed": int(event.get("dhash_suppressed") or 0),
             "secrets_redacted": int(event.get("secrets_redacted") or 0),
             "latency_ms": _round_opt(event.get("latency_ms")),
         }
@@ -320,10 +324,13 @@ class MetricsRegistry:
                 self.vision_counters["local_vlm_turns"] += 1
             if clean["proactive"]:
                 self.vision_counters["proactive_checks"] += 1
-                if clean["no_comment"]:
+                if clean["proactive_state"] == "STANDBY":
+                    self.vision_counters["proactive_standby"] += 1
+                elif clean["no_comment"]:
                     self.vision_counters["proactive_no_comment"] += 1
                 else:
                     self.vision_counters["proactive_spoken"] += 1
+            self.vision_counters["dhash_suppressed"] += clean["dhash_suppressed"]
             self.vision_counters["secrets_redacted"] += clean["secrets_redacted"]
         return clean
 

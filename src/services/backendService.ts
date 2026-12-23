@@ -295,6 +295,7 @@ export interface VisionChatOptions {
   images?: VisionImagePayload[];
   textAttachments?: VisionTextAttachmentPayload[];
   visionConfig?: VisionRequestConfigPayload;
+  forceVisualRefresh?: boolean;
   silentNoComment?: boolean;
   proactiveStyle?: VisionProactiveStyle;
   activeWindowTitle?: string;
@@ -711,6 +712,7 @@ export class BackendService {
         ? { textAttachments: visionOpts.textAttachments }
         : {}),
       ...(visionOpts?.visionConfig ? { visionConfig: visionOpts.visionConfig } : {}),
+      ...(visionOpts?.forceVisualRefresh ? { forceVisualRefresh: true } : {}),
       ...(visionOpts?.silentNoComment ? { silentNoComment: true } : {}),
       ...(visionOpts?.proactiveStyle ? { proactiveStyle: visionOpts.proactiveStyle } : {}),
       ...(visionOpts?.activeWindowTitle ? { activeWindowTitle: visionOpts.activeWindowTitle } : {}),

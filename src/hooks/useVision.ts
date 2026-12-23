@@ -93,6 +93,14 @@ export function useVision({
   const [visionSettings, setVisionSettings] = useState<VisionSettings>(() => loadVisionSettings());
   const [screenActive, setScreenActive] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
+  const [lookNowArmed, setLookNowArmed] = useState(false);
+  const lookNowArmedRef = useRef(false);
+
+  const armLookNow = useCallback(() => {
+    const next = !lookNowArmedRef.current;
+    lookNowArmedRef.current = next;
+    setLookNowArmed(next);
+  }, []);
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [isPaused, setIsPaused] = useState(false);
@@ -279,18 +287,21 @@ export function useVision({
     [cameraActive, frameSource, onQuickSendSnapshot, screenActive, toggleCamera, toggleScreen]
   );
 
-  // In-app Alt+S shortcut for quick snapshot (OS-wide global hotkey lands in Electron Phase 3)
+  // In-app Alt+S (quick snapshot) and Alt+L (Look Now — bypass dHash on next turn)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (callState !== 'connected' || anyModalOpen) return;
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void captureManualSnapshot();
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        if (screenActive || cameraActive) armLookNow();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [anyModalOpen, callState, captureManualSnapshot]);
+  }, [anyModalOpen, armLookNow, callState, cameraActive, captureManualSnapshot, screenActive]);
 
   const addFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -405,11 +416,19 @@ export function useVision({
       const queuedText = [...pendingTextFiles];
       const liveFrames: CapturedFrame[] = [];
 
+      const voiceTrigger = detectVisualVoiceTrigger(userText);
+      const wasArmed = lookNowArmedRef.current;
+      if (wasArmed) {
+        lookNowArmedRef.current = false;
+        setLookNowArmed(false);
+      }
+      const forceVisualRefresh = wasArmed || voiceTrigger.wantScreen || voiceTrigger.wantCamera;
+
       if (!isPaused && (screenActive || cameraActive)) {
-        const trigger =
-          snap.captureMode === 'on_demand' ? detectVisualVoiceTrigger(userText) : { wantScreen: true, wantCamera: true };
-        const shouldCaptureScreen = screenActive && (snap.captureMode === 'live' || trigger.wantScreen);
-        const shouldCaptureCamera = cameraActive && (snap.captureMode === 'live' || trigger.wantCamera);
+        const shouldCaptureScreen =
+          screenActive && (snap.captureMode === 'live' || voiceTrigger.wantScreen || wasArmed);
+        const shouldCaptureCamera =
+          cameraActive && (snap.captureMode === 'live' || voiceTrigger.wantCamera || wasArmed);
 
         if (shouldCaptureScreen && !queuedImages.some((i) => i.source === 'screen')) {
           const frame = await frameSource.captureFrame('screen', snap.qualityPreset);
@@ -488,6 +507,7 @@ export function useVision({
                 images: imagesPayload,
                 textAttachments: textPayload,
                 visionConfig: buildVisionRequestConfig(),
+                ...(forceVisualRefresh ? { forceVisualRefresh: true } : {}),
                 activeWindowTitle,
               }
             : undefined,
@@ -545,5 +565,7 @@ export function useVision({
     buildVisionRequestConfig,
     prepareTurnVisionPayload,
     frameSource,
+    lookNowArmed,
+    armLookNow,
   };
 }

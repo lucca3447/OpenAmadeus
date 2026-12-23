@@ -956,6 +956,8 @@ export const EN_UI_TEXT = {
     coPilotToggleTitle: 'Cycle Proactive Co-Pilot (Off → Voice → Silent)',
     coPilotReactNowTitle: 'Ask for an immediate comment on the current screen',
     coPilotReactNowBtn: 'React',
+    lookNowTitle: 'Force fresh visual read on next turn (Alt+L)',
+    lookNowBtn: 'Look now',
     previewAttachmentTitle: 'Click to inspect attachment',
     removeAttachmentTitle: 'Remove',
     extractingFileLabel: 'Extracting file...',

@@ -956,6 +956,8 @@ export const JA_UI_TEXT = {
     coPilotToggleTitle: 'プロアクティブ・コパイロット切替 (オフ → 音声 → 字幕)',
     coPilotReactNowTitle: '今の画面についてすぐコメントしてもらう',
     coPilotReactNowBtn: '反応',
+    lookNowTitle: '次のターンで強制的に最新画面を読み取る (Alt+L)',
+    lookNowBtn: '今見る',
     previewAttachmentTitle: 'クリックして添付内容を確認',
     removeAttachmentTitle: '削除',
     extractingFileLabel: 'ファイル解析中...',

@@ -143,6 +143,7 @@ class ChatRequest(BaseModel):
     )
     visionConfig: Optional[VisionRequestConfig] = None
     requireVision: bool = False
+    forceVisualRefresh: bool = False
     silentNoComment: bool = False
     proactiveStyle: Literal["companion", "focus"] = "focus"
     activeWindowTitle: Optional[str] = Field(default=None, max_length=200)

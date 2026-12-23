@@ -1528,6 +1528,8 @@ export const App: React.FC = () => {
         proactivePausedReason={proactivePausedReason}
         onCycleProactiveMode={handleCycleProactiveMode}
         onReactNow={triggerManualProactiveCheck}
+        lookNowArmed={vision.lookNowArmed}
+        onLookNow={vision.armLookNow}
         lang={uiLang}
       />
 

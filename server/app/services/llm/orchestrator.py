@@ -88,6 +88,10 @@ from app.services.llm.targets import (
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import complete_local_vlm
 from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
+from app.services.vision.perception_state import (
+    detect_explicit_visual_request,
+    session_perception_store,
+)
 from app.services.llm.sentence_stream import (
     MAX_THINKING_CHARS,
     extract_ja_tts,
@@ -162,17 +166,69 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             for t in (client_history or [])[-MAX_HISTORY_MESSAGES:]
         ]
 
+    def _evaluate_perception(self, req: ChatRequest) -> Dict[str, Any]:
+        """Runs RAM-only dHash suppression + CLOSED window tracking before vision routing."""
+        raw_win = (getattr(req, "activeWindowTitle", None) or "").strip()
+        is_sens_win, _ = is_sensitive_window_title(raw_win)
+        safe_win = "" if (not raw_win or is_sens_win) else raw_win
+        sys_ev = (getattr(req, "systemEvent", None) or "").strip()
+        is_system_event = sys_ev in (
+            "call_greeting",
+            "idle_stage_1",
+            "idle_stage_2",
+            "vision_proactive",
+            "pomodoro_break",
+            "pomodoro_focus_start",
+        )
+        explicit_visual = (not is_system_event) and detect_explicit_visual_request(getattr(req, "message", ""))
+        force_refresh = (
+            bool(getattr(req, "forceVisualRefresh", False))
+            or explicit_visual
+            or (sys_ev == "vision_proactive" and not bool(getattr(req, "silentNoComment", True)))
+        )
+        sid = (getattr(req, "sessionId", None) or "").strip()
+        if not sid:
+            # Stateless/sessionless request: never cross-contaminate across anonymous calls
+            images = list(getattr(req, "images", None) or [])
+            has_scr = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "screen" for i in images)
+            has_cam = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "camera" for i in images)
+            return {
+                "kept_images": images,
+                "suppressed_count": 0,
+                "screen_status": "fresh" if has_scr else ("window_only" if safe_win else "off"),
+                "camera_status": "fresh" if has_cam else "off",
+                "screen_summary": "",
+                "camera_summary": "",
+                "screen_unchanged_turns": 0,
+                "camera_unchanged_turns": 0,
+                "closed_windows": [],
+                "window_changed": False,
+                "explicit_visual_turn": explicit_visual or bool(getattr(req, "forceVisualRefresh", False)),
+            }
+        res = session_perception_store.evaluate_turn(
+            sid,
+            list(getattr(req, "images", None) or []),
+            active_window=safe_win,
+            force_refresh=force_refresh,
+            advance_turn=not is_system_event,
+        )
+        res["explicit_visual_turn"] = explicit_visual or bool(getattr(req, "forceVisualRefresh", False))
+        return res
+
     def _resolve_vision_route(
         self,
         req: ChatRequest,
         targets_or_keys: Sequence[Any],
         allow_fallback: bool,
+        *,
+        images_override: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
-        images = list(getattr(req, "images", None) or [])
+        images = list(images_override) if images_override is not None else list(getattr(req, "images", None) or [])
         text_atts = list(getattr(req, "textAttachments", None) or [])
         vcfg = getattr(req, "visionConfig", None)
         lcfg = getattr(req, "llmConfig", None)
-        require_vision = bool(getattr(req, "requireVision", False)) or bool(images)
+        suppressed_all = images_override is not None and not images and bool(getattr(req, "images", None))
+        require_vision = (bool(getattr(req, "requireVision", False)) and not suppressed_all) or bool(images)
         mode = getattr(vcfg, "mode", "auto") if vcfg else "auto"
         is_local_vision = require_vision and mode == "local"
         dedicated_key = (getattr(vcfg, "dedicatedApiKey", None) or "").strip() if vcfg else ""
@@ -242,8 +298,9 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         *,
         char_budget: int,
         redact_secrets: bool,
+        images_override: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
-        images = list(getattr(req, "images", None) or [])
+        images = list(images_override) if images_override is not None else list(getattr(req, "images", None) or [])
         text_atts = list(getattr(req, "textAttachments", None) or [])
         screen_count = 0
         camera_count = 0
@@ -315,6 +372,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         *,
         char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
         redact_secrets: bool = True,
+        images_override: Optional[List[Any]] = None,
     ):
         """Shared by /chat and /chat/stream: session, history, semantic recall and the user-turn prompt."""
         persona_id = resolve_persona_id(getattr(req, "personaId", None))
@@ -338,7 +396,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         )
 
         visual_parts = self._build_visual_prompt_parts(
-            req, char_budget=char_budget, redact_secrets=redact_secrets
+            req, char_budget=char_budget, redact_secrets=redact_secrets, images_override=images_override
         )
 
         req_lang_code = (req.lang or "pt").strip().lower()[:2]
@@ -433,10 +491,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         *,
         char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
         redact_secrets: bool = True,
+        perception: Optional[Dict[str, Any]] = None,
     ):
         """Runs context preparation and optional system prompt assembly in a single SQLite connection."""
+        images_override = perception["kept_images"] if perception is not None else None
         with memory_store.connection_scope():
-            ctx = self._prepare_context(req, char_budget=char_budget, redact_secrets=redact_secrets)
+            ctx = self._prepare_context(
+                req,
+                char_budget=char_budget,
+                redact_secrets=redact_secrets,
+                images_override=images_override,
+            )
             system_prompt = None
             if build_prompt:
                 (
@@ -455,6 +520,13 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     "now_playing": safe_media,
                     "has_screen": bool(_vis.get("screen_frames")),
                     "has_camera": bool(_vis.get("camera_frames")),
+                    "screen_status": (perception or {}).get("screen_status"),
+                    "camera_status": (perception or {}).get("camera_status"),
+                    "screen_summary": (perception or {}).get("screen_summary") or "",
+                    "camera_summary": (perception or {}).get("camera_summary") or "",
+                    "screen_unchanged_turns": int((perception or {}).get("screen_unchanged_turns") or 0),
+                    "camera_unchanged_turns": int((perception or {}).get("camera_unchanged_turns") or 0),
+                    "closed_windows": (perception or {}).get("closed_windows") or [],
                 }
                 # Zone 1: frozen KV-cacheable system prompt (never carries per-turn screen_ctx or clock)
                 system_prompt = self._build_system_prompt(
@@ -636,7 +708,10 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
         lcfg = getattr(req, "llmConfig", None)
         base_targets = await _resolve_provider_targets(req, remember_runtime=True)
-        vroute = self._resolve_vision_route(req, base_targets, allow_model_fallback)
+        perception = self._evaluate_perception(req)
+        vroute = self._resolve_vision_route(
+            req, base_targets, allow_model_fallback, images_override=perception["kept_images"]
+        )
         active_targets: List[ProviderTarget] = list(vroute["effective_targets"])
         is_local_vision = vroute["is_local_vision"]
         t_rag0 = time.perf_counter()
@@ -646,6 +721,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             bool(active_targets) or is_local_vision,
             char_budget=vroute["char_budget"],
             redact_secrets=vroute["redact_secrets"],
+            perception=perception,
         )
         rag_ms = (time.perf_counter() - t_rag0) * 1000.0
         (
@@ -1044,6 +1120,15 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 req, raw_reply, is_system_event, session_id, recalled_ids, used_model,
                 suppress_learned=bool(pending_approvals) or is_proactive_vision,
             )
+            if visual_parts["screen_frames"] > 0 or visual_parts["camera_frames"] > 0:
+                session_perception_store.record_visual_observation(
+                    session_id,
+                    had_fresh_screen=visual_parts["screen_frames"] > 0,
+                    had_fresh_camera=visual_parts["camera_frames"] > 0,
+                    active_window=visual_parts["safe_window"],
+                    assistant_reply=response.response,
+                    explicit_visual_turn=bool(perception.get("explicit_visual_turn")),
+                )
             used_raw_model = selected_gemini_model or (used_model.split(" ")[0] if used_model else "")
             if allow_model_fallback and not require_vision and preferred_model and used_raw_model and used_raw_model != preferred_model:
                 response.fallbackModel = used_raw_model
@@ -1052,7 +1137,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             response.visionModelUsed = used_model if require_vision else None
             response.secretsRedactedCount = secrets_redacted
             total_ms = (time.perf_counter() - t_start) * 1000.0
-            if has_vision_activity:
+            if has_vision_activity or perception["suppressed_count"] > 0:
                 metrics_registry.record_vision({
                     "route": vroute["mode"],
                     "model": used_model,
@@ -1062,6 +1147,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     "file_attachments": visual_parts["file_attachments"],
                     "proactive": is_proactive_vision,
                     "no_comment": False,
+                    "dhash_suppressed": perception["suppressed_count"],
                     "secrets_redacted": secrets_redacted,
                     "latency_ms": total_ms,
                 })
