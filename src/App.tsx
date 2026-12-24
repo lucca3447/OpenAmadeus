@@ -22,6 +22,7 @@ import {
   type SpritesStatusSnapshot,
 } from './services/backendService';
 import { SpeechService } from './services/speechService';
+import { modelHubMonitor } from './services/modelHubMonitor';
 import { CallHeader } from './components/CallHeader';
 import { AvatarStage } from './components/AvatarStage';
 import { configureSpriteRuntime, preloadPrimarySprites } from './services/spriteCatalog';
@@ -578,11 +579,7 @@ export const App: React.FC = () => {
         handleSpritesUpdated(st);
       }
     });
-    void BackendService.getModelHubCatalog(false).then((cat) => {
-      if (!active || !cat || !mountedRef.current) return;
-      const callableReady = cat.items.find((i) => i.id === 'callable_lipsync_tiny')?.installed ?? false;
-      SpeechService.setCallableLipsyncAvailable(callableReady);
-    });
+    void modelHubMonitor.refreshCatalog(false, { silent: true });
     return () => {
       active = false;
     };
@@ -638,6 +635,15 @@ export const App: React.FC = () => {
       isOnboardingOpen ||
       Boolean(previewAttachment),
   });
+
+  // Keep VisionStatus synced when Model Hub vision packs finish downloading with SettingsModal closed
+  useEffect(() => {
+    return modelHubMonitor.onVisionStatusRefreshed((st) => {
+      if (mountedRef.current) {
+        vision.applyVisionStatus(st);
+      }
+    });
+  }, [vision.applyVisionStatus]);
 
   const desktopSensors = useDesktopSensors({
     callState,

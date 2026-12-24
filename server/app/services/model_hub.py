@@ -369,6 +369,70 @@ _jobs: Dict[str, HubJob] = {}
 _jobs_lock = threading.Lock()
 
 
+def serialize_hub_job(job: HubJob) -> Dict[str, Any]:
+    """Serializes a HubJob for catalog snapshots and SSE progress replay."""
+    if job.cancelled:
+        status = "cancelled"
+    elif job.error:
+        status = "error"
+    elif job.done:
+        status = "done"
+    elif job.stage == "queued":
+        status = "queued"
+    else:
+        status = "running"
+
+    return {
+        "job_id": job.job_id,
+        "item_id": job.item_id,
+        "status": status,
+        "stage": job.stage,
+        "progress": job.percent,
+        "percent": job.percent,
+        "downloaded_mb": job.downloaded_mb,
+        "total_mb": job.total_mb,
+        "eta_s": job.eta_s,
+        "message": job.message,
+        "done": job.done,
+        "cancelled": job.cancelled,
+        "error": job.error,
+    }
+
+
+def get_active_jobs_by_item() -> Dict[str, Dict[str, Any]]:
+    """Returns serialized snapshots of all non-finished Model Hub jobs keyed by item_id."""
+    with _jobs_lock:
+        return {
+            job.item_id: serialize_hub_job(job)
+            for job in _jobs.values()
+            if not job.done
+        }
+
+
+def _invalidate_runtime_import_caches() -> None:
+    """Refreshes Python import finders and vision runtime availability caches after pip install."""
+    importlib.invalidate_caches()
+    for path_key, finder in list(sys.path_importer_cache.items()):
+        if finder is None:
+            sys.path_importer_cache.pop(path_key, None)
+        elif hasattr(finder, "invalidate_caches"):
+            try:
+                finder.invalidate_caches()
+            except Exception:
+                pass
+    try:
+        from app.services.vision.ocr_service import ocr_service
+        ocr_service.reset_availability_cache()
+    except Exception:
+        pass
+    try:
+        from app.services.vision.camera_worker import reset_camera_availability_cache
+        reset_camera_availability_cache()
+    except Exception:
+        pass
+    invalidate_probe_cache()
+
+
 def _sanitized_subprocess_env() -> Dict[str, str]:
     env = os.environ.copy()
     for key in _SECRET_ENV_KEYS:
@@ -664,6 +728,7 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
     gpu_vram = int(gpu.get("vram_total_mb") or 0)
     qwen_state = inspect_qwen_ready_state()
     qwen_manifest = qwen_state["manifest"] if qwen_state["installed"] else None
+    active_jobs = get_active_jobs_by_item()
 
     items: List[Dict[str, Any]] = []
     for item in MODEL_HUB_CATALOG.values():
@@ -691,6 +756,7 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
             "min_vram_mb": item.min_vram_mb,
             "recommended_vram_mb": item.recommended_vram_mb,
             "gpu_compatible": gpu_compatible,
+            "active_job": active_jobs.get(item.id),
         }
         if item.id == QWEN_GPU_ITEM_ID:
             entry["needs_repair"] = bool(qwen_state["needs_repair"])
@@ -1284,6 +1350,7 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
     job.total_mb = float(item.size_mb)
     t_start = time.monotonic()
 
+    installed_runtime_pkgs = False
     missing_pkgs = _missing_pip_packages(item.core_pip_packages) if item.core_pip_packages else ()
     if missing_pkgs:
         if job.cancel_event.is_set():
@@ -1293,6 +1360,7 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
         job.message = ", ".join(missing_pkgs)
         job.updated_at = time.monotonic()
         _install_packages(sys.executable, missing_pkgs)
+        installed_runtime_pkgs = True
 
     missing_no_deps = _missing_pip_packages(item.no_deps_pip_packages) if item.no_deps_pip_packages else ()
     if missing_no_deps:
@@ -1303,6 +1371,10 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
         job.message = ", ".join(missing_no_deps)
         job.updated_at = time.monotonic()
         _install_packages(sys.executable, missing_no_deps, no_deps=True)
+        installed_runtime_pkgs = True
+
+    if installed_runtime_pkgs:
+        _invalidate_runtime_import_caches()
 
     if item.whisper_model_size:
         job.stage = "downloading"
@@ -1350,7 +1422,10 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
                 expected_sha256=fspec.sha256,
             )
 
-    invalidate_probe_cache()
+    if installed_runtime_pkgs or item.tier == "vision":
+        _invalidate_runtime_import_caches()
+    else:
+        invalidate_probe_cache()
 
 
 def _prune_finished_jobs_locked() -> None:
@@ -1471,5 +1546,8 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
             shutil.rmtree(target)
             removed = True
 
-    invalidate_probe_cache()
+    if item.tier == "vision":
+        _invalidate_runtime_import_caches()
+    else:
+        invalidate_probe_cache()
     return {"status": "ok", "item_id": item_id, "removed": removed}

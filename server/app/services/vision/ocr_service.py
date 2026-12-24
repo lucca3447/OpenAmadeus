@@ -178,6 +178,12 @@ class OcrService:
             lambda: self.recognize_sync(rgb, lang_tag=lang_tag),
         )
 
+    def reset_availability_cache(self) -> None:
+        """Clears cached RapidOCR engine and invalidates Python import caches after runtime pip install."""
+        importlib.invalidate_caches()
+        with self._rapid_lock:
+            self._rapid_engine = None
+
     def shutdown(self) -> None:
         with self._rapid_lock:
             self._rapid_engine = None

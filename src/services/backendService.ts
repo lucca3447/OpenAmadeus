@@ -502,6 +502,7 @@ export interface ModelHubItem {
   drift_reasons?: string[];
   drift_details?: ModelHubDriftDetails | null;
   ready_manifest?: ModelHubReadyManifest | null;
+  active_job?: ModelHubJobEvent | null;
 }
 
 export interface ModelHubCatalogSnapshot {
@@ -515,6 +516,7 @@ export interface ModelHubCatalogSnapshot {
 export interface ModelHubJobEvent {
   job_id: string;
   item_id: string;
+  status?: 'queued' | 'running' | 'done' | 'cancelled' | 'error' | string;
   stage:
     | 'queued'
     | 'validating_hardware'
@@ -529,6 +531,7 @@ export interface ModelHubJobEvent {
     | 'cancelled'
     | 'error'
     | string;
+  progress?: number;
   percent: number;
   downloaded_mb: number;
   total_mb: number;

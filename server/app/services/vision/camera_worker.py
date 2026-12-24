@@ -66,6 +66,13 @@ def is_camera_worker_available() -> bool:
     )
 
 
+def reset_camera_availability_cache() -> None:
+    """Invalidates import caches so runtime-installed cv2/mediapipe become visible immediately."""
+    importlib.invalidate_caches()
+    if not camera_telemetry_worker.enabled:
+        camera_telemetry_worker._last_error = None
+
+
 def derive_symbolic_telemetry(
     blendshapes: Dict[str, float],
     *,
