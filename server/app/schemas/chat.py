@@ -86,6 +86,9 @@ class VisionRequestConfig(BaseModel):
     redactSecrets: bool = True
 
 
+ReasoningLevel = Literal["auto", "off", "low", "medium", "high"]
+
+
 class LlmConnectionCapabilities(BaseModel):
     vision: Optional[bool] = None
     tools: Optional[bool] = None
@@ -103,6 +106,7 @@ class LlmConnectionInput(BaseModel):
     enabled: bool = True
     extraHeaders: Dict[str, str] = Field(default_factory=dict)
     capabilities: Optional[LlmConnectionCapabilities] = None
+    reasoningLevel: Optional[ReasoningLevel] = None
 
 
 class LLMRequestConfig(BaseModel):
@@ -136,6 +140,7 @@ class ChatRequest(BaseModel):
     canonicalVoice: Optional[bool] = False
     enableSubtext: Optional[bool] = False
     enableReasoning: Optional[bool] = False
+    reasoningLevel: Optional[ReasoningLevel] = None
     systemEvent: Optional[str] = None
     apiKey: Optional[str] = None
     apiKeys: List[str] = Field(default_factory=list, max_length=10)

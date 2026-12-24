@@ -522,11 +522,23 @@ export function useChatTurn(params: UseChatTurnParams) {
       }
 
       setAiStatus(result.status);
-      if (!streamedAny) setCurrentSubtitle(result.response);
       if (leadTransitionTimerRef.current !== null) {
         window.clearTimeout(leadTransitionTimerRef.current);
         leadTransitionTimerRef.current = null;
       }
+
+      if (result.decommissionNotice) setModelNotice(result.decommissionNotice);
+
+      if (result.isError) {
+        cancelPendingFiller();
+        speaker?.cancel();
+        setErrorNotice(result.response);
+        setCurrentEmotion('worried');
+        setCurrentPose('default');
+        return;
+      }
+
+      if (!streamedAny) setCurrentSubtitle(result.response);
 
       const finalPose = result.pose || 'default';
       currentMeta = { ...currentMeta, recalledIds: finalRecalledIds };
@@ -553,7 +565,6 @@ export function useChatTurn(params: UseChatTurnParams) {
         }
       }
 
-      if (result.decommissionNotice) setModelNotice(result.decommissionNotice);
       if (
         result.fallbackModel &&
         result.fallbackModel !== currentModel &&
@@ -563,15 +574,6 @@ export function useChatTurn(params: UseChatTurnParams) {
         try {
           localStorage.setItem('amadeus_selected_model', result.fallbackModel);
         } catch {}
-      }
-
-      if (result.isError) {
-        cancelPendingFiller();
-        speaker?.cancel();
-        setErrorNotice(result.response);
-        setCurrentEmotion('worried');
-        setCurrentPose('default');
-        return;
       }
 
       if (result.streamError) {

@@ -10,9 +10,12 @@ import asyncio
 import base64
 from contextlib import contextmanager
 import json
+import logging
 import re
 import time
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 import httpx
 import openai
@@ -20,7 +23,15 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
-from app.services.llm.gemini import GeminiError, build_gemini_generation_config
+from app.services.llm.gemini import (
+    GeminiError,
+    build_gemini_generation_config,
+    classify_param_400_error,
+    get_model_param_compat,
+    next_thinking_level_downgrade,
+    record_model_param_compat,
+    resolve_reasoning_level,
+)
 from app.services.llm.targets import ProviderTarget
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
@@ -81,13 +92,24 @@ def apply_groq_latency_params(
     model: str,
     *,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
+    provider: str = "groq",
 ) -> Dict[str, Any]:
-    """Disables or minimizes hidden chain-of-thought on Groq reasoning models unless deep reasoning is requested."""
-    if enable_reasoning:
+    """Configures Groq reasoning_effort per model with RAM downgrade cache awareness."""
+    compat = get_model_param_compat(provider, model)
+    if compat.get("omit_reasoning_effort"):
         return payload
+
+    eff = resolve_reasoning_level(request_level=reasoning_level, enable_reasoning=enable_reasoning)
     low = (model or "").lower()
+    if eff in ("low", "medium", "high"):
+        if "qwen3" in low or "gpt-oss" in low or "deepseek" in low or "r1" in low:
+            payload["reasoning_effort"] = eff
+        return payload
+
+    # eff is "off" or "auto" (with enable_reasoning=False)
     if "qwen3" in low:
-        payload["reasoning_effort"] = "none"
+        payload["reasoning_effort"] = "low" if compat.get("min_reasoning_effort") == "low" else "none"
     elif "gpt-oss" in low:
         payload["reasoning_effort"] = "low"
     return payload
@@ -109,6 +131,7 @@ def build_openai_completion_kwargs(
     temperature: float = 0.85,
     max_tokens: int = 2048,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
     stream: bool = False,
     tools: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
@@ -121,21 +144,90 @@ def build_openai_completion_kwargs(
     }
     extra_body: Dict[str, Any] = {}
     dialect = getattr(target, "dialect", None) or target.provider
+    provider_key = target.provider or dialect
+    compat = get_model_param_compat(provider_key, model)
+    eff = resolve_reasoning_level(
+        target_level=getattr(target, "reasoning_level", None),
+        request_level=reasoning_level,
+        enable_reasoning=enable_reasoning,
+    )
+    want_reasoning = eff in ("low", "medium", "high")
+
     if dialect in ("groq", "openrouter"):
         kwargs["presence_penalty"] = 0.4
         kwargs["frequency_penalty"] = 0.4
     if dialect == "groq":
-        apply_groq_latency_params(extra_body, model, enable_reasoning=enable_reasoning)
+        apply_groq_latency_params(
+            extra_body,
+            model,
+            enable_reasoning=want_reasoning,
+            reasoning_level=eff,
+            provider=provider_key,
+        )
     elif dialect == "openrouter":
-        extra_body["include_reasoning"] = bool(enable_reasoning)
-    elif dialect == "ollama" and not enable_reasoning:
-        extra_body["think"] = False
+        if not compat.get("omit_include_reasoning"):
+            extra_body["include_reasoning"] = want_reasoning
+        if eff in ("low", "medium", "high") and not compat.get("omit_reasoning_effort"):
+            extra_body["reasoning"] = {"effort": eff}
+    elif dialect == "ollama":
+        if not compat.get("omit_think") and not want_reasoning:
+            extra_body["think"] = False
     if tools:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = "auto"
     if extra_body:
         kwargs["extra_body"] = extra_body
     return kwargs
+
+
+def _downgrade_openai_kwargs_on_400(
+    kwargs: Dict[str, Any],
+    provider_key: str,
+    model: str,
+    err: GeminiError,
+) -> bool:
+    """Silently downgrades rejected reasoning params on OpenAI-compat 400 and caches in RAM."""
+    kind = classify_param_400_error(err.code, err.message)
+    if not kind:
+        return False
+    extra = kwargs.get("extra_body")
+    if not isinstance(extra, dict) or not extra:
+        return False
+
+    changed = False
+    if kind in ("reasoning_effort", "thinking"):
+        cur_eff = extra.get("reasoning_effort")
+        if cur_eff == "none":
+            extra["reasoning_effort"] = "low"
+            record_model_param_compat(provider_key, model, min_reasoning_effort="low")
+            changed = True
+        elif "reasoning_effort" in extra:
+            extra.pop("reasoning_effort", None)
+            record_model_param_compat(provider_key, model, omit_reasoning_effort=True)
+            changed = True
+        if "reasoning" in extra:
+            extra.pop("reasoning", None)
+            record_model_param_compat(provider_key, model, omit_reasoning_effort=True)
+            changed = True
+        if "include_reasoning" in extra and not changed:
+            extra.pop("include_reasoning", None)
+            record_model_param_compat(provider_key, model, omit_include_reasoning=True)
+            changed = True
+        if "think" in extra and not changed:
+            extra.pop("think", None)
+            record_model_param_compat(provider_key, model, omit_think=True)
+            changed = True
+
+    if not extra:
+        kwargs.pop("extra_body", None)
+    if changed:
+        logger.info(
+            "[OpenAmadeus Core] Auto-downgraded %s for (%s, %s) after HTTP 400.",
+            kind,
+            provider_key,
+            model,
+        )
+    return changed
 
 
 def _openai_error_to_gemini_error(exc: Exception, label: str, model: str) -> GeminiError:
@@ -204,11 +296,13 @@ async def openai_complete_turn(
     temperature: float = 0.85,
     max_tokens: int = 2048,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
     tools: Optional[List[Dict[str, Any]]] = None,
     timeout_sec: float = 35.0,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """Single non-streaming completion via openai.AsyncOpenAI; returns (text, tool_calls)."""
     sdk = build_openai_client(client, target)
+    provider_key = target.provider or getattr(target, "dialect", "openai")
     kwargs = build_openai_completion_kwargs(
         target,
         model,
@@ -216,23 +310,24 @@ async def openai_complete_turn(
         temperature=temperature,
         max_tokens=max_tokens,
         enable_reasoning=enable_reasoning,
+        reasoning_level=reasoning_level,
         stream=False,
         tools=tools,
     )
-    try:
-        with _real_httpx_async_client():
-            resp = await asyncio.wait_for(sdk.chat.completions.create(**kwargs), timeout=timeout_sec)
-    except Exception as exc:
-        err = _openai_error_to_gemini_error(exc, target.label, model)
-        if tools and is_unsupported_tools_error(err.code, err.message):
-            kwargs.pop("tools", None)
-            kwargs.pop("tool_choice", None)
-            try:
-                with _real_httpx_async_client():
-                    resp = await asyncio.wait_for(sdk.chat.completions.create(**kwargs), timeout=timeout_sec)
-            except Exception as retry_exc:
-                raise _openai_error_to_gemini_error(retry_exc, target.label, model) from retry_exc
-        else:
+    resp = None
+    for _attempt in range(3):
+        try:
+            with _real_httpx_async_client():
+                resp = await asyncio.wait_for(sdk.chat.completions.create(**kwargs), timeout=timeout_sec)
+            break
+        except Exception as exc:
+            err = _openai_error_to_gemini_error(exc, target.label, model)
+            if kwargs.get("tools") and is_unsupported_tools_error(err.code, err.message):
+                kwargs.pop("tools", None)
+                kwargs.pop("tool_choice", None)
+                continue
+            if _downgrade_openai_kwargs_on_400(kwargs, provider_key, model, err):
+                continue
             raise err from exc
 
     choices = getattr(resp, "choices", None) or []
@@ -255,11 +350,13 @@ async def openai_stream_turn(
     temperature: float = 0.85,
     max_tokens: int = 2048,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
     tools: Optional[List[Dict[str, Any]]] = None,
     ttft_budget: Optional[float] = None,
 ) -> AsyncIterator[Tuple[str, Any]]:
     """Streaming completion via openai.AsyncOpenAI yielding ('delta', text) and ('tool_calls', calls)."""
     sdk = build_openai_client(client, target)
+    provider_key = target.provider or getattr(target, "dialect", "openai")
     kwargs = build_openai_completion_kwargs(
         target,
         model,
@@ -267,6 +364,7 @@ async def openai_stream_turn(
         temperature=temperature,
         max_tokens=max_tokens,
         enable_reasoning=enable_reasoning,
+        reasoning_level=reasoning_level,
         stream=True,
         tools=tools,
     )
@@ -277,18 +375,19 @@ async def openai_stream_turn(
             coro = sdk.chat.completions.create(**call_kwargs)
             return await (asyncio.wait_for(coro, timeout=ttft_budget) if ttft_budget is not None else coro)
 
-    try:
-        stream = await _open_stream(kwargs)
-    except Exception as exc:
-        err = _openai_error_to_gemini_error(exc, target.label, model)
-        if tools and is_unsupported_tools_error(err.code, err.message):
-            kwargs.pop("tools", None)
-            kwargs.pop("tool_choice", None)
-            try:
-                stream = await _open_stream(kwargs)
-            except Exception as retry_exc:
-                raise _openai_error_to_gemini_error(retry_exc, target.label, model) from retry_exc
-        else:
+    stream = None
+    for _attempt in range(3):
+        try:
+            stream = await _open_stream(kwargs)
+            break
+        except Exception as exc:
+            err = _openai_error_to_gemini_error(exc, target.label, model)
+            if kwargs.get("tools") and is_unsupported_tools_error(err.code, err.message):
+                kwargs.pop("tools", None)
+                kwargs.pop("tool_choice", None)
+                continue
+            if _downgrade_openai_kwargs_on_400(kwargs, provider_key, model, err):
+                continue
             raise err from exc
 
     started = False
@@ -432,7 +531,11 @@ def _encode_thought_signature(sig: Any) -> Optional[str]:
     return None
 
 
-def _dict_contents_to_genai(contents: Sequence[Dict[str, Any]]) -> List[genai_types.Content]:
+def _dict_contents_to_genai(
+    contents: Sequence[Dict[str, Any]],
+    *,
+    strip_media_resolution: bool = False,
+) -> List[genai_types.Content]:
     out: List[genai_types.Content] = []
     for item in contents:
         role = str(item.get("role") or "user")
@@ -452,7 +555,7 @@ def _dict_contents_to_genai(contents: Sequence[Dict[str, Any]]) -> List[genai_ty
                         data=data_bytes,
                     )
                 }
-                res_hint = str(p.get("mediaResolution") or "").strip().lower()
+                res_hint = "" if strip_media_resolution else str(p.get("mediaResolution") or "").strip().lower()
                 if (
                     res_hint in ("low", "medium", "high")
                     and hasattr(genai_types, "PartMediaResolution")
@@ -498,33 +601,50 @@ def _build_genai_config(
     temperature: float = 0.85,
     max_output_tokens: int = 4096,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
+    provider: str = "gemini",
+    thinking_level_override: Optional[str] = None,
+    omit_thinking_override: bool = False,
     gemini_tools: Optional[List[Dict[str, Any]]] = None,
-) -> genai_types.GenerateContentConfig:
+) -> Tuple[genai_types.GenerateContentConfig, Optional[str], bool]:
     raw_cfg = build_gemini_generation_config(
         model,
         temperature=temperature,
         max_output_tokens=max_output_tokens,
         enable_reasoning=enable_reasoning,
+        reasoning_level=reasoning_level,
+        provider=provider,
+        thinking_level_override=thinking_level_override,
+        omit_thinking_override=omit_thinking_override,
     )
+    eff_level = resolve_reasoning_level(request_level=reasoning_level, enable_reasoning=enable_reasoning)
     low_model = (model or "").lower()
+    compat = get_model_param_compat(provider, low_model)
     want_thoughts = bool(
-        enable_reasoning
+        not omit_thinking_override
+        and not compat.get("omit_thinking_config")
+        and eff_level in ("low", "medium", "high")
         and low_model
         and "latest" not in low_model
         and re.search(r"gemini-(?:2\.5|3(?:\.\d+)?)", low_model)
     )
     thinking_cfg = None
+    active_thinking_level: Optional[str] = None
+    has_thinking_cfg = False
     if "thinkingConfig" in raw_cfg:
         tc = raw_cfg["thinkingConfig"]
+        active_thinking_level = tc.get("thinkingLevel")
         tc_kwargs: Dict[str, Any] = {
             "thinking_budget": tc.get("thinkingBudget"),
-            "thinking_level": tc.get("thinkingLevel"),
+            "thinking_level": active_thinking_level,
         }
         if want_thoughts:
             tc_kwargs["include_thoughts"] = True
         thinking_cfg = genai_types.ThinkingConfig(**tc_kwargs)
+        has_thinking_cfg = True
     elif want_thoughts:
         thinking_cfg = genai_types.ThinkingConfig(include_thoughts=True)
+        has_thinking_cfg = True
 
     sdk_tools: Optional[List[genai_types.Tool]] = None
     if gemini_tools:
@@ -541,13 +661,68 @@ def _build_genai_config(
         if decls:
             sdk_tools = [genai_types.Tool(function_declarations=decls)]
 
-    return genai_types.GenerateContentConfig(
+    cfg = genai_types.GenerateContentConfig(
         system_instruction=system_prompt if system_prompt else None,
         temperature=raw_cfg.get("temperature", temperature),
         max_output_tokens=raw_cfg.get("maxOutputTokens", max_output_tokens),
         thinking_config=thinking_cfg,
         tools=sdk_tools,
     )
+    return cfg, active_thinking_level, has_thinking_cfg
+
+
+def _step_gemini_downgrade_on_400(
+    provider: str,
+    model: str,
+    err: GeminiError,
+    active_thinking_level: Optional[str],
+    has_thinking_cfg: bool,
+    strip_media_resolution: bool,
+) -> Optional[Tuple[Optional[str], bool, bool]]:
+    """
+    Computes next silent downgrade state (thinking_level_override, omit_thinking_override, strip_media_resolution)
+    on HTTP 400 parameter rejection and caches compatibility in RAM for (provider, model).
+    Returns None when no further downgrade is possible.
+    """
+    kind = classify_param_400_error(err.code, err.message)
+    if not kind:
+        return None
+
+    if kind == "media_resolution" and not strip_media_resolution:
+        record_model_param_compat(provider, model, omit_media_resolution=True)
+        logger.info("[OpenAmadeus Core] Auto-downgraded media_resolution for (%s, %s) after HTTP 400.", provider, model)
+        return None, False, True
+
+    if kind in ("thinking_level", "thinking") and active_thinking_level:
+        next_lvl = next_thinking_level_downgrade(active_thinking_level)
+        if next_lvl:
+            if active_thinking_level == "MINIMAL":
+                record_model_param_compat(provider, model, min_thinking_level=next_lvl)
+            else:
+                record_model_param_compat(provider, model, max_thinking_level=next_lvl)
+            logger.info(
+                "[OpenAmadeus Core] Auto-downgraded thinkingLevel %s -> %s for (%s, %s) after HTTP 400.",
+                active_thinking_level,
+                next_lvl,
+                provider,
+                model,
+            )
+            return next_lvl, False, strip_media_resolution
+        record_model_param_compat(provider, model, omit_thinking_config=True)
+        logger.info(
+            "[OpenAmadeus Core] Auto-downgraded thinkingLevel %s -> omit for (%s, %s) after HTTP 400.",
+            active_thinking_level,
+            provider,
+            model,
+        )
+        return None, True, strip_media_resolution
+
+    if kind in ("thinking_budget", "thinking", "thinking_level") and has_thinking_cfg:
+        record_model_param_compat(provider, model, omit_thinking_config=True, omit_thinking_budget=True)
+        logger.info("[OpenAmadeus Core] Auto-omitted thinkingConfig for (%s, %s) after HTTP 400.", provider, model)
+        return None, True, strip_media_resolution
+
+    return None
 
 
 def _extract_gemini_parts_full(response: Any) -> Tuple[str, str, List[Dict[str, Any]]]:
@@ -610,28 +785,49 @@ async def gemini_complete_turn(
     temperature: float = 0.85,
     max_output_tokens: int = 4096,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
+    provider: str = "gemini",
     gemini_tools: Optional[List[Dict[str, Any]]] = None,
     timeout_sec: float = 35.0,
     base_url: Optional[str] = None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """Single non-streaming completion via google-genai SDK; returns (text, tool_calls)."""
     sdk = build_gemini_client(client, api_key, base_url=base_url)
-    sdk_contents = _dict_contents_to_genai(contents)
-    cfg = _build_genai_config(
-        model,
-        system_prompt,
-        temperature=temperature,
-        max_output_tokens=max_output_tokens,
-        enable_reasoning=enable_reasoning,
-        gemini_tools=gemini_tools,
-    )
-    try:
-        resp = await asyncio.wait_for(
-            sdk.aio.models.generate_content(model=model, contents=sdk_contents, config=cfg),
-            timeout=timeout_sec,
+    compat = get_model_param_compat(provider, model)
+    strip_media_res = bool(compat.get("omit_media_resolution"))
+    thinking_override: Optional[str] = None
+    omit_thinking = False
+
+    resp = None
+    for _attempt in range(4):
+        sdk_contents = _dict_contents_to_genai(contents, strip_media_resolution=strip_media_res)
+        cfg, active_level, has_thinking = _build_genai_config(
+            model,
+            system_prompt,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            enable_reasoning=enable_reasoning,
+            reasoning_level=reasoning_level,
+            provider=provider,
+            thinking_level_override=thinking_override,
+            omit_thinking_override=omit_thinking,
+            gemini_tools=gemini_tools,
         )
-    except Exception as exc:
-        raise _genai_error_to_gemini_error(exc, model) from exc
+        try:
+            resp = await asyncio.wait_for(
+                sdk.aio.models.generate_content(model=model, contents=sdk_contents, config=cfg),
+                timeout=timeout_sec,
+            )
+            break
+        except Exception as exc:
+            err = _genai_error_to_gemini_error(exc, model)
+            step = _step_gemini_downgrade_on_400(
+                provider, model, err, active_level, has_thinking, strip_media_res
+            )
+            if step is not None:
+                thinking_override, omit_thinking, strip_media_res = step
+                continue
+            raise err from exc
     return _extract_gemini_parts(resp)
 
 
@@ -645,48 +841,88 @@ async def gemini_stream_turn(
     temperature: float = 0.85,
     max_output_tokens: int = 4096,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
+    provider: str = "gemini",
     gemini_tools: Optional[List[Dict[str, Any]]] = None,
     ttft_budget: Optional[float] = None,
     base_url: Optional[str] = None,
 ) -> AsyncIterator[Tuple[str, Any]]:
     """Streaming completion via google-genai SDK yielding ('delta', text) and ('tool_calls', calls)."""
     sdk = build_gemini_client(client, api_key, base_url=base_url)
-    sdk_contents = _dict_contents_to_genai(contents)
-    cfg = _build_genai_config(
-        model,
-        system_prompt,
-        temperature=temperature,
-        max_output_tokens=max_output_tokens,
-        enable_reasoning=enable_reasoning,
-        gemini_tools=gemini_tools,
-    )
+    compat = get_model_param_compat(provider, model)
+    strip_media_res = bool(compat.get("omit_media_resolution"))
+    thinking_override: Optional[str] = None
+    omit_thinking = False
+
     t0 = time.monotonic()
-    try:
-        coro = sdk.aio.models.generate_content_stream(model=model, contents=sdk_contents, config=cfg)
-        stream = await (asyncio.wait_for(coro, timeout=ttft_budget) if ttft_budget is not None else coro)
-    except Exception as exc:
-        raise _genai_error_to_gemini_error(exc, model) from exc
+    stream_iter = None
+    first_chunk: Any = None
+    has_first_chunk = False
+    for _attempt in range(4):
+        sdk_contents = _dict_contents_to_genai(contents, strip_media_resolution=strip_media_res)
+        cfg, active_level, has_thinking = _build_genai_config(
+            model,
+            system_prompt,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            enable_reasoning=enable_reasoning,
+            reasoning_level=reasoning_level,
+            provider=provider,
+            thinking_level_override=thinking_override,
+            omit_thinking_override=omit_thinking,
+            gemini_tools=gemini_tools,
+        )
+        try:
+            coro = sdk.aio.models.generate_content_stream(model=model, contents=sdk_contents, config=cfg)
+            stream = await (asyncio.wait_for(coro, timeout=ttft_budget) if ttft_budget is not None else coro)
+            stream_iter = stream.__aiter__()
+            # google-genai may raise HTTP 400 lazily on the first __anext__() call.
+            if ttft_budget is not None:
+                remaining = ttft_budget - (time.monotonic() - t0)
+                if remaining <= 0:
+                    raise asyncio.TimeoutError("TTFT budget exceeded")
+                first_chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
+            else:
+                first_chunk = await stream_iter.__anext__()
+            has_first_chunk = True
+            break
+        except StopAsyncIteration:
+            return
+        except asyncio.TimeoutError:
+            raise GeminiError(504, f"[GEMINI • {model}] Timeout aguardando primeiro token.")
+        except Exception as exc:
+            err = _genai_error_to_gemini_error(exc, model)
+            step = _step_gemini_downgrade_on_400(
+                provider, model, err, active_level, has_thinking, strip_media_res
+            )
+            if step is not None:
+                thinking_override, omit_thinking, strip_media_res = step
+                continue
+            raise err from exc
 
     started = False
     saw_thought = False
     collected_calls: List[Dict[str, Any]] = []
-    stream_iter = stream.__aiter__()
     while True:
-        try:
-            if not started and ttft_budget is not None:
-                eff_budget = max(ttft_budget, _THINKING_TTFT_CEILING_SEC) if saw_thought else ttft_budget
-                remaining = eff_budget - (time.monotonic() - t0)
-                if remaining <= 0:
-                    raise asyncio.TimeoutError("TTFT budget exceeded")
-                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
-            else:
-                chunk = await stream_iter.__anext__()
-        except StopAsyncIteration:
-            break
-        except asyncio.TimeoutError:
-            raise GeminiError(504, f"[GEMINI • {model}] Timeout aguardando primeiro token.")
-        except Exception as exc:
-            raise _genai_error_to_gemini_error(exc, model) from exc
+        if has_first_chunk:
+            chunk = first_chunk
+            has_first_chunk = False
+        else:
+            try:
+                if not started and ttft_budget is not None:
+                    eff_budget = max(ttft_budget, _THINKING_TTFT_CEILING_SEC) if saw_thought else ttft_budget
+                    remaining = eff_budget - (time.monotonic() - t0)
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError("TTFT budget exceeded")
+                    chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
+                else:
+                    chunk = await stream_iter.__anext__()
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                raise GeminiError(504, f"[GEMINI • {model}] Timeout aguardando primeiro token.")
+            except Exception as exc:
+                raise _genai_error_to_gemini_error(exc, model) from exc
 
         text, thought, calls = _extract_gemini_parts_full(chunk)
         if thought:

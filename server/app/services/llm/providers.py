@@ -402,6 +402,7 @@ async def _complete_openai_compat(
     silent_no_comment: bool = False,
     max_tokens: int = 2048,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
     fallback_hops_out: Optional[List[str]] = None,
     target: Optional[ProviderTarget] = None,
 ) -> Tuple[str, str, int, float]:
@@ -431,6 +432,7 @@ async def _complete_openai_compat(
                 messages,
                 max_tokens=max_tokens,
                 enable_reasoning=enable_reasoning,
+                reasoning_level=reasoning_level,
                 timeout_sec=req_timeout,
             )
             clean_candidate = strip_thinking_tags(content_val if isinstance(content_val, str) else "")
@@ -501,6 +503,7 @@ async def complete_chat(
     silent_no_comment: bool = False,
     max_tokens: Optional[int] = None,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
     fallback_hops_out: Optional[List[str]] = None,
     target: Optional[ProviderTarget] = None,
 ) -> Tuple[str, str, str, int, float]:
@@ -524,6 +527,7 @@ async def complete_chat(
             silent_no_comment=silent_no_comment,
             max_tokens=max_tokens or 2048,
             enable_reasoning=enable_reasoning,
+            reasoning_level=reasoning_level,
             fallback_hops_out=fallback_hops_out,
             target=target,
         )
@@ -558,6 +562,8 @@ async def complete_chat(
                 contents,
                 max_output_tokens=gemini_max_tokens,
                 enable_reasoning=enable_reasoning,
+                reasoning_level=reasoning_level,
+                provider=target.provider if target is not None else "gemini",
                 timeout_sec=req_timeout,
                 base_url=target.base_url if target is not None else None,
             )

@@ -1088,6 +1088,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     model_discovery_ms=model_discovery_ms,
                                     allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
                                     canonical_voice=bool(getattr(req, "canonicalVoice", False)),
+                                    enable_reasoning=bool(getattr(req, "enableReasoning", False)),
+                                    reasoning_level=(
+                                        current_target.reasoning_level
+                                        if getattr(current_target, "reasoning_level", "auto") != "auto"
+                                        else (getattr(req, "reasoningLevel", None) or "auto")
+                                    ),
                                     target=current_target,
                                 )
                                 fallback_attempts += loop_fallbacks
@@ -1112,6 +1118,11 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     silent_no_comment=silent_no_comment,
                                     max_tokens=req_max_tokens,
                                     enable_reasoning=bool(getattr(req, "enableReasoning", False)),
+                                    reasoning_level=(
+                                        current_target.reasoning_level
+                                        if getattr(current_target, "reasoning_level", "auto") != "auto"
+                                        else (getattr(req, "reasoningLevel", None) or "auto")
+                                    ),
                                     fallback_hops_out=fallback_hops,
                                     target=current_target,
                                 )
@@ -1326,7 +1337,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 "llm_total_ms": llm_total_ms, "total_ms": (time.perf_counter() - t_start) * 1000.0,
                 "recalled_count": len(recalled_ids), "lang": req_lang,
             })
-            return ChatResponse(response=err_msg, emotion="serious", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
+            return ChatResponse(response="", emotion="neutral", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
         except Exception as e:
             logger.error("[General Error]: %s", e)
             err_msg = f"[ERRO] {str(e)}"
@@ -1336,7 +1347,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 "llm_total_ms": llm_total_ms, "total_ms": (time.perf_counter() - t_start) * 1000.0,
                 "recalled_count": len(recalled_ids), "lang": req_lang,
             })
-            return ChatResponse(response=err_msg, emotion="serious", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
+            return ChatResponse(response="", emotion="neutral", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
         finally:
             reset_turn_visual_context(visual_ctx_token)
 

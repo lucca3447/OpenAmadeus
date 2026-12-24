@@ -448,8 +448,16 @@ class StreamOrchestratorMixin:
                             t_llm0 = time.perf_counter()
                             empty_retry_done = False
                             enable_reasoning = bool(getattr(req, "enableReasoning", False))
+                            target_reasoning_level = (
+                                current_target.reasoning_level
+                                if getattr(current_target, "reasoning_level", "auto") != "auto"
+                                else (getattr(req, "reasoningLevel", None) or "auto")
+                            )
+                            is_deep_reasoning = target_reasoning_level in ("low", "medium", "high") or (
+                                target_reasoning_level == "auto" and enable_reasoning
+                            )
                             is_last_provider = (prov_idx + 1 >= len(active_targets))
-                            if not effective_allow_fb or enable_reasoning:
+                            if not effective_allow_fb or is_deep_reasoning:
                                 first_tok_timeout: Optional[float] = None
                                 last_cand_timeout: Optional[float] = None
                             elif current_target.is_local:
@@ -481,6 +489,7 @@ class StreamOrchestratorMixin:
                                     ),
                                     max_tokens=2048,
                                     enable_reasoning=enable_reasoning,
+                                    reasoning_level=target_reasoning_level,
                                     first_token_timeout_sec=first_tok_timeout,
                                     last_candidate_timeout_sec=last_cand_timeout,
                                 )
@@ -731,13 +740,14 @@ class StreamOrchestratorMixin:
         except GeminiError as e:
             completed = not spoken
             err_msg = f"[ERRO {e.code or 'REDE'}] {e.message}"
+            logger.warning("[OpenAmadeus Core] Stream turn failed after fallbacks: %s", err_msg)
             recorded = _record_stream("error")
             if spoken:
                 yield {"event": "error", "message": err_msg}
             else:
                 err = ChatResponse(
-                    response=err_msg,
-                    emotion="serious",
+                    response="",
+                    emotion="neutral",
                     recalledMemories=recalled_ids,
                     sessionId=session_id,
                     error=err_msg,
@@ -747,13 +757,14 @@ class StreamOrchestratorMixin:
         except Exception as e:  # noqa: BLE001
             completed = not spoken
             err_msg = f"[ERRO] {e}"
+            logger.warning("[OpenAmadeus Core] Stream turn unexpected error: %s", err_msg)
             recorded = _record_stream("error")
             if spoken:
                 yield {"event": "error", "message": err_msg}
             else:
                 err = ChatResponse(
-                    response=err_msg,
-                    emotion="serious",
+                    response="",
+                    emotion="neutral",
                     recalledMemories=recalled_ids,
                     sessionId=session_id,
                     error=err_msg,

@@ -1271,11 +1271,19 @@ export class BackendService {
 
       const isOfflineSim =
         backendRes.metrics?.provider === 'offline' || selectedModel === OFFLINE_MODEL_ID;
+      const trimmedResp = (backendRes.response || '').trim();
+      const trimmedErr = (backendRes.error || '').trim();
+      const isHardError = Boolean(
+        trimmedErr &&
+          (!trimmedResp ||
+            trimmedResp === trimmedErr ||
+            /^\[ERRO(?:\s|\])/i.test(trimmedResp))
+      );
       return {
         aborted: backendRes.aborted,
-        response: backendRes.response,
-        ttsResponse: backendRes.ttsResponse,
-        thinking: backendRes.thinking || undefined,
+        response: isHardError ? trimmedErr : backendRes.response,
+        ttsResponse: isHardError ? undefined : backendRes.ttsResponse,
+        thinking: isHardError ? undefined : backendRes.thinking || undefined,
         emotion: backendRes.emotion,
         pose: backendRes.pose,
         camera: backendRes.camera,
@@ -1287,8 +1295,8 @@ export class BackendService {
           : isOfflineSim
             ? { kind: 'offline' }
             : { kind: 'online', model: backendRes.model || 'ChromaDB + SQLite (Python)' },
-        isError: Boolean(backendRes.error && !backendRes.response),
-        streamError: backendRes.error && backendRes.response ? backendRes.error : undefined,
+        isError: isHardError,
+        streamError: !isHardError && trimmedErr ? trimmedErr : undefined,
         learnedMemory: backendRes.learnedMemory,
         sessionId: backendRes.sessionId,
         fallbackModel: backendRes.fallbackModel,

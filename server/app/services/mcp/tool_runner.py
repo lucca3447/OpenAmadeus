@@ -321,6 +321,8 @@ async def run_non_streaming_tool_loop(
     max_steps: int = MCP_MAX_TOOL_STEPS,
     allow_auto_open_media: bool = False,
     canonical_voice: bool = False,
+    enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
     registry: MCPRegistry = mcp_registry,
     store: Any = memory_store,
     metrics: MetricsRegistry = metrics_registry,
@@ -357,7 +359,8 @@ async def run_non_streaming_tool_loop(
                         candidate,
                         messages_or_contents,
                         max_tokens=2048,
-                        enable_reasoning=False,
+                        enable_reasoning=enable_reasoning,
+                        reasoning_level=reasoning_level,
                         tools=(openai_tools if include_tools and openai_tools else None),
                         timeout_sec=45.0 if eff_target.is_local else 35.0,
                     )
@@ -387,7 +390,9 @@ async def run_non_streaming_tool_loop(
                         system_prompt,
                         messages_or_contents,
                         max_output_tokens=4096,
-                        enable_reasoning=False,
+                        enable_reasoning=enable_reasoning,
+                        reasoning_level=reasoning_level,
+                        provider=eff_target.provider or "gemini",
                         gemini_tools=gemini_tools,
                     )
                     step_tool_calls = parsed_calls if include_tools else []
