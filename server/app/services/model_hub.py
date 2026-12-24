@@ -53,6 +53,8 @@ QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 LIPSYNC_2D_ITEM_ID = "lipsync_2d"
 DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
 CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
+RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
+CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
 _CALLABLE_LIPSYNC_COMMIT = "08a9b3c6e31ee67f2362f2c4afc4666133f44c82"
 _CALLABLE_LIPSYNC_RAW_BASE = (
     f"https://raw.githubusercontent.com/callabledev/callable-lipsync/{_CALLABLE_LIPSYNC_COMMIT}/models"
@@ -65,18 +67,42 @@ QWEN_MIN_VRAM_MB = 4000
 QWEN_RECOMMENDED_VRAM_MB = 6000
 _SAFE_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
+# ADR-08 Zero-pickle allowlist & explicit non-OSI / non-commercial blocklist
+ALLOWED_WEIGHT_EXTENSIONS = frozenset({".onnx", ".safetensors", ".gguf", ".tflite", ".task", ".qvoice", ".bin", ".json"})
+BLOCKED_PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"})
+BLOCKED_SUPPLY_CHAIN_TOKENS = (
+    "rapidocrlite",
+    "rapidocr_lite",
+    "kittentts",
+    "soulx-flashhead",
+    "ten-framework",
+    "ten_vad",
+    "livekit-turn",
+    "qwen2.5-vl-3b",
+    "gemma-3",
+    "gemma3",
+    "fastvlm",
+    "hsemotion",
+    "emotiefflib",
+    "insightface",
+    "buffalo_l",
+    "antelopev2",
+)
+
 _ALLOWED_EXACT_HOSTS = frozenset({
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
     "huggingface.co",
     "hf.co",
+    "storage.googleapis.com",
 })
 _ALLOWED_HOST_SUFFIXES = (
     ".githubusercontent.com",
     ".huggingface.co",
     ".hf.co",
 )
+_STORAGE_GOOGLEAPIS_ALLOWED_PREFIXES = ("/mediapipe-models/",)
 
 
 @dataclass(frozen=True)
@@ -89,12 +115,13 @@ class HubDownloadFile:
 @dataclass(frozen=True)
 class HubCatalogItem:
     id: str
-    tier: str  # "tts" | "stt" | "avatar"
+    tier: str  # "tts" | "stt" | "avatar" | "vision"
     size_mb: int
     languages: Tuple[str, ...]
     weight_subdir: str
     files: Tuple[HubDownloadFile, ...] = ()
     core_pip_packages: Tuple[str, ...] = ()
+    no_deps_pip_packages: Tuple[str, ...] = ()
     whisper_model_size: Optional[str] = None
     requires_gpu: bool = False
     min_free_mb: Optional[int] = None
@@ -287,6 +314,37 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    RAPIDOCR_PPOCRV5_ITEM_ID: HubCatalogItem(
+        id=RAPIDOCR_PPOCRV5_ITEM_ID,
+        tier="vision",
+        size_mb=75,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="rapidocr_ppocrv5",
+        requires_gpu=False,
+        core_pip_packages=("rapidocr",),
+    ),
+    CAMERA_LOCAL_TELEMETRY_ITEM_ID: HubCatalogItem(
+        id=CAMERA_LOCAL_TELEMETRY_ITEM_ID,
+        tier="vision",
+        size_mb=95,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="camera_local_telemetry",
+        requires_gpu=False,
+        core_pip_packages=("opencv-python-headless", "absl-py", "flatbuffers", "certifi", "matplotlib"),
+        no_deps_pip_packages=("mediapipe",),
+        files=(
+            HubDownloadFile(
+                url="https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+                rel_dest="camera_local_telemetry/face_detection_yunet_2023mar.onnx",
+                sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+            ),
+            HubDownloadFile(
+                url="https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+                rel_dest="camera_local_telemetry/face_landmarker.task",
+                sha256="64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+            ),
+        ),
+    ),
 }
 
 
@@ -327,14 +385,54 @@ def _is_allowed_hub_host(host: str) -> bool:
     return any(norm.endswith(sfx) for sfx in _ALLOWED_HOST_SUFFIXES)
 
 
-def validate_hub_download_url(url: str) -> str:
+def validate_weight_filename_safe(dest_or_name: str) -> None:
+    """Enforces ADR-08 zero-pickle extension policy and non-OSI supply-chain blocklist."""
+    low = str(dest_or_name or "").strip().lower()
+    for tok in BLOCKED_SUPPLY_CHAIN_TOKENS:
+        if tok in low:
+            raise ValueError(f"Blocked non-OSI / restricted artifact '{dest_or_name}' (matched '{tok}').")
+    ext = Path(low).suffix
+    if ext in BLOCKED_PICKLE_EXTENSIONS or (ext and ext not in ALLOWED_WEIGHT_EXTENSIONS):
+        raise ValueError(f"Unsafe or disallowed model file extension '{ext}' (zero-pickle policy).")
+
+
+def _resolve_hf_mirror_url(url: str, *, expected_sha256: Optional[str]) -> Tuple[str, Optional[str]]:
+    """Rewrites huggingface.co URLs to optional HF_ENDPOINT mirror ONLY with HTTPS + SSRF + mandatory SHA-256."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    mirror_raw = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
+    if not mirror_raw or host not in ("huggingface.co", "hf.co"):
+        return url, None
+
+    if not (expected_sha256 or "").strip():
+        raise ValueError("HF_ENDPOINT mirror requires a pinned SHA-256 hash (fail-closed ADR-08 policy).")
+    if not mirror_raw.lower().startswith("https://"):
+        raise ValueError("HF_ENDPOINT mirror must use https://.")
+    ok, safe_mirror = validate_ssrf_url(mirror_raw, allow_http_local=False, allow_local_bridge=False)
+    if not ok:
+        raise ValueError(f"HF_ENDPOINT blocked by SSRF policy: {safe_mirror}")
+    mirror_host = (urlparse(safe_mirror).hostname or "").lower().rstrip(".")
+    rewritten = f"{safe_mirror.rstrip('/')}{parsed.path}"
+    if parsed.query:
+        rewritten = f"{rewritten}?{parsed.query}"
+    return rewritten, mirror_host
+
+
+def validate_hub_download_url(url: str, *, extra_allowed_host: Optional[str] = None) -> str:
     """Validates HTTPS, non-private SSRF safety, and strict model-hosting allowlist."""
     ok, result = validate_ssrf_url(url, allow_http_local=False, allow_local_bridge=False)
     if not ok:
         raise ValueError(f"Download URL blocked by SSRF policy: {result}")
-    host = (urlparse(result).hostname or "").lower().rstrip(".")
+    parsed = urlparse(result)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if extra_allowed_host and host == extra_allowed_host.lower().rstrip("."):
+        return result
     if not _is_allowed_hub_host(host):
         raise ValueError(f"Download host '{host}' is not in the Model Hub allowlist.")
+    if host == "storage.googleapis.com" and not any(
+        parsed.path.startswith(pref) for pref in _STORAGE_GOOGLEAPIS_ALLOWED_PREFIXES
+    ):
+        raise ValueError("storage.googleapis.com downloads are restricted to pinned MediaPipe model paths.")
     return result
 
 
@@ -540,6 +638,14 @@ def is_item_installed(item_id: str) -> bool:
         return get_depth_anything_model_path() is not None
     if item_id == CALLABLE_LIPSYNC_ITEM_ID:
         return is_callable_lipsync_installed()
+    if item_id == RAPIDOCR_PPOCRV5_ITEM_ID:
+        return importlib.util.find_spec("rapidocr") is not None
+    if item_id == CAMERA_LOCAL_TELEMETRY_ITEM_ID:
+        item = MODEL_HUB_CATALOG.get(CAMERA_LOCAL_TELEMETRY_ITEM_ID)
+        if not item:
+            return False
+        weights_ok = all(resolve_hub_item_file(CAMERA_LOCAL_TELEMETRY_ITEM_ID, i) is not None for i in range(len(item.files)))
+        return weights_ok and importlib.util.find_spec("cv2") is not None and importlib.util.find_spec("mediapipe") is not None
     return False
 
 
@@ -647,7 +753,9 @@ def download_file_atomic(
     expected_sha256: Optional[str] = None,
 ) -> Path:
     """Downloads a file via streaming HTTP to <dest>.part with Range resume, SHA-256 check, and atomic rename."""
-    safe_url = validate_hub_download_url(url)
+    validate_weight_filename_safe(dest_path.name)
+    effective_url, mirror_host = _resolve_hf_mirror_url(url, expected_sha256=expected_sha256)
+    safe_url = validate_hub_download_url(effective_url, extra_allowed_host=mirror_host)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
@@ -666,7 +774,7 @@ def download_file_atomic(
             location = response.headers.get("location")
             if location:
                 target = urljoin(str(response.url), location)
-                validate_hub_download_url(target)
+                validate_hub_download_url(target, extra_allowed_host=mirror_host)
 
     with httpx.Client(
         follow_redirects=True,
@@ -706,6 +814,13 @@ _PKG_IMPORT_MAP: Dict[str, str] = {
     "kokoro-onnx": "kokoro_onnx",
     "espeakng-loader": "espeakng_loader",
     "faster-whisper": "faster_whisper",
+    "opencv-python-headless": "cv2",
+    "absl-py": "absl",
+    "rapidocr": "rapidocr",
+    "mediapipe": "mediapipe",
+    "flatbuffers": "flatbuffers",
+    "certifi": "certifi",
+    "matplotlib": "matplotlib",
 }
 
 
@@ -719,15 +834,16 @@ def _missing_pip_packages(packages: Tuple[str, ...]) -> Tuple[str, ...]:
     return tuple(missing)
 
 
-def _install_packages(python_exe: str, packages: Tuple[str, ...]) -> None:
+def _install_packages(python_exe: str, packages: Tuple[str, ...], *, no_deps: bool = False) -> None:
     if not packages:
         return
     uv_bin = find_uv_executable()
     env = _sanitized_subprocess_env()
+    extra_flags = ["--no-deps"] if no_deps else []
     if uv_bin:
-        cmd = [uv_bin, "pip", "install", "--python", python_exe, *packages]
+        cmd = [uv_bin, "pip", "install", "--python", python_exe, *extra_flags, *packages]
     else:
-        cmd = [python_exe, "-m", "pip", "install", *packages]
+        cmd = [python_exe, "-m", "pip", "install", *extra_flags, *packages]
 
     res = subprocess.run(cmd, capture_output=True, text=True, env=env, creationflags=_CREATE_NO_WINDOW)
     if res.returncode != 0:
@@ -1177,6 +1293,16 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
         job.message = ", ".join(missing_pkgs)
         job.updated_at = time.monotonic()
         _install_packages(sys.executable, missing_pkgs)
+
+    missing_no_deps = _missing_pip_packages(item.no_deps_pip_packages) if item.no_deps_pip_packages else ()
+    if missing_no_deps:
+        if job.cancel_event.is_set():
+            raise InterruptedError("Download cancelled.")
+        job.stage = "installing_deps"
+        job.percent = 20
+        job.message = ", ".join(missing_no_deps)
+        job.updated_at = time.monotonic()
+        _install_packages(sys.executable, missing_no_deps, no_deps=True)
 
     if item.whisper_model_size:
         job.stage = "downloading"

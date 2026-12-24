@@ -116,6 +116,15 @@ def estimate_model_vram_mb(
     if size_mb is not None and size_mb > 0:
         return int(round(size_mb * 1.15))
     low = (model_name or "").lower()
+    # Explicit verified GGUF Q4 footprints (ADR-05, v0.8.5 — Gemma 4 E4B deferred to v0.10.0)
+    if "qwen3.5" in low and "4b" in low:
+        return 4100
+    if "qwen3-vl" in low and "4b" in low:
+        return 5400
+    if "qwen3.5" in low and "9b" in low:
+        return 7700
+    if "minicpm-v" in low and ("4.5" in low or "8b" in low):
+        return 7300
     m = _PARAM_SIZE_RE.search(low)
     if m:
         try:

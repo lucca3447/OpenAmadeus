@@ -68,7 +68,19 @@ class LlmTestRequest(BaseModel):
 
 
 class VramProfileUpdateRequest(BaseModel):
-    profile: Optional[Literal["auto", "balanced_8gb", "gpu_abundant", "cloud_cpu", "manual"]] = None
+    profile: Optional[
+        Literal[
+            "auto",
+            "tier_6gb",
+            "tier_8gb",
+            "tier_12gb",
+            "tier_16gb",
+            "balanced_8gb",
+            "gpu_abundant",
+            "cloud_cpu",
+            "manual",
+        ]
+    ] = None
     autoOffloadLocalTts: Optional[bool] = None
     autoOffloadLocalVision: Optional[bool] = None
 

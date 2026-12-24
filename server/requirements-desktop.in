@@ -22,3 +22,14 @@ kokoro-onnx>=0.4.9
 espeakng-loader>=0.2.4
 faster-whisper>=1.1.0
 soundfile>=0.12.1
+
+# Windows Canal A zero-token CPU perception stack (~1.4 MB total, 100% MIT/Apache-2.0, zero OpenCV/PyTorch)
+dxcam==0.3.0 ; sys_platform == "win32"
+windows-cap==0.1.2 ; sys_platform == "win32"
+uiautomation==2.0.29 ; sys_platform == "win32"
+winrt-runtime==4.2.1 ; sys_platform == "win32"
+winrt-Windows.Media.Ocr==4!10.0.28000.3231 ; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging==4!10.0.28000.3231 ; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.3231 ; sys_platform == "win32"
+winrt-Windows.Globalization==4!10.0.28000.3231 ; sys_platform == "win32"
+
