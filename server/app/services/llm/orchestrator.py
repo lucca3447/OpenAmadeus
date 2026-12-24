@@ -92,6 +92,11 @@ from app.services.llm.targets import (
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import complete_local_vlm
 from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
+from app.services.vision.inspect_tool import (
+    build_turn_visual_context,
+    reset_turn_visual_context,
+    set_turn_visual_context,
+)
 from app.services.vision.world_state import (
     detect_explicit_visual_request,
     world_state_buffer as session_perception_store,
@@ -964,6 +969,9 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         fallback_hops: List[str] = []
         llm_total_ms: Optional[float] = None
         req_max_tokens = VISION_PROACTIVE_MAX_TOKENS if is_proactive_vision else None
+        visual_ctx_token = set_turn_visual_context(
+            build_turn_visual_context(req, session_id=session_id, base_targets=base_targets)
+        )
 
         try:
             raw_reply = ""
@@ -1329,5 +1337,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 "recalled_count": len(recalled_ids), "lang": req_lang,
             })
             return ChatResponse(response=err_msg, emotion="serious", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
+        finally:
+            reset_turn_visual_context(visual_ctx_token)
 
 orchestrator = LLMOrchestrator()

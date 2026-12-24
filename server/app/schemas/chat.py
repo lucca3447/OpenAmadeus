@@ -31,6 +31,7 @@ class VisionImageAttachment(BaseModel):
     mimeType: Literal["image/jpeg", "image/png", "image/webp"] = "image/jpeg"
     source: Literal["screen", "camera", "file", "clipboard"] = "file"
     label: Optional[str] = Field(default=None, max_length=120)
+    mediaResolution: Optional[Literal["low", "medium", "high"]] = None
 
     @model_validator(mode="after")
     def _validate_image_payload(self) -> "VisionImageAttachment":

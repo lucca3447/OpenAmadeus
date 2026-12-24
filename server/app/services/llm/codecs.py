@@ -446,14 +446,23 @@ def _dict_contents_to_genai(contents: Sequence[Dict[str, Any]]) -> List[genai_ty
                 inl = p["inlineData"]
                 raw_data = inl.get("data") or ""
                 data_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
-                parts.append(
-                    genai_types.Part(
-                        inline_data=genai_types.Blob(
-                            mime_type=str(inl.get("mimeType") or "image/png"),
-                            data=data_bytes,
-                        )
+                part_kwargs: Dict[str, Any] = {
+                    "inline_data": genai_types.Blob(
+                        mime_type=str(inl.get("mimeType") or "image/png"),
+                        data=data_bytes,
                     )
-                )
+                }
+                res_hint = str(p.get("mediaResolution") or "").strip().lower()
+                if (
+                    res_hint in ("low", "medium", "high")
+                    and hasattr(genai_types, "PartMediaResolution")
+                    and hasattr(genai_types, "PartMediaResolutionLevel")
+                ):
+                    enum_name = f"MEDIA_RESOLUTION_{res_hint.upper()}"
+                    enum_val = getattr(genai_types.PartMediaResolutionLevel, enum_name, None)
+                    if enum_val is not None:
+                        part_kwargs["media_resolution"] = genai_types.PartMediaResolution(level=enum_val)
+                parts.append(genai_types.Part(**part_kwargs))
             elif "functionCall" in p and isinstance(p["functionCall"], dict):
                 fc = p["functionCall"]
                 sig_bytes = _decode_thought_signature(p.get("thoughtSignature"))

@@ -48,6 +48,11 @@ from app.services.llm.targets import (
 )
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import stream_local_vlm
+from app.services.vision.inspect_tool import (
+    build_turn_visual_context,
+    reset_turn_visual_context,
+    set_turn_visual_context,
+)
 from app.services.vision.world_state import world_state_buffer as session_perception_store
 from app.services.llm.sentence_stream import MAX_THINKING_CHARS, SentenceStream
 from app.services.llm.streaming import (
@@ -313,6 +318,10 @@ class StreamOrchestratorMixin:
                 "canonical_ja_tags": ja_tags_count,
                 "lang": req_lang,
             })
+
+        visual_ctx_token = set_turn_visual_context(
+            build_turn_visual_context(req, session_id=session_id, base_targets=base_targets)
+        )
 
         try:
             tools_active = mcp_registry.has_tools() and not is_system_event and not is_local_vision
@@ -752,6 +761,7 @@ class StreamOrchestratorMixin:
                 )
                 yield {"event": "done", "response": err.model_dump()}
         finally:
+            reset_turn_visual_context(visual_ctx_token)
             if not recorded_metric:
                 _record_stream("aborted")
             if not completed and spoken:

@@ -279,7 +279,19 @@ def build_openai_messages(
         parts: List[Dict[str, Any]] = [{"type": "text", "text": effective_user_prompt}]
         for img in images:
             _, _, data_url = _normalize_image(img)
-            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+            img_url_obj: Dict[str, Any] = {"url": data_url}
+            res = (
+                getattr(img, "mediaResolution", None)
+                if not isinstance(img, dict)
+                else img.get("mediaResolution")
+            )
+            if res == "low":
+                img_url_obj["detail"] = "low"
+            elif res == "high":
+                img_url_obj["detail"] = "high"
+            elif res == "medium":
+                img_url_obj["detail"] = "auto"
+            parts.append({"type": "image_url", "image_url": img_url_obj})
         messages.append({"role": "user", "content": parts})
     else:
         messages.append({"role": "user", "content": effective_user_prompt})
@@ -308,7 +320,15 @@ def build_gemini_contents(
         for img in images:
             mime, b64, _ = _normalize_image(img)
             if b64:
-                user_parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+                part_dict: Dict[str, Any] = {"inlineData": {"mimeType": mime, "data": b64}}
+                res = (
+                    getattr(img, "mediaResolution", None)
+                    if not isinstance(img, dict)
+                    else img.get("mediaResolution")
+                )
+                if res in ("low", "medium", "high"):
+                    part_dict["mediaResolution"] = res
+                user_parts.append(part_dict)
 
     if contents and contents[-1]["role"] == "user":
         contents[-1]["parts"].extend(user_parts)
