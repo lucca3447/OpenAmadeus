@@ -1,4 +1,4 @@
-[![Version](https://img.shields.io/badge/version-0.8.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.8.5-blue.svg)](CHANGELOG.md)
 [![Releases](https://img.shields.io/github/v/release/lucca3447/OpenAmadeus?include_prereleases&label=releases&color=orange)](https://github.com/lucca3447/OpenAmadeus/releases)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![CI](https://github.com/lucca3447/OpenAmadeus/actions/workflows/ci.yml/badge.svg)](https://github.com/lucca3447/OpenAmadeus/actions/workflows/ci.yml)
@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://www.openamadeus.tech/"><strong>openamadeus.tech</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>Download v0.8.0 (Releases)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>Download v0.8.5 (Releases)</strong></a> &nbsp;·&nbsp;
   <a href="https://discord.gg/8J985sacP"><strong>Discord</strong></a> &nbsp;·&nbsp;
   <a href="docs/AVATAR_STUDIO_GUIDE.md"><strong>Avatar Studio Guide</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md"><strong>Changelog</strong></a>
@@ -250,7 +250,7 @@ Other desktop packaging commands:
 
 - `npm run start:electron` — builds `dist/` + `dist-electron/` and launches Electron locally.
 - `npm run dist:win:dir` — stages the portable hash-pinned Python 3.12 sidecar + `uv.exe` and builds an unpacked folder in `release/`.
-- `npm run dist:win` — builds the NSIS installer `release/OpenAmadeus-Setup-0.8.0-win-x64.exe`.
+- `npm run dist:win` — builds the NSIS installer `release/OpenAmadeus-Setup-0.8.5-win-x64.exe`.
 
 ### Option 2: Web Dev Mode (Frontend + FastAPI Separately)
 
