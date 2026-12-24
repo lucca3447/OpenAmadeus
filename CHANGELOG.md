@@ -2,6 +2,34 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.8.5] - 2026-12-24
+
+### Added
+- **Lightweight Continuous Perception (0 GB VRAM):** Event-driven Windows screen awareness and opt-in local camera telemetry running on CPU off the voice critical path, with direct avatar eye-tracking integration.
+- **On-Demand Visual Inspection & Focus Quiet Gate:** Added on-demand visual inspection tool support, single-owner screen/camera arbitration, and quiet gating during active Pomodoro focus sessions.
+- **VRAM Profiles (6–16 GB) & Vision Model Hub:** Added explicit 6/8/12/16 GB VRAM co-residency profiles and SHA-256 verified on-demand Vision Packs in the Model Hub (`pt`/`en`/`ja`).
+- **Per-Connection Reasoning Level Controls:** Added inline reasoning level selection (`auto`, `off`, `low`, `medium`, `high`) in `Setup → Cortex` (`pt`/`en`/`ja`).
+
+### Changed
+- **Release & Roadmap Alignment:** Updated version metadata across frontend, Electron, backend, `README.md`, and `docs/ROADMAP.md` to `0.8.5`.
+
+### Fixed
+- **Persistent Model Hub Downloads:** Active downloads now stay visible and resume cleanly after closing and reopening the settings modal.
+- **LLM Fallback & Gemini 2.5 Compatibility:** Handled unsupported reasoning levels across fallback connections without spurious error bubbles, and left Gemini 2.5 `auto` reasoning unmanaged.
+- **Live2D Framing & Floating Companion UI:** Improved Live2D close-up framing, increased Floating Companion window bounds for better subtitle readability, and fixed the chat avatar icon in packaged builds.
+- **Supply-Chain & Verification:** Updated hash-pinned desktop dependencies, hardened Model Hub download validation, added [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and expanded perception/VRAM checks.
+
+## [0.8.1] - 2026-12-23
+
+### Added
+- **Visual Context & Caching Improvements:** Reduced redundant screen/camera processing and improved prompt caching and visual awareness consistency across `pt`/`en`/`ja`.
+- **Natural Proactivity & Look-Now Shortcut:** Refined proactive response/silence behavior with cooldowns and added a quick Look-Now refresh (`Alt+L` / PiP button).
+- **Accurate Voice Interruptions:** Improved mid-sentence interruption handling, soft audio ducking, and conversation history accuracy.
+- **Naturalness Checks:** Added automated offline checks for visual context and interruption behavior.
+
+### Changed
+- **Background Memory Persistence:** Moved memory saving strictly to the background worker with safer shutdown flushing for short sessions.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

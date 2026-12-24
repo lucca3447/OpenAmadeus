@@ -319,6 +319,7 @@ async function handleInit(
   const pose = bundle.poseJsonText ? new CubismPoseController(bundle.poseJsonText, partIndexMap) : null;
 
   model.update();
+  renderer.updateBaselineBounds(model, hitAreaBindings);
   renderer.render(model, framing, isFloating);
   const hitRegions = renderer.computeHitRegions(model, hitAreaBindings);
 

@@ -185,6 +185,7 @@ class ProviderTarget:
     preset_id: str = ""
     dialect: str = "generic"  # "gemini" | "groq" | "openrouter" | "ollama" | "lmstudio" | "llamacpp" | "generic"
     capabilities: Dict[str, bool] = field(default_factory=dict)
+    reasoning_level: str = "auto"  # "auto" | "off" | "low" | "medium" | "high"
 
 
 @dataclass
@@ -199,6 +200,7 @@ class ConnectionSpec:
     preset_id: str = ""
     extra_headers: Dict[str, str] = field(default_factory=dict)
     capabilities: Dict[str, bool] = field(default_factory=dict)
+    reasoning_level: str = "auto"
 
 
 @dataclass
@@ -706,6 +708,9 @@ def connection_spec_from_obj(raw: Any, *, fallback_id: str = "conn-1") -> Option
             if val is not None:
                 caps[ck] = bool(val)
 
+    raw_reasoning = str(_get("reasoningLevel") or _get("reasoning_level") or "auto").strip().lower()
+    reasoning_level = raw_reasoning if raw_reasoning in ("auto", "off", "low", "medium", "high") else "auto"
+
     return ConnectionSpec(
         id=conn_id,
         label=label,
@@ -717,6 +722,7 @@ def connection_spec_from_obj(raw: Any, *, fallback_id: str = "conn-1") -> Option
         preset_id=preset_id,
         extra_headers=extra_headers,
         capabilities=caps,
+        reasoning_level=reasoning_level,
     )
 
 
@@ -780,6 +786,7 @@ def build_target_from_connection(conn: ConnectionSpec, validated_url: str) -> Pr
         preset_id=conn.preset_id or provider,
         dialect=dialect,
         capabilities=dict(conn.capabilities),
+        reasoning_level=conn.reasoning_level,
     )
 
 

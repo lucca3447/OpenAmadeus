@@ -14,12 +14,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  BackendService,
   type ModelHubCatalogSnapshot,
   type ModelHubItem,
-  type ModelHubJobEvent,
 } from '../../services/backendService';
-import { SpeechService } from '../../services/speechService';
+import { modelHubMonitor, type ModelHubMonitorState } from '../../services/modelHubMonitor';
 import {
   filterHubItems,
   formatHubDriftReasons,
@@ -48,131 +46,68 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   onCatalogUpdated,
 }) => {
   const hub = t.modelHub;
-  const [catalog, setCatalog] = useState<ModelHubCatalogSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [activeJob, setActiveJob] = useState<ModelHubJobEvent | null>(null);
+  const [monitorState, setMonitorState] = useState<ModelHubMonitorState>(() => modelHubMonitor.getState());
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const unsubRef = useRef<(() => void) | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  const fetchSeqRef = useRef(0);
   const onCatalogUpdatedRef = useRef(onCatalogUpdated);
   onCatalogUpdatedRef.current = onCatalogUpdated;
   const offlineErrorRef = useRef(hub.offlineError);
   offlineErrorRef.current = hub.offlineError;
 
-  const syncCatalogSideEffects = useCallback((data: ModelHubCatalogSnapshot) => {
-    const localStt = data.items.find((i) => i.id === 'whisper_local')?.installed ?? false;
-    SpeechService.setLocalSttAvailable(localStt);
-    const lipsyncReady = data.items.find((i) => i.id === 'lipsync_2d')?.installed ?? false;
-    SpeechService.setLipSync2dAvailable(lipsyncReady);
-    const callableReady = data.items.find((i) => i.id === 'callable_lipsync_tiny')?.installed ?? false;
-    SpeechService.setCallableLipsyncAvailable(callableReady);
-    onCatalogUpdatedRef.current?.(data);
-  }, []);
+  const { catalog, loading, jobsByItemId, errorMsg: monitorError } = monitorState;
+  const errorMsg = localError || monitorError;
 
-  const loadCatalog = useCallback(
-    async (force = false) => {
-      const seq = ++fetchSeqRef.current;
-      setLoading(true);
-      const data = await BackendService.getModelHubCatalog(force);
-      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
-      if (data) {
-        setCatalog(data);
-        setErrorMsg(null);
-        syncCatalogSideEffects(data);
-      } else {
-        setErrorMsg(offlineErrorRef.current);
-      }
-      setLoading(false);
-    },
-    [syncCatalogSideEffects],
-  );
+  const loadCatalog = useCallback(async (force = false) => {
+    setLocalError(null);
+    await modelHubMonitor.refreshCatalog(force, {
+      offlineMessage: offlineErrorRef.current,
+    });
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
+    const unsubState = modelHubMonitor.subscribe((next) => {
+      if (mountedRef.current) setMonitorState(next);
+    });
+    const unsubCatalog = modelHubMonitor.onCatalogUpdated((data) => {
+      if (mountedRef.current) onCatalogUpdatedRef.current?.(data);
+    });
+    // Rehydrate active jobs + SSE snapshot immediately on modal reopen or tab switch
     void loadCatalog(false);
     return () => {
       mountedRef.current = false;
-      fetchSeqRef.current += 1;
-      unsubRef.current?.();
-      unsubRef.current = null;
+      unsubState();
+      unsubCatalog();
     };
   }, [loadCatalog]);
 
   const handleInstall = async (item: ModelHubItem, repair = false) => {
-    setErrorMsg(null);
+    setLocalError(null);
     setConfirmDeleteId(null);
-    unsubRef.current?.();
-    unsubRef.current = null;
-
     try {
-      const { job_id } = repair
-        ? await BackendService.repairModelHubItem(item.id)
-        : await BackendService.installModelHubItem(item.id);
-      if (!mountedRef.current) return;
-      setActiveJob({
-        job_id,
-        item_id: item.id,
-        stage: 'queued',
-        percent: 2,
-        downloaded_mb: 0,
-        total_mb: item.size_mb,
-        eta_s: null,
-        message: '',
-        done: false,
-        cancelled: false,
-        error: null,
-      });
-
-      unsubRef.current = BackendService.subscribeModelHubJob(
-        job_id,
-        (ev) => {
-          if (!mountedRef.current) return;
-          setActiveJob(ev);
-          if (ev.done) {
-            unsubRef.current = null;
-            if (ev.error && !ev.cancelled) {
-              setErrorMsg(ev.error);
-            }
-            if (ev.catalog) {
-              setCatalog(ev.catalog);
-              syncCatalogSideEffects(ev.catalog);
-            } else {
-              void loadCatalog(true);
-            }
-          }
-        },
-        (err) => {
-          if (!mountedRef.current) return;
-          unsubRef.current = null;
-          setErrorMsg(err);
-          setActiveJob((prev) => (prev ? { ...prev, done: true, stage: 'error', error: err } : null));
-        },
-      );
+      await modelHubMonitor.startInstall(item, repair);
     } catch (err: any) {
       if (!mountedRef.current) return;
-      setErrorMsg(err?.message || hub.stages.error);
+      setLocalError(err?.message || hub.stages.error);
     }
   };
 
-  const handleCancel = async () => {
-    if (!activeJob || activeJob.done) return;
-    await BackendService.cancelModelHubJob(activeJob.job_id);
+  const handleCancel = async (jobId: string) => {
+    await modelHubMonitor.cancelJob(jobId);
   };
 
   const handleConfirmDelete = async (itemId: string) => {
     setDeletingId(itemId);
-    setErrorMsg(null);
+    setLocalError(null);
     try {
-      await BackendService.deleteModelHubWeights(itemId);
+      await modelHubMonitor.deleteWeights(itemId);
       if (!mountedRef.current) return;
       setConfirmDeleteId(null);
-      await loadCatalog(true);
     } catch (err: any) {
       if (!mountedRef.current) return;
-      setErrorMsg(err?.message || hub.stages.error);
+      setLocalError(err?.message || hub.stages.error);
     } finally {
       if (mountedRef.current) setDeletingId(null);
     }
@@ -180,6 +115,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
   const visibleItems = catalog ? filterHubItems(catalog.items, filter) : [];
   const itemMetaMap = hub.items as Record<string, { title: string; desc: string } | undefined>;
+  const anyJobBusy = Object.values(jobsByItemId).some((j) => j && !j.done);
 
   return (
     <div className="p-4 border border-amber-900/60 bg-black/65 space-y-3">
@@ -249,9 +185,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             const copy = itemMetaMap[item.id];
             const title = copy?.title || item.id;
             const desc = copy?.desc || '';
-            const isJobForItem = activeJob?.item_id === item.id;
-            const isBusy = Boolean(isJobForItem && activeJob && !activeJob.done);
-            const anyJobBusy = Boolean(activeJob && !activeJob.done);
+            const itemJob = jobsByItemId[item.id] ?? null;
+            const isJobForItem = Boolean(itemJob);
+            const isBusy = Boolean(itemJob && !itemJob.done);
             const isDeleting = deletingId === item.id;
             const gpu = catalog?.gpu;
             const freeDiskMb = catalog?.weights_dir?.free_mb;
@@ -334,29 +270,41 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {isBusy ? (
+                    {isBusy && itemJob ? (
                       <button
                         type="button"
-                        onClick={() => void handleCancel()}
+                        onClick={() => void handleCancel(itemJob.job_id)}
                         className="px-2.5 py-1.5 border border-rose-500/60 bg-rose-950/40 text-rose-200 hover:bg-rose-900/50 text-[10px] font-mono inline-flex items-center gap-1"
                       >
                         <XCircle className="w-3 h-3" />
                         <span>{hub.cancelBtn}</span>
                       </button>
                     ) : item.installed ? (
-                      <button
-                        type="button"
-                        disabled={anyJobBusy || isDeleting}
-                        onClick={() => setConfirmDeleteId(item.id)}
-                        className="px-2.5 py-1.5 border border-zinc-700 bg-black/70 text-zinc-300 hover:border-rose-500/60 hover:text-rose-200 text-[10px] font-mono inline-flex items-center gap-1 disabled:opacity-40"
-                      >
-                        {isDeleting ? (
-                          <Loader2 className="w-3 h-3 animate-spin text-rose-400" />
-                        ) : (
-                          <Trash2 className="w-3 h-3 text-rose-400" />
-                        )}
-                        <span>{isDeleting ? hub.deletingBtn : removeBtnLabel}</span>
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={anyJobBusy || isDeleting}
+                          onClick={() => void handleInstall(item, true)}
+                          title={hub.verifyRepairBtn}
+                          className="px-2.5 py-1.5 border border-amber-900/60 bg-black/70 text-amber-200 hover:border-orange-400 hover:text-white text-[10px] font-mono inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <Wrench className="w-3 h-3 text-orange-400" />
+                          <span>{hub.verifyRepairBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={anyJobBusy || isDeleting}
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          className="px-2.5 py-1.5 border border-zinc-700 bg-black/70 text-zinc-300 hover:border-rose-500/60 hover:text-rose-200 text-[10px] font-mono inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-rose-400" />
+                          ) : (
+                            <Trash2 className="w-3 h-3 text-rose-400" />
+                          )}
+                          <span>{isDeleting ? hub.deletingBtn : removeBtnLabel}</span>
+                        </button>
+                      </div>
                     ) : needsRepair ? (
                       <div className="flex items-center gap-1.5">
                         <button
@@ -482,29 +430,29 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   </div>
                 )}
 
-                {isJobForItem && activeJob && (
+                {isJobForItem && itemJob && (
                   <div className="space-y-1 pt-1" role="status" aria-live="polite">
                     <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-amber-200">
                       <span className="inline-flex items-center gap-1.5 truncate">
-                        {!activeJob.done && <Loader2 className="w-3 h-3 animate-spin text-orange-400 shrink-0" />}
+                        {!itemJob.done && <Loader2 className="w-3 h-3 animate-spin text-orange-400 shrink-0" />}
                         <span className="truncate">
-                          {formatHubProgressLine(activeJob, hub.stages)}
+                          {formatHubProgressLine(itemJob, hub.stages)}
                         </span>
                       </span>
-                      {activeJob.message && !activeJob.error && (
-                        <span className="text-zinc-400 truncate max-w-[45%]">{activeJob.message}</span>
+                      {itemJob.message && !itemJob.error && (
+                        <span className="text-zinc-400 truncate max-w-[45%]">{itemJob.message}</span>
                       )}
                     </div>
                     <div className="h-1.5 bg-zinc-900 border border-zinc-800 overflow-hidden">
                       <div
                         className={`h-full transition-all duration-200 ${
-                          activeJob.stage === 'error'
+                          itemJob.stage === 'error'
                             ? 'bg-rose-500'
-                            : activeJob.stage === 'done'
+                            : itemJob.stage === 'done'
                               ? 'bg-emerald-400'
                               : 'bg-orange-400'
                         }`}
-                        style={{ width: `${Math.max(4, Math.min(100, activeJob.percent))}%` }}
+                        style={{ width: `${Math.max(4, Math.min(100, itemJob.percent))}%` }}
                       />
                     </div>
                   </div>

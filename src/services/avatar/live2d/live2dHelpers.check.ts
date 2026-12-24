@@ -28,7 +28,9 @@ import {
 } from './cubismMotion.ts';
 import { CubismPhysicsEvaluator } from './cubismPhysics.ts';
 import {
+  computeLive2DCameraTransform,
   computeSafeTextureDimensions,
+  computeVisibleModelBounds,
   resolveModelRenderOrders,
   sortDrawableIndicesByRenderOrder,
 } from './webgl2Renderer.ts';
@@ -709,6 +711,51 @@ function makeFrame(overrides: Partial<BehaviorFrame> = {}): BehaviorFrame {
   );
   assert.equal(closedParams.ParamMouthOpenY, 0, 'closed external mouth should reset ParamMouthOpenY to 0');
   assert.ok(openParams.ParamA > 0.2, `open mouth should drive ParamA, got ${openParams.ParamA}`);
+}
+
+// 14. CLOSEUP framing discards transparent .moc3 canvas padding, preserves hair headroom (6-10%), and centers horizontally
+{
+  const DYN_VISIBLE = 1 << 0;
+  // Simulate a tall 4.0-unit canvas where the actual character only occupies Y in [-1.2, +0.4] and X is shifted to +0.25
+  const mockModel = {
+    canvasinfo: { CanvasWidth: 4000, CanvasHeight: 4000, PixelsPerUnit: 1000 },
+    drawables: {
+      count: 4,
+      ids: ['ArtMesh_Body', 'ArtMesh_Face', 'ArtMesh_HairTop', 'HitAreaHead'],
+      dynamicFlags: new Uint8Array([DYN_VISIBLE, DYN_VISIBLE, DYN_VISIBLE, 0]),
+      opacities: new Float32Array([1, 1, 1, 0]),
+      vertexCounts: new Int32Array([4, 4, 4, 4]),
+      vertexPositions: [
+        // Body: X in [-0.15, 0.65], Y in [-1.2, 0.05]
+        new Float32Array([-0.15, -1.2, 0.65, -1.2, 0.65, 0.05, -0.15, 0.05]),
+        // Face: X in [0.05, 0.45], Y in [0.02, 0.30]
+        new Float32Array([0.05, 0.02, 0.45, 0.02, 0.45, 0.30, 0.05, 0.30]),
+        // HairTop extends above Face HitArea up to Y = 0.40
+        new Float32Array([0.0, 0.22, 0.50, 0.22, 0.50, 0.40, 0.0, 0.40]),
+        // HitAreaHead covers only face (0.02..0.28)
+        new Float32Array([0.08, 0.02, 0.42, 0.02, 0.42, 0.28, 0.08, 0.28]),
+      ],
+    },
+  } as unknown as Live2DCoreModel;
+
+  const bounds = computeVisibleModelBounds(mockModel, [{ name: 'Head', drawableIndex: 3 }]);
+  assert.ok(bounds !== null, 'should compute visible bounds');
+  assert.ok(Math.abs(bounds.visible.maxY - 0.40) < 1e-4, 'visible maxY should track hair peak');
+  assert.ok(Math.abs(bounds.visible.minY - -1.2) < 1e-4, 'visible minY should track feet');
+  assert.ok(bounds.head !== null && Math.abs(bounds.head.maxY - 0.40) < 1e-4, 'head maxY should include hair peak above HitAreaHead');
+
+  const xf = computeLive2DCameraTransform(bounds, 'closeup', 800, 900, false);
+  const topHairNdc = 0.40 * xf.scaleY + xf.offsetY;
+  const headroomFrac = (1 - topHairNdc) * 0.5;
+  assert.ok(
+    headroomFrac >= 0.06 && headroomFrac <= 0.10,
+    `CLOSEUP headroom above hair should be 6-10%, got ${(headroomFrac * 100).toFixed(1)}% (ndc=${topHairNdc.toFixed(3)})`,
+  );
+  const centerXNdc = 0.25 * xf.scaleX + xf.offsetX;
+  assert.ok(Math.abs(centerXNdc) < 0.05, `CLOSEUP should center head horizontally near 0, got ${centerXNdc}`);
+  // Chin/shoulders should remain visible inside viewport (NDC > -1)
+  const faceBottomNdc = 0.02 * xf.scaleY + xf.offsetY;
+  assert.ok(faceBottomNdc > -0.8 && faceBottomNdc < topHairNdc, `Face bottom should sit comfortably inside portrait frame, got ${faceBottomNdc}`);
 }
 
 console.log('live2dHelpers.check.ts: all checks passed');

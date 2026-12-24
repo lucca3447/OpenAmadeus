@@ -65,30 +65,22 @@ async def stream_voice_hub_job(job_id: str) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Job not found.")
 
     async def _gen() -> AsyncGenerator[str, None]:
+        # Client disconnect must never cancel the underlying download job (only POST /cancel/{job_id} cancels).
         last_sig: Optional[tuple] = None
-        while True:
-            sig = (job.stage, job.percent, job.downloaded_mb, job.message, job.done, job.error)
-            if sig != last_sig:
-                last_sig = sig
-                payload: Dict[str, Any] = {
-                    "job_id": job.job_id,
-                    "item_id": job.item_id,
-                    "stage": job.stage,
-                    "percent": job.percent,
-                    "downloaded_mb": job.downloaded_mb,
-                    "total_mb": job.total_mb,
-                    "eta_s": job.eta_s,
-                    "message": job.message,
-                    "done": job.done,
-                    "cancelled": job.cancelled,
-                    "error": job.error,
-                }
-                if job.done and not job.error:
-                    payload["catalog"] = await asyncio.to_thread(model_hub.get_hub_catalog, True)
-                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            if job.done:
-                break
-            await asyncio.sleep(0.2)
+        try:
+            while True:
+                sig = (job.stage, job.percent, job.downloaded_mb, job.message, job.done, job.cancelled, job.error)
+                if sig != last_sig:
+                    last_sig = sig
+                    payload = model_hub.serialize_hub_job(job)
+                    if job.done and not job.error:
+                        payload["catalog"] = await asyncio.to_thread(model_hub.get_hub_catalog, True)
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                if job.done:
+                    break
+                await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            return
 
     return StreamingResponse(
         _gen(),

@@ -295,6 +295,7 @@ async def stream_target_candidates(
     gemini_tools: Optional[List[Dict[str, Any]]] = None,
     max_tokens: int = 2048,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
     first_token_timeout_sec: Optional[float] = None,
     last_candidate_timeout_sec: Optional[float] = None,
 ) -> AsyncIterator[Event]:
@@ -325,6 +326,8 @@ async def stream_target_candidates(
                     gemini_contents or [],
                     max_output_tokens=gemini_max_tokens,
                     enable_reasoning=enable_reasoning,
+                    reasoning_level=reasoning_level,
+                    provider=target.provider or "gemini",
                     gemini_tools=gemini_tools,
                     ttft_budget=ttft_budget,
                     base_url=target.base_url,
@@ -337,6 +340,7 @@ async def stream_target_candidates(
                     messages or [],
                     max_tokens=max_tokens,
                     enable_reasoning=enable_reasoning,
+                    reasoning_level=reasoning_level,
                     tools=tools,
                     ttft_budget=ttft_budget,
                 )

@@ -5,6 +5,7 @@ import {
   clampRange,
   type BehaviorEyesState,
   type BehaviorGazeState,
+  type ExternalGazeTarget,
   type GazeAversionReason,
 } from './types.ts';
 
@@ -40,6 +41,7 @@ export interface EyesAliveInput {
   isVisionChecking: boolean;
   pointerX: number;
   pointerY: number;
+  gazeTarget?: ExternalGazeTarget | null;
 }
 
 export interface EyesAliveOutput {
@@ -82,6 +84,10 @@ export class EyesAliveController {
   private pendingDoubleBlink = false;
   private blinkCount = 0;
 
+  // Smoothed Canal B gaze target so 1-2 Hz telemetry never jumps between frames
+  private smoothExtGazeX = 0;
+  private smoothExtGazeY = 0;
+
   // Persistent aversion direction so it doesn't jitter frame-to-frame
   private lastAversionReason: GazeAversionReason = 'none';
   private aversionYawSign = 1;
@@ -112,6 +118,8 @@ export class EyesAliveController {
     this.blinkCount = 0;
     this.lastAversionReason = 'none';
     this.aversionYawSign = 1;
+    this.smoothExtGazeX = 0;
+    this.smoothExtGazeY = 0;
   }
 
   getBlinkCount(): number {
@@ -170,11 +178,22 @@ export class EyesAliveController {
       this.nextSaccadeTimer = 0; // React promptly to conversational cue shifts
     }
 
+    // Smooth any active Canal B external gaze target inside 60 FPS loop (zero allocation, zero jump)
+    const ext = input.gazeTarget;
+    const extConf = ext && Number.isFinite(ext.confidence) ? clamp01(ext.confidence) : 0;
+    if (extConf > 0.05 && ext) {
+      const gazeAlpha = 1 - Math.exp(-dt * 5.0);
+      this.smoothExtGazeX += (clampRange(ext.x, -1, 1) - this.smoothExtGazeX) * gazeAlpha;
+      this.smoothExtGazeY += (clampRange(ext.y, -1, 1) - this.smoothExtGazeY) * gazeAlpha;
+    }
+
     // 2. Schedule next ballistic saccade
     this.nextSaccadeTimer -= dt;
     if (this.nextSaccadeTimer <= 0 && !this.isSaccading) {
-      const ptrYaw = clampRange(input.pointerX, -1, 1) * (maxDeg * 0.55);
-      const ptrPitch = clampRange(-input.pointerY, -1, 1) * (maxDeg * 0.35);
+      const baseX = extConf > 0.05 ? this.smoothExtGazeX * extConf + input.pointerX * (1 - extConf) : input.pointerX;
+      const baseY = extConf > 0.05 ? this.smoothExtGazeY * extConf + input.pointerY * (1 - extConf) : input.pointerY;
+      const ptrYaw = clampRange(baseX, -1, 1) * (maxDeg * 0.55);
+      const ptrPitch = clampRange(-baseY, -1, 1) * (maxDeg * 0.35);
 
       let desiredYaw = ptrYaw;
       let desiredPitch = ptrPitch;

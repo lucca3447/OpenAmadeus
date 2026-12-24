@@ -1,7 +1,7 @@
 import type { ModelHubGpuInfo, ModelHubItem, ModelHubJobEvent } from './backendService.ts';
 import { formatMb } from './systemDoctor.ts';
 
-export type ModelHubFilter = 'tts' | 'stt' | 'avatar' | 'all';
+export type ModelHubFilter = 'tts' | 'stt' | 'avatar' | 'vision' | 'all';
 export type ModelHubBlockReason = 'no_nvidia_gpu' | 'vram_too_low' | 'low_disk' | null;
 
 const REPAIR_PRESERVED_WEIGHTS_MIN_FREE_MB = 6144;

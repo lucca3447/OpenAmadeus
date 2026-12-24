@@ -10,12 +10,17 @@ PROVIDER_COOLDOWN_SEC = 120.0
 _gemini_usable_cache: Dict[str, Tuple[float, List[str]]] = {}
 _model_cooldown_until: Dict[str, float] = {}
 _provider_cooldown_until: Dict[str, float] = {}
+# RAM cache of runtime-discovered parameter incompatibilities keyed by (provider, model_id_lower)
+_model_param_compat: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+VALID_REASONING_LEVELS = ("auto", "off", "low", "medium", "high")
 
 
 def clear_gemini_model_cache() -> None:
     _gemini_usable_cache.clear()
     _model_cooldown_until.clear()
     _provider_cooldown_until.clear()
+    _model_param_compat.clear()
     try:
         from app.services.llm.catalog import clear_discovery_cache
         from app.services.llm.registry import connection_health
@@ -23,6 +28,72 @@ def clear_gemini_model_cache() -> None:
         connection_health.clear()
     except Exception:
         pass
+
+
+def normalize_reasoning_level(level: Optional[str]) -> str:
+    clean = str(level or "auto").strip().lower()
+    return clean if clean in VALID_REASONING_LEVELS else "auto"
+
+
+def resolve_reasoning_level(
+    target_level: Optional[str] = None,
+    request_level: Optional[str] = None,
+    enable_reasoning: bool = False,
+) -> str:
+    """Resolves per-connection > per-request > legacy enableReasoning intent."""
+    t_lvl = normalize_reasoning_level(target_level)
+    if t_lvl != "auto":
+        return t_lvl
+    r_lvl = normalize_reasoning_level(request_level)
+    if r_lvl != "auto":
+        return r_lvl
+    return "medium" if enable_reasoning else "auto"
+
+
+def get_model_param_compat(provider: str, model: str) -> Dict[str, Any]:
+    key = ((provider or "gemini").strip().lower(), (model or "").strip().lower())
+    entry = _model_param_compat.get(key)
+    return dict(entry) if entry else {}
+
+
+def record_model_param_compat(provider: str, model: str, **updates: Any) -> Dict[str, Any]:
+    key = ((provider or "gemini").strip().lower(), (model or "").strip().lower())
+    entry = _model_param_compat.setdefault(key, {})
+    entry.update(updates)
+    return dict(entry)
+
+
+def classify_param_400_error(code: int, message: str) -> Optional[str]:
+    """Classifies HTTP 400 parameter-incompatibility errors eligible for silent auto-downgrade."""
+    if code != 400:
+        return None
+    low = (message or "").lower()
+    if "api key" in low or "api_key" in low:
+        return None
+    if any(tok in low for tok in ("media_resolution", "mediaresolution", "media resolution")):
+        return "media_resolution"
+    if any(tok in low for tok in ("thinkinglevel", "thinking_level", "thinking level")):
+        return "thinking_level"
+    if any(tok in low for tok in ("thinkingbudget", "thinking_budget", "thinking budget")):
+        return "thinking_budget"
+    if any(tok in low for tok in ("reasoning_effort", "reasoning effort", "include_reasoning")):
+        return "reasoning_effort"
+    if any(tok in low for tok in ("thinkingconfig", "thinking_config", "thinking is not", "think")):
+        if "not supported" in low or "not enabled" in low or "unknown" in low or "invalid" in low or "cannot" in low or "thinking" in low:
+            return "thinking"
+    return None
+
+
+def next_thinking_level_downgrade(current: Optional[str]) -> Optional[str]:
+    """Silent downgrade ladder: MINIMAL -> LOW -> None (omit); HIGH -> MEDIUM -> LOW -> None."""
+    lvl = (current or "").strip().upper()
+    if lvl == "MINIMAL":
+        return "LOW"
+    if lvl == "HIGH":
+        return "MEDIUM"
+    if lvl == "MEDIUM":
+        return "LOW"
+    return None
 
 
 def mark_model_cooldown(model: str, ttl_sec: float = MODEL_COOLDOWN_SEC) -> None:
@@ -108,20 +179,68 @@ def build_gemini_generation_config(
     temperature: float = 0.85,
     max_output_tokens: int = 4096,
     enable_reasoning: bool = False,
+    reasoning_level: str = "auto",
+    provider: str = "gemini",
+    thinking_level_override: Optional[str] = None,
+    omit_thinking_override: bool = False,
 ) -> Dict[str, Any]:
     # Active Gemini aliases (flash-latest / 3.x) reject presence/frequency penalties with HTTP 400.
     cfg: Dict[str, Any] = {
         "temperature": temperature,
         "maxOutputTokens": max_output_tokens,
     }
-    # Disable hidden thinking on real-time Flash/Lite chat turns unless the user explicitly enabled deep reasoning.
-    # Rolling -latest aliases omit thinkingConfig to avoid 2.5 (thinkingBudget) vs 3.x+ (thinkingLevel) 400 mismatches.
     low = (model or "").lower()
-    if not enable_reasoning and low and "pro" not in low and "latest" not in low:
-        if re.search(r"gemini-2\.5", low):
-            cfg["thinkingConfig"] = {"thinkingBudget": 0}
-        elif re.search(r"gemini-3(?:\.\d+)?-flash", low):
-            cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+    if not low or "latest" in low:
+        return cfg
+
+    compat = get_model_param_compat(provider, low)
+    if omit_thinking_override or compat.get("omit_thinking_config"):
+        return cfg
+
+    if thinking_level_override is not None:
+        cfg["thinkingConfig"] = {"thinkingLevel": thinking_level_override}
+        return cfg
+
+    req_level = normalize_reasoning_level(reasoning_level)
+    is_pro = "pro" in low
+
+    if re.search(r"gemini-2\.5", low):
+        if compat.get("omit_thinking_budget"):
+            return cfg
+        if req_level == "off" or (req_level == "auto" and not enable_reasoning):
+            if not is_pro:
+                cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        elif req_level == "low":
+            cfg["thinkingConfig"] = {"thinkingBudget": 1024}
+        elif req_level == "medium":
+            cfg["thinkingConfig"] = {"thinkingBudget": 4096}
+        elif req_level == "high":
+            cfg["thinkingConfig"] = {"thinkingBudget": 8192}
+        return cfg
+
+    if re.search(r"gemini-3(?:\.\d+)?", low):
+        chosen: Optional[str] = None
+        if req_level == "off":
+            chosen = "LOW" if is_pro else "MINIMAL"
+        elif req_level == "auto" and not enable_reasoning:
+            if not is_pro:
+                # Gemini 3.0/3.1 Flash supports MINIMAL; newer 3.x Flash models start at LOW.
+                if re.search(r"gemini-3(?:\.[01])?-flash", low):
+                    chosen = "MINIMAL"
+                elif "flash" in low:
+                    chosen = "LOW"
+        elif req_level in ("low", "medium", "high"):
+            chosen = req_level.upper()
+
+        if chosen:
+            if chosen == "MINIMAL" and compat.get("min_thinking_level") == "LOW":
+                chosen = "LOW"
+            max_cap = compat.get("max_thinking_level")
+            order = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
+            if max_cap in order and chosen in order and order.index(chosen) > order.index(max_cap):
+                chosen = max_cap
+            cfg["thinkingConfig"] = {"thinkingLevel": chosen}
+
     return cfg
 
 
@@ -140,12 +259,18 @@ def is_gemini_retryable_400(code: int, message: str) -> bool:
             "not supported",
             "is not found",
             "thinkingconfig",
+            "thinking_config",
             "thinking_budget",
             "thinking budget",
             "thinkinglevel",
             "thinking_level",
             "thinking level",
             "thinking is not",
+            "media_resolution",
+            "mediaresolution",
+            "media resolution",
+            "reasoning_effort",
+            "reasoning effort",
         )
     )
 

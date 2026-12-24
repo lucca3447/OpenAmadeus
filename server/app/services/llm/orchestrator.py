@@ -92,9 +92,14 @@ from app.services.llm.targets import (
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import complete_local_vlm
 from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
-from app.services.vision.perception_state import (
+from app.services.vision.inspect_tool import (
+    build_turn_visual_context,
+    reset_turn_visual_context,
+    set_turn_visual_context,
+)
+from app.services.vision.world_state import (
     detect_explicit_visual_request,
-    session_perception_store,
+    world_state_buffer as session_perception_store,
 )
 from app.services.llm.sentence_stream import (
     MAX_THINKING_CHARS,
@@ -601,14 +606,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     if not is_sens_media:
                         safe_media = raw_media
                 screen_ctx = {
-                    "active_window": _vis.get("safe_window") or "",
+                    "revision": int((perception or {}).get("revision") or 0),
+                    "active_window": _vis.get("safe_window") or (perception or {}).get("active_window") or "",
                     "now_playing": safe_media,
                     "has_screen": bool(_vis.get("screen_frames")),
                     "has_camera": bool(_vis.get("camera_frames")),
                     "screen_status": (perception or {}).get("screen_status"),
+                    "screen_source": (perception or {}).get("screen_source") or "",
                     "camera_status": (perception or {}).get("camera_status"),
                     "screen_summary": (perception or {}).get("screen_summary") or "",
                     "camera_summary": (perception or {}).get("camera_summary") or "",
+                    "camera_telemetry": (perception or {}).get("camera_telemetry"),
                     "screen_unchanged_turns": int((perception or {}).get("screen_unchanged_turns") or 0),
                     "camera_unchanged_turns": int((perception or {}).get("camera_unchanged_turns") or 0),
                     "closed_windows": (perception or {}).get("closed_windows") or [],
@@ -796,6 +804,19 @@ class LLMOrchestrator(StreamOrchestratorMixin):
 
     async def handle_chat(self, req: ChatRequest) -> ChatResponse:
         t_start = time.perf_counter()
+        raw_sys_ev = (req.systemEvent or "").strip()
+        if raw_sys_ev == "vision_proactive" and not bool(getattr(req, "forceVisualRefresh", False)):
+            suppressed, suppress_reason = session_perception_store.should_suppress_proactive()
+            if suppressed:
+                return ChatResponse(
+                    response="",
+                    emotion="neutral",
+                    recalledMemories=[],
+                    sessionId=(req.sessionId or "").strip() or "_default",
+                    noComment=True,
+                    proactiveState="SILENCE",
+                    proactiveTopicKey=suppress_reason,
+                )
         allow_model_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
         allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
         lcfg = getattr(req, "llmConfig", None)
@@ -948,6 +969,9 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         fallback_hops: List[str] = []
         llm_total_ms: Optional[float] = None
         req_max_tokens = VISION_PROACTIVE_MAX_TOKENS if is_proactive_vision else None
+        visual_ctx_token = set_turn_visual_context(
+            build_turn_visual_context(req, session_id=session_id, base_targets=base_targets)
+        )
 
         try:
             raw_reply = ""
@@ -1064,6 +1088,12 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     model_discovery_ms=model_discovery_ms,
                                     allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
                                     canonical_voice=bool(getattr(req, "canonicalVoice", False)),
+                                    enable_reasoning=bool(getattr(req, "enableReasoning", False)),
+                                    reasoning_level=(
+                                        current_target.reasoning_level
+                                        if getattr(current_target, "reasoning_level", "auto") != "auto"
+                                        else (getattr(req, "reasoningLevel", None) or "auto")
+                                    ),
                                     target=current_target,
                                 )
                                 fallback_attempts += loop_fallbacks
@@ -1088,6 +1118,11 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                                     silent_no_comment=silent_no_comment,
                                     max_tokens=req_max_tokens,
                                     enable_reasoning=bool(getattr(req, "enableReasoning", False)),
+                                    reasoning_level=(
+                                        current_target.reasoning_level
+                                        if getattr(current_target, "reasoning_level", "auto") != "auto"
+                                        else (getattr(req, "reasoningLevel", None) or "auto")
+                                    ),
                                     fallback_hops_out=fallback_hops,
                                     target=current_target,
                                 )
@@ -1302,7 +1337,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 "llm_total_ms": llm_total_ms, "total_ms": (time.perf_counter() - t_start) * 1000.0,
                 "recalled_count": len(recalled_ids), "lang": req_lang,
             })
-            return ChatResponse(response=err_msg, emotion="serious", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
+            return ChatResponse(response="", emotion="neutral", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
         except Exception as e:
             logger.error("[General Error]: %s", e)
             err_msg = f"[ERRO] {str(e)}"
@@ -1312,6 +1347,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 "llm_total_ms": llm_total_ms, "total_ms": (time.perf_counter() - t_start) * 1000.0,
                 "recalled_count": len(recalled_ids), "lang": req_lang,
             })
-            return ChatResponse(response=err_msg, emotion="serious", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
+            return ChatResponse(response="", emotion="neutral", recalledMemories=recalled_ids, sessionId=session_id, error=err_msg, metrics=recorded)
+        finally:
+            reset_turn_visual_context(visual_ctx_token)
 
 orchestrator = LLMOrchestrator()

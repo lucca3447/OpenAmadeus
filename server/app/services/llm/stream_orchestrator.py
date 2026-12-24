@@ -48,7 +48,12 @@ from app.services.llm.targets import (
 )
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import stream_local_vlm
-from app.services.vision.perception_state import session_perception_store
+from app.services.vision.inspect_tool import (
+    build_turn_visual_context,
+    reset_turn_visual_context,
+    set_turn_visual_context,
+)
+from app.services.vision.world_state import world_state_buffer as session_perception_store
 from app.services.llm.sentence_stream import MAX_THINKING_CHARS, SentenceStream
 from app.services.llm.streaming import (
     gemini_delta,
@@ -314,6 +319,10 @@ class StreamOrchestratorMixin:
                 "lang": req_lang,
             })
 
+        visual_ctx_token = set_turn_visual_context(
+            build_turn_visual_context(req, session_id=session_id, base_targets=base_targets)
+        )
+
         try:
             tools_active = mcp_registry.has_tools() and not is_system_event and not is_local_vision
             tool_events: List[Dict[str, Any]] = []
@@ -439,8 +448,16 @@ class StreamOrchestratorMixin:
                             t_llm0 = time.perf_counter()
                             empty_retry_done = False
                             enable_reasoning = bool(getattr(req, "enableReasoning", False))
+                            target_reasoning_level = (
+                                current_target.reasoning_level
+                                if getattr(current_target, "reasoning_level", "auto") != "auto"
+                                else (getattr(req, "reasoningLevel", None) or "auto")
+                            )
+                            is_deep_reasoning = target_reasoning_level in ("low", "medium", "high") or (
+                                target_reasoning_level == "auto" and enable_reasoning
+                            )
                             is_last_provider = (prov_idx + 1 >= len(active_targets))
-                            if not effective_allow_fb or enable_reasoning:
+                            if not effective_allow_fb or is_deep_reasoning:
                                 first_tok_timeout: Optional[float] = None
                                 last_cand_timeout: Optional[float] = None
                             elif current_target.is_local:
@@ -472,6 +489,7 @@ class StreamOrchestratorMixin:
                                     ),
                                     max_tokens=2048,
                                     enable_reasoning=enable_reasoning,
+                                    reasoning_level=target_reasoning_level,
                                     first_token_timeout_sec=first_tok_timeout,
                                     last_candidate_timeout_sec=last_cand_timeout,
                                 )
@@ -722,13 +740,14 @@ class StreamOrchestratorMixin:
         except GeminiError as e:
             completed = not spoken
             err_msg = f"[ERRO {e.code or 'REDE'}] {e.message}"
+            logger.warning("[OpenAmadeus Core] Stream turn failed after fallbacks: %s", err_msg)
             recorded = _record_stream("error")
             if spoken:
                 yield {"event": "error", "message": err_msg}
             else:
                 err = ChatResponse(
-                    response=err_msg,
-                    emotion="serious",
+                    response="",
+                    emotion="neutral",
                     recalledMemories=recalled_ids,
                     sessionId=session_id,
                     error=err_msg,
@@ -738,13 +757,14 @@ class StreamOrchestratorMixin:
         except Exception as e:  # noqa: BLE001
             completed = not spoken
             err_msg = f"[ERRO] {e}"
+            logger.warning("[OpenAmadeus Core] Stream turn unexpected error: %s", err_msg)
             recorded = _record_stream("error")
             if spoken:
                 yield {"event": "error", "message": err_msg}
             else:
                 err = ChatResponse(
-                    response=err_msg,
-                    emotion="serious",
+                    response="",
+                    emotion="neutral",
                     recalledMemories=recalled_ids,
                     sessionId=session_id,
                     error=err_msg,
@@ -752,6 +772,7 @@ class StreamOrchestratorMixin:
                 )
                 yield {"event": "done", "response": err.model_dump()}
         finally:
+            reset_turn_visual_context(visual_ctx_token)
             if not recorded_metric:
                 _record_stream("aborted")
             if not completed and spoken:

@@ -467,4 +467,32 @@ for (let frameIdx = 0; frameIdx < 600; frameIdx++) {
   assert.ok(Number.isFinite(f.head.yawDeg) && Number.isFinite(f.head.pitchDeg) && Number.isFinite(f.head.rollDeg));
 }
 
+// 6. Canal B 1-2 Hz ExternalGazeTarget blending at 60 FPS (600 frames CPU budget & determinism)
+{
+  const gazeEngine = new AvatarBehaviorEngine({ seed: 2026085 });
+  const t0 = performance.now();
+  let lastNormX = 0;
+  for (let i = 0; i < 600; i++) {
+    const ext = { x: i < 300 ? 0.85 : -0.85, y: 0.25, confidence: 0.9 };
+    const f = gazeEngine.step(
+      {
+        emotion: 'neutral',
+        isSpeaking: false,
+        isListening: true,
+        isProcessing: false,
+        pointerX: 0,
+        pointerY: 0,
+        gazeTarget: ext,
+      },
+      1 / 60,
+    );
+    assert.ok(Number.isFinite(f.gaze.normX) && Math.abs(f.gaze.normX) <= 1.0001);
+    assert.ok(Number.isFinite(f.gaze.normY) && Math.abs(f.gaze.normY) <= 1.0001);
+    lastNormX = f.gaze.normX;
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 150, `600 frames at 60 FPS exceeded CPU budget: ${elapsedMs.toFixed(2)} ms`);
+  assert.ok(lastNormX < 0, `Expected gaze to follow negative x target, got ${lastNormX}`);
+}
+
 console.log('avatarBehaviorEngine.check.ts OK');

@@ -31,6 +31,7 @@ class VisionImageAttachment(BaseModel):
     mimeType: Literal["image/jpeg", "image/png", "image/webp"] = "image/jpeg"
     source: Literal["screen", "camera", "file", "clipboard"] = "file"
     label: Optional[str] = Field(default=None, max_length=120)
+    mediaResolution: Optional[Literal["low", "medium", "high"]] = None
 
     @model_validator(mode="after")
     def _validate_image_payload(self) -> "VisionImageAttachment":
@@ -85,6 +86,9 @@ class VisionRequestConfig(BaseModel):
     redactSecrets: bool = True
 
 
+ReasoningLevel = Literal["auto", "off", "low", "medium", "high"]
+
+
 class LlmConnectionCapabilities(BaseModel):
     vision: Optional[bool] = None
     tools: Optional[bool] = None
@@ -102,6 +106,7 @@ class LlmConnectionInput(BaseModel):
     enabled: bool = True
     extraHeaders: Dict[str, str] = Field(default_factory=dict)
     capabilities: Optional[LlmConnectionCapabilities] = None
+    reasoningLevel: Optional[ReasoningLevel] = None
 
 
 class LLMRequestConfig(BaseModel):
@@ -109,7 +114,19 @@ class LLMRequestConfig(BaseModel):
     baseUrl: Optional[str] = Field(default=None, max_length=256)
     localModel: Optional[str] = Field(default=None, max_length=160)
     customApiKey: Optional[str] = Field(default=None, max_length=256)
-    vramProfile: Optional[Literal["auto", "balanced_8gb", "gpu_abundant", "cloud_cpu", "manual"]] = None
+    vramProfile: Optional[
+        Literal[
+            "auto",
+            "tier_6gb",
+            "tier_8gb",
+            "tier_12gb",
+            "tier_16gb",
+            "balanced_8gb",
+            "gpu_abundant",
+            "cloud_cpu",
+            "manual",
+        ]
+    ] = None
     autoOffloadLocalTts: Optional[bool] = None
     autoOffloadLocalVision: Optional[bool] = None
 
@@ -123,6 +140,7 @@ class ChatRequest(BaseModel):
     canonicalVoice: Optional[bool] = False
     enableSubtext: Optional[bool] = False
     enableReasoning: Optional[bool] = False
+    reasoningLevel: Optional[ReasoningLevel] = None
     systemEvent: Optional[str] = None
     apiKey: Optional[str] = None
     apiKeys: List[str] = Field(default_factory=list, max_length=10)

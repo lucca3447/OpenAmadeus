@@ -15,11 +15,26 @@ import {
 } from 'lucide-react';
 import type { VisionEngineMode, VisionCloudProvider, VisionProactiveMode } from '../../services/vision/types';
 import type { ProactiveCoPilotStatus } from '../../hooks/useVisionCoPilot';
+import { BackendService } from '../../services/backendService';
+import type { CameraCaptureOwner, ScreenCaptureOwner } from '../../services/vision/captureOwnership';
 import { getUiText } from '../../i18n';
 
 interface VisionPipOverlayProps {
   screenStream: MediaStream | null;
   cameraStream: MediaStream | null;
+  screenActive?: boolean;
+  cameraActive?: boolean;
+  screenOwner?: ScreenCaptureOwner;
+  cameraOwner?: CameraCaptureOwner;
+  symbolicStatus?: {
+    activeWindow: string;
+    screenSource: string;
+    presence: boolean;
+    posture: string;
+    affectHint: string;
+  };
+  cameraPreviewEnabled?: boolean;
+  onToggleCameraPreview?: () => void;
   isPaused: boolean;
   onTogglePause: () => void;
   onStopScreen: () => void;
@@ -69,6 +84,13 @@ const MiniVideoFeed: React.FC<{ stream: MediaStream; label: string; isCamera?: b
 export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
   screenStream,
   cameraStream,
+  screenActive = false,
+  cameraActive = false,
+  screenOwner = 'browser_fallback',
+  cameraOwner = 'browser_fallback',
+  symbolicStatus,
+  cameraPreviewEnabled = false,
+  onToggleCameraPreview,
   isPaused,
   onTogglePause,
   onStopScreen,
@@ -87,6 +109,45 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [flash, setFlash] = useState(false);
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const previewBlobRef = useRef<string | null>(null);
+
+  // Opt-in 2 Hz loopback preview fetched with custom header -> revocable Blob URL (zero cross-origin <img> hotlinking)
+  useEffect(() => {
+    const activeLocalPreview =
+      cameraActive && cameraOwner === 'sidecar_local' && cameraPreviewEnabled && !isPaused && !collapsed;
+    if (!activeLocalPreview) {
+      if (previewBlobRef.current) {
+        URL.revokeObjectURL(previewBlobRef.current);
+        previewBlobRef.current = null;
+      }
+      setPreviewBlobUrl(null);
+      return;
+    }
+    let alive = true;
+    const poll = async () => {
+      const nextUrl = await BackendService.fetchCameraPreviewBlobUrl();
+      if (!alive) {
+        if (nextUrl) URL.revokeObjectURL(nextUrl);
+        return;
+      }
+      if (nextUrl) {
+        if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
+        previewBlobRef.current = nextUrl;
+        setPreviewBlobUrl(nextUrl);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      if (previewBlobRef.current) {
+        URL.revokeObjectURL(previewBlobRef.current);
+        previewBlobRef.current = null;
+      }
+    };
+  }, [cameraActive, cameraOwner, cameraPreviewEnabled, isPaused, collapsed]);
 
   useEffect(() => {
     if (!lastFrameSentAt) return;
@@ -95,7 +156,9 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
     return () => window.clearTimeout(id);
   }, [lastFrameSentAt]);
 
-  if (!screenStream && !cameraStream) return null;
+  const showNativeScreenCard = screenActive && screenOwner === 'sidecar_native' && !screenStream;
+  const showLocalCameraCard = cameraActive && cameraOwner === 'sidecar_local' && !cameraStream;
+  if (!screenStream && !cameraStream && !showNativeScreenCard && !showLocalCameraCard) return null;
 
   const t = getUiText(lang).vision;
   const isLocal = engineMode === 'local';
@@ -156,6 +219,67 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
 
       {!collapsed && (
         <div className="p-2 space-y-2">
+          {showNativeScreenCard && (
+            <div className="relative rounded border border-emerald-500/40 bg-emerald-950/30 p-2 space-y-1">
+              <div className="flex items-center justify-between gap-1 pr-5">
+                <span className="flex items-center gap-1 text-[9px] font-bold text-emerald-300 uppercase">
+                  <Monitor className="w-3 h-3 shrink-0" />
+                  {t.nativeCpuBadge} ({symbolicStatus?.screenSource || 'uia'})
+                </span>
+              </div>
+              <div className="text-[10px] text-amber-100/90 truncate" title={symbolicStatus?.activeWindow || ''}>
+                {symbolicStatus?.activeWindow || t.screenShort}
+              </div>
+              <button
+                type="button"
+                onClick={onStopScreen}
+                title={t.stopScreenTitle}
+                aria-label={t.stopScreenTitle}
+                className="absolute top-1 right-1 p-1 rounded-full bg-black/80 border border-rose-500/50 text-rose-300 hover:text-white"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          )}
+          {showLocalCameraCard && (
+            <div className="relative rounded border border-sky-500/40 bg-sky-950/25 p-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-1 pr-5">
+                <span className="flex items-center gap-1 text-[9px] font-bold text-sky-300 uppercase">
+                  <Camera className="w-3 h-3 shrink-0" />
+                  {symbolicStatus?.presence ? t.localCameraPresentBadge : t.localCameraAwayBadge}
+                </span>
+              </div>
+              <div className="text-[9px] text-zinc-300 truncate">
+                {symbolicStatus?.posture || t.cameraPostureUnknown} •{' '}
+                {symbolicStatus?.affectHint || t.cameraAffectNeutral}
+              </div>
+              {previewBlobUrl && (
+                <img
+                  src={previewBlobUrl}
+                  alt={t.localCameraPreviewAlt}
+                  className="w-full rounded border border-sky-900/60 aspect-video object-cover scale-x-[-1]"
+                />
+              )}
+              {onToggleCameraPreview && (
+                <button
+                  type="button"
+                  onClick={onToggleCameraPreview}
+                  className="w-full px-1.5 py-0.5 rounded border border-sky-700/60 bg-black/50 text-[9px] text-sky-200 hover:border-sky-400"
+                >
+                  {cameraPreviewEnabled ? t.hideLocalPreviewBtn : t.showLocalPreviewBtn}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onStopCamera}
+                title={t.stopCameraTitle}
+                aria-label={t.stopCameraTitle}
+                className="absolute top-1 right-1 p-1 rounded-full bg-black/80 border border-rose-500/50 text-rose-300 hover:text-white"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          )}
           {screenStream && (
             <div className="relative group">
               <MiniVideoFeed stream={screenStream} label={t.screenShort} />
@@ -226,7 +350,7 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
                     ? t.coPilotOffBadge
                     : proactiveStatus?.state === 'checking'
                       ? t.coPilotCheckingBadge
-                      : `${t.coPilotWatchingBadge} (${proactiveMode === 'voice' ? 'VOZ' : 'TXT'})`}
+                      : `${t.coPilotWatchingBadge} (${proactiveMode === 'voice' ? t.coPilotVoiceShort : t.coPilotTextShort})`}
                 </span>
               </button>
             )}

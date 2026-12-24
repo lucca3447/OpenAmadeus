@@ -156,6 +156,15 @@ export type BehaviorAffectSignal = Pick<
   'pleasure' | 'arousal' | 'dominance' | 'rapport' | 'tsundereActive'
 >;
 
+export interface ExternalGazeTarget {
+  /** Normalized horizontal target in [-1, 1] from Canal B symbolic camera telemetry. */
+  x: number;
+  /** Normalized vertical target in [-1, 1] from Canal B symbolic camera telemetry. */
+  y: number;
+  /** Confidence in [0, 1]; 0 means absent/inactive and falls back to pointerX/pointerY. */
+  confidence: number;
+}
+
 export interface BehaviorInput {
   affect?: BehaviorAffectSignal | null;
   emotion: Emotion;
@@ -172,6 +181,8 @@ export interface BehaviorInput {
   /** Normalized pointer / user-focus target in [-1, 1]. */
   pointerX?: number;
   pointerY?: number;
+  /** Optional 1-2 Hz Canal B symbolic gaze target (read from mutable ref inside rAF, zero React state churn). */
+  gazeTarget?: ExternalGazeTarget | null;
   /** Optional pre-sampled SpeechToFaceFrame from SpeechAudioEngine / SpeechToFaceRegistry. */
   speechFrame?: SpeechToFaceFrame | null;
   memoryPulse?: number;

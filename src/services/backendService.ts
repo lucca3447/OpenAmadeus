@@ -163,7 +163,7 @@ export interface LlmRequestConfigPayload {
   baseUrl?: string | null;
   localModel?: string | null;
   customApiKey?: string | null;
-  vramProfile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+  vramProfile?: import('../types/amadeus').VramProfileMode;
   autoOffloadLocalTts?: boolean;
   autoOffloadLocalVision?: boolean;
 }
@@ -206,6 +206,14 @@ export interface LlmTestResult {
   error?: string | null;
 }
 
+export interface VramCoexistencePlan {
+  llm: string[];
+  tts: string;
+  continuous_perception: string;
+  coexistence: boolean;
+  kv_cache_quant: string;
+}
+
 export interface VramPolicySnapshot {
   profile_requested: string;
   effective_profile: string;
@@ -227,6 +235,10 @@ export interface VramPolicySnapshot {
   qwen_local_running: boolean;
   auto_offload_local_tts: boolean;
   auto_offload_local_vision: boolean;
+  vram_tier?: 'cpu_only' | '6gb' | '8gb' | '12gb' | '16gb_plus' | string;
+  continuous_perception_vram_mb?: number;
+  coexistence_plan?: VramCoexistencePlan | null;
+  kv_cache_flags?: string[];
 }
 
 export interface LlmStatusSnapshot {
@@ -323,6 +335,26 @@ export interface DesktopSensorsSnapshot {
   nowPlaying: string | null;
 }
 
+export interface VisionTelemetrySnapshot {
+  revision: number;
+  activeWindow: string;
+  screenSource: string;
+  camera: {
+    active: boolean;
+    presence: boolean;
+    gaze_x: number;
+    gaze_y: number;
+    gaze_confidence: number;
+    posture: string;
+    fatigue_proxy: number;
+    affect_hint: string;
+  };
+  attentionGate: {
+    suppressed: boolean;
+    suppressReason: string | null;
+  };
+}
+
 export interface VisionStatusSnapshot {
   ok: boolean;
   documentExtractor?: string;
@@ -332,6 +364,17 @@ export interface VisionStatusSnapshot {
   windowSensorSupported: boolean;
   defaultLocalUrl: string;
   cloudVisionProviders: { gemini: boolean; groq: boolean; openrouter: boolean };
+  nativeCapture?: {
+    supported: boolean;
+    owner: 'sidecar_native' | 'browser_fallback';
+    backend: string;
+    dxcamAvailable?: boolean;
+    windowsCapAvailable?: boolean;
+    uiaAvailable?: boolean;
+    winrtOcrAvailable?: boolean;
+    rapidOcrAvailable?: boolean;
+    cameraWorkerAvailable?: boolean;
+  };
   limits: {
     maxImages: number;
     maxImageBytes: number;
@@ -435,8 +478,17 @@ export interface ModelHubDriftDetails {
 }
 
 export interface ModelHubItem {
-  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | 'lipsync_2d' | 'depth_anything_v2_small' | string;
-  tier: 'tts' | 'stt' | 'avatar' | string;
+  id:
+    | 'kokoro_onnx'
+    | 'qwen3-tts-gpu'
+    | 'whisper_local'
+    | 'lipsync_2d'
+    | 'depth_anything_v2_small'
+    | 'callable_lipsync_tiny'
+    | 'rapidocr_ppocrv5'
+    | 'camera_local_telemetry'
+    | string;
+  tier: 'tts' | 'stt' | 'avatar' | 'vision' | string;
   size_mb: number;
   languages: string[];
   installed: boolean;
@@ -450,6 +502,7 @@ export interface ModelHubItem {
   drift_reasons?: string[];
   drift_details?: ModelHubDriftDetails | null;
   ready_manifest?: ModelHubReadyManifest | null;
+  active_job?: ModelHubJobEvent | null;
 }
 
 export interface ModelHubCatalogSnapshot {
@@ -463,6 +516,7 @@ export interface ModelHubCatalogSnapshot {
 export interface ModelHubJobEvent {
   job_id: string;
   item_id: string;
+  status?: 'queued' | 'running' | 'done' | 'cancelled' | 'error' | string;
   stage:
     | 'queued'
     | 'validating_hardware'
@@ -477,6 +531,7 @@ export interface ModelHubJobEvent {
     | 'cancelled'
     | 'error'
     | string;
+  progress?: number;
   percent: number;
   downloaded_mb: number;
   total_mb: number;
@@ -701,6 +756,7 @@ export class BackendService {
               enabled: c.enabled !== false,
               ...(c.extraHeaders ? { extraHeaders: c.extraHeaders } : {}),
               ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+              reasoningLevel: c.reasoningLevel || 'auto',
             })),
           }
         : {}),
@@ -1216,11 +1272,19 @@ export class BackendService {
 
       const isOfflineSim =
         backendRes.metrics?.provider === 'offline' || selectedModel === OFFLINE_MODEL_ID;
+      const trimmedResp = (backendRes.response || '').trim();
+      const trimmedErr = (backendRes.error || '').trim();
+      const isHardError = Boolean(
+        trimmedErr &&
+          (!trimmedResp ||
+            trimmedResp === trimmedErr ||
+            /^\[ERRO(?:\s|\])/i.test(trimmedResp))
+      );
       return {
         aborted: backendRes.aborted,
-        response: backendRes.response,
-        ttsResponse: backendRes.ttsResponse,
-        thinking: backendRes.thinking || undefined,
+        response: isHardError ? trimmedErr : backendRes.response,
+        ttsResponse: isHardError ? undefined : backendRes.ttsResponse,
+        thinking: isHardError ? undefined : backendRes.thinking || undefined,
         emotion: backendRes.emotion,
         pose: backendRes.pose,
         camera: backendRes.camera,
@@ -1232,8 +1296,8 @@ export class BackendService {
           : isOfflineSim
             ? { kind: 'offline' }
             : { kind: 'online', model: backendRes.model || 'ChromaDB + SQLite (Python)' },
-        isError: Boolean(backendRes.error && !backendRes.response),
-        streamError: backendRes.error && backendRes.response ? backendRes.error : undefined,
+        isError: isHardError,
+        streamError: !isHardError && trimmedErr ? trimmedErr : undefined,
         learnedMemory: backendRes.learnedMemory,
         sessionId: backendRes.sessionId,
         fallbackModel: backendRes.fallbackModel,
@@ -1817,6 +1881,80 @@ export class BackendService {
     return null;
   }
 
+  static async updatePerceptionConfig(patch: {
+    screenEnabled?: boolean;
+    cameraEnabled?: boolean;
+    paused?: boolean;
+    cameraPreviewEnabled?: boolean;
+    cameraIndex?: number;
+    sessionId?: string;
+  }): Promise<boolean> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/perception/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  static async syncAttentionGate(patch: {
+    pomodoroRunning?: boolean;
+    pomodoroPhase?: 'idle' | 'focus' | 'break';
+    userPaused?: boolean;
+  }): Promise<boolean> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/attention-gate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  static subscribeVisionTelemetry(
+    sessionId: string,
+    onTelemetry: (snap: VisionTelemetrySnapshot) => void,
+  ): () => void {
+    if (typeof EventSource === 'undefined') return () => {};
+    const params = new URLSearchParams({ sessionId: sessionId || '_default' });
+    const es = new EventSource(`${BACKEND_URL}/api/vision/telemetry/stream?${params.toString()}`);
+    const handler = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as VisionTelemetrySnapshot;
+        onTelemetry(parsed);
+      } catch {
+        // ignore malformed telemetry chunk
+      }
+    };
+    es.addEventListener('telemetry', handler as EventListener);
+    return () => {
+      es.removeEventListener('telemetry', handler as EventListener);
+      es.close();
+    };
+  }
+
+  static async fetchCameraPreviewBlobUrl(): Promise<string | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/camera/preview.jpg`, {
+        method: 'GET',
+        headers: { 'X-Amadeus-Preview': '1' },
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return URL.createObjectURL(blob);
+    } catch {
+      return null;
+    }
+  }
+
   static async listLocalVisionModels(baseUrl?: string): Promise<{
     ok: boolean;
     baseUrl: string;
@@ -2330,7 +2468,7 @@ export class BackendService {
   }
 
   static async updateVramProfile(params: {
-    profile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+    profile?: import('../types/amadeus').VramProfileMode;
     autoOffloadLocalTts?: boolean;
     autoOffloadLocalVision?: boolean;
   }): Promise<{ ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot } | null> {

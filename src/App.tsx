@@ -22,9 +22,11 @@ import {
   type SpritesStatusSnapshot,
 } from './services/backendService';
 import { SpeechService } from './services/speechService';
+import { modelHubMonitor } from './services/modelHubMonitor';
 import { CallHeader } from './components/CallHeader';
 import { AvatarStage } from './components/AvatarStage';
-import { configureSpriteRuntime, preloadPrimarySprites } from './services/spriteCatalog';
+import { configureSpriteRuntime, preloadPrimarySprites, resolveKurisuSprite } from './services/spriteCatalog';
+import amadeusAvatarUrl from './assets/amadeus-avatar.svg';
 import { AudioOscilloscope } from './components/AudioOscilloscope';
 import { SubtitleBox } from './components/SubtitleBox';
 import { ControlBar } from './components/ControlBar';
@@ -578,11 +580,7 @@ export const App: React.FC = () => {
         handleSpritesUpdated(st);
       }
     });
-    void BackendService.getModelHubCatalog(false).then((cat) => {
-      if (!active || !cat || !mountedRef.current) return;
-      const callableReady = cat.items.find((i) => i.id === 'callable_lipsync_tiny')?.installed ?? false;
-      SpeechService.setCallableLipsyncAvailable(callableReady);
-    });
+    void modelHubMonitor.refreshCatalog(false, { silent: true });
     return () => {
       active = false;
     };
@@ -638,6 +636,15 @@ export const App: React.FC = () => {
       isOnboardingOpen ||
       Boolean(previewAttachment),
   });
+
+  // Keep VisionStatus synced when Model Hub vision packs finish downloading with SettingsModal closed
+  useEffect(() => {
+    return modelHubMonitor.onVisionStatusRefreshed((st) => {
+      if (mountedRef.current) {
+        vision.applyVisionStatus(st);
+      }
+    });
+  }, [vision.applyVisionStatus]);
 
   const desktopSensors = useDesktopSensors({
     callState,
@@ -917,6 +924,8 @@ export const App: React.FC = () => {
     effectiveCloudProvider: vision.effectiveCloudProvider,
     screenActive: vision.screenActive,
     cameraActive: vision.cameraActive,
+    screenOwner: vision.screenOwner,
+    cameraOwner: vision.cameraOwner,
     isPaused: vision.isPaused || desktopSensors.isGamePaused,
     frameSource: vision.frameSource,
     buildVisionRequestConfig: vision.buildVisionRequestConfig,
@@ -1258,6 +1267,17 @@ export const App: React.FC = () => {
                 modelNotice={modelNotice}
                 onDismissModelNotice={() => setModelNotice(null)}
                 onReplayAudio={(text, emotion, ttsResponse) => speak(text, emotion, ttsResponse, true)}
+                personaAvatarUrl={(() => {
+                  const activeSummary = personas.find((p) => p.id === activePersonaId);
+                  if (activeSummary?.hasAvatar) {
+                    return BackendService.getPersonaAvatarUrl(activePersonaId);
+                  }
+                  const resolvedSprite = resolveKurisuSprite('neutral', 'closed', false, 'default', 'closeup');
+                  if (spriteRevision > 0 && /^https?:\/\//i.test(resolvedSprite)) {
+                    return resolvedSprite;
+                  }
+                  return amadeusAvatarUrl;
+                })()}
                 personaName={persona.name}
               />
 
@@ -1352,6 +1372,7 @@ export const App: React.FC = () => {
                 isThinking={isThinking}
                 isToolRunning={isToolRunning}
                 isVisionChecking={isVisionChecking}
+                cameraGazeRef={vision.cameraGazeRef}
                 memoryPulse={memoryPulse}
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}
@@ -1484,6 +1505,7 @@ export const App: React.FC = () => {
           visionSettings={vision.visionSettings}
           onSaveVisionSettings={vision.updateVisionSettings}
           onRevokeCloudConsents={vision.revokeAllCloudConsents}
+          onVisionStatusUpdated={vision.applyVisionStatus}
           activePersonaId={activePersonaId}
           personas={personas}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
@@ -1516,8 +1538,21 @@ export const App: React.FC = () => {
       <VisionPipOverlay
         screenStream={vision.screenStream}
         cameraStream={vision.cameraStream}
+        screenActive={vision.screenActive}
+        cameraActive={vision.cameraActive}
+        screenOwner={vision.screenOwner}
+        cameraOwner={vision.cameraOwner}
+        symbolicStatus={vision.symbolicStatus}
+        cameraPreviewEnabled={vision.cameraPreviewEnabled}
+        onToggleCameraPreview={vision.toggleCameraPreview}
         isPaused={vision.isPaused}
-        onTogglePause={() => vision.setIsPaused((prev) => !prev)}
+        onTogglePause={() => {
+          vision.setIsPaused((prev) => {
+            const next = !prev;
+            void BackendService.updatePerceptionConfig({ paused: next });
+            return next;
+          });
+        }}
         onStopScreen={vision.stopScreen}
         onStopCamera={vision.stopCamera}
         engineMode={vision.visionSettings.engineMode}

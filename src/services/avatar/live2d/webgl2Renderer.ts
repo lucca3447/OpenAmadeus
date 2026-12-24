@@ -77,6 +77,253 @@ export interface HitAreaBinding {
   drawableIndex: number;
 }
 
+export interface Live2DBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface Live2DModelBounds {
+  visible: Live2DBox;
+  head: Live2DBox | null;
+  canvasHeight: number;
+}
+
+export interface Live2DCameraTransform {
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+const BG_OR_FX_DRAWABLE_RE = /^(?:bg|background|back_ground|stage|wallpaper|watermark|vignette|shadow_bg)/i;
+const HEAD_CORE_DRAWABLE_RE = /(?:head|face|eye|brow|mouth|cheek|ear|nose|chin|jaw|neck)/i;
+const HAIR_DRAWABLE_RE = /(?:hair|bang|ahoge|fringe|ponytail|twintail|twin_tail)/i;
+const BODY_EXCLUDE_RE = /(?:body|torso|chest|bust|waist|hip|skirt|dress|leg|foot|shoe|arm|hand|wing|tail|bg|background)/i;
+
+function computeDrawableVertexBox(model: Live2DCoreModel, idx: number): Live2DBox | null {
+  const d = model.drawables;
+  if (idx < 0 || idx >= d.count) return null;
+  const verts = d.vertexPositions[idx];
+  const vCount = d.vertexCounts[idx];
+  if (!verts || vCount <= 0) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < vCount; i++) {
+    const x = verts[i * 2];
+    const y = verts[i * 2 + 1];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return null;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function unionBox(acc: Live2DBox | null, box: Live2DBox): Live2DBox {
+  if (!acc) return { ...box };
+  return {
+    minX: Math.min(acc.minX, box.minX),
+    maxX: Math.max(acc.maxX, box.maxX),
+    minY: Math.min(acc.minY, box.minY),
+    maxY: Math.max(acc.maxY, box.maxY),
+  };
+}
+
+/**
+ * Computes actual visible drawable bounds (discarding transparent .moc3 canvas padding)
+ * and head/hair bounds from HitArea bindings and head/face/hair ArtMeshes when available.
+ */
+export function computeVisibleModelBounds(
+  model: Live2DCoreModel,
+  hitAreaBindings: readonly HitAreaBinding[] = [],
+): Live2DModelBounds | null {
+  const info = model.canvasinfo;
+  const ppu = info && info.PixelsPerUnit > 0 ? info.PixelsPerUnit : 1000;
+  const canvasHeight = info && info.CanvasHeight > 0 ? info.CanvasHeight / ppu : 2;
+  const maxReasonableSpan = Math.max(4.0, canvasHeight * 2.5);
+
+  const d = model.drawables;
+  const visibleBoxes: Array<{ idx: number; id: string; box: Live2DBox }> = [];
+  let visible: Live2DBox | null = null;
+
+  for (let i = 0; i < d.count; i++) {
+    if ((d.dynamicFlags[i] & DYN_IS_VISIBLE) === 0) continue;
+    if (d.opacities[i] <= 0.05) continue;
+    const id = d.ids?.[i] || '';
+    if (BG_OR_FX_DRAWABLE_RE.test(id)) continue;
+    const box = computeDrawableVertexBox(model, i);
+    if (!box) continue;
+    const bw = box.maxX - box.minX;
+    const bh = box.maxY - box.minY;
+    // Skip degenerate or massive stray background/effect meshes
+    if ((bw <= 1e-5 && bh <= 1e-5) || bw > maxReasonableSpan || bh > maxReasonableSpan) continue;
+    visibleBoxes.push({ idx: i, id, box });
+    visible = unionBox(visible, box);
+  }
+
+  if (!visible || visible.maxY - visible.minY <= 1e-4) {
+    return null;
+  }
+
+  const visH = visible.maxY - visible.minY;
+  const upperThresholdY = visible.minY + visH * 0.45;
+  let head: Live2DBox | null = null;
+
+  // 1. Named HitAreaHead / Face bindings from .model3.json
+  for (let i = 0; i < hitAreaBindings.length; i++) {
+    const b = hitAreaBindings[i];
+    if (mapHitAreaNameToTouchZone(b.name) !== 'head') continue;
+    const box = computeDrawableVertexBox(model, b.drawableIndex);
+    if (box && box.maxY >= upperThresholdY) {
+      head = unionBox(head, box);
+    }
+  }
+
+  // 2. Visible head/face ArtMeshes (and top-of-hair peak without letting long back hair drag minY down)
+  for (let i = 0; i < visibleBoxes.length; i++) {
+    const { id, box } = visibleBoxes[i];
+    if (!id || BODY_EXCLUDE_RE.test(id)) continue;
+    if (HEAD_CORE_DRAWABLE_RE.test(id) && box.maxY >= upperThresholdY) {
+      head = unionBox(head, box);
+    } else if (HAIR_DRAWABLE_RE.test(id) && box.maxY >= visible.minY + visH * 0.6) {
+      // Preserve true hair peak (maxY) and horizontal center, clamp bottom to avoid long back hair stretching head box
+      const clampedHair: Live2DBox = {
+        minX: box.minX,
+        maxX: box.maxX,
+        minY: head ? Math.max(box.minY, head.minY) : Math.max(box.minY, visible.maxY - visH * 0.35),
+        maxY: box.maxY,
+      };
+      head = unionBox(head, clampedHair);
+    }
+  }
+
+  // Always keep head box clamped inside visible silhouette bounds and preserve true top of silhouette/hair
+  if (head) {
+    head = {
+      minX: Math.max(visible.minX, head.minX),
+      maxX: Math.min(visible.maxX, head.maxX),
+      minY: Math.max(visible.minY, head.minY),
+      maxY: Math.max(visible.maxY, head.maxY),
+    };
+  }
+
+  return { visible, head, canvasHeight };
+}
+
+/**
+ * Computes WebGL2 NDC scale/offset for FULL, MEDIUM, and CLOSEUP framing from real visible
+ * drawable and head bounds. CLOSEUP frames shoulders/chest up to ~8% headroom above the
+ * true top of the hair/silhouette without clipping.
+ */
+export function computeLive2DCameraTransform(
+  bounds: Live2DModelBounds | null,
+  framing: CameraFraming,
+  viewportWidth: number,
+  viewportHeight: number,
+  isFloating: boolean,
+  fallbackCanvasHeight: number = 2,
+): Live2DCameraTransform {
+  const aspect = Math.max(0.25, Math.max(1, viewportWidth) / Math.max(1, viewportHeight));
+
+  if (!bounds) {
+    const baseScaleY = 1.92 / Math.max(0.5, fallbackCanvasHeight);
+    const zoom = framing === 'closeup' ? (isFloating ? 1.55 : 1.65) : framing === 'medium' ? 1.25 : 0.96;
+    const scaleY = baseScaleY * zoom;
+    return {
+      scaleX: scaleY / aspect,
+      scaleY,
+      offsetX: 0,
+      offsetY: framing === 'closeup' ? -0.45 * zoom : framing === 'medium' ? -0.2 * zoom : 0,
+    };
+  }
+
+  const vis = bounds.visible;
+  const visW = Math.max(0.05, vis.maxX - vis.minX);
+  const visH = Math.max(0.05, vis.maxY - vis.minY);
+  const visCenterX = (vis.minX + vis.maxX) * 0.5;
+  // Always anchor to the true top of the hair/upper silhouette so HitAreaHead (face-only) never clips hair.
+  const topY = bounds.head ? Math.max(vis.maxY, bounds.head.maxY) : vis.maxY;
+  const fullScaleY = 1.88 / visH;
+
+  if (framing === 'full') {
+    const marginNdc = isFloating ? 0.94 : 0.94;
+    let scaleY = (marginNdc * 2) / Math.max(0.05, topY - vis.minY);
+    let scaleX = scaleY / aspect;
+    if (visW * scaleX > 1.9) {
+      scaleX = 1.9 / visW;
+      scaleY = scaleX * aspect;
+    }
+    const midY = (vis.minY + topY) * 0.5;
+    return {
+      scaleX,
+      scaleY,
+      offsetX: -visCenterX * scaleX,
+      offsetY: -midY * scaleY,
+    };
+  }
+
+  if (framing === 'medium') {
+    const ndcTop = 0.88; // 6% headroom
+    const spanY = visH * (isFloating ? 0.68 : 0.64);
+    let scaleY = (ndcTop + 1.0) / Math.max(0.05, spanY);
+    scaleY = Math.max(fullScaleY * 1.08, Math.min(fullScaleY * 2.1, scaleY));
+    let scaleX = scaleY / aspect;
+    const focusW = Math.min(visW, visW * 0.85);
+    if (focusW * scaleX > 1.88) {
+      scaleX = 1.88 / focusW;
+      scaleY = Math.max(fullScaleY, scaleX * aspect);
+    }
+    const headCenterX = bounds.head ? (bounds.head.minX + bounds.head.maxX) * 0.5 : visCenterX;
+    const focusX = visCenterX * 0.4 + headCenterX * 0.6;
+    return {
+      scaleX,
+      scaleY,
+      offsetX: -focusX * scaleX,
+      offsetY: ndcTop - topY * scaleY,
+    };
+  }
+
+  // 'closeup': portrait framing from shoulders/chest up to ~8% headroom above top of hair (6-10% range)
+  const ndcTop = 0.84; // 8% viewport headroom above topY
+  let portraitSpan: number;
+  if (bounds.head) {
+    const headH = Math.max(0.05, topY - bounds.head.minY);
+    const rawSpan = headH * (isFloating ? 1.72 : 1.62);
+    portraitSpan = Math.max(visH * 0.26, Math.min(visH * 0.56, rawSpan));
+  } else {
+    portraitSpan = visH * (isFloating ? 0.44 : 0.40);
+  }
+
+  let scaleY = (ndcTop + 1.0) / Math.max(0.05, portraitSpan);
+  // Safe zoom clamp to resist stray vertices or extreme model proportions
+  scaleY = Math.max(fullScaleY * 1.45, Math.min(fullScaleY * 3.6, scaleY));
+  let scaleX = scaleY / aspect;
+
+  const focusX = bounds.head ? (bounds.head.minX + bounds.head.maxX) * 0.5 : visCenterX;
+  const focusW = bounds.head
+    ? Math.max(bounds.head.maxX - bounds.head.minX, visW * 0.35)
+    : visW * 0.58;
+  if (focusW * scaleX > 1.76) {
+    scaleX = 1.76 / focusW;
+    scaleY = Math.max(fullScaleY, scaleX * aspect);
+  }
+
+  return {
+    scaleX,
+    scaleY,
+    offsetX: -focusX * scaleX,
+    offsetY: ndcTop - topY * scaleY,
+  };
+}
+
 /**
  * Resolves drawable render orders across both Cubism Core 4.x/5.0-5.2 (`model.drawables.renderOrders`)
  * and Cubism Core 5-r.5 / 6.0.1 (`model.getRenderOrders()` / `model.renderOrders`), with fallback to `drawOrders`.
@@ -255,6 +502,7 @@ export class CleanRoomLive2DWebGL2Renderer {
   private currentOffsetX = 0;
   private currentOffsetY = 0;
   private modelHeight = 2;
+  private baselineBounds: Live2DModelBounds | null = null;
 
   constructor(canvas: HTMLCanvasElement, bitmaps: readonly ImageBitmap[], model: Live2DCoreModel) {
     const gl = canvas.getContext('webgl2', {
@@ -369,36 +617,29 @@ export class CleanRoomLive2DWebGL2Renderer {
     this.maskSize = clamped;
   }
 
+  updateBaselineBounds(model: Live2DCoreModel, hitAreaBindings: readonly HitAreaBinding[] = []): void {
+    const computed = computeVisibleModelBounds(model, hitAreaBindings);
+    if (computed) {
+      this.baselineBounds = computed;
+    }
+  }
+
   private computeProjection(framing: CameraFraming, isFloating: boolean): void {
     const gl = this.gl;
     const w = Math.max(1, gl.drawingBufferWidth);
     const h = Math.max(1, gl.drawingBufferHeight);
-    const aspect = w / h;
-
-    // Fit full model height into NDC [-1, 1] (height = 2 NDC units)
-    const baseScaleY = 1.92 / Math.max(0.5, this.modelHeight);
-    let zoom = 1.0;
-    let yBias = 0.0;
-
-    if (framing === 'closeup') {
-      zoom = isFloating ? 1.65 : 1.75;
-      yBias = -0.52 * zoom;
-    } else if (framing === 'medium') {
-      zoom = isFloating ? 1.25 : 1.32;
-      yBias = -0.24 * zoom;
-    } else {
-      // 'full'
-      zoom = isFloating ? 0.96 : 0.98;
-      yBias = 0.0;
-    }
-
-    const scaleY = baseScaleY * zoom;
-    const scaleX = scaleY / aspect;
-
-    this.currentScaleX = scaleX;
-    this.currentScaleY = scaleY;
-    this.currentOffsetX = 0;
-    this.currentOffsetY = yBias;
+    const xf = computeLive2DCameraTransform(
+      this.baselineBounds,
+      framing,
+      w,
+      h,
+      isFloating,
+      this.modelHeight,
+    );
+    this.currentScaleX = xf.scaleX;
+    this.currentScaleY = xf.scaleY;
+    this.currentOffsetX = xf.offsetX;
+    this.currentOffsetY = xf.offsetY;
   }
 
   private bindDrawableGeometry(
@@ -482,6 +723,9 @@ export class CleanRoomLive2DWebGL2Renderer {
     if (width <= 0 || height <= 0) return;
 
     this.ensureMaskFbo(Math.min(width, height));
+    if (!this.baselineBounds) {
+      this.updateBaselineBounds(model);
+    }
     this.computeProjection(framing, isFloating);
 
     const d = model.drawables;

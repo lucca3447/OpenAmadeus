@@ -42,6 +42,8 @@ class TestModelHubAndEngines(unittest.TestCase):
                 "lipsync_2d",
                 "depth_anything_v2_small",
                 "callable_lipsync_tiny",
+                "rapidocr_ppocrv5",
+                "camera_local_telemetry",
             },
         )
         for avatar_id in ("lipsync_2d", "depth_anything_v2_small"):
@@ -325,6 +327,8 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "lipsync_2d",
                         "depth_anything_v2_small",
                         "callable_lipsync_tiny",
+                        "rapidocr_ppocrv5",
+                        "camera_local_telemetry",
                     },
                 )
                 self.assertIn("gpu", body)
@@ -777,6 +781,124 @@ class TestModelHubAndEngines(unittest.TestCase):
                     self.assertEqual(res.status_code, 200)
                     self.assertEqual(res.json(), {"job_id": "rep_job_123", "item_id": model_hub.QWEN_GPU_ITEM_ID})
                     mock_rep.assert_called_once_with(model_hub.QWEN_GPU_ITEM_ID)
+
+    def test_hub_install_idempotency_active_job_catalog_and_sse_replay(self):
+        """POST /install & /repair reuse active job_id; catalog exposes active_job; SSE replays snapshot without cancelling on disconnect."""
+        import asyncio
+        import threading
+        import time
+        from fastapi.testclient import TestClient
+        import main as server_main
+
+        item_id = model_hub.CAMERA_LOCAL_TELEMETRY_ITEM_ID
+        release_evt = threading.Event()
+        entered_evt = threading.Event()
+
+        def _slow_install(job, item, repair=False):
+            job.stage = "downloading"
+            job.percent = 42
+            job.downloaded_mb = 40.0
+            job.total_mb = 95.0
+            job.message = "(1/2) face_detection_yunet_2023mar.onnx"
+            job.updated_at = time.monotonic()
+            entered_evt.set()
+            release_evt.wait(timeout=5.0)
+            if job.cancel_event.is_set():
+                raise InterruptedError("Download cancelled.")
+
+        with model_hub._jobs_lock:
+            model_hub._jobs.clear()
+
+        try:
+            with patch.object(model_hub, "_run_install_job", side_effect=_slow_install):
+                with TestClient(server_main.app) as client:
+                    # 1. Start install & verify idempotency for install + repair on same item_id
+                    r1 = client.post(f"/api/voice/hub/install/{item_id}", headers={"X-Amadeus-Request": "1"})
+                    self.assertEqual(r1.status_code, 200)
+                    job_id = r1.json()["job_id"]
+                    self.assertTrue(entered_evt.wait(timeout=3.0))
+
+                    r2 = client.post(f"/api/voice/hub/install/{item_id}", headers={"X-Amadeus-Request": "1"})
+                    self.assertEqual(r2.status_code, 200)
+                    self.assertEqual(r2.json()["job_id"], job_id)
+
+                    r3 = client.post(f"/api/voice/hub/repair/{item_id}", headers={"X-Amadeus-Request": "1"})
+                    self.assertEqual(r3.status_code, 200)
+                    self.assertEqual(r3.json()["job_id"], job_id)
+
+                    # 2. Catalog exposes active_job with status/progress/stage/bytes
+                    cat = client.get("/api/voice/hub/catalog").json()
+                    cam_entry = next(i for i in cat["items"] if i["id"] == item_id)
+                    self.assertIsNotNone(cam_entry.get("active_job"))
+                    self.assertEqual(cam_entry["active_job"]["job_id"], job_id)
+                    self.assertEqual(cam_entry["active_job"]["status"], "running")
+                    self.assertEqual(cam_entry["active_job"]["stage"], "downloading")
+                    self.assertEqual(cam_entry["active_job"]["progress"], 42)
+                    self.assertEqual(cam_entry["active_job"]["downloaded_mb"], 40.0)
+
+                    # 3. Connect to SSE endpoint, read immediate snapshot replay, then disconnect (aclose) — job MUST NOT be cancelled
+                    from app.api.v1.endpoints.model_hub import stream_voice_hub_job
+
+                    async def _consume_one_and_disconnect():
+                        resp = await stream_voice_hub_job(job_id)
+                        it = resp.body_iterator
+                        try:
+                            chunk = await asyncio.wait_for(it.__anext__(), timeout=2.0)
+                            return chunk
+                        finally:
+                            await it.aclose()
+
+                    first_chunk = asyncio.run(_consume_one_and_disconnect())
+                    first_line = next(ln for ln in first_chunk.splitlines() if ln.startswith("data: "))
+                    first_data = json.loads(first_line[6:])
+                    self.assertEqual(first_data["job_id"], job_id)
+                    self.assertEqual(first_data["status"], "running")
+                    self.assertEqual(first_data["progress"], 42)
+                    self.assertFalse(first_data["done"])
+
+                    # Disconnecting SSE must leave job running and uncancelled
+                    job = model_hub.get_job(job_id)
+                    self.assertIsNotNone(job)
+                    self.assertFalse(job.cancelled)
+                    self.assertFalse(job.cancel_event.is_set())
+                    self.assertFalse(job.done)
+
+                    # 4. Reconnect to SSE and let job finish -> receives snapshot replay + done event
+                    release_evt.set()
+                    events = []
+                    with client.stream("GET", f"/api/voice/hub/jobs/{job_id}/events") as sse_resp2:
+                        self.assertEqual(sse_resp2.status_code, 200)
+                        for line in sse_resp2.iter_lines():
+                            if line.startswith("data: "):
+                                events.append(json.loads(line[6:]))
+                    self.assertGreaterEqual(len(events), 1)
+                    self.assertTrue(events[-1]["done"])
+                    self.assertEqual(events[-1]["status"], "done")
+                    self.assertEqual(events[-1]["progress"], 100)
+
+                    # After completion, catalog active_job becomes None
+                    cat_after = client.get("/api/voice/hub/catalog").json()
+                    cam_after = next(i for i in cat_after["items"] if i["id"] == item_id)
+                    self.assertIsNone(cam_after.get("active_job"))
+        finally:
+            release_evt.set()
+            with model_hub._jobs_lock:
+                model_hub._jobs.clear()
+
+    def test_runtime_pip_install_invalidates_import_and_vision_caches(self):
+        """Installing rapidocr_ppocrv5 / camera_local_telemetry invalidates import caches so availability updates without restart."""
+        import importlib
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.RAPIDOCR_PPOCRV5_ITEM_ID]
+        job = model_hub.HubJob(job_id="j_pip_cache", item_id=item.id)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(config, "get_weights_dir", return_value=Path(tmp)):
+                with patch.object(model_hub, "_missing_pip_packages", return_value=("rapidocr",)):
+                    with patch.object(model_hub, "_install_packages") as mock_pip:
+                        with patch.object(importlib, "invalidate_caches") as mock_inv:
+                            model_hub._run_install_job(job, item)
+                            mock_pip.assert_called_once()
+                            self.assertGreaterEqual(mock_inv.call_count, 1)
 
 
 if __name__ == "__main__":

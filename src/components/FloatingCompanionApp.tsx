@@ -296,7 +296,7 @@ export const FloatingCompanionApp: React.FC = () => {
   };
 
   return (
-    <div className="w-screen h-[100dvh] flex flex-col justify-between p-2 sm:p-2.5 overflow-hidden select-none font-mono bg-transparent">
+    <div className="w-screen h-[100dvh] flex flex-col justify-between gap-1.5 p-2.5 sm:p-3 overflow-hidden select-none font-mono bg-transparent">
       {/* Top Floating Control Pill (IPC Draggable handle + High-Contrast Actions) */}
       <div
         data-companion-opaque="true"
@@ -471,7 +471,7 @@ export const FloatingCompanionApp: React.FC = () => {
       {/* Bottom High-Contrast Subtitle & Quick Input Card */}
       <div
         data-companion-opaque="true"
-        className="rounded-lg bg-[#09090b]/92 backdrop-blur-md border border-orange-500/55 shadow-[0_10px_28px_rgba(0,0,0,0.94)] px-3 py-2.5 space-y-2"
+        className="w-full shrink-0 rounded-lg bg-[#09090b]/94 backdrop-blur-md border border-orange-500/60 shadow-[0_10px_28px_rgba(0,0,0,0.95)] px-3.5 py-3 space-y-2"
       >
         {state.callState !== 'connected' ? (
           <button
@@ -484,7 +484,7 @@ export const FloatingCompanionApp: React.FC = () => {
           </button>
         ) : (
           <>
-            <div className="flex items-center justify-between gap-2 text-[10px]">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
               <span
                 className={`font-bold tracking-wider uppercase truncate inline-flex items-center gap-1 ${
                   state.micError
@@ -561,14 +561,14 @@ export const FloatingCompanionApp: React.FC = () => {
               </div>
             )}
 
-            <div className="text-xs leading-snug text-zinc-100 font-sans max-h-20 overflow-y-auto break-words">
+            <div className="text-[clamp(14px,3.3vw,16px)] leading-[1.45] tracking-[0.01em] text-zinc-50 font-sans max-h-[26vh] overflow-y-auto break-words pr-1">
               {state.interimTranscript
                 ? state.interimTranscript
                 : state.subtitle || tc.idleHint}
             </div>
 
             {showQuickInput && (
-              <form onSubmit={handleSubmitDraft} className="flex items-center gap-1.5 pt-1 border-t border-amber-900/40">
+              <form onSubmit={handleSubmitDraft} className="flex items-center gap-1.5 pt-1.5 border-t border-amber-900/40">
                 <input
                   ref={quickInputRef}
                   type="text"
@@ -579,7 +579,7 @@ export const FloatingCompanionApp: React.FC = () => {
                   }}
                   disabled={state.isProcessing}
                   placeholder={tc.inputPlaceholder}
-                  className="flex-1 min-w-0 h-8 px-2.5 rounded bg-black/90 border border-amber-900/60 focus:border-orange-400 text-xs text-zinc-100 placeholder-zinc-500 font-sans outline-none"
+                  className="flex-1 min-w-0 h-9 px-3 rounded bg-black/90 border border-amber-900/60 focus:border-orange-400 text-[13px] text-zinc-100 placeholder-zinc-500 font-sans outline-none"
                 />
                 <button
                   type="submit"

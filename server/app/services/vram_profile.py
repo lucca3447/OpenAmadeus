@@ -18,14 +18,93 @@ from app.services.system_probe import probe_nvidia_gpu
 
 logger = logging.getLogger(__name__)
 
-VALID_VRAM_PROFILES = ("auto", "balanced_8gb", "gpu_abundant", "cloud_cpu", "manual")
+VALID_VRAM_PROFILES = (
+    "auto",
+    "tier_6gb",
+    "tier_8gb",
+    "tier_12gb",
+    "tier_16gb",
+    "balanced_8gb",
+    "gpu_abundant",
+    "cloud_cpu",
+    "manual",
+)
 
 QWEN_LOCAL_VRAM_MB = 4600
+QWEN_06B_VRAM_MB = 2200
 LOCAL_VLM_VRAM_MB = 3500
 VRAM_SAFETY_MARGIN_MB = 1024
 COEXIST_MIN_TOTAL_VRAM_MB = 12000
 GPU_PROBE_TTL_SEC = 5.0
 LOCAL_LLM_IDLE_TTL_SEC = 300.0
+
+RECOMMENDED_KV_CACHE_FLAGS: Tuple[str, ...] = (
+    "--kv-unified",
+    "--cache-prompt",
+    "--cache-reuse",
+    "--flash-attn",
+    "on",
+)
+
+VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
+    "cpu_only": {
+        "llm": ["VisionPsy2-850M (CPU)", "Cloud LLM (Groq/Gemini/OpenAI)"],
+        "tts": "kokoro_cpu",
+        "continuous_perception": "cpu_0gb_vram",
+        "coexistence": False,
+        "kv_cache_quant": "q8_0",
+    },
+    "6gb": {
+        "llm": ["Qwen3.5-4B (~4.1 GB Q4)"],
+        "tts": "kokoro_cpu_or_remote",
+        "continuous_perception": "cpu_0gb_vram",
+        "coexistence": False,
+        "kv_cache_quant": "q8_0",
+    },
+    "8gb": {
+        "llm": ["Qwen3.5-4B (~4.1 GB Q4)", "Qwen3-VL-4B-Instruct (~5.4 GB Q4)"],
+        "tts": "kokoro_cpu_or_qwen_0.6b",
+        "continuous_perception": "cpu_0gb_vram",
+        "coexistence": False,
+        "kv_cache_quant": "q8_0",
+    },
+    "12gb": {
+        "llm": ["Qwen3.5-4B (~4.1 GB Q4) + Qwen3-TTS 1.7B", "Qwen3.5-9B (~7.7 GB Q4) + Qwen3-TTS 0.6B"],
+        "tts": "qwen3_local_coexist",
+        "continuous_perception": "cpu_0gb_vram",
+        "coexistence": True,
+        "kv_cache_quant": "q8_0",
+    },
+    "16gb_plus": {
+        "llm": ["Qwen3.5-9B (~7.7 GB Q4) + Qwen3-TTS 1.7B", "MiniCPM-V 4.5 8B (~7.3 GB Q4)"],
+        "tts": "qwen3_local_coexist",
+        "continuous_perception": "cpu_0gb_vram",
+        "coexistence": True,
+        "kv_cache_quant": "f16",
+    },
+}
+
+
+def classify_vram_tier(vram_total_mb: int, has_gpu: bool, requested_profile: str = "auto") -> str:
+    if requested_profile == "cloud_cpu":
+        return "cpu_only"
+    if requested_profile == "tier_6gb":
+        return "6gb"
+    if requested_profile in ("tier_8gb", "balanced_8gb"):
+        return "8gb"
+    if requested_profile == "tier_12gb":
+        return "12gb"
+    if requested_profile in ("tier_16gb", "gpu_abundant"):
+        return "16gb_plus"
+    if not has_gpu or vram_total_mb <= 0:
+        return "cpu_only"
+    if vram_total_mb < 7500:
+        return "6gb"
+    if vram_total_mb < 11500:
+        return "8gb"
+    if vram_total_mb < 15500:
+        return "12gb"
+    return "16gb_plus"
 
 
 @dataclass(frozen=True)
@@ -45,6 +124,10 @@ class VramPolicyDecision:
     qwen_local_running: bool
     auto_offload_local_tts: bool
     auto_offload_local_vision: bool
+    vram_tier: str = "cpu_only"
+    continuous_perception_vram_mb: int = 0
+    coexistence_plan: Dict[str, Any] = None  # type: ignore[assignment]
+    kv_cache_flags: Tuple[str, ...] = RECOMMENDED_KV_CACHE_FLAGS
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -68,12 +151,15 @@ def evaluate_vram_policy(
     qwen_local_running: bool = False,
     auto_offload_local_tts: bool = True,
     auto_offload_local_vision: bool = True,
+    qwen_tts_vram_mb: int = QWEN_LOCAL_VRAM_MB,
 ) -> VramPolicyDecision:
-    """Pure deterministic policy evaluation for local TTS & Vision VRAM safety."""
+    """Pure deterministic policy evaluation for local TTS & Vision VRAM safety (6/8/12/16 GB co-residency)."""
     req_profile = _normalize_profile(profile)
     vram_total = int(gpu.get("vram_total_mb") or 0)
     vram_free = int(gpu.get("vram_free_mb") or 0)
     has_gpu = bool(gpu.get("available")) and vram_total > 0
+    vram_tier = classify_vram_tier(vram_total, has_gpu, req_profile)
+    plan = dict(VRAM_TIER_RECOMMENDATIONS.get(vram_tier, VRAM_TIER_RECOMMENDATIONS["cpu_only"]))
 
     if req_profile == "auto":
         if not has_gpu:
@@ -82,6 +168,10 @@ def evaluate_vram_policy(
             effective = "balanced_8gb"
         else:
             effective = "gpu_abundant"
+    elif req_profile in ("tier_6gb", "tier_8gb"):
+        effective = "balanced_8gb"
+    elif req_profile in ("tier_12gb", "tier_16gb"):
+        effective = "gpu_abundant"
     else:
         effective = req_profile
 
@@ -102,11 +192,16 @@ def evaluate_vram_policy(
             qwen_local_running=qwen_local_running,
             auto_offload_local_tts=auto_offload_local_tts,
             auto_offload_local_vision=auto_offload_local_vision,
+            vram_tier=vram_tier,
+            continuous_perception_vram_mb=0,
+            coexistence_plan=plan,
+            kv_cache_flags=RECOMMENDED_KV_CACHE_FLAGS,
         )
 
     tts_pressure = False
     vision_pressure = False
     reason = "ok"
+    eff_tts_mb = max(1200, int(qwen_tts_vram_mb))
 
     if req_profile == "cloud_cpu":
         tts_pressure = True
@@ -121,11 +216,11 @@ def evaluate_vram_policy(
         if effective == "balanced_8gb" or (has_gpu and vram_total < COEXIST_MIN_TOTAL_VRAM_MB):
             tts_pressure = True
             vision_pressure = True
-            reason = "local_llm_on_8gb_gpu"
+            reason = "local_llm_on_6gb_gpu" if vram_tier == "6gb" else "local_llm_on_8gb_gpu"
         elif has_gpu:
-            needed_tts = llm_mb + QWEN_LOCAL_VRAM_MB + VRAM_SAFETY_MARGIN_MB
+            needed_tts = llm_mb + eff_tts_mb + VRAM_SAFETY_MARGIN_MB
             needed_vlm = llm_mb + LOCAL_VLM_VRAM_MB + VRAM_SAFETY_MARGIN_MB
-            free_budget_low = vram_free > 0 and vram_free < (QWEN_LOCAL_VRAM_MB + 200) and not qwen_local_running
+            free_budget_low = vram_free > 0 and vram_free < (eff_tts_mb + 200) and not qwen_local_running
             if needed_tts > vram_total or free_budget_low:
                 tts_pressure = True
                 reason = "vram_budget_exceeded"
@@ -138,7 +233,7 @@ def evaluate_vram_policy(
             vision_pressure = True
             reason = "no_gpu_detected"
     else:
-        # No active conflict (cloud LLM & no fullscreen game) -> never interfere with local TTS/Vision
+        # No active conflict (cloud LLM & no fullscreen game; CPU perception uses 0 GB VRAM)
         reason = "no_active_conflict"
 
     allow_tts = not (tts_pressure and auto_offload_local_tts)
@@ -160,6 +255,10 @@ def evaluate_vram_policy(
         qwen_local_running=qwen_local_running,
         auto_offload_local_tts=auto_offload_local_tts,
         auto_offload_local_vision=auto_offload_local_vision,
+        vram_tier=vram_tier,
+        continuous_perception_vram_mb=0,
+        coexistence_plan=plan,
+        kv_cache_flags=RECOMMENDED_KV_CACHE_FLAGS,
     )
 
 
@@ -309,11 +408,15 @@ class VramProfileCoordinator:
         *,
         profile_override: Optional[str] = None,
         auto_offload_local_vision_override: Optional[bool] = None,
+        local_vlm_requested: bool = True,
     ) -> Tuple[bool, VramPolicyDecision]:
+        """Only triggers local-vision offload when an actual GPU local VLM call is requested (never for CPU perception)."""
         decision = self.evaluate(
             profile_override=profile_override,
             auto_offload_local_vision_override=auto_offload_local_vision_override,
         )
+        if not local_vlm_requested:
+            return False, decision
         return (not decision.allow_local_vision), decision
 
     async def unload_local_qwen_if_running(self) -> bool:

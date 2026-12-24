@@ -537,7 +537,13 @@ class MCPRegistry:
     def __init__(self) -> None:
         self._connections: Dict[str, MCPServerConnection] = {}
         self._tools: Dict[str, ToolSpec] = {}
+        self._builtin_handlers: Dict[str, Any] = {}
         self._server_errors: Dict[str, str] = {}
+
+    def register_builtin_tool(self, spec: ToolSpec, handler: Any) -> None:
+        """Registers an in-process first-party tool (e.g. inspect_visual_now) in deterministic Zone-1 order."""
+        self._tools[spec.full_name] = spec
+        self._builtin_handlers[spec.full_name] = handler
 
     def has_tools(self) -> bool:
         return any(t.risk_level != "blocked" for t in self._tools.values())
@@ -707,6 +713,7 @@ class MCPRegistry:
         conns = list(self._connections.values())
         self._connections.clear()
         self._tools.clear()
+        self._builtin_handlers.clear()
         self._server_errors.clear()
         for conn in conns:
             try:
@@ -754,6 +761,52 @@ class MCPRegistry:
                 "latency_ms": 0.0,
                 "error": "Tool not registered.",
             }
+        builtin_handler = self._builtin_handlers.get(full_name)
+        if builtin_handler is not None:
+            try:
+                raw_out = await asyncio.wait_for(builtin_handler(arguments), timeout=timeout_sec)
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                if isinstance(raw_out, dict):
+                    is_error = bool(raw_out.get("isError", False))
+                    raw_text = str(raw_out.get("text") or "").strip() or "(empty tool output)"
+                else:
+                    is_error = False
+                    raw_text = str(raw_out or "").strip() or "(empty tool output)"
+                clean_preview = _CONTROL_RE.sub("", raw_text).replace("\n", " ").strip()[:240]
+                return {
+                    "ok": not is_error,
+                    "status": "failed" if is_error else "executed",
+                    "output": wrap_tool_output(
+                        spec.server_id,
+                        spec.mcp_name,
+                        raw_text,
+                        status="error" if is_error else "ok",
+                    ),
+                    "raw_preview": clean_preview,
+                    "latency_ms": latency_ms,
+                    "error": raw_text if is_error else None,
+                }
+            except asyncio.TimeoutError:
+                err = f"Tool '{spec.full_name}' timed out after {timeout_sec:.0f}s."
+                return {
+                    "ok": False,
+                    "status": "timeout",
+                    "output": wrap_tool_output(spec.server_id, spec.mcp_name, err, status="error"),
+                    "raw_preview": err,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "error": err,
+                }
+            except Exception as exc:
+                err = f"{type(exc).__name__}: {exc}"
+                return {
+                    "ok": False,
+                    "status": "failed",
+                    "output": wrap_tool_output(spec.server_id, spec.mcp_name, err, status="error"),
+                    "raw_preview": err[:240],
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "error": err,
+                }
+
         conn = self._connections.get(spec.server_id)
         if conn is None:
             return {

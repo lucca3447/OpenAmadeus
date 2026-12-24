@@ -594,6 +594,193 @@ class TestChatStream(unittest.TestCase):
         self.assertIsNone(done_gem.get("thinking"))
         self.assertIn("Fallback Gemini ok.", done_gem["response"])
 
+    def test_gemini_37_flash_minimal_400_auto_downgrade_cache_and_fallback(self):
+        """HTTP 400 on thinkingLevel=MINIMAL in gemini-3.7-flash silently downgrades to LOW, caches on turn 2, and falls back when persistent."""
+        from app.services.llm.gemini import clear_gemini_model_cache
+
+        seen_levels_chat = []
+
+        def chat_handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    },
+                )
+            body = json.loads(request.content.decode("utf-8"))
+            tc = (body.get("generationConfig") or {}).get("thinkingConfig") or {}
+            lvl = tc.get("thinking_level") or tc.get("thinkingLevel")
+            seen_levels_chat.append((str(request.url), lvl))
+            if lvl == "MINIMAL":
+                return httpx.Response(
+                    400,
+                    json={"error": {"message": "Thinking level MINIMAL is not supported for this model."}},
+                )
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "<!--emotion:happy--> Downgrade ok."}]}}]},
+            )
+
+        def chat_factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(chat_handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        with patch.object(orch_module.httpx, "AsyncClient", chat_factory):
+            # Turn 1 (/api/chat): reasoningLevel="off" sends MINIMAL -> 400 -> silent downgrade to LOW -> 200
+            r1 = self.client.post(
+                "/api/chat",
+                json=self.payload(
+                    apiKey="AIza_test_g37_downgrade_0001",
+                    selectedModel="gemini-3.7-flash",
+                    reasoningLevel="off",
+                ),
+            )
+            self.assertEqual(r1.status_code, 200)
+            d1 = r1.json()
+            self.assertIsNone(d1.get("error"))
+            self.assertIn("Downgrade ok.", d1["response"])
+            self.assertEqual([lvl for _, lvl in seen_levels_chat], ["MINIMAL", "LOW"])
+
+            # Turn 2 (/api/chat): RAM cache remembers ("gemini", "gemini-3.7-flash") -> sends LOW directly (0 HTTP 400)
+            seen_levels_chat.clear()
+            r2 = self.client.post(
+                "/api/chat",
+                json=self.payload(
+                    apiKey="AIza_test_g37_downgrade_0001",
+                    selectedModel="gemini-3.7-flash",
+                    reasoningLevel="off",
+                ),
+            )
+            self.assertEqual(r2.status_code, 200)
+            self.assertIsNone(r2.json().get("error"))
+            self.assertEqual([lvl for _, lvl in seen_levels_chat], ["LOW"])
+
+        # Stream path (/api/chat/stream): 400 on MINIMAL -> silent downgrade to LOW -> 200, cached on 2nd stream turn
+        seen_levels_stream = []
+
+        def stream_handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    },
+                )
+            body = json.loads(request.content.decode("utf-8"))
+            tc = (body.get("generationConfig") or {}).get("thinkingConfig") or {}
+            lvl = tc.get("thinking_level") or tc.get("thinkingLevel")
+            seen_levels_stream.append((str(request.url), lvl))
+            if lvl == "MINIMAL":
+                return httpx.Response(
+                    400,
+                    json={"error": {"message": "Thinking level MINIMAL is not supported for this model."}},
+                )
+            chunk = (
+                "data: "
+                + json.dumps({"candidates": [{"content": {"parts": [{"text": "<!--emotion:happy--> Stream downgrade ok."}]}}]})
+                + "\n\n"
+            ).encode("utf-8")
+            return httpx.Response(200, content=chunk)
+
+        def stream_factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(stream_handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        with patch.object(orch_module.httpx, "AsyncClient", stream_factory):
+            ev1 = read_events(
+                self.client,
+                self.payload(
+                    apiKey="AIza_test_g37_stream_0002",
+                    selectedModel="gemini-3.7-flash",
+                    reasoningLevel="off",
+                ),
+            )
+            done1 = next(e for e in ev1 if e.get("event") == "done")["response"]
+            self.assertIsNone(done1.get("error"))
+            self.assertIn("Stream downgrade ok.", done1["response"])
+            self.assertEqual([lvl for _, lvl in seen_levels_stream], ["MINIMAL", "LOW"])
+
+            seen_levels_stream.clear()
+            ev2 = read_events(
+                self.client,
+                self.payload(
+                    apiKey="AIza_test_g37_stream_0002",
+                    selectedModel="gemini-3.7-flash",
+                    reasoningLevel="off",
+                ),
+            )
+            done2 = next(e for e in ev2 if e.get("event") == "done")["response"]
+            self.assertIsNone(done2.get("error"))
+            self.assertEqual([lvl for _, lvl in seen_levels_stream], ["LOW"])
+
+        # Persistent 400 even after full downgrade -> advances silently to next fallback candidate
+        fb_models = []
+
+        def persistent_400_handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    },
+                )
+            url = str(request.url)
+            fb_models.append(url)
+            if "gemini-3.7-flash" in url:
+                return httpx.Response(
+                    400,
+                    json={"error": {"message": "Thinking level is not supported for this model."}},
+                )
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "<!--emotion:neutral--> Fallback 2.5 ok."}]}}]},
+            )
+
+        def persistent_factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(persistent_400_handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        with patch.object(orch_module.httpx, "AsyncClient", persistent_factory):
+            r_fb = self.client.post(
+                "/api/chat",
+                json=self.payload(
+                    apiKey="AIza_test_g37_fb_0003",
+                    selectedModel="gemini-3.7-flash",
+                    reasoningLevel="off",
+                    allowModelFallback=True,
+                ),
+            )
+            self.assertEqual(r_fb.status_code, 200)
+            d_fb = r_fb.json()
+            self.assertIsNone(d_fb.get("error"))
+            self.assertIn("Fallback 2.5 ok.", d_fb["response"])
+            self.assertTrue(any("gemini-2.5-flash" in u for u in fb_models))
+
+        # When entire chain fails, error is set and response is empty (never rendered as persona speech bubble)
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        with mock_groq(lambda r: httpx.Response(400, text="bad parameter")):
+            ev_err = read_events(self.client, self.payload(allowModelFallback=False))
+            done_err = next(e for e in ev_err if e.get("event") == "done")["response"]
+            self.assertTrue(done_err.get("error"))
+            self.assertEqual(done_err.get("response"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
