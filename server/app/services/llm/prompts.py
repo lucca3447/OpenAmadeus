@@ -235,12 +235,15 @@ def format_live_perception(screen_context: Optional[Dict[str, Any]], lang: str =
     has_screen = bool(screen_context.get("has_screen"))
     has_camera = bool(screen_context.get("has_camera"))
     screen_status = str(screen_context.get("screen_status") or ("fresh" if has_screen else ("window_only" if win else "off")))
+    screen_source = str(screen_context.get("screen_source") or "").strip()
     camera_status = str(screen_context.get("camera_status") or ("fresh" if has_camera else "off"))
-    screen_summary = str(screen_context.get("screen_summary") or "").strip()[:180]
+    screen_summary = str(screen_context.get("screen_summary") or "").strip()[:240]
     camera_summary = str(screen_context.get("camera_summary") or "").strip()[:180]
+    camera_telemetry = screen_context.get("camera_telemetry") if isinstance(screen_context.get("camera_telemetry"), dict) else None
     screen_unchanged = int(screen_context.get("screen_unchanged_turns") or 0)
     camera_unchanged = int(screen_context.get("camera_unchanged_turns") or 0)
     closed_windows = screen_context.get("closed_windows") or []
+    revision = int(screen_context.get("revision") or 0)
 
     has_any = bool(
         win
@@ -249,25 +252,40 @@ def format_live_perception(screen_context: Optional[Dict[str, Any]], lang: str =
         or camera_status != "off"
         or screen_summary
         or camera_summary
+        or (camera_telemetry and camera_telemetry.get("active"))
         or closed_windows
     )
     if not has_any:
         return ""
 
-    lines: List[str] = ["<live_perception>"]
+    open_tag = f'<live_perception revision="{revision}">' if revision > 0 else "<live_perception>"
+    lines: List[str] = [open_tag]
     scr_attrs = [f'status="{_xml_attr(screen_status, 24)}"']
+    if screen_source and screen_source != "off":
+        scr_attrs.append(f'source="{_xml_attr(screen_source, 24)}"')
     if win:
         scr_attrs.append(f'window="{_xml_attr(win, 100)}"')
     if screen_unchanged > 0:
         scr_attrs.append(f'unchanged_turns="{screen_unchanged}"')
     if screen_summary:
-        lines.append(f"  <screen_channel {' '.join(scr_attrs)}>last_seen: {_xml_attr(screen_summary, 180)}</screen_channel>")
+        lines.append(f"  <screen_channel {' '.join(scr_attrs)}>last_seen: {_xml_attr(screen_summary, 240)}</screen_channel>")
     else:
         lines.append(f"  <screen_channel {' '.join(scr_attrs)} />")
 
     cam_attrs = [f'status="{_xml_attr(camera_status, 24)}"']
     if camera_unchanged > 0:
         cam_attrs.append(f'unchanged_turns="{camera_unchanged}"')
+    if camera_telemetry and camera_telemetry.get("active"):
+        cam_attrs.append(f'presence="{str(bool(camera_telemetry.get("presence"))).lower()}"')
+        posture = str(camera_telemetry.get("posture") or "").strip()
+        if posture and posture != "unknown":
+            cam_attrs.append(f'posture="{_xml_attr(posture, 24)}"')
+        affect_hint = str(camera_telemetry.get("affect_hint") or "").strip()
+        if affect_hint and affect_hint != "neutral":
+            cam_attrs.append(f'affect_hint="{_xml_attr(affect_hint, 24)}"')
+        fatigue = float(camera_telemetry.get("fatigue_proxy") or 0.0)
+        if fatigue >= 0.45:
+            cam_attrs.append(f'fatigue="{fatigue:.2f}"')
     if camera_summary:
         lines.append(f"  <camera_channel {' '.join(cam_attrs)}>last_seen: {_xml_attr(camera_summary, 180)}</camera_channel>")
     else:

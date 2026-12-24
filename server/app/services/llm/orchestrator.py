@@ -92,9 +92,9 @@ from app.services.llm.targets import (
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import complete_local_vlm
 from app.services.vision.privacy import is_sensitive_window_title, prepare_text_attachments
-from app.services.vision.perception_state import (
+from app.services.vision.world_state import (
     detect_explicit_visual_request,
-    session_perception_store,
+    world_state_buffer as session_perception_store,
 )
 from app.services.llm.sentence_stream import (
     MAX_THINKING_CHARS,
@@ -601,14 +601,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     if not is_sens_media:
                         safe_media = raw_media
                 screen_ctx = {
-                    "active_window": _vis.get("safe_window") or "",
+                    "revision": int((perception or {}).get("revision") or 0),
+                    "active_window": _vis.get("safe_window") or (perception or {}).get("active_window") or "",
                     "now_playing": safe_media,
                     "has_screen": bool(_vis.get("screen_frames")),
                     "has_camera": bool(_vis.get("camera_frames")),
                     "screen_status": (perception or {}).get("screen_status"),
+                    "screen_source": (perception or {}).get("screen_source") or "",
                     "camera_status": (perception or {}).get("camera_status"),
                     "screen_summary": (perception or {}).get("screen_summary") or "",
                     "camera_summary": (perception or {}).get("camera_summary") or "",
+                    "camera_telemetry": (perception or {}).get("camera_telemetry"),
                     "screen_unchanged_turns": int((perception or {}).get("screen_unchanged_turns") or 0),
                     "camera_unchanged_turns": int((perception or {}).get("camera_unchanged_turns") or 0),
                     "closed_windows": (perception or {}).get("closed_windows") or [],
@@ -796,6 +799,19 @@ class LLMOrchestrator(StreamOrchestratorMixin):
 
     async def handle_chat(self, req: ChatRequest) -> ChatResponse:
         t_start = time.perf_counter()
+        raw_sys_ev = (req.systemEvent or "").strip()
+        if raw_sys_ev == "vision_proactive" and not bool(getattr(req, "forceVisualRefresh", False)):
+            suppressed, suppress_reason = session_perception_store.should_suppress_proactive()
+            if suppressed:
+                return ChatResponse(
+                    response="",
+                    emotion="neutral",
+                    recalledMemories=[],
+                    sessionId=(req.sessionId or "").strip() or "_default",
+                    noComment=True,
+                    proactiveState="SILENCE",
+                    proactiveTopicKey=suppress_reason,
+                )
         allow_model_fallback = req.allowModelFallback if req.allowModelFallback is not None else True
         allow_offline_fallback = req.allowOfflineSimulatorFallback if req.allowOfflineSimulatorFallback is not None else True
         lcfg = getattr(req, "llmConfig", None)

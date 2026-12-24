@@ -14,6 +14,7 @@ from app.services.qwen_tts.qwen_manager import QwenTTSManager
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.sensors.game_sensor import query_game_mode
 from app.services.sensors.media_sensor import format_now_playing, query_media_context
+from app.services.vision.world_state import world_state_buffer
 from app.services.vram_profile import vram_coordinator
 
 router = APIRouter()
@@ -27,6 +28,10 @@ async def get_sensors_context(
     """Returns zero-token game-mode (SHQueryUserNotificationState) and media metadata."""
     game_mode = await asyncio.to_thread(query_game_mode, include_busy)
     vram_coordinator.set_game_mode(bool(game_mode.get("active")))
+    world_state_buffer.update_attention_gate(
+        game_mode_active=bool(game_mode.get("active")),
+        game_state=str(game_mode.get("state") or "normal"),
+    )
     if include_media:
         media = await asyncio.to_thread(query_media_context)
     else:
@@ -50,6 +55,7 @@ async def get_sensors_context(
 async def release_vram_for_game_mode() -> Dict[str, Any]:
     """Proactively unloads all local GPU/RAM audio engines when a fullscreen game starts."""
     vram_coordinator.set_game_mode(True)
+    world_state_buffer.update_attention_gate(game_mode_active=True, game_state="d3d_fullscreen")
     unloaded: List[str] = []
 
     if await QwenTTSManager.shutdown():

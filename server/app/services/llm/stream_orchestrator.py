@@ -48,7 +48,7 @@ from app.services.llm.targets import (
 )
 from app.services.vram_profile import vram_coordinator
 from app.services.vision.local_vlm import stream_local_vlm
-from app.services.vision.perception_state import session_perception_store
+from app.services.vision.world_state import world_state_buffer as session_perception_store
 from app.services.llm.sentence_stream import MAX_THINKING_CHARS, SentenceStream
 from app.services.llm.streaming import (
     gemini_delta,
