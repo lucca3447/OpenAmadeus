@@ -163,7 +163,7 @@ export interface LlmRequestConfigPayload {
   baseUrl?: string | null;
   localModel?: string | null;
   customApiKey?: string | null;
-  vramProfile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+  vramProfile?: import('../types/amadeus').VramProfileMode;
   autoOffloadLocalTts?: boolean;
   autoOffloadLocalVision?: boolean;
 }
@@ -323,6 +323,26 @@ export interface DesktopSensorsSnapshot {
   nowPlaying: string | null;
 }
 
+export interface VisionTelemetrySnapshot {
+  revision: number;
+  activeWindow: string;
+  screenSource: string;
+  camera: {
+    active: boolean;
+    presence: boolean;
+    gaze_x: number;
+    gaze_y: number;
+    gaze_confidence: number;
+    posture: string;
+    fatigue_proxy: number;
+    affect_hint: string;
+  };
+  attentionGate: {
+    suppressed: boolean;
+    suppressReason: string | null;
+  };
+}
+
 export interface VisionStatusSnapshot {
   ok: boolean;
   documentExtractor?: string;
@@ -332,6 +352,17 @@ export interface VisionStatusSnapshot {
   windowSensorSupported: boolean;
   defaultLocalUrl: string;
   cloudVisionProviders: { gemini: boolean; groq: boolean; openrouter: boolean };
+  nativeCapture?: {
+    supported: boolean;
+    owner: 'sidecar_native' | 'browser_fallback';
+    backend: string;
+    dxcamAvailable?: boolean;
+    windowsCapAvailable?: boolean;
+    uiaAvailable?: boolean;
+    winrtOcrAvailable?: boolean;
+    rapidOcrAvailable?: boolean;
+    cameraWorkerAvailable?: boolean;
+  };
   limits: {
     maxImages: number;
     maxImageBytes: number;
@@ -1817,6 +1848,80 @@ export class BackendService {
     return null;
   }
 
+  static async updatePerceptionConfig(patch: {
+    screenEnabled?: boolean;
+    cameraEnabled?: boolean;
+    paused?: boolean;
+    cameraPreviewEnabled?: boolean;
+    cameraIndex?: number;
+    sessionId?: string;
+  }): Promise<boolean> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/perception/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  static async syncAttentionGate(patch: {
+    pomodoroRunning?: boolean;
+    pomodoroPhase?: 'idle' | 'focus' | 'break';
+    userPaused?: boolean;
+  }): Promise<boolean> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/attention-gate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  static subscribeVisionTelemetry(
+    sessionId: string,
+    onTelemetry: (snap: VisionTelemetrySnapshot) => void,
+  ): () => void {
+    if (typeof EventSource === 'undefined') return () => {};
+    const params = new URLSearchParams({ sessionId: sessionId || '_default' });
+    const es = new EventSource(`${BACKEND_URL}/api/vision/telemetry/stream?${params.toString()}`);
+    const handler = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as VisionTelemetrySnapshot;
+        onTelemetry(parsed);
+      } catch {
+        // ignore malformed telemetry chunk
+      }
+    };
+    es.addEventListener('telemetry', handler as EventListener);
+    return () => {
+      es.removeEventListener('telemetry', handler as EventListener);
+      es.close();
+    };
+  }
+
+  static async fetchCameraPreviewBlobUrl(): Promise<string | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/vision/camera/preview.jpg`, {
+        method: 'GET',
+        headers: { 'X-Amadeus-Preview': '1' },
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return URL.createObjectURL(blob);
+    } catch {
+      return null;
+    }
+  }
+
   static async listLocalVisionModels(baseUrl?: string): Promise<{
     ok: boolean;
     baseUrl: string;
@@ -2330,7 +2435,7 @@ export class BackendService {
   }
 
   static async updateVramProfile(params: {
-    profile?: 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+    profile?: import('../types/amadeus').VramProfileMode;
     autoOffloadLocalTts?: boolean;
     autoOffloadLocalVision?: boolean;
   }): Promise<{ ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot } | null> {

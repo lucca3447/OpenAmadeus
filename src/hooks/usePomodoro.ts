@@ -274,6 +274,17 @@ export function usePomodoro({
   const isActive = state.phase !== 'idle';
   const isFocusActive = state.phase === 'focus' && !state.isPaused;
 
+  // Event-driven sync of Pomodoro focus/break state into backend WorldStateBuffer Attention Gate (zero polling)
+  useEffect(() => {
+    if (!backendHealth) return;
+    const mappedPhase: 'idle' | 'focus' | 'break' =
+      state.phase === 'focus' ? 'focus' : state.phase === 'idle' ? 'idle' : 'break';
+    void BackendService.syncAttentionGate({
+      pomodoroRunning: isActive && !state.isPaused,
+      pomodoroPhase: mappedPhase,
+    });
+  }, [backendHealth, isActive, state.isPaused, state.phase]);
+
   return {
     state,
     formattedClock,

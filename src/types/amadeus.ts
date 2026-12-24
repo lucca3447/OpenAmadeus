@@ -47,7 +47,16 @@ export type AutonomousEventType =
   | 'pomodoro_focus_start';
 
 export type LlmInferenceMode = 'auto' | 'cloud' | 'local' | 'openai_compat';
-export type VramProfileMode = 'auto' | 'balanced_8gb' | 'gpu_abundant' | 'cloud_cpu' | 'manual';
+export type VramProfileMode =
+  | 'auto'
+  | 'tier_6gb'
+  | 'tier_8gb'
+  | 'tier_12gb'
+  | 'tier_16gb'
+  | 'balanced_8gb'
+  | 'gpu_abundant'
+  | 'cloud_cpu'
+  | 'manual';
 export type LlmCodec = 'openai' | 'gemini';
 export type LlmHealthStatus =
   | 'ok'

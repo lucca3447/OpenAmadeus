@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react';
 import { AIProvider, suggestPresetFromKeyPrefix } from '../services/llmCatalog';
-import { BackendService, type VisionChatOptions } from '../services/backendService';
+import {
+  BackendService,
+  type VisionChatOptions,
+  type VisionStatusSnapshot,
+  type VisionTelemetrySnapshot,
+} from '../services/backendService';
+import type { ExternalGazeTarget } from '../services/avatar/types';
+import {
+  isWindowsElectronRuntime,
+  resolveCaptureOwnership,
+  type CameraCaptureOwner,
+  type ScreenCaptureOwner,
+} from '../services/vision/captureOwnership';
 import { compressImageFile, intakeAttachmentFile } from '../services/vision/fileIntake';
 import {
   CapturedFrame,
@@ -110,6 +122,98 @@ export function useVision({
   const [visionError, setVisionError] = useState<string | null>(null);
   const [isExtractingFile, setIsExtractingFile] = useState(false);
   const [pendingConsent, setPendingConsent] = useState<PendingCloudConsent | null>(null);
+  const [nativeCapture, setNativeCapture] = useState<VisionStatusSnapshot['nativeCapture'] | null>(null);
+  const [cameraPreviewEnabled, setCameraPreviewEnabledState] = useState(false);
+  const [symbolicStatus, setSymbolicStatus] = useState<{
+    activeWindow: string;
+    screenSource: string;
+    presence: boolean;
+    posture: string;
+    affectHint: string;
+  }>({ activeWindow: '', screenSource: 'off', presence: false, posture: 'unknown', affectHint: 'neutral' });
+  // Mutable ref read imperatively inside AvatarBehaviorEngine 60 FPS rAF (ZERO React re-renders on 2 Hz gaze ticks)
+  const cameraGazeRef = useRef<ExternalGazeTarget | null>(null);
+
+  const ownership = resolveCaptureOwnership({
+    isWindowsElectron: isWindowsElectronRuntime(),
+    nativeCapture,
+    preferLocalCameraTelemetry: true,
+  });
+  const screenOwner: ScreenCaptureOwner = ownership.screenOwner;
+  const cameraOwner: CameraCaptureOwner = ownership.cameraOwner;
+
+  // Probe native sidecar capabilities on connect so Windows desktop enforces single-owner capture
+  useEffect(() => {
+    if (callState !== 'connected') return;
+    let alive = true;
+    void BackendService.getVisionStatus().then((st) => {
+      if (alive && st?.nativeCapture) {
+        setNativeCapture(st.nativeCapture);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [callState]);
+
+  // Subscribe to <= 2 Hz symbolic telemetry SSE when any sidecar-owned channel is active
+  useEffect(() => {
+    const anySidecarChannel =
+      (screenActive && screenOwner === 'sidecar_native') ||
+      (cameraActive && cameraOwner === 'sidecar_local');
+    if (callState !== 'connected' || !anySidecarChannel) {
+      cameraGazeRef.current = null;
+      return;
+    }
+    const unsub = BackendService.subscribeVisionTelemetry('_default', (snap: VisionTelemetrySnapshot) => {
+      // Update 60 FPS gaze ref without touching React state
+      if (snap.camera?.active && snap.camera.presence && snap.camera.gaze_confidence > 0.05) {
+        cameraGazeRef.current = {
+          x: snap.camera.gaze_x,
+          y: snap.camera.gaze_y,
+          confidence: snap.camera.gaze_confidence,
+        };
+      } else {
+        cameraGazeRef.current = null;
+      }
+      // Only update React badge state when coarse symbolic fields actually change
+      setSymbolicStatus((prev) => {
+        const nextWin = snap.activeWindow || '';
+        const nextSrc = snap.screenSource || 'off';
+        const nextPres = Boolean(snap.camera?.presence);
+        const nextPost = snap.camera?.posture || 'unknown';
+        const nextAff = snap.camera?.affect_hint || 'neutral';
+        if (
+          prev.activeWindow === nextWin &&
+          prev.screenSource === nextSrc &&
+          prev.presence === nextPres &&
+          prev.posture === nextPost &&
+          prev.affectHint === nextAff
+        ) {
+          return prev;
+        }
+        return {
+          activeWindow: nextWin,
+          screenSource: nextSrc,
+          presence: nextPres,
+          posture: nextPost,
+          affectHint: nextAff,
+        };
+      });
+    });
+    return () => {
+      unsub();
+      cameraGazeRef.current = null;
+    };
+  }, [callState, screenActive, screenOwner, cameraActive, cameraOwner]);
+
+  const toggleCameraPreview = useCallback(() => {
+    setCameraPreviewEnabledState((prev) => {
+      const next = !prev;
+      void BackendService.updatePerceptionConfig({ cameraPreviewEnabled: next });
+      return next;
+    });
+  }, []);
 
   const settingsRef = useRef(visionSettings);
   settingsRef.current = visionSettings;
@@ -181,18 +285,34 @@ export function useVision({
 
   const stopScreen = useCallback(() => {
     frameSource.stopScreenStream();
+    if (screenOwner === 'sidecar_native') {
+      void BackendService.updatePerceptionConfig({ screenEnabled: false });
+    }
     setScreenActive(false);
     setScreenStream(null);
-  }, [frameSource]);
+  }, [frameSource, screenOwner]);
 
   const stopCamera = useCallback(() => {
     frameSource.stopCameraStream();
+    if (cameraOwner === 'sidecar_local') {
+      void BackendService.updatePerceptionConfig({ cameraEnabled: false, cameraPreviewEnabled: false });
+      setCameraPreviewEnabledState(false);
+      cameraGazeRef.current = null;
+    }
     setCameraActive(false);
     setCameraStream(null);
-  }, [frameSource]);
+  }, [cameraOwner, frameSource]);
 
   const stopAllStreams = useCallback(() => {
     frameSource.stopAll();
+    void BackendService.updatePerceptionConfig({
+      screenEnabled: false,
+      cameraEnabled: false,
+      cameraPreviewEnabled: false,
+      paused: false,
+    });
+    cameraGazeRef.current = null;
+    setCameraPreviewEnabledState(false);
     setScreenActive(false);
     setCameraActive(false);
     setScreenStream(null);
@@ -221,6 +341,16 @@ export function useVision({
     }
     const startNow = async () => {
       try {
+        if (screenOwner === 'sidecar_native') {
+          // Single-owner invariant: ensure browser getDisplayMedia is stopped before activating native Canal A
+          frameSource.stopScreenStream();
+          setScreenStream(null);
+          const ok = await BackendService.updatePerceptionConfig({ screenEnabled: true, paused: false });
+          if (!ok) throw new Error('Failed to start native Windows screen perception.');
+          setScreenActive(true);
+          setIsPaused(false);
+          return;
+        }
         const stream = await frameSource.startScreenStream(() => {
           setScreenActive(false);
           setScreenStream(null);
@@ -234,10 +364,15 @@ export function useVision({
         }
       }
     };
+    if (screenOwner === 'sidecar_native') {
+      // Zero-token CPU UIA/OCR runs 100% locally without cloud pixels by default
+      void startNow();
+      return;
+    }
     requestConsentIfNeeded('screen', () => {
       void startNow();
     });
-  }, [frameSource, requestConsentIfNeeded, screenActive, stopScreen]);
+  }, [frameSource, requestConsentIfNeeded, screenActive, screenOwner, stopScreen]);
 
   const toggleCamera = useCallback(async () => {
     setVisionError(null);
@@ -247,6 +382,18 @@ export function useVision({
     }
     const startNow = async () => {
       try {
+        if (cameraOwner === 'sidecar_local') {
+          // Single-owner webcam handoff: stop browser stream before opening Python Canal B worker
+          frameSource.stopCameraStream();
+          setCameraStream(null);
+          const ok = await BackendService.updatePerceptionConfig({ cameraEnabled: true, paused: false });
+          if (!ok) throw new Error('Failed to start local CPU camera telemetry worker.');
+          setCameraActive(true);
+          setIsPaused(false);
+          return;
+        }
+        // Ensure Python worker released hardware handle before browser getUserMedia
+        await BackendService.updatePerceptionConfig({ cameraEnabled: false });
         const stream = await frameSource.startCameraStream(undefined, () => {
           setCameraActive(false);
           setCameraStream(null);
@@ -260,10 +407,15 @@ export function useVision({
         }
       }
     };
+    if (cameraOwner === 'sidecar_local') {
+      // Local symbolic telemetry never sends pixels to cloud by default
+      void startNow();
+      return;
+    }
     requestConsentIfNeeded('camera', () => {
       void startNow();
     });
-  }, [cameraActive, frameSource, requestConsentIfNeeded, stopCamera]);
+  }, [cameraActive, cameraOwner, frameSource, requestConsentIfNeeded, stopCamera]);
 
   const captureManualSnapshot = useCallback(
     async (kind?: 'screen' | 'camera') => {
@@ -425,10 +577,15 @@ export function useVision({
       const forceVisualRefresh = wasArmed || voiceTrigger.wantScreen || voiceTrigger.wantCamera;
 
       if (!isPaused && (screenActive || cameraActive)) {
+        // Single-owner invariant: never capture browser frames in parallel when sidecar owns the channel
         const shouldCaptureScreen =
-          screenActive && (snap.captureMode === 'live' || voiceTrigger.wantScreen || wasArmed);
+          screenActive &&
+          screenOwner === 'browser_fallback' &&
+          (snap.captureMode === 'live' || voiceTrigger.wantScreen || wasArmed);
         const shouldCaptureCamera =
-          cameraActive && (snap.captureMode === 'live' || voiceTrigger.wantCamera || wasArmed);
+          cameraActive &&
+          cameraOwner === 'browser_fallback' &&
+          (snap.captureMode === 'live' || voiceTrigger.wantCamera || wasArmed);
 
         if (shouldCaptureScreen && !queuedImages.some((i) => i.source === 'screen')) {
           const frame = await frameSource.captureFrame('screen', snap.qualityPreset);
@@ -567,5 +724,12 @@ export function useVision({
     frameSource,
     lookNowArmed,
     armLookNow,
+    screenOwner,
+    cameraOwner,
+    nativeCapture,
+    symbolicStatus,
+    cameraPreviewEnabled,
+    toggleCameraPreview,
+    cameraGazeRef,
   };
 }

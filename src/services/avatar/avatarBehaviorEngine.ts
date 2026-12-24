@@ -108,6 +108,7 @@ export class AvatarBehaviorEngine {
         isVisionChecking: Boolean(input.isVisionChecking),
         pointerX: input.pointerX ?? 0,
         pointerY: input.pointerY ?? 0,
+        gazeTarget: input.gazeTarget ?? null,
       },
       dt,
     );

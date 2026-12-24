@@ -1352,6 +1352,7 @@ export const App: React.FC = () => {
                 isThinking={isThinking}
                 isToolRunning={isToolRunning}
                 isVisionChecking={isVisionChecking}
+                cameraGazeRef={vision.cameraGazeRef}
                 memoryPulse={memoryPulse}
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}
@@ -1516,8 +1517,21 @@ export const App: React.FC = () => {
       <VisionPipOverlay
         screenStream={vision.screenStream}
         cameraStream={vision.cameraStream}
+        screenActive={vision.screenActive}
+        cameraActive={vision.cameraActive}
+        screenOwner={vision.screenOwner}
+        cameraOwner={vision.cameraOwner}
+        symbolicStatus={vision.symbolicStatus}
+        cameraPreviewEnabled={vision.cameraPreviewEnabled}
+        onToggleCameraPreview={vision.toggleCameraPreview}
         isPaused={vision.isPaused}
-        onTogglePause={() => vision.setIsPaused((prev) => !prev)}
+        onTogglePause={() => {
+          vision.setIsPaused((prev) => {
+            const next = !prev;
+            void BackendService.updatePerceptionConfig({ paused: next });
+            return next;
+          });
+        }}
         onStopScreen={vision.stopScreen}
         onStopCamera={vision.stopCamera}
         engineMode={vision.visionSettings.engineMode}
