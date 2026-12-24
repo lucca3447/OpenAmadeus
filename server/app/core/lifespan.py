@@ -1,14 +1,15 @@
 import asyncio
-import json
 from contextlib import asynccontextmanager
-from pathlib import Path
 from fastapi import FastAPI
 
-from app.core.config import PERSONAS_DIR, TRAINING_DIR, SERVER_DIR
+from app.core.config import TRAINING_DIR, SERVER_DIR
 from app.db.memory_store import memory_store
 from app.services.cognitive_worker import cognitive_worker
 from app.services.llm.background import aclose_background_client
 from app.services.mcp.mcp_client import mcp_registry
+from app.services.vision.camera_worker import camera_telemetry_worker
+from app.services.vision.inspect_tool import register_vision_builtin_tools
+from app.services.vision.screen_worker import screen_perception_worker
 
 def _seed_and_status_sync() -> None:
     try:
@@ -115,6 +116,7 @@ async def lifespan(app: FastAPI):
     warmup_task = asyncio.create_task(_bg_warmup())
     cognitive_worker.start()
     await mcp_registry.startup()
+    register_vision_builtin_tools(mcp_registry)
 
     yield
 
@@ -125,6 +127,8 @@ async def lifespan(app: FastAPI):
         from app.services.llm.orchestrator import orchestrator
         from app.services.qwen_tts.qwen_manager import QwenTTSManager
         from app.services.rvc.rvc_manager import RVCManager
+        await asyncio.to_thread(camera_telemetry_worker.stop)
+        await screen_perception_worker.shutdown()
         await mcp_registry.shutdown()
         await cognitive_worker.stop(flush_timeout_sec=5.0)
         await aclose_background_client()
