@@ -235,21 +235,33 @@ function ensureCompanionWindow(): BrowserWindow | null {
   if (!runtimeCtx) return null;
 
   const { workArea } = screen.getPrimaryDisplay();
-  const defaultWidth = 360;
-  const defaultHeight = 520;
-  const bounds = savedCompanionBounds ?? {
+  const minWidth = 340;
+  const minHeight = 460;
+  const maxWidth = 780;
+  const maxHeight = 980;
+  const defaultWidth = Math.min(440, Math.max(minWidth, Math.round(workArea.width * 0.28)));
+  const defaultHeight = Math.min(640, Math.max(minHeight, Math.round(workArea.height * 0.72)));
+  const rawBounds = savedCompanionBounds ?? {
     width: defaultWidth,
     height: defaultHeight,
     x: Math.max(workArea.x + 16, workArea.x + workArea.width - defaultWidth - 24),
     y: Math.max(workArea.y + 16, workArea.y + workArea.height - defaultHeight - 24),
   };
+  const clampedWidth = Math.min(maxWidth, Math.min(workArea.width - 16, Math.max(minWidth, rawBounds.width)));
+  const clampedHeight = Math.min(maxHeight, Math.min(workArea.height - 16, Math.max(minHeight, rawBounds.height)));
+  const bounds = {
+    width: clampedWidth,
+    height: clampedHeight,
+    x: Math.min(Math.max(workArea.x + 8, rawBounds.x), workArea.x + workArea.width - clampedWidth - 8),
+    y: Math.min(Math.max(workArea.y + 8, rawBounds.y), workArea.y + workArea.height - clampedHeight - 8),
+  };
 
   const win = new BrowserWindow({
     ...bounds,
-    minWidth: 280,
-    minHeight: 360,
-    maxWidth: 640,
-    maxHeight: 820,
+    minWidth,
+    minHeight,
+    maxWidth,
+    maxHeight,
     title: 'OpenAmadeus Companion',
     icon: runtimeCtx.icon,
     transparent: true,
