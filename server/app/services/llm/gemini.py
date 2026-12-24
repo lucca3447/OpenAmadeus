@@ -201,36 +201,36 @@ def build_gemini_generation_config(
         cfg["thinkingConfig"] = {"thinkingLevel": thinking_level_override}
         return cfg
 
-    eff_level = resolve_reasoning_level(request_level=reasoning_level, enable_reasoning=enable_reasoning)
+    req_level = normalize_reasoning_level(reasoning_level)
     is_pro = "pro" in low
 
     if re.search(r"gemini-2\.5", low):
         if compat.get("omit_thinking_budget"):
             return cfg
-        if eff_level == "off" or (eff_level == "auto" and not enable_reasoning):
+        if req_level == "off" or (req_level == "auto" and not enable_reasoning):
             if not is_pro:
                 cfg["thinkingConfig"] = {"thinkingBudget": 0}
-        elif eff_level == "low":
+        elif req_level == "low":
             cfg["thinkingConfig"] = {"thinkingBudget": 1024}
-        elif eff_level == "medium":
+        elif req_level == "medium":
             cfg["thinkingConfig"] = {"thinkingBudget": 4096}
-        elif eff_level == "high":
+        elif req_level == "high":
             cfg["thinkingConfig"] = {"thinkingBudget": 8192}
         return cfg
 
     if re.search(r"gemini-3(?:\.\d+)?", low):
         chosen: Optional[str] = None
-        if eff_level == "off":
+        if req_level == "off":
             chosen = "LOW" if is_pro else "MINIMAL"
-        elif eff_level == "auto":
+        elif req_level == "auto" and not enable_reasoning:
             if not is_pro:
-                # Only assume MINIMAL for gemini-3-flash / gemini-3.0-flash; newer 3.x flash models start at LOW.
-                if re.search(r"gemini-3(?:\.0)?-flash", low):
+                # Gemini 3.0/3.1 Flash supports MINIMAL; newer 3.x Flash models start at LOW.
+                if re.search(r"gemini-3(?:\.[01])?-flash", low):
                     chosen = "MINIMAL"
                 elif "flash" in low:
                     chosen = "LOW"
-        elif eff_level in ("low", "medium", "high"):
-            chosen = eff_level.upper()
+        elif req_level in ("low", "medium", "high"):
+            chosen = req_level.upper()
 
         if chosen:
             if chosen == "MINIMAL" and compat.get("min_thinking_level") == "LOW":

@@ -29,6 +29,7 @@ from app.services.llm.gemini import (
     classify_param_400_error,
     get_model_param_compat,
     next_thinking_level_downgrade,
+    normalize_reasoning_level,
     record_model_param_compat,
     resolve_reasoning_level,
 )
@@ -100,14 +101,16 @@ def apply_groq_latency_params(
     if compat.get("omit_reasoning_effort"):
         return payload
 
-    eff = resolve_reasoning_level(request_level=reasoning_level, enable_reasoning=enable_reasoning)
+    req_level = normalize_reasoning_level(reasoning_level)
     low = (model or "").lower()
-    if eff in ("low", "medium", "high"):
+    if req_level == "auto" and enable_reasoning:
+        return payload
+    if req_level in ("low", "medium", "high"):
         if "qwen3" in low or "gpt-oss" in low or "deepseek" in low or "r1" in low:
-            payload["reasoning_effort"] = eff
+            payload["reasoning_effort"] = req_level
         return payload
 
-    # eff is "off" or "auto" (with enable_reasoning=False)
+    # req_level is "off" or ("auto" with enable_reasoning=False)
     if "qwen3" in low:
         payload["reasoning_effort"] = "low" if compat.get("min_reasoning_effort") == "low" else "none"
     elif "gpt-oss" in low:
@@ -146,9 +149,12 @@ def build_openai_completion_kwargs(
     dialect = getattr(target, "dialect", None) or target.provider
     provider_key = target.provider or dialect
     compat = get_model_param_compat(provider_key, model)
+    t_lvl = normalize_reasoning_level(getattr(target, "reasoning_level", None))
+    r_lvl = normalize_reasoning_level(reasoning_level)
+    explicit_level = t_lvl if t_lvl != "auto" else r_lvl
     eff = resolve_reasoning_level(
-        target_level=getattr(target, "reasoning_level", None),
-        request_level=reasoning_level,
+        target_level=t_lvl,
+        request_level=r_lvl,
         enable_reasoning=enable_reasoning,
     )
     want_reasoning = eff in ("low", "medium", "high")
@@ -161,7 +167,7 @@ def build_openai_completion_kwargs(
             extra_body,
             model,
             enable_reasoning=want_reasoning,
-            reasoning_level=eff,
+            reasoning_level=explicit_level,
             provider=provider_key,
         )
     elif dialect == "openrouter":
