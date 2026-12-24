@@ -16,10 +16,15 @@ from app.services.sensors.media_sensor import (
     parse_mpris_output,
     parse_smtc_output,
 )
+from app.services.vision.world_state import world_state_buffer
+from app.services.vram_profile import vram_coordinator
 from main import app
 
 
 class TestDesktopSensors(unittest.TestCase):
+    def tearDown(self):
+        world_state_buffer.clear()
+        vram_coordinator.reset_for_tests()
     def test_classify_quns_d3d_fullscreen_always_active(self):
         snap = classify_quns_state(QUNS_RUNNING_D3D_FULL_SCREEN, foreground_title="Elden Ring", include_busy=False)
         self.assertTrue(snap["supported"])
