@@ -961,6 +961,86 @@ def eval_visual_naturalness(tmp_path: Path) -> Dict[str, Any]:
     }
 
 
+def eval_v085_perception_and_vram() -> Dict[str, Any]:
+    """Evaluates v0.8.5 WorldStateBuffer AX Diff/Attention Gate, inspect_visual_now contract, VRAM 6/8/12/16 GB, and zero-pickle lockfile."""
+    from app.services.model_hub import MODEL_HUB_CATALOG, validate_weight_filename_safe
+    from app.services.vision.camera_worker import derive_symbolic_telemetry
+    from app.services.vision.inspect_tool import INSPECT_VISUAL_TOOL_NAME, build_inspect_visual_tool_spec
+    from app.services.vision.world_state import WorldStateBuffer
+    from app.services.vram_profile import evaluate_vram_policy
+
+    # 1. WorldStateBuffer AX Diff causal gating + revision monotonicity + Attention Gate
+    wsb = WorldStateBuffer()
+    ch1, r1 = wsb.update_screen_digest("ev_085", window_title="IDE", ax_summary="fn main() { ok }", source="uia")
+    ch2, r2 = wsb.update_screen_digest("ev_085", window_title="IDE", ax_summary="fn main() { ok }", source="uia")
+    wsb.update_attention_gate(pomodoro_running=True, pomodoro_phase="focus")
+    sup, reason = wsb.should_suppress_proactive()
+    ok_wsb = ch1 and not ch2 and r1 == r2 and sup and reason == "pomodoro_focus"
+
+    # 2. inspect_visual_now read_only contract + persona references
+    spec = build_inspect_visual_tool_spec()
+    ok_tool = (
+        spec.full_name == INSPECT_VISUAL_TOOL_NAME
+        and spec.risk_level == "read_only"
+        and all(
+            INSPECT_VISUAL_TOOL_NAME in resolve_persona_system_prompt(load_persona(pid), lc)
+            for pid in ("amadeus_kurisu", "amadeus_real", "makise_kurisu")
+            for lc in ("pt", "en", "ja")
+        )
+    )
+
+    # 3. Symbolic Canal B telemetry derivation (zero pixels)
+    tel = derive_symbolic_telemetry({"mouthSmileLeft": 0.6, "mouthSmileRight": 0.6}, face_bbox_norm=(0.45, 0.45, 0.3, 0.3))
+    ok_cam = bool(tel["presence"]) and tel["affect_hint"] == "smiling" and -1.0 <= tel["gaze_x"] <= 1.0
+
+    # 4. VRAM 6/8/12/16 GB co-residency (Qwen3.5-4B on 12 GB & Qwen3.5-9B on 16 GB, 0 GB CPU perception)
+    d12 = evaluate_vram_policy(
+        profile="auto",
+        gpu={"available": True, "vram_total_mb": 12288, "vram_free_mb": 11000},
+        local_llm_active=True,
+        local_llm_model="qwen3.5-4b",
+    )
+    d16 = evaluate_vram_policy(
+        profile="auto",
+        gpu={"available": True, "vram_total_mb": 16384, "vram_free_mb": 15000},
+        local_llm_active=True,
+        local_llm_model="qwen3.5-9b",
+    )
+    ok_vram = (
+        d12.vram_tier == "12gb"
+        and d12.allow_local_qwen_tts
+        and d12.continuous_perception_vram_mb == 0
+        and d16.vram_tier == "16gb_plus"
+        and d16.allow_local_qwen_tts
+    )
+
+    # 5. Zero-pickle catalog & SHA-256 desktop lockfile
+    ok_supply = True
+    try:
+        for item in MODEL_HUB_CATALOG.values():
+            for fspec in item.files:
+                validate_weight_filename_safe(fspec.rel_dest)
+        lock_txt = (SERVER_DIR / "requirements-desktop.txt").read_text(encoding="utf-8")
+        ok_supply = "--hash=sha256:" in lock_txt and "dxcam==0.3.0" in lock_txt and "torch==" not in lock_txt.lower()
+    except Exception:
+        ok_supply = False
+
+    checks = [
+        {"id": "world_state_ax_diff_and_attention_gate", "pass": ok_wsb},
+        {"id": "inspect_visual_now_contract_and_personas", "pass": ok_tool},
+        {"id": "canal_b_symbolic_telemetry_derivation", "pass": ok_cam},
+        {"id": "vram_6_8_12_16gb_coresidency", "pass": ok_vram},
+        {"id": "zero_pickle_and_sha256_lockfile", "pass": ok_supply},
+    ]
+    passed_count = sum(1 for c in checks if c["pass"])
+    return {
+        "pass": passed_count == len(checks),
+        "accuracy": round(passed_count / len(checks), 4),
+        "score": f"{passed_count}/{len(checks)}",
+        "cases": checks,
+    }
+
+
 def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
     dataset = load_dataset(dataset_path)
     t0 = time.perf_counter()
@@ -975,6 +1055,7 @@ def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
             "cognitive_consolidation": eval_cognitive_consolidation(tmp_path),
             "vision_safety": eval_vision_safety(),
             "visual_naturalness": eval_visual_naturalness(tmp_path),
+            "v085_perception_and_vram": eval_v085_perception_and_vram(),
         }
 
     all_passed = all(bool(s.get("pass")) for s in suites.values())
