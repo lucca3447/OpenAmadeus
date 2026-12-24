@@ -344,19 +344,31 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                         <span>{hub.cancelBtn}</span>
                       </button>
                     ) : item.installed ? (
-                      <button
-                        type="button"
-                        disabled={anyJobBusy || isDeleting}
-                        onClick={() => setConfirmDeleteId(item.id)}
-                        className="px-2.5 py-1.5 border border-zinc-700 bg-black/70 text-zinc-300 hover:border-rose-500/60 hover:text-rose-200 text-[10px] font-mono inline-flex items-center gap-1 disabled:opacity-40"
-                      >
-                        {isDeleting ? (
-                          <Loader2 className="w-3 h-3 animate-spin text-rose-400" />
-                        ) : (
-                          <Trash2 className="w-3 h-3 text-rose-400" />
-                        )}
-                        <span>{isDeleting ? hub.deletingBtn : removeBtnLabel}</span>
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={anyJobBusy || isDeleting}
+                          onClick={() => void handleInstall(item, true)}
+                          title={hub.verifyRepairBtn}
+                          className="px-2.5 py-1.5 border border-amber-900/60 bg-black/70 text-amber-200 hover:border-orange-400 hover:text-white text-[10px] font-mono inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <Wrench className="w-3 h-3 text-orange-400" />
+                          <span>{hub.verifyRepairBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={anyJobBusy || isDeleting}
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          className="px-2.5 py-1.5 border border-zinc-700 bg-black/70 text-zinc-300 hover:border-rose-500/60 hover:text-rose-200 text-[10px] font-mono inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-rose-400" />
+                          ) : (
+                            <Trash2 className="w-3 h-3 text-rose-400" />
+                          )}
+                          <span>{isDeleting ? hub.deletingBtn : removeBtnLabel}</span>
+                        </button>
+                      </div>
                     ) : needsRepair ? (
                       <div className="flex items-center gap-1.5">
                         <button

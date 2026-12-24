@@ -224,7 +224,7 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
               <div className="flex items-center justify-between gap-1 pr-5">
                 <span className="flex items-center gap-1 text-[9px] font-bold text-emerald-300 uppercase">
                   <Monitor className="w-3 h-3 shrink-0" />
-                  CPU 0 GB VRAM ({symbolicStatus?.screenSource || 'uia'})
+                  {t.nativeCpuBadge} ({symbolicStatus?.screenSource || 'uia'})
                 </span>
               </div>
               <div className="text-[10px] text-amber-100/90 truncate" title={symbolicStatus?.activeWindow || ''}>
@@ -246,16 +246,17 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
               <div className="flex items-center justify-between gap-1 pr-5">
                 <span className="flex items-center gap-1 text-[9px] font-bold text-sky-300 uppercase">
                   <Camera className="w-3 h-3 shrink-0" />
-                  {symbolicStatus?.presence ? 'LOCAL 0 PX' : 'AWAY 0 PX'}
+                  {symbolicStatus?.presence ? t.localCameraPresentBadge : t.localCameraAwayBadge}
                 </span>
               </div>
               <div className="text-[9px] text-zinc-300 truncate">
-                {symbolicStatus?.posture || 'unknown'} • {symbolicStatus?.affectHint || 'neutral'}
+                {symbolicStatus?.posture || t.cameraPostureUnknown} •{' '}
+                {symbolicStatus?.affectHint || t.cameraAffectNeutral}
               </div>
               {previewBlobUrl && (
                 <img
                   src={previewBlobUrl}
-                  alt="Local camera preview"
+                  alt={t.localCameraPreviewAlt}
                   className="w-full rounded border border-sky-900/60 aspect-video object-cover scale-x-[-1]"
                 />
               )}
@@ -265,7 +266,7 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
                   onClick={onToggleCameraPreview}
                   className="w-full px-1.5 py-0.5 rounded border border-sky-700/60 bg-black/50 text-[9px] text-sky-200 hover:border-sky-400"
                 >
-                  {cameraPreviewEnabled ? 'Hide local preview' : 'Show local preview (2 Hz)'}
+                  {cameraPreviewEnabled ? t.hideLocalPreviewBtn : t.showLocalPreviewBtn}
                 </button>
               )}
               <button
@@ -349,7 +350,7 @@ export const VisionPipOverlay: React.FC<VisionPipOverlayProps> = ({
                     ? t.coPilotOffBadge
                     : proactiveStatus?.state === 'checking'
                       ? t.coPilotCheckingBadge
-                      : `${t.coPilotWatchingBadge} (${proactiveMode === 'voice' ? 'VOZ' : 'TXT'})`}
+                      : `${t.coPilotWatchingBadge} (${proactiveMode === 'voice' ? t.coPilotVoiceShort : t.coPilotTextShort})`}
                 </span>
               </button>
             )}

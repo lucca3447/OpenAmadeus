@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Cloud,
+  Cpu,
   Eye,
   KeyRound,
   Loader2,
@@ -11,7 +12,11 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { BackendService, type LocalVisionModelEntry } from '../../services/backendService';
+import {
+  BackendService,
+  type LocalVisionModelEntry,
+  type VisionStatusSnapshot,
+} from '../../services/backendService';
 import {
   VISION_PROACTIVE_STYLE_PRESETS,
   type VisionCaptureMode,
@@ -23,12 +28,15 @@ import {
 } from '../../services/vision/types';
 import { getUiText } from '../../i18n';
 import { EngravedToggleRow } from './EngravedToggleRow';
+import { ModelHubPanel } from './ModelHubPanel';
 import { PlasmaMeter } from './PlasmaMeter';
 
 interface VisionTabProps {
   visionSettings: VisionSettings;
   onSaveVisionSettings: (patch: Partial<VisionSettings>) => void;
   onRevokeCloudConsents: () => void;
+  onOpenStorage?: () => void;
+  onVisionStatusUpdated?: (status: VisionStatusSnapshot) => void;
   lang?: string;
 }
 
@@ -36,14 +44,40 @@ export const VisionTab: React.FC<VisionTabProps> = ({
   visionSettings,
   onSaveVisionSettings,
   onRevokeCloudConsents,
+  onOpenStorage,
+  onVisionStatusUpdated,
   lang,
 }) => {
-  const t = getUiText(lang).vision.settings;
+  const ui = getUiText(lang);
+  const t = ui.vision.settings;
+  const settingsT = ui.settingsModal;
+  const [visionStatus, setVisionStatus] = useState<VisionStatusSnapshot | null>(null);
   const [localModels, setLocalModels] = useState<LocalVisionModelEntry[]>([]);
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectMsg, setDetectMsg] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const mountedRef = useRef(true);
+  const onVisionStatusUpdatedRef = useRef(onVisionStatusUpdated);
+  onVisionStatusUpdatedRef.current = onVisionStatusUpdated;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshVisionStatus = useCallback(async () => {
+    const st = await BackendService.getVisionStatus();
+    if (!mountedRef.current || !st) return;
+    setVisionStatus(st);
+    onVisionStatusUpdatedRef.current?.(st);
+  }, []);
+
+  const handleVisionCatalogUpdated = useCallback(() => {
+    void refreshVisionStatus();
+  }, [refreshVisionStatus]);
 
   const handleDetectLocal = async () => {
     setIsDetecting(true);
@@ -236,6 +270,67 @@ export const VisionTab: React.FC<VisionTabProps> = ({
             <p className="text-[10px] text-zinc-400 font-sans">{t.dedicatedKeyHint}</p>
           </div>
         )}
+      </div>
+
+      {/* 1.5 Local CPU Perception Packs (0 GB VRAM: camera_local_telemetry & rapidocr_ppocrv5) */}
+      <div className="space-y-2.5 pt-3 border-t border-amber-900/30">
+        <div className="space-y-1">
+          <div className="engraved-label flex items-center gap-1.5">
+            <Cpu className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{t.localPerceptionSectionLabel}</span>
+          </div>
+          <p className="text-[11px] text-zinc-400 font-sans">{t.localPerceptionDesc}</p>
+        </div>
+
+        {visionStatus?.nativeCapture && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+            {[
+              {
+                id: 'camera',
+                label: t.cameraWorkerLabel,
+                ready: Boolean(visionStatus.nativeCapture.cameraWorkerAvailable),
+              },
+              {
+                id: 'rapidocr',
+                label: t.rapidOcrLabel,
+                ready: Boolean(visionStatus.nativeCapture.rapidOcrAvailable),
+              },
+              ...(visionStatus.nativeCapture.supported
+                ? [
+                    {
+                      id: 'uia',
+                      label: t.uiaSensorLabel,
+                      ready: Boolean(visionStatus.nativeCapture.uiaAvailable),
+                    },
+                    {
+                      id: 'winrt',
+                      label: t.winrtOcrLabel,
+                      ready: Boolean(visionStatus.nativeCapture.winrtOcrAvailable),
+                    },
+                  ]
+                : []),
+            ].map((item) => (
+              <span
+                key={item.id}
+                className={`px-2 py-0.5 border inline-flex items-center gap-1 ${
+                  item.ready
+                    ? 'border-emerald-500/50 bg-emerald-950/35 text-emerald-300'
+                    : 'border-zinc-700 bg-black/60 text-zinc-400'
+                }`}
+              >
+                <span>{item.label}:</span>
+                <span className="font-bold">{item.ready ? t.statusReady : t.statusUnavailable}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <ModelHubPanel
+          t={settingsT}
+          filter="vision"
+          onOpenStorage={onOpenStorage}
+          onCatalogUpdated={handleVisionCatalogUpdated}
+        />
       </div>
 
       {/* 2. Capture Mode & Token Quality Preset */}

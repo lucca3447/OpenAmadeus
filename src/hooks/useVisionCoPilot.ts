@@ -19,6 +19,11 @@ import {
   hasSignificantChange,
   isScreenActivelyScrolling,
 } from '../services/vision/frameDiff';
+import {
+  resolveCoPilotBrowserCapture,
+  type CameraCaptureOwner,
+  type ScreenCaptureOwner,
+} from '../services/vision/captureOwnership';
 import type {
   FrameSource,
   VisionCloudProvider,
@@ -59,6 +64,8 @@ interface UseVisionCoPilotParams {
   effectiveCloudProvider: VisionCloudProvider | null;
   screenActive: boolean;
   cameraActive: boolean;
+  screenOwner?: ScreenCaptureOwner;
+  cameraOwner?: CameraCaptureOwner;
   isPaused: boolean;
   frameSource: FrameSource;
   buildVisionRequestConfig: () => VisionRequestConfigPayload;
@@ -95,6 +102,8 @@ export function useVisionCoPilot({
   effectiveCloudProvider,
   screenActive,
   cameraActive,
+  screenOwner = 'browser_fallback',
+  cameraOwner = 'browser_fallback',
   isPaused,
   frameSource,
   buildVisionRequestConfig,
@@ -130,6 +139,14 @@ export function useVisionCoPilot({
   const scrollDeferredOnceRef = useRef<boolean>(false);
   const inFlightRef = useRef<boolean>(false);
 
+  const browserCapture = resolveCoPilotBrowserCapture({
+    screenActive,
+    cameraActive,
+    screenOwner,
+    cameraOwner,
+    proactiveIncludeCamera: visionSettings.proactiveIncludeCamera,
+  });
+
   const latestRef = useRef({
     personaId,
     history,
@@ -146,6 +163,10 @@ export function useVisionCoPilot({
     interimTranscript,
     screenActive,
     cameraActive,
+    screenOwner,
+    cameraOwner,
+    captureBrowserScreen: browserCapture.captureBrowserScreen,
+    captureBrowserCamera: browserCapture.captureBrowserCamera,
     isPaused,
     effectiveCloudProvider,
     buildVisionRequestConfig,
@@ -168,6 +189,10 @@ export function useVisionCoPilot({
     interimTranscript,
     screenActive,
     cameraActive,
+    screenOwner,
+    cameraOwner,
+    captureBrowserScreen: browserCapture.captureBrowserScreen,
+    captureBrowserCamera: browserCapture.captureBrowserCamera,
     isPaused,
     effectiveCloudProvider,
     buildVisionRequestConfig,
@@ -191,7 +216,7 @@ export function useVisionCoPilot({
   useEffect(() => {
     if (!lastMsg || lastMsg.sender !== 'amadeus' || lastMsg.id.startsWith('vp_')) return;
     lastSpokeAtRef.current = Date.now();
-    if (latestRef.current.screenActive) {
+    if (latestRef.current.captureBrowserScreen) {
       const cur = frameSource.captureLumaGrid('screen');
       if (cur) {
         lastEvaluatedLumaRef.current.screen = cur;
@@ -200,7 +225,7 @@ export function useVisionCoPilot({
     }
   }, [lastMsg?.id, frameSource]);
 
-  const hasWatchableFeed = screenActive || (visionSettings.proactiveIncludeCamera && cameraActive);
+  const hasWatchableFeed = browserCapture.hasBrowserFeed;
   const hasConsent =
     !effectiveCloudProvider || Boolean(visionSettings.cloudConsentProviders?.[effectiveCloudProvider]);
   const isEnabled =
@@ -271,14 +296,14 @@ export function useVisionCoPilot({
         }
 
         const style = snap.visionSettings.proactiveStyle || 'companion';
-        const nextScreenLuma = snap.screenActive ? frameSource.captureLumaGrid('screen') : null;
-        const nextCamLuma =
-          snap.visionSettings.proactiveIncludeCamera && snap.cameraActive
-            ? frameSource.captureLumaGrid('camera')
-            : null;
+        // Single-owner invariant: never read browser <video>/MediaStream when sidecar owns the channel
+        const nextScreenLuma = snap.captureBrowserScreen ? frameSource.captureLumaGrid('screen') : null;
+        const nextCamLuma = snap.captureBrowserCamera ? frameSource.captureLumaGrid('camera') : null;
+        const canManualBrowserCam = snap.cameraActive && snap.cameraOwner === 'browser_fallback';
+        const nativeSymbolicActive = snap.screenActive && snap.screenOwner === 'sidecar_native';
 
-        let screenChanged = forceManual && snap.screenActive;
-        let camChanged = forceManual && snap.cameraActive && !snap.screenActive;
+        let screenChanged = forceManual && snap.captureBrowserScreen;
+        let camChanged = forceManual && canManualBrowserCam && !snap.screenActive;
 
         if (!forceManual) {
           const sameWindowAsLastComment = Boolean(
@@ -338,7 +363,7 @@ export function useVisionCoPilot({
             images.push({ data: frame.dataUrl, mimeType: frame.mimeType, source: 'camera' });
           }
         }
-        if (images.length === 0) return;
+        if (images.length === 0 && !(forceManual && nativeSymbolicActive)) return;
 
         setProactiveStatus({ state: 'checking', detail: null });
         snap.onFrameSent?.();

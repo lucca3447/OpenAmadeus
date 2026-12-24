@@ -79,6 +79,7 @@ interface SettingsModalProps {
   visionSettings?: VisionSettings;
   onSaveVisionSettings?: (patch: Partial<VisionSettings>) => void;
   onRevokeCloudConsents?: () => void;
+  onVisionStatusUpdated?: (status: import('../services/backendService').VisionStatusSnapshot) => void;
   activePersonaId?: string;
   personas?: PersonaSummary[];
   onSelectPersona?: (personaId: string) => void;
@@ -131,6 +132,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   visionSettings = DEFAULT_VISION_SETTINGS,
   onSaveVisionSettings,
   onRevokeCloudConsents,
+  onVisionStatusUpdated,
   activePersonaId = 'amadeus_kurisu',
   personas = [],
   onSelectPersona,
@@ -595,6 +597,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 visionSettings={visionSettings}
                 onSaveVisionSettings={(patch) => onSaveVisionSettings?.(patch)}
                 onRevokeCloudConsents={() => onRevokeCloudConsents?.()}
+                onOpenStorage={() => setActiveSection('system')}
+                onVisionStatusUpdated={onVisionStatusUpdated}
                 lang={currentUiLang}
               />
             )}

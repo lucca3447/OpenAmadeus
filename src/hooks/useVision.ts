@@ -143,18 +143,22 @@ export function useVision({
   const cameraOwner: CameraCaptureOwner = ownership.cameraOwner;
 
   // Probe native sidecar capabilities on connect so Windows desktop enforces single-owner capture
+  const applyVisionStatus = useCallback((st: VisionStatusSnapshot | null) => {
+    if (st?.nativeCapture) {
+      setNativeCapture(st.nativeCapture);
+    }
+  }, []);
+
   useEffect(() => {
     if (callState !== 'connected') return;
     let alive = true;
     void BackendService.getVisionStatus().then((st) => {
-      if (alive && st?.nativeCapture) {
-        setNativeCapture(st.nativeCapture);
-      }
+      if (alive) applyVisionStatus(st);
     });
     return () => {
       alive = false;
     };
-  }, [callState]);
+  }, [applyVisionStatus, callState]);
 
   // Subscribe to <= 2 Hz symbolic telemetry SSE when any sidecar-owned channel is active
   useEffect(() => {
@@ -727,6 +731,7 @@ export function useVision({
     screenOwner,
     cameraOwner,
     nativeCapture,
+    applyVisionStatus,
     symbolicStatus,
     cameraPreviewEnabled,
     toggleCameraPreview,

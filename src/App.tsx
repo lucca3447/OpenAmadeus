@@ -917,6 +917,8 @@ export const App: React.FC = () => {
     effectiveCloudProvider: vision.effectiveCloudProvider,
     screenActive: vision.screenActive,
     cameraActive: vision.cameraActive,
+    screenOwner: vision.screenOwner,
+    cameraOwner: vision.cameraOwner,
     isPaused: vision.isPaused || desktopSensors.isGamePaused,
     frameSource: vision.frameSource,
     buildVisionRequestConfig: vision.buildVisionRequestConfig,
@@ -1485,6 +1487,7 @@ export const App: React.FC = () => {
           visionSettings={vision.visionSettings}
           onSaveVisionSettings={vision.updateVisionSettings}
           onRevokeCloudConsents={vision.revokeAllCloudConsents}
+          onVisionStatusUpdated={vision.applyVisionStatus}
           activePersonaId={activePersonaId}
           personas={personas}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}

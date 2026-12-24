@@ -206,6 +206,14 @@ export interface LlmTestResult {
   error?: string | null;
 }
 
+export interface VramCoexistencePlan {
+  llm: string[];
+  tts: string;
+  continuous_perception: string;
+  coexistence: boolean;
+  kv_cache_quant: string;
+}
+
 export interface VramPolicySnapshot {
   profile_requested: string;
   effective_profile: string;
@@ -227,6 +235,10 @@ export interface VramPolicySnapshot {
   qwen_local_running: boolean;
   auto_offload_local_tts: boolean;
   auto_offload_local_vision: boolean;
+  vram_tier?: 'cpu_only' | '6gb' | '8gb' | '12gb' | '16gb_plus' | string;
+  continuous_perception_vram_mb?: number;
+  coexistence_plan?: VramCoexistencePlan | null;
+  kv_cache_flags?: string[];
 }
 
 export interface LlmStatusSnapshot {
@@ -466,8 +478,17 @@ export interface ModelHubDriftDetails {
 }
 
 export interface ModelHubItem {
-  id: 'kokoro_onnx' | 'qwen3-tts-gpu' | 'whisper_local' | 'lipsync_2d' | 'depth_anything_v2_small' | string;
-  tier: 'tts' | 'stt' | 'avatar' | string;
+  id:
+    | 'kokoro_onnx'
+    | 'qwen3-tts-gpu'
+    | 'whisper_local'
+    | 'lipsync_2d'
+    | 'depth_anything_v2_small'
+    | 'callable_lipsync_tiny'
+    | 'rapidocr_ppocrv5'
+    | 'camera_local_telemetry'
+    | string;
+  tier: 'tts' | 'stt' | 'avatar' | 'vision' | string;
   size_mb: number;
   languages: string[];
   installed: boolean;

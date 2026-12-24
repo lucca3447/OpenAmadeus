@@ -48,6 +48,27 @@ export function resolveCaptureOwnership(params: {
   return { screenOwner, cameraOwner };
 }
 
+export function resolveCoPilotBrowserCapture(params: {
+  screenActive: boolean;
+  cameraActive: boolean;
+  screenOwner: ScreenCaptureOwner;
+  cameraOwner: CameraCaptureOwner;
+  proactiveIncludeCamera: boolean;
+}): {
+  captureBrowserScreen: boolean;
+  captureBrowserCamera: boolean;
+  hasBrowserFeed: boolean;
+} {
+  const captureBrowserScreen = params.screenActive && params.screenOwner === 'browser_fallback';
+  const captureBrowserCamera =
+    params.proactiveIncludeCamera && params.cameraActive && params.cameraOwner === 'browser_fallback';
+  return {
+    captureBrowserScreen,
+    captureBrowserCamera,
+    hasBrowserFeed: captureBrowserScreen || captureBrowserCamera,
+  };
+}
+
 export function isWindowsElectronRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   const api = (window as unknown as { electronAPI?: { platform?: string } }).electronAPI;
