@@ -19,7 +19,7 @@ import {
   PendingToolApproval,
   ToolExecutionEvent,
 } from '../types/amadeus';
-import { KURISU_AVATAR_DEFAULT } from '../services/spriteCatalog';
+import amadeusAvatarUrl from '../assets/amadeus-avatar.svg';
 import { EMOTION_LABELS, getUiText, normalizeAppLang } from '../i18n';
 import { ToolApprovalCard } from './ToolApprovalCard';
 import { OpenAmadeusLockup } from './OpenAmadeusBrand';
@@ -308,7 +308,15 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
 }) => {
   const isUser = msg.sender === 'user';
   const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const thinkingText = !isUser && showThinkingBubble ? (msg.thinking || '').trim() : '';
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [personaAvatarUrl, personaName]);
+
+  const effectiveAvatarSrc = !avatarFailed && personaAvatarUrl ? personaAvatarUrl : amadeusAvatarUrl;
+  const isFallbackMark = effectiveAvatarSrc === amadeusAvatarUrl;
 
   return (
     <div
@@ -322,11 +330,14 @@ const ChatMessageRow = React.memo<ChatMessageRowProps>(({
           <svg className="absolute inset-0 w-8 h-8 sm:w-10 sm:h-10 spin-cw-slow pointer-events-none" viewBox="0 0 48 48">
             <circle cx="24" cy="24" r="22" fill="none" stroke="#f97316" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.75" />
           </svg>
-          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-orange-400 overflow-hidden bg-[#120e0b] p-0.5 shadow-[0_0_12px_rgba(249,115,22,0.35)]">
+          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-orange-400 overflow-hidden bg-[#120e0b] p-0.5 shadow-[0_0_12px_rgba(249,115,22,0.35)] flex items-center justify-center">
             <img
-              src={personaAvatarUrl}
+              src={effectiveAvatarSrc}
               alt={personaName}
-              className="w-full h-full object-cover object-top scale-125"
+              onError={() => {
+                if (!avatarFailed) setAvatarFailed(true);
+              }}
+              className={isFallbackMark ? 'w-full h-full object-contain p-0.5' : 'w-full h-full object-cover object-top scale-125'}
             />
           </div>
         </div>
@@ -532,7 +543,7 @@ export const ChatFeedStream: React.FC<ChatFeedStreamProps> = ({
   modelNotice,
   onDismissModelNotice,
   onReplayAudio,
-  personaAvatarUrl = KURISU_AVATAR_DEFAULT,
+  personaAvatarUrl = amadeusAvatarUrl,
   personaName,
   lang,
 }) => {

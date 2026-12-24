@@ -25,7 +25,8 @@ import { SpeechService } from './services/speechService';
 import { modelHubMonitor } from './services/modelHubMonitor';
 import { CallHeader } from './components/CallHeader';
 import { AvatarStage } from './components/AvatarStage';
-import { configureSpriteRuntime, preloadPrimarySprites } from './services/spriteCatalog';
+import { configureSpriteRuntime, preloadPrimarySprites, resolveKurisuSprite } from './services/spriteCatalog';
+import amadeusAvatarUrl from './assets/amadeus-avatar.svg';
 import { AudioOscilloscope } from './components/AudioOscilloscope';
 import { SubtitleBox } from './components/SubtitleBox';
 import { ControlBar } from './components/ControlBar';
@@ -1266,6 +1267,17 @@ export const App: React.FC = () => {
                 modelNotice={modelNotice}
                 onDismissModelNotice={() => setModelNotice(null)}
                 onReplayAudio={(text, emotion, ttsResponse) => speak(text, emotion, ttsResponse, true)}
+                personaAvatarUrl={(() => {
+                  const activeSummary = personas.find((p) => p.id === activePersonaId);
+                  if (activeSummary?.hasAvatar) {
+                    return BackendService.getPersonaAvatarUrl(activePersonaId);
+                  }
+                  const resolvedSprite = resolveKurisuSprite('neutral', 'closed', false, 'default', 'closeup');
+                  if (spriteRevision > 0 && /^https?:\/\//i.test(resolvedSprite)) {
+                    return resolvedSprite;
+                  }
+                  return amadeusAvatarUrl;
+                })()}
                 personaName={persona.name}
               />
 

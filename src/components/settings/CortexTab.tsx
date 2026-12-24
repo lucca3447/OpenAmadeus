@@ -164,6 +164,11 @@ export const CortexTab: React.FC<CortexTabProps> = ({
   const [cardNotice, setCardNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingPersonaId, setDeletingPersonaId] = useState<string | null>(null);
+  const [failedAvatarIds, setFailedAvatarIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setFailedAvatarIds({});
+  }, [personas]);
 
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [vramSnapshot, setVramSnapshot] = useState<VramPolicySnapshot | null>(null);
@@ -607,10 +612,15 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                       className="p-2.5 text-left flex items-start gap-2.5 flex-1 w-full"
                     >
                       <div className="w-10 h-12 shrink-0 border border-amber-900/60 bg-black/80 overflow-hidden flex items-center justify-center">
-                        {item.hasAvatar ? (
+                        {item.hasAvatar && !failedAvatarIds[item.id] ? (
                           <img
                             src={BackendService.getPersonaAvatarUrl(item.id)}
                             alt={item.name}
+                            onError={() =>
+                              setFailedAvatarIds((prev) =>
+                                prev[item.id] ? prev : { ...prev, [item.id]: true }
+                              )
+                            }
                             className="w-full h-full object-cover"
                             loading="lazy"
                           />
