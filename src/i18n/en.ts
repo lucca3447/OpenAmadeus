@@ -526,6 +526,15 @@ export const EN_UI_TEXT = {
       connModelField: 'Pinned / Manual Model (optional)',
       connModelPlaceholder: 'Empty = auto (or type Model ID)',
       pickDiscoveredPlaceholder: 'Pick discovered...',
+      connReasoningField: 'Reasoning',
+      connReasoningTitle: 'Reasoning level for this connection/model',
+      reasoningLevels: {
+        auto: 'Auto',
+        off: 'Off',
+        low: 'Low',
+        medium: 'Medium',
+        high: 'High',
+      },
     },
     voiceSec: {
       primaryEngineLabel: 'Primary Voice Synthesis Engine',

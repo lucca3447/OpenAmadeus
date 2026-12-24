@@ -30,6 +30,7 @@ import {
   LlmConnection,
   LlmConnectionHealth,
   LlmPresetSpec,
+  LlmReasoningLevel,
   PersonaSummary,
   VramProfileMode,
 } from '../../types/amadeus';
@@ -1014,7 +1015,25 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                     </div>
 
                     {/* Quick Row Actions */}
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                      <select
+                        aria-label={`${t.cortexSec.connReasoningField} (${conn.label || conn.id})`}
+                        title={t.cortexSec.connReasoningTitle}
+                        value={conn.reasoningLevel || 'auto'}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          handleUpdateConnection(conn.id, {
+                            reasoningLevel: e.target.value as LlmReasoningLevel,
+                          })
+                        }
+                        className="h-6 px-1.5 border border-amber-900/60 bg-black/85 focus:border-orange-400 text-[10px] font-mono text-amber-200 outline-none"
+                      >
+                        <option value="auto">{t.cortexSec.connReasoningField}: {t.cortexSec.reasoningLevels.auto}</option>
+                        <option value="off">{t.cortexSec.connReasoningField}: {t.cortexSec.reasoningLevels.off}</option>
+                        <option value="low">{t.cortexSec.connReasoningField}: {t.cortexSec.reasoningLevels.low}</option>
+                        <option value="medium">{t.cortexSec.connReasoningField}: {t.cortexSec.reasoningLevels.medium}</option>
+                        <option value="high">{t.cortexSec.connReasoningField}: {t.cortexSec.reasoningLevels.high}</option>
+                      </select>
                       <button
                         type="button"
                         onClick={() => void handleTestConnection(conn)}

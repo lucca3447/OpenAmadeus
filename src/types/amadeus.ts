@@ -68,6 +68,8 @@ export type LlmHealthStatus =
   | 'cooldown'
   | 'unknown';
 
+export type LlmReasoningLevel = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
 export interface LlmCapabilities {
   vision?: boolean;
   tools?: boolean;
@@ -95,6 +97,7 @@ export interface LlmConnection {
   enabled: boolean;
   extraHeaders?: Record<string, string>;
   capabilities?: LlmCapabilities;
+  reasoningLevel?: LlmReasoningLevel;
   lastHealth?: LlmConnectionHealth | null;
 }
 

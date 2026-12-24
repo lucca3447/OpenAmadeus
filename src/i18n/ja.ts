@@ -526,6 +526,15 @@ export const JA_UI_TEXT = {
       connModelField: '固定・手動モデルID（任意）',
       connModelPlaceholder: '空欄 = 自動（またはモデルIDを手入力）',
       pickDiscoveredPlaceholder: '検出済みから選択...',
+      connReasoningField: '推論',
+      connReasoningTitle: 'この接続・モデルの推論レベル',
+      reasoningLevels: {
+        auto: '自動',
+        off: 'オフ',
+        low: '低',
+        medium: '中',
+        high: '高',
+      },
     },
     voiceSec: {
       primaryEngineLabel: 'メイン音声合成エンジン',

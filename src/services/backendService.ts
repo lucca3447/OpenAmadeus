@@ -756,6 +756,7 @@ export class BackendService {
               enabled: c.enabled !== false,
               ...(c.extraHeaders ? { extraHeaders: c.extraHeaders } : {}),
               ...(c.capabilities ? { capabilities: c.capabilities } : {}),
+              reasoningLevel: c.reasoningLevel || 'auto',
             })),
           }
         : {}),

@@ -526,6 +526,15 @@ export const PT_UI_TEXT = {
       connModelField: 'Modelo Fixo / Manual (opcional)',
       connModelPlaceholder: 'Vazio = auto (ou digite o Model ID)',
       pickDiscoveredPlaceholder: 'Escolher descoberto...',
+      connReasoningField: 'Raciocínio',
+      connReasoningTitle: 'Nível de raciocínio para esta conexão/modelo',
+      reasoningLevels: {
+        auto: 'Auto',
+        off: 'Desligado',
+        low: 'Baixo',
+        medium: 'Médio',
+        high: 'Alto',
+      },
     },
     voiceSec: {
       primaryEngineLabel: 'Motor Primário de Síntese Vocal',
