@@ -89,14 +89,16 @@ async def lifespan(app: FastAPI):
     # --- Startup ---
     await asyncio.to_thread(_seed_and_status_sync)
 
-    # Prime ONNX embeddings & active LLM model discovery in background so Turn 1 stays warm
-    async def _bg_warmup() -> None:
-        try:
-            ms = await asyncio.to_thread(memory_store.warmup_embeddings)
-            print(f"[Amadeus Core] ONNX embeddings warm in {ms} ms.")
-        except Exception as e:
-            print(f"[Amadeus Core] Embedding warmup skipped: {e}")
+    # Warm ONNX embeddings before MCP startup & serving: first-time `import onnxruntime` on Windows
+    # holds the Python GIL >10s, starving concurrent MCP handshake timeouts if started in parallel.
+    try:
+        ms = await asyncio.to_thread(memory_store.warmup_embeddings)
+        print(f"[Amadeus Core] ONNX embeddings warm in {ms} ms.")
+    except Exception as e:
+        print(f"[Amadeus Core] Embedding warmup skipped: {e}")
 
+    # Prime active LLM model discovery in background (network I/O) so Turn 1 stays warm
+    async def _bg_warmup() -> None:
         try:
             import httpx
             from app.services.llm.catalog import discover_connection_models
@@ -123,10 +125,10 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             print(f"[Amadeus Core] LLM discovery warmup skipped: {e}")
 
-    warmup_task = asyncio.create_task(_bg_warmup())
     cognitive_worker.start()
     await mcp_registry.startup()
     register_vision_builtin_tools(mcp_registry)
+    warmup_task = asyncio.create_task(_bg_warmup())
 
     yield
 
