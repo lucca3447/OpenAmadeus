@@ -7,6 +7,7 @@ Supports:
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import logging
 import os
@@ -300,7 +301,9 @@ class _BaseONNXEmbedder:
                 self._batch_tokenizer = None
                 self._input_names = ()
                 self._ready = False
-                return had
+        if had:
+            gc.collect()
+        return had
 
     def _ensure_ready(self) -> None:
         if self._ready:

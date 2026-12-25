@@ -902,6 +902,39 @@ class TestModelHubAndEngines(unittest.TestCase):
                             mock_pip.assert_called_once()
                             self.assertGreaterEqual(mock_inv.call_count, 1)
 
+    def test_multilingual_e5_repair_unloads_embedder_before_replacing_files(self):
+        from app.db.memory_store import memory_store
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.MULTILINGUAL_E5_ITEM_ID]
+        events = []
+
+        def _fake_unload():
+            events.append("unload")
+            return True
+
+        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None):
+            events.append(f"download:{dest.name}")
+            return dest
+
+        fake_usage = MagicMock(free=20 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(config, "get_weights_dir", return_value=Path(tmp)), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(memory_store, "unload_embedder", side_effect=_fake_unload) as mock_unload, \
+                 patch.object(model_hub, "download_file_atomic", side_effect=_fake_download):
+                job_repair = model_hub.HubJob(job_id="j_e5_repair", item_id=item.id)
+                model_hub._run_install_job(job_repair, item, repair=True)
+                mock_unload.assert_called_once()
+                self.assertEqual(events[0], "unload")
+                self.assertEqual(len(events), 1 + len(item.files))
+
+                events.clear()
+                mock_unload.reset_mock()
+                job_install = model_hub.HubJob(job_id="j_e5_install", item_id=item.id)
+                model_hub._run_install_job(job_install, item, repair=False)
+                mock_unload.assert_not_called()
+                self.assertEqual(len(events), len(item.files))
+
 
 if __name__ == "__main__":
     unittest.main()

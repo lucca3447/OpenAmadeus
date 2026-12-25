@@ -1421,6 +1421,13 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
         job.percent = 100
         job.updated_at = time.monotonic()
 
+    if repair and item.id == MULTILINGUAL_E5_ITEM_ID:
+        try:
+            from app.db.memory_store import memory_store
+            memory_store.unload_embedder()
+        except Exception:
+            pass
+
     if item.files:
         job.stage = "downloading"
         total_files = len(item.files)

@@ -220,6 +220,51 @@ class TestMultilingualE5AndMigration(unittest.TestCase):
             self.assertEqual(len(f.sha256 or ""), 64)
             self.assertFalse(f.rel_dest.endswith((".pkl", ".pickle", ".pt", ".bin")))
 
+    def test_switch_embedder_rolls_back_on_migration_error_and_unload_calls_gc(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            db_path = Path(td) / "amadeus.db"
+            minilm = _DeterministicEmbedder(DEFAULT_EMBEDDING_MODEL_ID, "minilm", use_e5_prefixes=False)
+            store = MemoryStore(sqlite_path=db_path, chroma_dir=None, embedding_fn=minilm)
+            store.add_memory(
+                category="user",
+                title="Rollback test",
+                content="O operador testa rollback seguro de embeddings.",
+                source="learned",
+                persona_id="amadeus_kurisu",
+            )
+            store.sync_embedding_schema_if_needed(create_backup=False)
+            self.assertIsNotNone(store._embed_query("rollback test"))
+            self.assertGreater(len(store._embed_cache), 0)
+
+            class _BrokenE5Embedder(_DeterministicEmbedder):
+                def embed_passages(self, texts):
+                    raise RuntimeError("simulated onnx failure")
+
+            broken_e5 = _BrokenE5Embedder(MULTILINGUAL_E5_MODEL_ID, "e5", use_e5_prefixes=True)
+            with self.assertRaisesRegex(RuntimeError, "simulated onnx failure"):
+                store.switch_embedder(broken_e5, create_backup=False)
+
+            self.assertIs(store.embedding_fn, minilm)
+            self.assertEqual(store.get_embedding_model_id(), DEFAULT_EMBEDDING_MODEL_ID)
+            self.assertTrue(broken_e5.unloaded)
+            self.assertEqual(len(store._embed_cache), 0)
+
+            conn = sqlite3.connect(db_path)
+            try:
+                self.assertEqual(get_schema_meta(conn, "embedding_model_id"), DEFAULT_EMBEDDING_MODEL_ID)
+            finally:
+                conn.close()
+
+        # _BaseONNXEmbedder.unload() triggers gc.collect() when releasing a loaded session
+        emb = ONNXMiniLM_L6_V2()
+        emb._session = object()
+        emb._ready = True
+        with patch("app.db.embeddings.gc.collect") as mock_gc:
+            self.assertTrue(emb.unload())
+            mock_gc.assert_called_once()
+            self.assertIsNone(emb._session)
+            self.assertFalse(emb._ready)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -118,9 +118,17 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
     def switch_embedder(self, new_embedder: Any, *, create_backup: bool = True) -> Dict[str, Any]:
         """Swaps the active embedder and atomically migrates vector indexes if model_id changed."""
+        previous_embedder = self.embedding_fn
         self.unload_embedder()
         self.embedding_fn = new_embedder
-        return self.sync_embedding_schema_if_needed(create_backup=create_backup)
+        try:
+            return self.sync_embedding_schema_if_needed(create_backup=create_backup)
+        except Exception:
+            self.unload_embedder()
+            self.embedding_fn = previous_embedder
+            with self._embed_lock:
+                self._embed_cache.clear()
+            raise
 
     def _embed_texts(self, texts: Sequence[str]) -> List[List[float]]:
         if not texts or self.embedding_fn is None:

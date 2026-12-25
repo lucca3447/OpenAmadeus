@@ -224,6 +224,67 @@ class TestContradictionsAndSlots(unittest.TestCase):
             self.assertTrue(cog_flags["conn-cog-local"])
             self.assertFalse(cog_flags["conn-voice-groq"])
 
+    def test_catalog_refresh_preserves_cognitive_slot_and_auto_clears_it(self):
+        from app.api.v1.endpoints.llm import LlmCatalogRequest, llm_catalog
+
+        conns = [
+            LlmConnectionInput(
+                id="conn-voice-groq",
+                label="Groq Voice Fast",
+                codec="openai",
+                baseUrl="https://api.groq.com/openai/v1",
+                apiKey="gsk_voice_test_key_1234567890",
+                model="llama-3.3-70b-versatile",
+                enabled=True,
+                presetId="groq",
+            ),
+            LlmConnectionInput(
+                id="conn-cog-local",
+                label="Local Cognitive Qwen",
+                codec="openai",
+                baseUrl="http://127.0.0.1:11434/v1",
+                apiKey="",
+                model="qwen3:8b",
+                enabled=True,
+                presetId="ollama",
+            ),
+        ]
+
+        async def _fake_validate(url: str, codec: str = "openai"):
+            return url.rstrip("/"), None
+
+        async def _fake_catalog_snap(_client, _targets, force_refresh=False):
+            return {"ok": True, "connections": [], "models": []}
+
+        with patch("app.services.llm.registry.normalize_and_validate_base_url", side_effect=_fake_validate), \
+             patch("app.api.v1.endpoints.llm.normalize_and_validate_base_url", side_effect=_fake_validate), \
+             patch("app.api.v1.endpoints.llm.build_catalog_snapshot", side_effect=_fake_catalog_snap), \
+             patch.dict("os.environ", {"AMADEUS_BG_PROVIDER": "auto"}, clear=False):
+            pinned_req = ChatRequest(
+                message="Pin slot",
+                selectedConnectionId="conn-voice-groq",
+                cognitiveConnectionId="conn-cog-local",
+                llmConnections=conns,
+            )
+            asyncio.run(resolve_connection_targets(pinned_req, remember_runtime=True))
+            self.assertEqual(runtime_connections.get_cognitive_connection_id(), "conn-cog-local")
+
+            # Refreshing /api/llm/catalog must not wipe the pinned cognitive slot
+            asyncio.run(llm_catalog(LlmCatalogRequest(connections=conns, forceRefresh=False)))
+            self.assertEqual(runtime_connections.get_cognitive_connection_id(), "conn-cog-local")
+
+            # Returning to Auto (cognitiveConnectionId omitted/None) explicitly clears the slot
+            auto_req = ChatRequest(
+                message="Back to auto",
+                selectedConnectionId="conn-voice-groq",
+                cognitiveConnectionId=None,
+                llmConnections=conns,
+            )
+            asyncio.run(resolve_connection_targets(auto_req, remember_runtime=True))
+            self.assertIsNone(runtime_connections.get_cognitive_connection_id())
+            bg_targets = _build_bg_targets()
+            self.assertEqual(bg_targets[0][0].connection_id, "conn-voice-groq")
+
 
 if __name__ == "__main__":
     unittest.main()

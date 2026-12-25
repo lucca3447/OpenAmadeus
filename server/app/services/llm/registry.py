@@ -462,6 +462,9 @@ class ConnectionHealthRegistry:
 connection_health = ConnectionHealthRegistry()
 
 
+_UNSET: Any = object()
+
+
 class RuntimeConnectionRegistry:
     """In-memory snapshot of SSRF-validated UI LLM connections for background tasks (never persisted to disk)."""
 
@@ -481,7 +484,7 @@ class RuntimeConnectionRegistry:
         self,
         targets: Sequence[ProviderTarget],
         *,
-        cognitive_connection_id: Optional[str] = None,
+        cognitive_connection_id: Any = _UNSET,
     ) -> None:
         deduped: List[ProviderTarget] = []
         seen: set[Tuple[str, str, str]] = set()
@@ -493,10 +496,10 @@ class RuntimeConnectionRegistry:
             deduped.append(t)
         if not deduped:
             return
-        clean_cog_id = (cognitive_connection_id or "").strip() or None
         with self._lock:
             self._targets = deduped
-            self._cognitive_connection_id = clean_cog_id
+            if cognitive_connection_id is not _UNSET:
+                self._cognitive_connection_id = (str(cognitive_connection_id or "")).strip() or None
 
     def get_cognitive_connection_id(self) -> Optional[str]:
         with self._lock:
