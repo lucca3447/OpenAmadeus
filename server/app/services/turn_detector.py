@@ -17,6 +17,7 @@ import numpy as np
 
 from app.core import config as app_config
 from app.core.config import WEIGHTS_DIR
+from app.core.execution_policy import WorkloadClass, build_ort_session_config
 
 logger = logging.getLogger(__name__)
 
@@ -285,13 +286,14 @@ class SmartTurnDetector:
             try:
                 import onnxruntime as ort
 
-                opts = ort.SessionOptions()
-                opts.inter_op_num_threads = 1
-                opts.intra_op_num_threads = 2
+                providers, opts = build_ort_session_config(
+                    WorkloadClass.TURN_DETECTOR,
+                    ort_module=ort,
+                )
                 session = ort.InferenceSession(
                     str(self.model_path),
                     sess_options=opts,
-                    providers=["CPUExecutionProvider"],
+                    providers=providers,
                 )
                 inputs = session.get_inputs()
                 outputs = session.get_outputs()

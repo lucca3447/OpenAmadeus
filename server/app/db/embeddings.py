@@ -16,6 +16,7 @@ from typing import Any, List, Optional, Sequence
 import numpy as np
 
 from app.core.config import get_weights_dir, get_weights_search_roots
+from app.core.execution_policy import WorkloadClass, build_ort_session_config
 
 logger = logging.getLogger(__name__)
 
@@ -212,9 +213,7 @@ class ONNXMiniLM_L6_V2:
                 if self._explicit_dir is not None
                 else resolve_embedding_model_dir(allow_download=True)
             )
-            so = ort.SessionOptions()
-            so.log_severity_level = 3
-            providers = [p for p in ("CPUExecutionProvider",) if p in ort.get_available_providers()] or None
+            providers, so = build_ort_session_config(WorkloadClass.EMBEDDINGS, ort_module=ort)
             self._session = ort.InferenceSession(str(model_dir / "model.onnx"), sess_options=so, providers=providers)
 
             tok_path = str(model_dir / "tokenizer.json")
