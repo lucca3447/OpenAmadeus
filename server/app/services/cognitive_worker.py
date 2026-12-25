@@ -11,6 +11,7 @@ from app.core.config import (
     COGNITIVE_SWEEP_INTERVAL_SEC,
     CORE_MEMORY_BLOCK_KEYS,
     DEFAULT_PERSONA_ID,
+    MAX_CONTRADICTIONS_PER_CYCLE,
     PERSONA_MEMORY_BLOCK_KEYS,
     SHARED_CORE_MEMORY_KEYS,
     get_cognitive_idle_sec,
@@ -37,7 +38,9 @@ _CONSOLIDATION_SYSTEM_PROMPT = (
     "relationship_notes (how the tone/bond is evolving), current_threads (topics shared with this persona), "
     "open_curiosities (1-3 genuine things this persona is curious to ask or revisit next call), and "
     "last_reflection (a natural, grounded 1-2 sentence first-person diary impression written in this persona's authentic voice — NO anime clichés), "
-    "and (4) up to 8 concrete durable facts about the operator with calibrated confidence (0.0-1.0). "
+    "and (4) up to 8 concrete durable facts about the operator with calibrated confidence (0.0-1.0), "
+    f"and (5) superseded_memory_ids: up to {MAX_CONTRADICTIONS_PER_CYCLE} IDs from ACTIVE LEARNED BELIEFS ONLY when the Operator "
+    "explicitly contradicts or supersedes an outdated personal fact in this session (leave empty when nothing was contradicted; never invent IDs). "
     "STRICT SPEAKER ATTRIBUTION: Populate core_memory_updates and category='user' facts ONLY from what 'Operator:' explicitly stated or confirmed. "
     "NEVER attribute the Assistant/Persona's own replies, opinions, tastes, jokes, suggestions, or fictional lore to the Operator; "
     "if recording a shared conversation moment or something the Assistant said, use category='relationship' or 'anecdote' and name who said it. "
@@ -52,6 +55,7 @@ def _build_consolidation_prompt(
     prior_summary: str,
     persona_id: str = DEFAULT_PERSONA_ID,
     persona_snapshot: Optional[Dict[str, Dict[str, Any]]] = None,
+    active_learned_beliefs: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     pid = resolve_persona_id(persona_id)
     try:
@@ -84,6 +88,18 @@ def _build_consolidation_prompt(
 
     if prior_summary:
         sections.append(f"PREVIOUS SESSION SUMMARY:\n{prior_summary}")
+
+    if active_learned_beliefs:
+        belief_lines = [
+            f"- [{b['id']}] {str(b.get('title') or '').strip()}: {str(b.get('content') or '').strip()[:160]}"
+            for b in active_learned_beliefs[:20]
+            if b.get("id") and b.get("source", "learned") == "learned"
+        ]
+        if belief_lines:
+            sections.append(
+                f"ACTIVE LEARNED BELIEFS (only expire IDs from this list if clearly contradicted by the Operator; max {MAX_CONTRADICTIONS_PER_CYCLE}):\n"
+                + "\n".join(belief_lines)
+            )
 
     recent = dialogue[-24:]
     transcript_lines = []
@@ -291,7 +307,7 @@ class CognitiveWorker:
                 {"session_id": session_id, "reason": reason, "status": "noop", "provider": "circuit_open"}
             )
 
-        def _load_state() -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        def _load_state() -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
             with self._store.connection_scope():
                 sess_state = self._store.get_session_consolidation_state(session_id)
                 pid = resolve_persona_id(sess_state.get("personaId"))
@@ -300,13 +316,18 @@ class CognitiveWorker:
                     if hasattr(self._store, "get_persona_memory_snapshot")
                     else {}
                 )
+                learned_beliefs: List[Dict[str, Any]] = []
+                if hasattr(self._store, "get_all_memories"):
+                    all_mems = self._store.get_all_memories(persona_id=pid)
+                    learned_beliefs = [m for m in all_mems if (m.get("source") or "") == "learned"][-20:]
                 return (
                     sess_state,
                     self._store.get_core_memory_snapshot(),
                     p_snap,
+                    learned_beliefs,
                 )
 
-        state, core_snapshot, persona_snapshot = await asyncio.to_thread(_load_state)
+        state, core_snapshot, persona_snapshot, active_learned = await asyncio.to_thread(_load_state)
         if not state.get("exists"):
             return self._metrics.record_cognitive_job(
                 {"session_id": session_id, "reason": reason, "status": "noop", "provider": "local"}
@@ -335,6 +356,7 @@ class CognitiveWorker:
             state.get("contextSummary") or "",
             persona_id=session_persona_id,
             persona_snapshot=persona_snapshot,
+            active_learned_beliefs=active_learned,
         )
         res = await self._complete_fn(
             prompt,
@@ -397,13 +419,29 @@ class CognitiveWorker:
             else {}
         )
         facts_to_save = [f for f in consolidation.facts if f.confidence >= _MIN_FACT_CONFIDENCE]
+        allowed_learned_ids = {
+            str(b["id"]) for b in active_learned if b.get("id") and (b.get("source") or "") == "learned"
+        }
+        requested_expiry_ids = [
+            mid
+            for mid in (getattr(consolidation, "superseded_memory_ids", None) or [])
+            if mid in allowed_learned_ids
+        ][:MAX_CONTRADICTIONS_PER_CYCLE]
 
-        def _persist_consolidation() -> int:
+        def _persist_consolidation() -> Tuple[int, int]:
             with self._store.connection_scope():
                 if patch_dict:
                     self._store.apply_core_memory_patch(patch_dict)
                 if persona_patch_dict and hasattr(self._store, "apply_persona_memory_patch"):
                     self._store.apply_persona_memory_patch(session_persona_id, persona_patch_dict)
+                expired_count = 0
+                if requested_expiry_ids and hasattr(self._store, "expire_learned_memories"):
+                    expired_ids = self._store.expire_learned_memories(
+                        session_persona_id,
+                        requested_expiry_ids,
+                        max_expirations=MAX_CONTRADICTIONS_PER_CYCLE,
+                    )
+                    expired_count = len(expired_ids)
                 saved = 0
                 for fact in facts_to_save:
                     try:
@@ -434,9 +472,9 @@ class CognitiveWorker:
                         cur_affect = self._store.get_affect_state(session_persona_id)
                         updated_affect = apply_consolidation_rapport(cur_affect, saved)
                         self._store.save_affect_state(updated_affect, session_persona_id)
-                return saved
+                return saved, expired_count
 
-        saved_count = await asyncio.to_thread(_persist_consolidation)
+        saved_count, expired_count = await asyncio.to_thread(_persist_consolidation)
         self._session_backoff.pop(session_id, None)
         self._consecutive_failures = 0
         self._circuit_open_until = 0.0
@@ -459,6 +497,7 @@ class CognitiveWorker:
                 "schema_retries": res.schema_retries,
                 "failovers": res.failovers,
                 "facts_saved": saved_count,
+                "facts_expired": expired_count,
                 "core_blocks_updated": len(patch_dict),
                 "persona_blocks_updated": len(persona_patch_dict),
             }

@@ -18,6 +18,7 @@ from app.core.config import (
     EXEMPLAR_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE_BY_MODEL,
     FTS_TRIGRAM_SCHEMA_VERSION,
+    MAX_CONTRADICTIONS_PER_CYCLE,
     MEMORY_MAX_DISTANCE,
     MEMORY_MAX_DISTANCE_BY_MODEL,
     SQLITE_PATH,
@@ -1101,6 +1102,64 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 delete_memory_vecs(conn, [memory_id])
                 conn.commit()
         return True
+
+    def expire_learned_memories(
+        self,
+        persona_id: Optional[str],
+        memory_ids: Sequence[str],
+        *,
+        max_expirations: int = MAX_CONTRADICTIONS_PER_CYCLE,
+    ) -> List[str]:
+        """Non-destructively expires contradicted learned beliefs (strictly blocks canonical memories).
+
+        Sets `valid_to = now` and removes expired IDs from FTS5 (`unicode61` + `trigram`) and
+        `memories_vec` while keeping historical rows intact for point-in-time (`as_of`) queries.
+        """
+        cap = max(0, min(int(max_expirations), MAX_CONTRADICTIONS_PER_CYCLE))
+        if cap == 0 or not memory_ids:
+            return []
+
+        pid = resolve_persona_id(persona_id)
+        candidates: List[str] = []
+        seen: set[str] = set()
+        for raw_id in memory_ids:
+            mid = str(raw_id or "").strip()
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            candidates.append(mid)
+        if not candidates:
+            return []
+
+        now = time.time()
+        expired: List[str] = []
+        with self._write_lock:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                for mid in candidates:
+                    if len(expired) >= cap:
+                        break
+                    # Trust boundary: only active 'learned' memories belonging to this persona may expire.
+                    row = conn.execute(
+                        "SELECT id, valid_from FROM memories "
+                        "WHERE id = ? AND persona_id = ? AND source = 'learned' AND valid_to IS NULL LIMIT 1",
+                        (mid, pid),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    valid_from = float(row["valid_from"] or now)
+                    eff_valid_to = max(now, valid_from + 1e-4)
+                    conn.execute(
+                        "UPDATE memories SET valid_to = ? "
+                        "WHERE id = ? AND persona_id = ? AND source = 'learned' AND valid_to IS NULL",
+                        (eff_valid_to, mid, pid),
+                    )
+                    expired.append(mid)
+                if expired:
+                    self._delete_fts_ids(conn, expired)
+                    delete_memory_vecs(conn, expired)
+                conn.commit()
+        return expired
 
     def get_counts(self) -> tuple[int, int]:
         with self._conn() as conn:

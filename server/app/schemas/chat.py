@@ -147,6 +147,7 @@ class ChatRequest(BaseModel):
     llmConfig: Optional[LLMRequestConfig] = None
     llmConnections: List[LlmConnectionInput] = Field(default_factory=list, max_length=20)
     selectedConnectionId: Optional[str] = Field(default=None, max_length=80)
+    cognitiveConnectionId: Optional[str] = Field(default=None, max_length=80)
     history: List[HistoryTurn] = Field(default_factory=list)
     selectedModel: Optional[str] = None
     allowModelFallback: Optional[bool] = True

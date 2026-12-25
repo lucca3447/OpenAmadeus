@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.core.config import (
     CORE_MEMORY_BLOCK_KEYS,
     CORE_MEMORY_MAX_BLOCK_CHARS,
+    MAX_CONTRADICTIONS_PER_CYCLE,
     PERSONA_MEMORY_BLOCK_KEYS,
 )
 
@@ -156,6 +157,14 @@ class SleepTimeConsolidation(BaseModel):
     core_memory_updates: CoreMemoryPatch = Field(default_factory=CoreMemoryPatch)
     persona_memory_updates: PersonaMemoryPatch = Field(default_factory=PersonaMemoryPatch)
     facts: List[ExtractedFact] = Field(default_factory=list, max_length=8)
+    superseded_memory_ids: List[str] = Field(
+        default_factory=list,
+        max_length=MAX_CONTRADICTIONS_PER_CYCLE,
+        description=(
+            "IDs from ACTIVE LEARNED BELIEFS explicitly contradicted or invalidated by the Operator "
+            "during this session (max 4; never include canonical memories)."
+        ),
+    )
 
     @field_validator("session_summary", mode="before")
     @classmethod
@@ -175,3 +184,26 @@ class SleepTimeConsolidation(BaseModel):
         if isinstance(value, list):
             return value[:8]
         return value
+
+    @field_validator("superseded_memory_ids", mode="before")
+    @classmethod
+    def _sanitize_superseded_ids(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw = [value]
+        elif isinstance(value, list):
+            raw = value
+        else:
+            return []
+        out: List[str] = []
+        seen = set()
+        for item in raw:
+            clean = _clean_text(item, 80)
+            if not clean or clean in seen:
+                continue
+            seen.add(clean)
+            out.append(clean)
+            if len(out) >= MAX_CONTRADICTIONS_PER_CYCLE:
+                break
+        return out

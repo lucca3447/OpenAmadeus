@@ -220,6 +220,7 @@ class MetricsRegistry:
             "schema_retries": int(event.get("schema_retries") or 0),
             "failovers": int(event.get("failovers") or 0),
             "facts_saved": int(event.get("facts_saved") or 0),
+            "facts_expired": int(event.get("facts_expired") or 0),
             "core_blocks_updated": int(event.get("core_blocks_updated") or 0),
             "error": event.get("error"),
         }
