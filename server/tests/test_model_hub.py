@@ -38,6 +38,8 @@ class TestModelHubAndEngines(unittest.TestCase):
             {
                 "kokoro_onnx",
                 "qwen3-tts-gpu",
+                "parakeet_tdt_v3_int8",
+                "moonshine_base_en_int8",
                 "whisper_local",
                 "lipsync_2d",
                 "depth_anything_v2_small",
@@ -324,6 +326,8 @@ class TestModelHubAndEngines(unittest.TestCase):
                     {
                         "kokoro_onnx",
                         "qwen3-tts-gpu",
+                        "parakeet_tdt_v3_int8",
+                        "moonshine_base_en_int8",
                         "whisper_local",
                         "lipsync_2d",
                         "depth_anything_v2_small",
@@ -934,6 +938,63 @@ class TestModelHubAndEngines(unittest.TestCase):
                 model_hub._run_install_job(job_install, item, repair=False)
                 mock_unload.assert_not_called()
                 self.assertEqual(len(events), len(item.files))
+
+    def test_stt_sherpa_packs_pinned_sha256_and_non_mit_blocklist(self):
+        for item_id in (model_hub.PARAKEET_TDT_V3_ITEM_ID, model_hub.MOONSHINE_BASE_EN_ITEM_ID):
+            self.assertIn(item_id, model_hub.MODEL_HUB_CATALOG)
+            item = model_hub.MODEL_HUB_CATALOG[item_id]
+            self.assertEqual(item.tier, "stt")
+            self.assertIn("sherpa-onnx", item.core_pip_packages)
+            self.assertGreaterEqual(len(item.files), 4)
+            for f in item.files:
+                self.assertIsNotNone(f.sha256, f"Missing SHA-256 for {item_id}:{f.rel_dest}")
+                self.assertEqual(len(f.sha256 or ""), 64)
+                model_hub.validate_weight_filename_safe(f.rel_dest)
+
+        # .txt allowed for sherpa-onnx tokens.txt, pickle extensions still blocked
+        model_hub.validate_weight_filename_safe("stt/parakeet-tdt-0.6b-v3-int8/tokens.txt")
+        with self.assertRaises(ValueError):
+            model_hub.validate_weight_filename_safe("stt/bad/model.pkl")
+
+        # Non-MIT Moonshine legacy checkpoints & FunASR SenseVoice explicitly blocked
+        for blocked in (
+            "stt/moonshine-tiny-ja/encode.onnx",
+            "stt/moonshine-base-zh/encode.onnx",
+            "stt/moonshine-community/model.onnx",
+            "stt/sense-voice-small/model.onnx",
+        ):
+            with self.assertRaises(ValueError):
+                model_hub.validate_weight_filename_safe(blocked)
+
+    def test_stt_sherpa_repair_and_uninstall_unload_local_stt_before_file_ops(self):
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.PARAKEET_TDT_V3_ITEM_ID]
+        events = []
+
+        def _fake_unload():
+            events.append("unload")
+            return True
+
+        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None):
+            events.append(f"download:{dest.name}")
+            return dest
+
+        fake_usage = MagicMock(free=20 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(config, "get_weights_dir", return_value=Path(tmp)), \
+                 patch.object(config, "get_weights_search_roots", return_value=[Path(tmp)]), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(model_hub, "_missing_pip_packages", return_value=()), \
+                 patch.object(model_hub.LocalSTTService, "unload", side_effect=_fake_unload) as mock_unload, \
+                 patch.object(model_hub, "download_file_atomic", side_effect=_fake_download):
+                job_repair = model_hub.HubJob(job_id="j_pk_repair", item_id=item.id)
+                model_hub._run_install_job(job_repair, item, repair=True)
+                mock_unload.assert_called_once()
+                self.assertEqual(events[0], "unload")
+                self.assertEqual(len(events), 1 + len(item.files))
+
+                mock_unload.reset_mock()
+                model_hub.delete_item_weights(item.id)
+                mock_unload.assert_called_once()
 
 
 if __name__ == "__main__":

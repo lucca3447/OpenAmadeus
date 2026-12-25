@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import datetime
+import gc
 import hashlib
 import importlib.util
 import json
@@ -56,8 +57,18 @@ CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
 RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
 CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
 MULTILINGUAL_E5_ITEM_ID = "multilingual_e5_small"
+PARAKEET_TDT_V3_ITEM_ID = "parakeet_tdt_v3_int8"
+MOONSHINE_BASE_EN_ITEM_ID = "moonshine_base_en_int8"
 _E5_SMALL_COMMIT = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 _E5_SMALL_HF_BASE = f"https://huggingface.co/Xenova/multilingual-e5-small/resolve/{_E5_SMALL_COMMIT}"
+_PARAKEET_TDT_V3_COMMIT = "1b9656b62082e659d631466eedad15e7fa75b2e0"
+_PARAKEET_TDT_V3_HF_BASE = (
+    f"https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/{_PARAKEET_TDT_V3_COMMIT}"
+)
+_MOONSHINE_BASE_EN_COMMIT = "052b0798ad1bf046a140fdd4efcd9426530fa3f5"
+_MOONSHINE_BASE_EN_HF_BASE = (
+    f"https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/{_MOONSHINE_BASE_EN_COMMIT}"
+)
 _CALLABLE_LIPSYNC_COMMIT = "08a9b3c6e31ee67f2362f2c4afc4666133f44c82"
 _CALLABLE_LIPSYNC_RAW_BASE = (
     f"https://raw.githubusercontent.com/callabledev/callable-lipsync/{_CALLABLE_LIPSYNC_COMMIT}/models"
@@ -71,7 +82,7 @@ QWEN_RECOMMENDED_VRAM_MB = 6000
 _SAFE_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 # ADR-08 Zero-pickle allowlist & explicit non-OSI / non-commercial blocklist
-ALLOWED_WEIGHT_EXTENSIONS = frozenset({".onnx", ".safetensors", ".gguf", ".tflite", ".task", ".qvoice", ".bin", ".json"})
+ALLOWED_WEIGHT_EXTENSIONS = frozenset({".onnx", ".safetensors", ".gguf", ".tflite", ".task", ".qvoice", ".bin", ".json", ".txt"})
 BLOCKED_PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"})
 BLOCKED_SUPPLY_CHAIN_TOKENS = (
     "rapidocrlite",
@@ -90,6 +101,14 @@ BLOCKED_SUPPLY_CHAIN_TOKENS = (
     "insightface",
     "buffalo_l",
     "antelopev2",
+    "moonshine-tiny-ja",
+    "moonshine-base-ja",
+    "moonshine-tiny-zh",
+    "moonshine-base-zh",
+    "moonshine-tiny-ko",
+    "moonshine-community",
+    "sensevoice",
+    "sense-voice",
 )
 
 _ALLOWED_EXACT_HOSTS = frozenset({
@@ -163,11 +182,78 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         min_vram_mb=QWEN_MIN_VRAM_MB,
         recommended_vram_mb=QWEN_RECOMMENDED_VRAM_MB,
     ),
+    PARAKEET_TDT_V3_ITEM_ID: HubCatalogItem(
+        id=PARAKEET_TDT_V3_ITEM_ID,
+        tier="stt",
+        size_mb=642,
+        languages=("pt", "en"),
+        weight_subdir="stt/parakeet-tdt-0.6b-v3-int8",
+        requires_gpu=False,
+        core_pip_packages=("sherpa-onnx",),
+        files=(
+            HubDownloadFile(
+                url=f"{_PARAKEET_TDT_V3_HF_BASE}/encoder.int8.onnx",
+                rel_dest="stt/parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx",
+                sha256="75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f",
+            ),
+            HubDownloadFile(
+                url=f"{_PARAKEET_TDT_V3_HF_BASE}/decoder.int8.onnx",
+                rel_dest="stt/parakeet-tdt-0.6b-v3-int8/decoder.int8.onnx",
+                sha256="0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+            ),
+            HubDownloadFile(
+                url=f"{_PARAKEET_TDT_V3_HF_BASE}/joiner.int8.onnx",
+                rel_dest="stt/parakeet-tdt-0.6b-v3-int8/joiner.int8.onnx",
+                sha256="cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+            ),
+            HubDownloadFile(
+                url=f"{_PARAKEET_TDT_V3_HF_BASE}/tokens.txt",
+                rel_dest="stt/parakeet-tdt-0.6b-v3-int8/tokens.txt",
+                sha256="d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            ),
+        ),
+    ),
+    MOONSHINE_BASE_EN_ITEM_ID: HubCatalogItem(
+        id=MOONSHINE_BASE_EN_ITEM_ID,
+        tier="stt",
+        size_mb=274,
+        languages=("en",),
+        weight_subdir="stt/moonshine-base-en-int8",
+        requires_gpu=False,
+        core_pip_packages=("sherpa-onnx",),
+        files=(
+            HubDownloadFile(
+                url=f"{_MOONSHINE_BASE_EN_HF_BASE}/preprocess.onnx",
+                rel_dest="stt/moonshine-base-en-int8/preprocess.onnx",
+                sha256="ffa630d395c5ccf76f5d4954be5b882df76aaf6491519ec01fd82ea7a3819fb2",
+            ),
+            HubDownloadFile(
+                url=f"{_MOONSHINE_BASE_EN_HF_BASE}/encode.int8.onnx",
+                rel_dest="stt/moonshine-base-en-int8/encode.int8.onnx",
+                sha256="7e38770f776f2e5583a53b052936005df2ba5c833d7e09c2a5fd796b94bf73e2",
+            ),
+            HubDownloadFile(
+                url=f"{_MOONSHINE_BASE_EN_HF_BASE}/uncached_decode.int8.onnx",
+                rel_dest="stt/moonshine-base-en-int8/uncached_decode.int8.onnx",
+                sha256="c01f4b35093bcac20d352d23a75a539e772964579f9d024a90e5e6f09cae9987",
+            ),
+            HubDownloadFile(
+                url=f"{_MOONSHINE_BASE_EN_HF_BASE}/cached_decode.int8.onnx",
+                rel_dest="stt/moonshine-base-en-int8/cached_decode.int8.onnx",
+                sha256="2db74e51cedf64a8b1be3c8192e0bb5e4923af0e90bd9e87f8e8771873f8ea03",
+            ),
+            HubDownloadFile(
+                url=f"{_MOONSHINE_BASE_EN_HF_BASE}/tokens.txt",
+                rel_dest="stt/moonshine-base-en-int8/tokens.txt",
+                sha256="1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea",
+            ),
+        ),
+    ),
     "whisper_local": HubCatalogItem(
         id="whisper_local",
         tier="stt",
         size_mb=465,
-        languages=("pt", "en", "ja"),
+        languages=("pt", "en", "ja", "zh"),
         weight_subdir="faster_whisper",
         core_pip_packages=("faster-whisper",),
         whisper_model_size="small",
@@ -705,6 +791,32 @@ def is_multilingual_e5_installed() -> bool:
     return all(resolve_hub_item_file(MULTILINGUAL_E5_ITEM_ID, i) is not None for i in range(len(item.files)))
 
 
+def _resolve_complete_item_dir(item_id: str) -> Optional[Path]:
+    item = MODEL_HUB_CATALOG.get(item_id)
+    if not item or not item.files:
+        return None
+    resolved = [resolve_hub_item_file(item_id, i) for i in range(len(item.files))]
+    if any(p is None for p in resolved):
+        return None
+    return resolved[0].parent if resolved[0] is not None else None
+
+
+def get_parakeet_model_dir() -> Optional[Path]:
+    return _resolve_complete_item_dir(PARAKEET_TDT_V3_ITEM_ID)
+
+
+def get_moonshine_model_dir() -> Optional[Path]:
+    return _resolve_complete_item_dir(MOONSHINE_BASE_EN_ITEM_ID)
+
+
+def is_parakeet_installed() -> bool:
+    return get_parakeet_model_dir() is not None and importlib.util.find_spec("sherpa_onnx") is not None
+
+
+def is_moonshine_en_installed() -> bool:
+    return get_moonshine_model_dir() is not None and importlib.util.find_spec("sherpa_onnx") is not None
+
+
 def get_callable_lipsync_asset_path(subdir: str, filename: str) -> Optional[Path]:
     """Resolves a callable-lipsync model file strictly inside WEIGHTS_DIR/callable_lipsync/{tiny,arkit}."""
     if subdir not in ("tiny", "arkit") or not _SAFE_ASSET_FILENAME_RE.match(filename or ""):
@@ -726,6 +838,10 @@ def is_item_installed(item_id: str) -> bool:
         return read_qwen_ready_manifest() is not None
     if item_id == "whisper_local":
         return LocalSTTService.is_available()
+    if item_id == PARAKEET_TDT_V3_ITEM_ID:
+        return is_parakeet_installed()
+    if item_id == MOONSHINE_BASE_EN_ITEM_ID:
+        return is_moonshine_en_installed()
     if item_id == LIPSYNC_2D_ITEM_ID:
         return get_lipsync_2d_model_path() is not None
     if item_id == DEPTH_ANYTHING_ITEM_ID:
@@ -1427,6 +1543,13 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
             memory_store.unload_embedder()
         except Exception:
             pass
+    elif repair and item.id in ("whisper_local", PARAKEET_TDT_V3_ITEM_ID, MOONSHINE_BASE_EN_ITEM_ID):
+        # Release active sherpa-onnx / CTranslate2 file handles before overwriting on Windows.
+        try:
+            LocalSTTService.unload()
+            gc.collect()
+        except Exception:
+            pass
 
     if item.files:
         job.stage = "downloading"
@@ -1562,8 +1685,9 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
     # Release open OS/mmap file handles before rmtree on Windows.
     if item_id == "kokoro_onnx":
         KokoroTTSManager.unload()
-    elif item_id == "whisper_local":
+    elif item_id in ("whisper_local", PARAKEET_TDT_V3_ITEM_ID, MOONSHINE_BASE_EN_ITEM_ID):
         LocalSTTService.unload()
+        gc.collect()
     elif item_id == QWEN_GPU_ITEM_ID:
         from app.services.qwen_tts.qwen_manager import QwenTTSManager
         QwenTTSManager.shutdown_sync()

@@ -21,6 +21,7 @@ tzdata>=2024.1
 kokoro-onnx>=0.4.9
 espeakng-loader>=0.2.4
 faster-whisper>=1.1.0
+sherpa-onnx>=2.0.0
 soundfile>=0.12.1
 
 # Windows Canal A zero-token CPU perception stack (~1.4 MB total, 100% MIT/Apache-2.0, zero OpenCV/PyTorch)

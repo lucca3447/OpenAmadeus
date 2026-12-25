@@ -27,6 +27,9 @@ OpenAmadeus Companion is licensed under **AGPL-3.0-or-later**. All bundled runti
 | `callable-lipsync` (vendored JS + ONNX) | `Apache-2.0` | CPU/WASM real-time ARKit-52 speech-to-face lip-sync |
 | `Depth-Anything-V2 Small` (ONNX INT8) | `Apache-2.0` | On-demand CPU depth map generation for 2.5D sprites |
 | `Kokoro-ONNX` & `espeakng-loader` | `Apache-2.0` / `GPL-3.0-or-later` | Local CPU trilingual TTS |
-| `faster-whisper` (`CTranslate2`) | `MIT` | Local CPU speech-to-text |
+| `faster-whisper` (`CTranslate2`) | `MIT` | Local CPU speech-to-text (JA/ZH primary & universal fallback) |
+| `sherpa-onnx` (`sherpa-onnx-core`) | `Apache-2.0` | Unified local CPU ONNX runtime for Parakeet TDT, Moonshine EN, KeywordSpotter & Pocket TTS |
+| `NVIDIA NeMo Parakeet TDT 0.6B v3` (`sherpa-onnx` INT8) | `CC-BY-4.0` | Opt-in local CPU speech-to-text for PT/EN (Model Hub, SHA-256 verified) |
+| `Useful Sensors Moonshine Base EN` (`sherpa-onnx` INT8) | `MIT` | Opt-in low-latency local CPU speech-to-text for EN (Model Hub, SHA-256 verified) |
 | `Kreuzberg` | `MIT` | Multi-format CPU document ingestion |
 | `sqlite-vec` | `MIT` / `Apache-2.0` | Local SQLite vector search |
