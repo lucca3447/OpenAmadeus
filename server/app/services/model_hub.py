@@ -23,8 +23,11 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -59,6 +62,8 @@ CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
 MULTILINGUAL_E5_ITEM_ID = "multilingual_e5_small"
 PARAKEET_TDT_V3_ITEM_ID = "parakeet_tdt_v3_int8"
 MOONSHINE_BASE_EN_ITEM_ID = "moonshine_base_en_int8"
+KWS_ZIPFORMER_EN_ITEM_ID = "kws_zipformer_en_int8"
+POCKET_TTS_EN_ITEM_ID = "pocket_tts_en_int8"
 _E5_SMALL_COMMIT = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 _E5_SMALL_HF_BASE = f"https://huggingface.co/Xenova/multilingual-e5-small/resolve/{_E5_SMALL_COMMIT}"
 _PARAKEET_TDT_V3_COMMIT = "1b9656b62082e659d631466eedad15e7fa75b2e0"
@@ -68,6 +73,44 @@ _PARAKEET_TDT_V3_HF_BASE = (
 _MOONSHINE_BASE_EN_COMMIT = "052b0798ad1bf046a140fdd4efcd9426530fa3f5"
 _MOONSHINE_BASE_EN_HF_BASE = (
     f"https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/{_MOONSHINE_BASE_EN_COMMIT}"
+)
+_POCKET_TTS_EN_COMMIT = "4145e1e8ec6c81dc73a28641c6ab031ab57ea5b3"
+_POCKET_TTS_EN_HF_BASE = (
+    f"https://huggingface.co/csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26/resolve/{_POCKET_TTS_EN_COMMIT}"
+)
+_KWS_ZIPFORMER_EN_ARCHIVE_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/"
+    "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
+)
+_KWS_ZIPFORMER_EN_ARCHIVE_SHA256 = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
+_KWS_ZIPFORMER_EN_MAX_EXTRACTED_BYTES = 25 * 1024 * 1024
+_KWS_ZIPFORMER_EN_ARCHIVE_PREFIX = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+_KWS_ZIPFORMER_EN_EXTRACT_ALLOWLIST: Dict[str, Tuple[str, str]] = {
+    f"{_KWS_ZIPFORMER_EN_ARCHIVE_PREFIX}/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx": (
+        "encoder.int8.onnx",
+        "1e721676515bcd42a186979733981213c66c80db680e1cc582dfedf3be76e678",
+    ),
+    f"{_KWS_ZIPFORMER_EN_ARCHIVE_PREFIX}/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx": (
+        "decoder.int8.onnx",
+        "e40ff43297abe815e8898494c17e71bba2152d9d40fa3eb803f75d0f7533329a",
+    ),
+    f"{_KWS_ZIPFORMER_EN_ARCHIVE_PREFIX}/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx": (
+        "joiner.int8.onnx",
+        "eae9da0c7e1e6c6a3f4cc42d167899c388f6c6701b94cb96320e4f55df79624c",
+    ),
+    f"{_KWS_ZIPFORMER_EN_ARCHIVE_PREFIX}/tokens.txt": (
+        "tokens.txt",
+        "fd2ded4050a55d2b1578870ba8697d02371980217806b7558bd0a5cc60f3ba53",
+    ),
+}
+_KWS_ZIPFORMER_EN_BPE_MODEL_MEMBER = f"{_KWS_ZIPFORMER_EN_ARCHIVE_PREFIX}/bpe.model"
+_KWS_ZIPFORMER_EN_BPE_MODEL_SHA256 = "c8a2a0129c4ab8e463164c142f82d25649661b122c8cd0b7aab5c9e80b90ad24"
+_KWS_ZIPFORMER_EN_REQUIRED_FILES = (
+    "encoder.int8.onnx",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+    "bpe.vocab",
 )
 _CALLABLE_LIPSYNC_COMMIT = "08a9b3c6e31ee67f2362f2c4afc4666133f44c82"
 _CALLABLE_LIPSYNC_RAW_BASE = (
@@ -82,7 +125,7 @@ QWEN_RECOMMENDED_VRAM_MB = 6000
 _SAFE_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 # ADR-08 Zero-pickle allowlist & explicit non-OSI / non-commercial blocklist
-ALLOWED_WEIGHT_EXTENSIONS = frozenset({".onnx", ".safetensors", ".gguf", ".tflite", ".task", ".qvoice", ".bin", ".json", ".txt"})
+ALLOWED_WEIGHT_EXTENSIONS = frozenset({".onnx", ".safetensors", ".gguf", ".tflite", ".task", ".qvoice", ".bin", ".json", ".txt", ".vocab", ".wav"})
 BLOCKED_PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"})
 BLOCKED_SUPPLY_CHAIN_TOKENS = (
     "rapidocrlite",
@@ -157,7 +200,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         id="kokoro_onnx",
         tier="tts",
         size_mb=310,
-        languages=("pt", "en", "ja"),
+        languages=("pt", "en", "ja", "zh"),
         weight_subdir="kokoro_onnx",
         files=(
             HubDownloadFile(
@@ -170,6 +213,57 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
         core_pip_packages=("kokoro-onnx", "espeakng-loader"),
+    ),
+    POCKET_TTS_EN_ITEM_ID: HubCatalogItem(
+        id=POCKET_TTS_EN_ITEM_ID,
+        tier="tts",
+        size_mb=191,
+        languages=("en",),
+        weight_subdir="tts/pocket-tts-en-int8",
+        requires_gpu=False,
+        core_pip_packages=("sherpa-onnx",),
+        files=(
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/lm_flow.int8.onnx",
+                rel_dest="tts/pocket-tts-en-int8/lm_flow.int8.onnx",
+                sha256="8d627d235c44a597da908e1085ebe241cbbe358964c502c5a5063d18851a5529",
+            ),
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/lm_main.int8.onnx",
+                rel_dest="tts/pocket-tts-en-int8/lm_main.int8.onnx",
+                sha256="bfc0c7e7e3d72864fa3bb2ee499f62f21ddc1474b885f5f3ca570f8be73e787e",
+            ),
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/encoder.onnx",
+                rel_dest="tts/pocket-tts-en-int8/encoder.onnx",
+                sha256="e8f2f6d301ffb96e398b138a7dc6d3038622d236044636b73d920bab85890260",
+            ),
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/decoder.int8.onnx",
+                rel_dest="tts/pocket-tts-en-int8/decoder.int8.onnx",
+                sha256="12b0857402d31aead94df19d6783b4350d1f740e811f3a3202c70ad89ae11eea",
+            ),
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/text_conditioner.onnx",
+                rel_dest="tts/pocket-tts-en-int8/text_conditioner.onnx",
+                sha256="0b84e837d7bfaf2c896627b03e3f080320309f37f4fc7df7698c644f7ba5e6b1",
+            ),
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/vocab.json",
+                rel_dest="tts/pocket-tts-en-int8/vocab.json",
+                sha256="6fb646346cf931016f70c4921aab0900ce7a304b893cb02135c74e294abfea01",
+            ),
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/token_scores.json",
+                rel_dest="tts/pocket-tts-en-int8/token_scores.json",
+                sha256="5be2f278caf9b9800741f0fd82bff677f4943ec764c356f907213434b622d958",
+            ),
+            HubDownloadFile(
+                url=f"{_POCKET_TTS_EN_HF_BASE}/test_wavs/bria.wav",
+                rel_dest="tts/pocket-tts-en-int8/default_voice_bria.wav",
+                sha256="4ff24b228cd0e44e9174689ce5c4aa8c00a570554aed39044cb76d9640e6896d",
+            ),
+        ),
     ),
     QWEN_GPU_ITEM_ID: HubCatalogItem(
         id=QWEN_GPU_ITEM_ID,
@@ -248,6 +342,15 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
                 sha256="1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea",
             ),
         ),
+    ),
+    KWS_ZIPFORMER_EN_ITEM_ID: HubCatalogItem(
+        id=KWS_ZIPFORMER_EN_ITEM_ID,
+        tier="stt",
+        size_mb=18,
+        languages=("en", "pt"),
+        weight_subdir="kws/zipformer-gigaspeech-en-int8",
+        requires_gpu=False,
+        core_pip_packages=("sherpa-onnx",),
     ),
     "whisper_local": HubCatalogItem(
         id="whisper_local",
@@ -809,12 +912,38 @@ def get_moonshine_model_dir() -> Optional[Path]:
     return _resolve_complete_item_dir(MOONSHINE_BASE_EN_ITEM_ID)
 
 
+def get_pocket_tts_model_dir() -> Optional[Path]:
+    return _resolve_complete_item_dir(POCKET_TTS_EN_ITEM_ID)
+
+
+def get_kws_en_model_dir() -> Optional[Path]:
+    item = MODEL_HUB_CATALOG.get(KWS_ZIPFORMER_EN_ITEM_ID)
+    if not item:
+        return None
+    for root in config.get_weights_search_roots():
+        root_resolved = root.resolve()
+        cand_dir = (root_resolved / item.weight_subdir).resolve()
+        if not cand_dir.is_relative_to(root_resolved) or not cand_dir.is_dir():
+            continue
+        if all((cand_dir / fname).is_file() for fname in _KWS_ZIPFORMER_EN_REQUIRED_FILES):
+            return cand_dir
+    return None
+
+
 def is_parakeet_installed() -> bool:
     return get_parakeet_model_dir() is not None and importlib.util.find_spec("sherpa_onnx") is not None
 
 
 def is_moonshine_en_installed() -> bool:
     return get_moonshine_model_dir() is not None and importlib.util.find_spec("sherpa_onnx") is not None
+
+
+def is_pocket_tts_en_installed() -> bool:
+    return get_pocket_tts_model_dir() is not None and importlib.util.find_spec("sherpa_onnx") is not None
+
+
+def is_kws_en_installed() -> bool:
+    return get_kws_en_model_dir() is not None and importlib.util.find_spec("sherpa_onnx") is not None
 
 
 def get_callable_lipsync_asset_path(subdir: str, filename: str) -> Optional[Path]:
@@ -842,6 +971,10 @@ def is_item_installed(item_id: str) -> bool:
         return is_parakeet_installed()
     if item_id == MOONSHINE_BASE_EN_ITEM_ID:
         return is_moonshine_en_installed()
+    if item_id == KWS_ZIPFORMER_EN_ITEM_ID:
+        return is_kws_en_installed()
+    if item_id == POCKET_TTS_EN_ITEM_ID:
+        return is_pocket_tts_en_installed()
     if item_id == LIPSYNC_2D_ITEM_ID:
         return get_lipsync_2d_model_path() is not None
     if item_id == DEPTH_ANYTHING_ITEM_ID:
@@ -1022,6 +1155,267 @@ def download_file_atomic(
     _verify_part_sha256(part_path, expected_sha256, dest_path.name)
     os.replace(part_path, dest_path)
     return dest_path
+
+
+def _read_pb_varint(buf: bytes, pos: int) -> Tuple[int, int]:
+    val = 0
+    shift = 0
+    n = len(buf)
+    while True:
+        if pos >= n or shift > 63:
+            raise ValueError("Truncated or malformed protobuf varint in bpe.model.")
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+
+
+def _parse_sp_sentencepiece_entry(msg: bytes) -> Tuple[str, float]:
+    pos = 0
+    n = len(msg)
+    piece = ""
+    score = 0.0
+    while pos < n:
+        tag, pos = _read_pb_varint(msg, pos)
+        field_num = tag >> 3
+        wire_type = tag & 0x07
+        if wire_type == 2:
+            length, pos = _read_pb_varint(msg, pos)
+            if pos + length > n:
+                raise ValueError("Truncated length-delimited field in SentencePiece entry.")
+            raw = msg[pos : pos + length]
+            pos += length
+            if field_num == 1:
+                piece = raw.decode("utf-8")
+        elif wire_type == 5:
+            if pos + 4 > n:
+                raise ValueError("Truncated fixed32 score in SentencePiece entry.")
+            if field_num == 2:
+                score = float(struct.unpack_from("<f", msg, pos)[0])
+            pos += 4
+        elif wire_type == 0:
+            _, pos = _read_pb_varint(msg, pos)
+        elif wire_type == 1:
+            if pos + 8 > n:
+                raise ValueError("Truncated fixed64 field in SentencePiece entry.")
+            pos += 8
+        else:
+            raise ValueError(f"Unsupported protobuf wire type {wire_type} in SentencePiece entry.")
+    return piece, score
+
+
+def extract_bpe_vocab_from_sentencepiece_model(bpe_model_bytes: bytes) -> str:
+    """Extracts `<piece>\\t<score>` lines from a SentencePiece ModelProto without requiring `sentencepiece`."""
+    pos = 0
+    n = len(bpe_model_bytes)
+    pieces: List[Tuple[str, float]] = []
+    while pos < n:
+        tag, pos = _read_pb_varint(bpe_model_bytes, pos)
+        field_num = tag >> 3
+        wire_type = tag & 0x07
+        if wire_type == 2:
+            length, pos = _read_pb_varint(bpe_model_bytes, pos)
+            if pos + length > n:
+                raise ValueError("Truncated length-delimited field in SentencePiece ModelProto.")
+            raw = bpe_model_bytes[pos : pos + length]
+            pos += length
+            if field_num == 1:
+                piece, score = _parse_sp_sentencepiece_entry(raw)
+                if piece:
+                    pieces.append((piece, score))
+        elif wire_type == 0:
+            _, pos = _read_pb_varint(bpe_model_bytes, pos)
+        elif wire_type == 1:
+            if pos + 8 > n:
+                raise ValueError("Truncated fixed64 field in SentencePiece ModelProto.")
+            pos += 8
+        elif wire_type == 5:
+            if pos + 4 > n:
+                raise ValueError("Truncated fixed32 field in SentencePiece ModelProto.")
+            pos += 4
+        else:
+            raise ValueError(f"Unsupported protobuf wire type {wire_type} in SentencePiece ModelProto.")
+
+    if not pieces:
+        raise ValueError("No SentencePiece tokens extracted from bpe.model.")
+    return "".join(f"{piece}\t{score}\n" for piece, score in pieces)
+
+
+def _atomic_write_bytes(dest_path: Path, payload: bytes) -> None:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest_path.stem}_", suffix=".tmp", dir=str(dest_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+        os.replace(tmp_path, dest_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _validate_tar_member_safe(member: tarfile.TarInfo) -> None:
+    raw_name = member.name or ""
+    norm = raw_name.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if norm.startswith("/") or (parts and ":" in parts[0]) or ".." in parts:
+        raise ValueError(f"Unsafe archive member path blocked (zip-slip): {raw_name!r}")
+    if member.issym() or member.islnk():
+        raise ValueError(f"Archive link member blocked (symlink/hardlink): {raw_name!r}")
+    if not member.isdir() and not member.isfile():
+        raise ValueError(f"Special archive member blocked: {raw_name!r}")
+
+
+def extract_kws_archive_safe(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    expected_archive_sha256: str = _KWS_ZIPFORMER_EN_ARCHIVE_SHA256,
+    allowlist: Optional[Dict[str, Tuple[str, str]]] = None,
+    bpe_model_member: str = _KWS_ZIPFORMER_EN_BPE_MODEL_MEMBER,
+    bpe_model_sha256: str = _KWS_ZIPFORMER_EN_BPE_MODEL_SHA256,
+    max_extracted_bytes: int = _KWS_ZIPFORMER_EN_MAX_EXTRACTED_BYTES,
+) -> Path:
+    """Fail-closed SHA-256 verification and allowlist-only extraction for official k2-fsa KWS .tar.bz2."""
+    if not expected_archive_sha256 or len(expected_archive_sha256.strip()) != 64:
+        raise ValueError("Archive extraction requires a pinned 64-char SHA-256 hash.")
+
+    # Verify archive digest BEFORE opening tarfile
+    h_arch = hashlib.sha256()
+    with open(archive_path, "rb") as f:
+        while True:
+            chunk = f.read(256 * 1024)
+            if not chunk:
+                break
+            h_arch.update(chunk)
+    actual_arch = h_arch.hexdigest().lower()
+    if actual_arch != expected_archive_sha256.strip().lower():
+        raise ValueError(
+            f"SHA-256 mismatch for KWS archive {archive_path.name}: "
+            f"expected {expected_archive_sha256.lower()}, got {actual_arch}"
+        )
+
+    eff_allow = allowlist if allowlist is not None else _KWS_ZIPFORMER_EN_EXTRACT_ALLOWLIST
+    dest_resolved = dest_dir.resolve()
+    dest_resolved.mkdir(parents=True, exist_ok=True)
+
+    extracted_payloads: Dict[str, bytes] = {}
+    bpe_model_bytes: Optional[bytes] = None
+    total_extracted = 0
+
+    with tarfile.open(archive_path, mode="r:bz2") as tf:
+        for member in tf.getmembers():
+            _validate_tar_member_safe(member)
+            norm_name = member.name.replace("\\", "/").lstrip("./")
+            is_allow_file = norm_name in eff_allow
+            is_bpe_file = norm_name == bpe_model_member
+            if not is_allow_file and not is_bpe_file:
+                continue
+            if not member.isfile():
+                raise ValueError(f"Expected regular file for allowlisted archive entry: {member.name!r}")
+            if member.size < 0 or total_extracted + member.size > max_extracted_bytes:
+                raise ValueError(f"Archive extraction exceeds max uncompressed limit ({max_extracted_bytes} bytes).")
+
+            extracted_f = tf.extractfile(member)
+            if extracted_f is None:
+                raise ValueError(f"Could not read archive member: {member.name!r}")
+            buf = bytearray()
+            with extracted_f:
+                while True:
+                    chunk = extracted_f.read(64 * 1024)
+                    if not chunk:
+                        break
+                    total_extracted += len(chunk)
+                    if total_extracted > max_extracted_bytes:
+                        raise ValueError(
+                            f"Archive extraction stream exceeded max uncompressed limit ({max_extracted_bytes} bytes)."
+                        )
+                    buf.extend(chunk)
+            payload = bytes(buf)
+
+            if is_allow_file:
+                target_name, expected_sha = eff_allow[norm_name]
+                validate_weight_filename_safe(target_name)
+                actual_sha = hashlib.sha256(payload).hexdigest().lower()
+                if actual_sha != expected_sha.strip().lower():
+                    raise ValueError(
+                        f"SHA-256 mismatch for extracted file {target_name}: "
+                        f"expected {expected_sha.lower()}, got {actual_sha}"
+                    )
+                extracted_payloads[target_name] = payload
+            else:
+                actual_sha = hashlib.sha256(payload).hexdigest().lower()
+                if actual_sha != bpe_model_sha256.strip().lower():
+                    raise ValueError(
+                        f"SHA-256 mismatch for extracted bpe.model: "
+                        f"expected {bpe_model_sha256.lower()}, got {actual_sha}"
+                    )
+                bpe_model_bytes = payload
+
+    missing = [target for _, (target, _) in eff_allow.items() if target not in extracted_payloads]
+    if missing or bpe_model_bytes is None:
+        raise ValueError(
+            f"KWS archive missing required allowlisted files: missing={missing}, has_bpe={bpe_model_bytes is not None}"
+        )
+
+    bpe_vocab_text = extract_bpe_vocab_from_sentencepiece_model(bpe_model_bytes)
+    validate_weight_filename_safe("bpe.vocab")
+    extracted_payloads["bpe.vocab"] = bpe_vocab_text.encode("utf-8")
+
+    for target_name, payload in extracted_payloads.items():
+        target_path = (dest_resolved / target_name).resolve()
+        if not target_path.is_relative_to(dest_resolved):
+            raise ValueError(f"Extracted destination outside KWS directory blocked: {target_name!r}")
+        _atomic_write_bytes(target_path, payload)
+
+    return dest_resolved
+
+
+def _download_kws_archive_atomic(
+    dest_dir: Path,
+    *,
+    cancel_event: Optional[threading.Event] = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> Path:
+    """Downloads official k2-fsa KWS .tar.bz2 to a temp file, verifies SHA-256, extracts allowlist, and deletes archive."""
+    safe_url = validate_hub_download_url(_KWS_ZIPFORMER_EN_ARCHIVE_URL)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".kws_archive_", suffix=".tar.bz2.part", dir=str(dest_dir))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+
+    def _validate_redirect(response: httpx.Response) -> None:
+        if response.is_redirect:
+            location = response.headers.get("location")
+            if location:
+                target = urljoin(str(response.url), location)
+                validate_hub_download_url(target)
+
+    try:
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=httpx.Timeout(60.0, connect=15.0),
+            event_hooks={"response": [_validate_redirect]},
+        ) as client:
+            with client.stream("GET", safe_url) as res:
+                res.raise_for_status()
+                total = int(res.headers.get("content-length") or 0)
+                downloaded = 0
+                with open(tmp_path, "wb") as f:
+                    for chunk in res.iter_bytes(chunk_size=128 * 1024):
+                        if cancel_event and cancel_event.is_set():
+                            raise InterruptedError("Download cancelled.")
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb:
+                            progress_cb(downloaded, total)
+        return extract_kws_archive_safe(tmp_path, dest_dir)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 _PKG_IMPORT_MAP: Dict[str, str] = {
@@ -1480,6 +1874,42 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = Fals
         raise
 
 
+def _unload_item_runtime(item_id: str) -> None:
+    """Releases open OS/mmap handles for a Model Hub pack before repair or deletion on Windows."""
+    if item_id == "kokoro_onnx":
+        KokoroTTSManager.unload()
+    elif item_id == POCKET_TTS_EN_ITEM_ID:
+        try:
+            from app.services.pocket_tts.pocket_manager import PocketTTSManager
+            PocketTTSManager.unload()
+        except Exception:
+            pass
+    elif item_id in ("whisper_local", PARAKEET_TDT_V3_ITEM_ID, MOONSHINE_BASE_EN_ITEM_ID):
+        LocalSTTService.unload()
+        gc.collect()
+    elif item_id == KWS_ZIPFORMER_EN_ITEM_ID:
+        try:
+            from app.services.wake_word_service import wake_word_service
+            wake_word_service.unload()
+        except Exception:
+            pass
+    elif item_id == QWEN_GPU_ITEM_ID:
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+        QwenTTSManager.shutdown_sync()
+    elif item_id == DEPTH_ANYTHING_ITEM_ID:
+        try:
+            from app.services.sprites import depth_generator
+            depth_generator.unload_session()
+        except Exception:
+            pass
+    elif item_id == MULTILINGUAL_E5_ITEM_ID:
+        try:
+            from app.db.memory_store import memory_store
+            memory_store.unload_embedder()
+        except Exception:
+            pass
+
+
 def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) -> None:
     if item.id == QWEN_GPU_ITEM_ID:
         _install_qwen_gpu_job(job, item, repair=repair)
@@ -1537,19 +1967,43 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
         job.percent = 100
         job.updated_at = time.monotonic()
 
-    if repair and item.id == MULTILINGUAL_E5_ITEM_ID:
+    if repair and item.id in (
+        MULTILINGUAL_E5_ITEM_ID,
+        "whisper_local",
+        PARAKEET_TDT_V3_ITEM_ID,
+        MOONSHINE_BASE_EN_ITEM_ID,
+        KWS_ZIPFORMER_EN_ITEM_ID,
+        POCKET_TTS_EN_ITEM_ID,
+        "kokoro_onnx",
+    ):
+        # Release active ONNX / CTranslate2 file handles before overwriting on Windows.
         try:
-            from app.db.memory_store import memory_store
-            memory_store.unload_embedder()
+            _unload_item_runtime(item.id)
         except Exception:
             pass
-    elif repair and item.id in ("whisper_local", PARAKEET_TDT_V3_ITEM_ID, MOONSHINE_BASE_EN_ITEM_ID):
-        # Release active sherpa-onnx / CTranslate2 file handles before overwriting on Windows.
-        try:
-            LocalSTTService.unload()
-            gc.collect()
-        except Exception:
-            pass
+
+    if item.id == KWS_ZIPFORMER_EN_ITEM_ID:
+        job.stage = "downloading"
+        job.message = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M"
+        job.updated_at = time.monotonic()
+        kws_dir = (wdir / item.weight_subdir).resolve()
+        if not kws_dir.is_relative_to(wdir):
+            raise ValueError("Download destination outside WEIGHTS_DIR blocked.")
+
+        def _kws_cb(done_b: int, tot_b: int) -> None:
+            job.downloaded_mb = round(done_b / (1024 * 1024), 1)
+            if tot_b > 0:
+                job.percent = min(95, max(10, int((done_b / tot_b) * 95)))
+                elapsed = max(0.5, time.monotonic() - t_start)
+                rate = done_b / elapsed
+                if rate > 0:
+                    job.eta_s = max(1, int((tot_b - done_b) / rate))
+            job.updated_at = time.monotonic()
+
+        _download_kws_archive_atomic(kws_dir, cancel_event=job.cancel_event, progress_cb=_kws_cb)
+        job.downloaded_mb = float(item.size_mb)
+        job.percent = 100
+        job.updated_at = time.monotonic()
 
     if item.files:
         job.stage = "downloading"
@@ -1683,26 +2137,7 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
     item = MODEL_HUB_CATALOG[item_id]
 
     # Release open OS/mmap file handles before rmtree on Windows.
-    if item_id == "kokoro_onnx":
-        KokoroTTSManager.unload()
-    elif item_id in ("whisper_local", PARAKEET_TDT_V3_ITEM_ID, MOONSHINE_BASE_EN_ITEM_ID):
-        LocalSTTService.unload()
-        gc.collect()
-    elif item_id == QWEN_GPU_ITEM_ID:
-        from app.services.qwen_tts.qwen_manager import QwenTTSManager
-        QwenTTSManager.shutdown_sync()
-    elif item_id == DEPTH_ANYTHING_ITEM_ID:
-        try:
-            from app.services.sprites import depth_generator
-            depth_generator.unload_session()
-        except Exception:
-            pass
-    elif item_id == MULTILINGUAL_E5_ITEM_ID:
-        try:
-            from app.db.memory_store import memory_store
-            memory_store.unload_embedder()
-        except Exception:
-            pass
+    _unload_item_runtime(item_id)
 
     removed = False
     if item_id == QWEN_GPU_ITEM_ID:

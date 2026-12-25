@@ -31,5 +31,8 @@ OpenAmadeus Companion is licensed under **AGPL-3.0-or-later**. All bundled runti
 | `sherpa-onnx` (`sherpa-onnx-core`) | `Apache-2.0` | Unified local CPU ONNX runtime for Parakeet TDT, Moonshine EN, KeywordSpotter & Pocket TTS |
 | `NVIDIA NeMo Parakeet TDT 0.6B v3` (`sherpa-onnx` INT8) | `CC-BY-4.0` | Opt-in local CPU speech-to-text for PT/EN (Model Hub, SHA-256 verified) |
 | `Useful Sensors Moonshine Base EN` (`sherpa-onnx` INT8) | `MIT` | Opt-in low-latency local CPU speech-to-text for EN (Model Hub, SHA-256 verified) |
+| `k2-fsa sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` | `Apache-2.0` | Opt-in local CPU wake-word keyword spotting (official `k2-fsa/sherpa-onnx` release, SHA-256 verified). Note: weights were trained on GigaSpeech XL and are downloaded on demand by the user — never redistributed in OpenAmadeus binaries (ref. `k2-fsa/sherpa-onnx#3802`). |
+| `Kyutai Pocket TTS` (`csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26`) | `CC-BY-4.0` (weights) / `MIT` & `Apache-2.0` (code) | Opt-in local CPU English TTS via `sherpa-onnx` (Model Hub, commit-pinned & SHA-256 verified) |
+| `kyutai-labs/delayed-streams-modeling` (`test_wavs/bria.wav`) | `Apache-2.0` | Bundled default English voice reference sample for Pocket TTS (`default_voice_bria.wav`, downloaded on demand with SHA-256) |
 | `Kreuzberg` | `MIT` | Multi-format CPU document ingestion |
 | `sqlite-vec` | `MIT` / `Apache-2.0` | Local SQLite vector search |
