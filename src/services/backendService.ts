@@ -487,8 +487,9 @@ export interface ModelHubItem {
     | 'callable_lipsync_tiny'
     | 'rapidocr_ppocrv5'
     | 'camera_local_telemetry'
+    | 'multilingual_e5_small'
     | string;
-  tier: 'tts' | 'stt' | 'avatar' | 'vision' | string;
+  tier: 'tts' | 'stt' | 'avatar' | 'vision' | 'memory' | string;
   size_mb: number;
   languages: string[];
   installed: boolean;
@@ -617,16 +618,19 @@ export class BackendService {
   private static pendingTruncatePromise: Promise<void> | null = null;
   private static activeConnections: LlmConnection[] = [];
   private static activeSelectedConnectionId: string | null = null;
+  private static activeCognitiveConnectionId: string | null = null;
   private static activeLlmConfig: LlmRequestConfigPayload | null = null;
 
   static setActiveLlmConfig(
     connections: LlmConnection[],
     llmConfig: LlmRequestConfigPayload | null,
-    selectedConnectionId?: string | null
+    selectedConnectionId?: string | null,
+    cognitiveConnectionId?: string | null
   ): void {
     this.activeConnections = Array.isArray(connections) ? connections : [];
     this.activeLlmConfig = llmConfig;
     this.activeSelectedConnectionId = selectedConnectionId?.trim() || null;
+    this.activeCognitiveConnectionId = cognitiveConnectionId?.trim() || null;
   }
 
   static getActiveVramVoiceConfig(): { vramProfile?: string; autoOffloadLocalTts?: boolean } {
@@ -761,6 +765,7 @@ export class BackendService {
           }
         : {}),
       ...(this.activeSelectedConnectionId ? { selectedConnectionId: this.activeSelectedConnectionId } : {}),
+      ...(this.activeCognitiveConnectionId ? { cognitiveConnectionId: this.activeCognitiveConnectionId } : {}),
       ...(this.activeLlmConfig ? { llmConfig: this.activeLlmConfig } : {}),
       history: formattedHistory,
       selectedModel: selectedModel || null,

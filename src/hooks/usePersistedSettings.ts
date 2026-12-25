@@ -234,6 +234,7 @@ export function usePersistedSettings({
   const serverLlmProvider: AIProvider = backendHealth?.activeLlmProvider || 'offline';
   const hasLlmKey = enabledConnections.length > 0 || serverLlmProvider !== 'offline';
   const selectedConnectionId = llmSettings.selectedConnectionId || null;
+  const cognitiveConnectionId = llmSettings.cognitiveConnectionId || null;
 
   // Stable signature of enabled connections to avoid redundant catalog fetches on health-only updates
   const connectionsSig = enabledConnections
@@ -249,12 +250,14 @@ export function usePersistedSettings({
         autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
         autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
       },
-      selectedConnectionId
+      selectedConnectionId,
+      cognitiveConnectionId
     );
   }, [
     connectionsSig,
     connections.length,
     selectedConnectionId,
+    cognitiveConnectionId,
     llmSettings.vramProfile,
     llmSettings.autoOffloadLocalTts,
     llmSettings.autoOffloadLocalVision,

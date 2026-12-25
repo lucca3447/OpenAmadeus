@@ -555,6 +555,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 effectiveServerProvider={effectiveServerProvider}
                 llmSettings={llmSettings}
                 onSaveLlmSettings={onSaveLlmSettings}
+                onOpenStorage={() => setActiveSection('system')}
               />
             )}
 

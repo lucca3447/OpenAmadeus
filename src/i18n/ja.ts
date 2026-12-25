@@ -535,6 +535,10 @@ export const JA_UI_TEXT = {
         medium: '中',
         high: '高',
       },
+      cognitiveSlotLabel: '認知・バックグラウンド用スロット（記憶整理・日記）',
+      cognitiveSlotAuto: '自動（音声接続の優先順を引き継ぐ）',
+      cognitiveSlotDesc:
+        '会話の音声ホットパスから分離し、オフライン記憶統合や矛盾信念の失効処理に専用接続を割り当てます（障害時は自動フォールバック）。',
     },
     voiceSec: {
       primaryEngineLabel: 'メイン音声合成エンジン',
@@ -718,6 +722,10 @@ export const JA_UI_TEXT = {
         rapidocr_ppocrv5: {
           title: 'RapidOCR PP-OCRv5（多言語 CPU OCR）',
           desc: 'WinRT OCR の補完・フォールバックとして動作する Apache-2.0 CPU OCR（約 75 MB・VRAM 0 GB）。',
+        },
+        multilingual_e5_small: {
+          title: 'Multilingual-E5-Small（PT/EN/JA/ZH 埋め込み · CPU）',
+          desc: '多言語ハイブリッド記憶検索向け MIT ONNX INT8 埋め込みモデル（約 135 MB・SHA-256 検証・amadeus.db 自動再インデックス対応）。',
         },
       },
     },

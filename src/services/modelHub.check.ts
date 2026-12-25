@@ -33,13 +33,15 @@ const sampleItems: ModelHubItem[] = [
   { id: 'depth_anything_v2_small', tier: 'avatar', size_mb: 26, languages: ['pt', 'en', 'ja'], installed: false, recommended: false },
   { id: 'rapidocr_ppocrv5', tier: 'vision', size_mb: 75, languages: ['pt', 'en', 'ja', 'zh'], installed: false, recommended: false },
   { id: 'camera_local_telemetry', tier: 'vision', size_mb: 95, languages: ['pt', 'en', 'ja', 'zh'], installed: false, recommended: false },
+  { id: 'multilingual_e5_small', tier: 'memory', size_mb: 135, languages: ['pt', 'en', 'ja', 'zh'], installed: false, recommended: false },
 ];
 
-assert.equal(filterHubItems(sampleItems, 'all').length, 7);
+assert.equal(filterHubItems(sampleItems, 'all').length, 8);
 assert.deepEqual(filterHubItems(sampleItems, 'tts').map((i) => i.id), ['kokoro_onnx', 'qwen3-tts-gpu']);
 assert.deepEqual(filterHubItems(sampleItems, 'stt').map((i) => i.id), ['whisper_local']);
 assert.deepEqual(filterHubItems(sampleItems, 'avatar').map((i) => i.id), ['lipsync_2d', 'depth_anything_v2_small']);
 assert.deepEqual(filterHubItems(sampleItems, 'vision').map((i) => i.id), ['rapidocr_ppocrv5', 'camera_local_telemetry']);
+assert.deepEqual(filterHubItems(sampleItems, 'memory').map((i) => i.id), ['multilingual_e5_small']);
 
 // GPU & disk gating checks for qwen3-tts-gpu
 const qwenItem = sampleItems[1];
@@ -128,6 +130,12 @@ assert.ok(ptItems.includes('lipsync_2d'));
 assert.ok(ptItems.includes('depth_anything_v2_small'));
 assert.ok(ptItems.includes('rapidocr_ppocrv5'));
 assert.ok(ptItems.includes('camera_local_telemetry'));
+assert.ok(ptItems.includes('multilingual_e5_small'));
+
+const ptCortexKeys = Object.keys(PT_UI_TEXT.settingsModal.cortexSec).sort();
+assert.deepEqual(ptCortexKeys, Object.keys(EN_UI_TEXT.settingsModal.cortexSec).sort());
+assert.deepEqual(ptCortexKeys, Object.keys(JA_UI_TEXT.settingsModal.cortexSec).sort());
+assert.ok(ptCortexKeys.includes('cognitiveSlotLabel'));
 
 const ptVoiceKeys = Object.keys(PT_UI_TEXT.settingsModal.voiceSec).sort();
 assert.deepEqual(ptVoiceKeys, Object.keys(EN_UI_TEXT.settingsModal.voiceSec).sort());

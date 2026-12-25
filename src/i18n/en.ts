@@ -535,6 +535,10 @@ export const EN_UI_TEXT = {
         medium: 'Medium',
         high: 'High',
       },
+      cognitiveSlotLabel: 'Cognitive / Background Slot (Memory & Diary)',
+      cognitiveSlotAuto: 'Automatic (inherit voice connection order)',
+      cognitiveSlotDesc:
+        'Dedicate a separate connection for offline memory consolidation and belief contradiction expiry off the voice hot path (auto-falls back if unavailable).',
     },
     voiceSec: {
       primaryEngineLabel: 'Primary Voice Synthesis Engine',
@@ -718,6 +722,10 @@ export const EN_UI_TEXT = {
         rapidocr_ppocrv5: {
           title: 'RapidOCR PP-OCRv5 (Multilingual CPU OCR)',
           desc: 'Apache-2.0 CPU OCR fallback (~75 MB) for local screen text reading when WinRT OCR is unavailable or weak.',
+        },
+        multilingual_e5_small: {
+          title: 'Multilingual-E5-Small (PT/EN/JA/ZH Embeddings · CPU)',
+          desc: 'MIT ONNX INT8 embeddings (~135 MB, SHA-256 verified) for hybrid multilingual memory recall with atomic amadeus.db re-indexing.',
         },
       },
     },

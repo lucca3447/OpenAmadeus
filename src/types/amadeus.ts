@@ -125,6 +125,7 @@ export interface LLMFallbackSettings {
   registryVersion?: number;
   connections?: LlmConnection[];
   selectedConnectionId?: string | null;
+  cognitiveConnectionId?: string | null;
   // Legacy v0.7.0 Wave 1 fields (kept optional for automatic one-time migration)
   backupApiKeys?: string[];
   llmMode?: LlmInferenceMode;
