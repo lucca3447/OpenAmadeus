@@ -231,9 +231,10 @@ export class SpeechService {
   static fetchCachedFiller(
     options: SpeakOptions,
     variant = 0,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    reason: 'mcp_tool' | 'document_extract' | 'inspect_visual_high' = 'mcp_tool'
   ): Promise<Response | null> {
-    return playback.fetchCachedFiller(options, variant, signal);
+    return playback.fetchCachedFiller(options, variant, signal, reason);
   }
 
   static warmFillerCache(options: SpeakOptions, variant = 0): Promise<void> {

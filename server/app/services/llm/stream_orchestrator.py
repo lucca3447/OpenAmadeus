@@ -67,6 +67,7 @@ from app.services.mcp.tool_runner import (
     append_gemini_tool_exchange,
     append_openai_tool_exchange,
     build_approval_prompt_reply,
+    build_running_tool_status_events,
     execute_tool_batch,
     extract_leaked_text_tool_calls,
     strip_leaked_text_tool_calls,
@@ -567,13 +568,20 @@ class StreamOrchestratorMixin:
                                     break
 
                                 clean_step_raw = strip_leaked_text_tool_calls(step_raw)
+                                allow_auto_media = bool(getattr(req, "allowAutoOpenMedia", False))
+                                for running_ev in build_running_tool_status_events(
+                                    step_tool_calls,
+                                    registry=mcp_registry,
+                                    allow_auto_open_media=allow_auto_media,
+                                ):
+                                    yield {"event": "tool_status", **running_ev}
                                 llm_results, batch_events, batch_approvals = await execute_tool_batch(
                                     step_tool_calls,
                                     session_id,
                                     registry=mcp_registry,
                                     store=memory_store,
                                     metrics=metrics_registry,
-                                    allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
+                                    allow_auto_open_media=allow_auto_media,
                                 )
                                 tool_events.extend(batch_events)
                                 for ev in batch_events:

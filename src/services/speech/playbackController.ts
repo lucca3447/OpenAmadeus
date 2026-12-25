@@ -509,7 +509,8 @@ export class SpeechPlaybackController {
   async fetchCachedFiller(
     options: SpeakOptions,
     variant = 0,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    reason: 'mcp_tool' | 'document_extract' | 'inspect_visual_high' = 'mcp_tool'
   ): Promise<Response | null> {
     const engine = options.engine || 'qwen3';
     const qwenMode = options.qwenMode || 'remote';
@@ -527,6 +528,7 @@ export class SpeechPlaybackController {
       voice,
       lang,
       variant: String(variant),
+      reason,
     });
 
     const timeoutCtrl = new AbortController();

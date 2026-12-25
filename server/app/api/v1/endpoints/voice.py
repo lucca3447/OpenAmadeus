@@ -16,7 +16,7 @@ from app.schemas.voice import (
     TurnCheckResponse,
     FillerWarmRequest,
 )
-from app.services.filler_service import get_cached_filler, warm_filler_cache
+from app.services.filler_service import get_cached_filler, is_filler_reason_allowed, warm_filler_cache
 from app.services.voice_service import EmptySpeakableTextError, synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
@@ -206,8 +206,11 @@ async def get_cached_filler_endpoint(
     voice: str = "pt-BR-FranciscaNeural",
     lang: str = "pt",
     variant: int = 0,
+    reason: str = "",
 ):
-    """Returns a disk-cached vocal micro-filler strictly matching the active timbre, or 204 on miss."""
+    """Returns a disk-cached vocal micro-filler strictly for allowlisted slow operations, or 204."""
+    if not is_filler_reason_allowed(reason):
+        return Response(status_code=204)
     hit = await asyncio.to_thread(
         get_cached_filler,
         engine=engine,

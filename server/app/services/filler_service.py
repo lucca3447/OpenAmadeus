@@ -18,6 +18,17 @@ logger = logging.getLogger(__name__)
 FILLER_CACHE_DIR = DATA_DIR / "filler_cache"
 MAX_FILLER_CACHE_ENTRIES = 64
 
+ALLOWED_FILLER_REASONS = frozenset({
+    "mcp_tool",
+    "document_extract",
+    "inspect_visual_high",
+})
+
+
+def is_filler_reason_allowed(reason: Optional[str]) -> bool:
+    """Fail-closed allowlist: fillers only play for slow MCP, Kreuzberg or HIGH visual inspection."""
+    return str(reason or "").strip().lower() in ALLOWED_FILLER_REASONS
+
 _warm_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
 
 FILLER_PHRASES: Dict[str, List[str]] = {

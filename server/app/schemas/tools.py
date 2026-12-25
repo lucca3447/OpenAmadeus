@@ -84,7 +84,7 @@ class ToolExecutionEvent(BaseModel):
     server_id: str
     mcp_name: str
     risk_level: ToolRiskLevel
-    status: Literal["executed", "approval_required", "blocked", "failed", "timeout", "invalid_args"]
+    status: Literal["running", "executed", "approval_required", "blocked", "failed", "timeout", "invalid_args"]
     latency_ms: Optional[float] = None
     approval_id: Optional[str] = None
     preview: Optional[str] = None

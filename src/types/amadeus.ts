@@ -186,6 +186,8 @@ export interface CoreMemorySnapshot {
 
 export type ToolRiskLevel = 'read_only' | 'mutating' | 'blocked';
 
+export type FillerReason = 'mcp_tool' | 'document_extract' | 'inspect_visual_high';
+
 export interface ToolExecutionEvent {
   tool_name: string;
   server_id: string;
@@ -196,6 +198,8 @@ export interface ToolExecutionEvent {
   approval_id?: string | null;
   preview?: string | null;
   error?: string | null;
+  resolution?: 'medium' | 'high' | string | null;
+  filler_reason?: FillerReason | null;
 }
 
 export interface PendingToolApproval {

@@ -263,7 +263,7 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_dir = Path(tmpdir)
             with patch.object(filler_service, "FILLER_CACHE_DIR", cache_dir):
-                res_miss = client.get("/api/voice/filler?engine=kokoro&use_rvc=true&rvc_model=KurisuRVCv147&lang=pt")
+                res_miss = client.get("/api/voice/filler?engine=kokoro&use_rvc=true&rvc_model=KurisuRVCv147&lang=pt&reason=mcp_tool")
                 self.assertEqual(res_miss.status_code, 204)
 
                 async def fake_synth(**kwargs):
@@ -281,14 +281,18 @@ class TestVoicePipelineResilience(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(res_warm.status_code, 200)
                     self.assertTrue(res_warm.json()["ok"])
 
-                res_hit = client.get("/api/voice/filler?engine=kokoro&use_rvc=true&rvc_model=KurisuRVCv147&lang=pt")
+                # Fail-closed: missing reason returns 204 even when cache is warm
+                res_no_reason = client.get("/api/voice/filler?engine=kokoro&use_rvc=true&rvc_model=KurisuRVCv147&lang=pt")
+                self.assertEqual(res_no_reason.status_code, 204)
+
+                res_hit = client.get("/api/voice/filler?engine=kokoro&use_rvc=true&rvc_model=KurisuRVCv147&lang=pt&reason=mcp_tool")
                 self.assertEqual(res_hit.status_code, 200)
                 self.assertEqual(res_hit.content, b"RIFF_KURISU_KOKORO_WAV")
 
                 # Different engine or RVC toggle must NOT receive another voice's cached audio
-                res_other = client.get("/api/voice/filler?engine=qwen3&use_rvc=false&lang=pt")
+                res_other = client.get("/api/voice/filler?engine=qwen3&use_rvc=false&lang=pt&reason=mcp_tool")
                 self.assertEqual(res_other.status_code, 204)
-                res_no_rvc = client.get("/api/voice/filler?engine=kokoro&use_rvc=false&lang=pt")
+                res_no_rvc = client.get("/api/voice/filler?engine=kokoro&use_rvc=false&lang=pt&reason=mcp_tool")
                 self.assertEqual(res_no_rvc.status_code, 204)
 
     async def test_filler_warm_succeeds_for_kokoro_rvc_and_edge_no_rvc_concurrently(self):

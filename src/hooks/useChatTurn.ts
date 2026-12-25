@@ -9,12 +9,14 @@ import {
   ChatMessage,
   ClientTurnTelemetry,
   Emotion,
+  FillerReason,
   LLMFallbackSettings,
   PendingToolApproval,
   ToolExecutionEvent,
   VoiceSettings,
 } from '../types/amadeus';
 import { AIStatus, ModelOption, inferListeningReaction } from '../services/llmCatalog';
+import { resolveToolFillerReason } from '../services/speech/fillerPolicy';
 import { BackendHealth, BackendService } from '../services/backendService';
 import type { PreparedTurnVision } from './useVision';
 import { SessionCache } from '../services/sessionCache';
@@ -278,14 +280,14 @@ export function useChatTurn(params: UseChatTurnParams) {
       }
       fillerCtrl.abort();
     };
-    const scheduleFiller = (delayMs: number) => {
+    const scheduleFiller = (delayMs: number, reason: FillerReason) => {
       if (!speaker || !voiceSettings.microFillersEnabled || fillerTriggered || fillerCancelled || streamedAny) return;
       if (fillerTimer !== null) window.clearTimeout(fillerTimer);
       fillerTimer = window.setTimeout(() => {
         fillerTimer = null;
         if (fillerTriggered || fillerCancelled || streamedAny) return;
         fillerTriggered = true;
-        SpeechService.fetchCachedFiller(speakOpts, fillerVariant, fillerCtrl.signal)
+        SpeechService.fetchCachedFiller(speakOpts, fillerVariant, fillerCtrl.signal, reason)
           .then((res) => {
             if (res && !fillerCancelled && !streamedAny) {
               speaker.enqueueCachedResponse(res);
@@ -294,7 +296,6 @@ export function useChatTurn(params: UseChatTurnParams) {
           .catch(() => {});
       }, delayMs);
     };
-    scheduleFiller(1200);
 
     try {
       const result = await BackendService.queryTurn({
@@ -315,10 +316,12 @@ export function useChatTurn(params: UseChatTurnParams) {
               if (!isTurnActive()) return;
               setActiveToolStatus(ev);
               streamedToolEvents = [...streamedToolEvents, ev];
-              scheduleFiller(650);
+              const reason = resolveToolFillerReason(ev);
+              if (reason) scheduleFiller(650, reason);
             },
             onToolApprovalRequired: (appr) => {
               if (!isTurnActive()) return;
+              cancelPendingFiller();
               if (!streamedApprovals.some((a) => a.id === appr.id)) {
                 streamedApprovals = [...streamedApprovals, appr];
               }
