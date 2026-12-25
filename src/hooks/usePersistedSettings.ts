@@ -65,6 +65,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   micDeviceId: '',
   sttKeyMode: 'unified',
   separateGroqSttKey: '',
+  localSttEngine: 'auto',
   allowSttWebSpeechFallback: true,
   vadSensitivity: 1.0,
   allowTtsFallback: true,

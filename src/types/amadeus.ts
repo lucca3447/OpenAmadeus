@@ -303,6 +303,8 @@ export interface CallSession {
   messages?: ChatMessage[];
 }
 
+export type LocalSttEngine = 'auto' | 'parakeet' | 'moonshine' | 'whisper';
+
 export interface VoiceSettings {
   enabled: boolean;
   voiceURI: string | null;
@@ -329,6 +331,7 @@ export interface VoiceSettings {
   sttKeyMode?: SttKeyMode;
   separateGroqSttKey?: string;
   preferLocalStt?: boolean;
+  localSttEngine?: LocalSttEngine;
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   allowTtsFallback?: boolean;
@@ -361,6 +364,12 @@ export interface VoiceEngineStatus {
   rvc_models: string[];
   active_engine: string;
   smart_turn_available?: boolean;
+  local_stt_engines?: {
+    parakeet: boolean;
+    moonshine: boolean;
+    whisper: boolean;
+    active_engine?: string | null;
+  };
 }
 
 export interface TurnCheckResult {

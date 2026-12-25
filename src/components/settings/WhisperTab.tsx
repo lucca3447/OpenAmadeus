@@ -278,7 +278,7 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
 
-    {/* 1-Click Local Model Hub (faster-whisper CPU) */}
+    {/* 1-Click Local Model Hub (Parakeet TDT / Moonshine EN / Whisper CPU) */}
     <ModelHubPanel t={t} filter="stt" onOpenStorage={onOpenStorage} />
 
     <EngravedToggleRow
@@ -290,6 +290,31 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
         onSaveVoiceSettings({ ...voiceSettings, preferLocalStt })
       }
     />
+
+    <div className="space-y-1.5 pt-3 border-t border-amber-900/30">
+      <label htmlFor="setup-local-stt-engine" className="engraved-label block">
+        {t.whisperSec.localSttEngineLabel}
+      </label>
+      <select
+        id="setup-local-stt-engine"
+        value={voiceSettings.localSttEngine || 'auto'}
+        onChange={(e) =>
+          onSaveVoiceSettings({
+            ...voiceSettings,
+            localSttEngine: e.target.value as 'auto' | 'parakeet' | 'moonshine' | 'whisper',
+          })
+        }
+        className="w-full bg-black/50 border border-amber-800/40 rounded px-2.5 py-1.5 text-xs text-amber-100 focus:outline-none focus:border-amber-500/70"
+      >
+        <option value="auto">{t.whisperSec.localSttEngineAuto}</option>
+        <option value="parakeet">{t.whisperSec.localSttEngineParakeet}</option>
+        <option value="moonshine">{t.whisperSec.localSttEngineMoonshine}</option>
+        <option value="whisper">{t.whisperSec.localSttEngineWhisper}</option>
+      </select>
+      <p className="text-[11px] text-amber-400/60 leading-relaxed">
+        {t.whisperSec.localSttEngineDesc}
+      </p>
+    </div>
 
     <EngravedToggleRow
       className="space-y-1.5 pt-3 border-t border-amber-900/30"

@@ -75,6 +75,7 @@ export interface MicConfig {
   sttKeyMode?: 'unified' | 'separate';
   separateGroqSttKey?: string;
   preferLocalStt?: boolean;
+  localSttEngine?: 'auto' | 'parakeet' | 'moonshine' | 'whisper';
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   smartTurnEnabled?: boolean;

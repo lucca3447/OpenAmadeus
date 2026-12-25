@@ -2182,8 +2182,12 @@ export class BackendService {
     audioBlob: Blob,
     lang: string = 'pt',
     signal?: AbortSignal,
+    engine: string = 'auto',
   ): Promise<LocalSttResult> {
     const params = new URLSearchParams({ lang });
+    if (engine && engine !== 'auto') {
+      params.set('engine', engine);
+    }
     const res = await fetch(`${BACKEND_URL}/api/voice/transcribe?${params.toString()}`, {
       method: 'POST',
       headers: {

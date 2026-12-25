@@ -36,6 +36,7 @@ export class MicCaptureController {
   private sttKeyMode: 'unified' | 'separate' = 'unified';
   private separateGroqSttKey = '';
   private preferLocalStt = false;
+  private localSttEngine: 'auto' | 'parakeet' | 'moonshine' | 'whisper' = 'auto';
   private localSttAvailable = false;
   private allowSttWebSpeechFallback = true;
   private vadSensitivity = 1.0;
@@ -156,6 +157,9 @@ export class MicCaptureController {
     }
     if (config.preferLocalStt !== undefined) {
       this.preferLocalStt = Boolean(config.preferLocalStt);
+    }
+    if (config.localSttEngine !== undefined) {
+      this.localSttEngine = config.localSttEngine;
     }
     if (typeof config.vadSensitivity === 'number' && !Number.isNaN(config.vadSensitivity)) {
       this.vadSensitivity = Math.max(0.5, Math.min(2.0, config.vadSensitivity));
@@ -541,7 +545,12 @@ export class MicCaptureController {
     this.onInterimCb?.(interimLabel);
     try {
       const tStt0 = performance.now();
-      const data = await BackendService.transcribeLocalAudio(audioBlob, whisperLang, ctrl.signal);
+      const data = await BackendService.transcribeLocalAudio(
+        audioBlob,
+        whisperLang,
+        ctrl.signal,
+        this.localSttEngine,
+      );
       this.onInterimCb?.('');
       if (ctrl.signal.aborted) return;
       const rawText = (data?.text || '').trim();
