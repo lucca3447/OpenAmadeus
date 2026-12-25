@@ -3,7 +3,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
@@ -87,11 +87,29 @@ SQLITE_PATH = DATA_DIR / "amadeus.db"
 # Legacy ChromaDB directory (read-only one-time migration source; never written to in v0.7.1+)
 CHROMA_DIR = DATA_DIR / "memory_db"
 EMBEDDING_DIM: int = 384
+DEFAULT_EMBEDDING_MODEL_ID: str = "all-minilm-l6-v2"
+MULTILINGUAL_E5_MODEL_ID: str = "multilingual-e5-small-int8"
+FTS_TRIGRAM_SCHEMA_VERSION: str = "1"
 
 # Vector Retrieval Distance Thresholds (L2 squared parity with sqlite-vec dist**2; lower = closer)
 MEMORY_MAX_DISTANCE: float = 1.00
 EXEMPLAR_MAX_DISTANCE: float = 0.65
 UPSERT_MAX_DISTANCE: float = 0.75
+# Per-model calibrated squared-L2 cutoffs (E5-small cosine similarities are tightly compressed ~0.76-0.96).
+MEMORY_MAX_DISTANCE_BY_MODEL: Dict[str, float] = {
+    DEFAULT_EMBEDDING_MODEL_ID: MEMORY_MAX_DISTANCE,
+    MULTILINGUAL_E5_MODEL_ID: 0.48,
+}
+EXEMPLAR_MAX_DISTANCE_BY_MODEL: Dict[str, float] = {
+    DEFAULT_EMBEDDING_MODEL_ID: EXEMPLAR_MAX_DISTANCE,
+    MULTILINGUAL_E5_MODEL_ID: 0.42,
+}
+UPSERT_MAX_DISTANCE_BY_MODEL: Dict[str, float] = {
+    DEFAULT_EMBEDDING_MODEL_ID: UPSERT_MAX_DISTANCE,
+    MULTILINGUAL_E5_MODEL_ID: 0.24,
+}
+# Hard cap on learned belief expirations per background consolidation cycle.
+MAX_CONTRADICTIONS_PER_CYCLE: int = 4
 
 # Hybrid Retrieval (FTS5 + Vector RRF) & Belief Activation (v0.4.0)
 RRF_K: int = 60

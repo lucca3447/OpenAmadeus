@@ -1,5 +1,6 @@
-"""Hybrid RRF + FTS5 + ACT-R belief retrieval and point-in-time bitemporal search."""
+"""Hybrid RRF + FTS5 (unicode61 + trigram + CJK short-token fallback) + ACT-R retrieval."""
 
+from dataclasses import dataclass
 import math
 import re
 import sqlite3
@@ -29,6 +30,29 @@ _FTS_STOPWORDS = frozenset({
     "who", "which", "are", "was", "were", "you", "your", "this", "that", "from", "into",
 })
 
+# CJK unified ideographs + Hiragana + Katakana + Hangul syllables
+_CJK_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+# Common Japanese/Chinese single-character particles/delimiters used to split runs into lexical terms
+_CJK_PARTICLE_SPLIT_RE = re.compile(r"[のはがをにでともへかや、。！？的了是在和有不我你他她它这那吗呢吧啊]+")
+_CJK_SHORT_STOPWORDS = frozenset({
+    "これ", "それ", "あれ", "この", "その", "あの", "ここ", "そこ", "です", "ます", "した",
+    "して", "ある", "いる", "する", "なる", "こと", "もの", "ため", "よう", "から", "まで",
+    "什么", "怎么", "为什么", "可以", "没有", "这个", "那个", "我们", "你们", "他们",
+})
+
+
+@dataclass(frozen=True)
+class PrefetchedRagBundle:
+    """Immutable snapshot of speculatively retrieved memories & exemplars for voice hot-path reuse."""
+
+    query: str
+    persona_id: str
+    lang: str
+    memories: List[Dict[str, Any]]
+    exemplars: List[Dict[str, str]]
+    created_at: float
+    model_id: str
+
 
 def _strip_accents(text: str) -> str:
     return "".join(
@@ -48,6 +72,38 @@ def _extract_fts_terms(query: str) -> List[str]:
     return terms[:8]
 
 
+def _extract_cjk_terms(query: str) -> Tuple[List[str], List[str]]:
+    """Extracts CJK query segments split into FTS5-trigram terms (>=3 chars) and short CJK terms (<3 chars).
+
+    FTS5 `trigram` requires >=3 characters per token, so 2-kanji/hanzi terms (e.g., 実験, 東京, 記憶)
+    would otherwise produce zero lexical hits without the dedicated short-token fallback.
+    """
+    trigram_terms: List[str] = []
+    short_terms: List[str] = []
+    for run in _CJK_RUN_RE.findall(query or ""):
+        segments = [seg for seg in _CJK_PARTICLE_SPLIT_RE.split(run) if seg]
+        if not segments:
+            segments = [run]
+        for seg in segments:
+            if seg in _CJK_SHORT_STOPWORDS:
+                continue
+            if len(seg) >= 3:
+                if seg not in trigram_terms:
+                    trigram_terms.append(seg)
+            elif len(seg) == 2:
+                if seg not in short_terms:
+                    short_terms.append(seg)
+        # Keep the intact >=3-char run as a trigram candidate too when splitting broke a compound phrase
+        if len(run) >= 3 and run not in trigram_terms and run not in _CJK_SHORT_STOPWORDS:
+            trigram_terms.append(run)
+
+    return trigram_terms[:6], short_terms[:6]
+
+
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _count_term_hits(terms: List[str], haystack: str) -> int:
     folded = _strip_accents(haystack or "").lower()
     hits = 0
@@ -56,6 +112,12 @@ def _count_term_hits(terms: List[str], haystack: str) -> int:
         if re.search(pat, folded):
             hits += 1
     return hits
+
+
+def _count_cjk_hits(terms: List[str], haystack: str) -> int:
+    if not terms or not haystack:
+        return 0
+    return sum(1 for t in terms if t in haystack)
 
 
 def _compute_actr_boost(
@@ -73,7 +135,7 @@ def _compute_actr_boost(
 
 
 class HybridSearchMixin:
-    """Mixin for MemoryStore implementing vector + FTS5 RRF + ACT-R and bitemporal search."""
+    """Mixin for MemoryStore implementing vector + FTS5 (unicode61/trigram/CJK) RRF + ACT-R search."""
 
     def _query_memory_group(
         self,
@@ -140,7 +202,7 @@ class HybridSearchMixin:
 
         matched: List[Dict[str, Any]] = []
         for r in rows:
-            # Square Euclidean L2 from sqlite-vec to match ChromaDB squared-L2 thresholds exactly
+            # Square Euclidean L2 from sqlite-vec to match squared-L2 thresholds
             dist_sq = float(r["distance"]) ** 2
             if dist_sq > max_distance:
                 continue
@@ -213,9 +275,171 @@ class HybridSearchMixin:
                 "bm25": bm25_val,
                 "distinctHits": distinct_hits,
                 "titleKwHits": title_kw_hits,
+                "cjkMatch": False,
                 "distance": round(min(0.99, max(0.35, 0.85 + bm25_val * 0.03)), 4),
             })
         return out
+
+    def _fts_trigram_search_group(
+        self,
+        trigram_terms: List[str],
+        is_learned: bool,
+        limit: int,
+        persona_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Searches memories_fts_trigram for CJK (>=3 chars) substrings with BM25 ranking."""
+        safe_terms = [t.replace('"', "").strip() for t in trigram_terms if len(t.strip()) >= 3]
+        if not safe_terms or limit <= 0:
+            return []
+
+        match_expr = " OR ".join(f'"{t}"' for t in safe_terms)
+        src_clause = "m.source = 'learned'" if is_learned else "m.source != 'learned'"
+        persona_clause = " AND m.persona_id = ?" if persona_id else ""
+        fetch_limit = max(int(limit) * 3, 6)
+        sql = f"""
+            SELECT m.id, m.category, m.title, m.content, m.emotional_weight, m.source,
+                   m.confidence, m.valid_from, m.access_count, COALESCE(m.keywords, '') AS keywords,
+                   bm25(memories_fts_trigram, 0.0, 0.0, 3.0, 1.0, 2.5) AS bm25_score
+            FROM memories_fts_trigram
+            JOIN memories m ON m.id = memories_fts_trigram.memory_id
+            WHERE memories_fts_trigram MATCH ? AND m.valid_to IS NULL AND {src_clause}{persona_clause}
+            ORDER BY bm25_score ASC
+            LIMIT ?
+        """
+        params: Tuple[Any, ...] = (
+            (match_expr, persona_id, fetch_limit) if persona_id else (match_expr, fetch_limit)
+        )
+        try:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError:
+            return []
+
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            title = r["title"] or ""
+            content = r["content"] or ""
+            keywords = r["keywords"] or ""
+            bm25_val = float(r["bm25_score"] or 0.0)
+            distinct_hits = _count_cjk_hits(safe_terms, f"{title} {content} {keywords}")
+            title_kw_hits = _count_cjk_hits(safe_terms, f"{title} {keywords}")
+            out.append({
+                "id": r["id"],
+                "title": title,
+                "category": r["category"] or "biography",
+                "content": content,
+                "emotionalWeight": r["emotional_weight"] or "Factual",
+                "source": r["source"] or "canonical",
+                "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
+                "validFrom": r["valid_from"],
+                "accessCount": int(r["access_count"] or 0),
+                "bm25": bm25_val,
+                "distinctHits": distinct_hits,
+                "titleKwHits": title_kw_hits,
+                "cjkMatch": True,
+                "distance": round(min(0.95, max(0.30, 0.78 + bm25_val * 0.03)), 4),
+            })
+        return out
+
+    def _cjk_short_search_group(
+        self,
+        short_terms: List[str],
+        is_learned: bool,
+        limit: int,
+        persona_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Safe parameterized LIKE fallback for 2-char CJK tokens (below FTS5 trigram's 3-char floor)."""
+        clean_terms = [t.strip() for t in short_terms if len(t.strip()) == 2]
+        if not clean_terms or limit <= 0:
+            return []
+
+        src_clause = "m.source = 'learned'" if is_learned else "m.source != 'learned'"
+        persona_clause = " AND m.persona_id = ?" if persona_id else ""
+        like_clauses: List[str] = []
+        params: List[Any] = []
+        if persona_id:
+            params.append(persona_id)
+        for term in clean_terms:
+            pat = f"%{_escape_like(term)}%"
+            like_clauses.append(
+                "(m.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' OR COALESCE(m.keywords, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend((pat, pat, pat))
+
+        fetch_limit = max(int(limit) * 4, 12)
+        params.append(fetch_limit)
+
+        sql = f"""
+            SELECT m.id, m.category, m.title, m.content, m.emotional_weight, m.source,
+                   m.confidence, m.valid_from, m.access_count, COALESCE(m.keywords, '') AS keywords
+            FROM memories m
+            WHERE m.valid_to IS NULL AND {src_clause}{persona_clause}
+              AND ({' OR '.join(like_clauses)})
+            LIMIT ?
+        """
+        try:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(sql, tuple(params)).fetchall()
+        except sqlite3.Error:
+            return []
+
+        scored: List[Tuple[float, Dict[str, Any]]] = []
+        for r in rows:
+            title = r["title"] or ""
+            content = r["content"] or ""
+            keywords = r["keywords"] or ""
+            distinct_hits = _count_cjk_hits(clean_terms, f"{title} {content} {keywords}")
+            title_kw_hits = _count_cjk_hits(clean_terms, f"{title} {keywords}")
+            if distinct_hits <= 0:
+                continue
+            rank_score = (title_kw_hits * 2.5) + distinct_hits
+            scored.append((
+                rank_score,
+                {
+                    "id": r["id"],
+                    "title": title,
+                    "category": r["category"] or "biography",
+                    "content": content,
+                    "emotionalWeight": r["emotional_weight"] or "Factual",
+                    "source": r["source"] or "canonical",
+                    "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
+                    "validFrom": r["valid_from"],
+                    "accessCount": int(r["access_count"] or 0),
+                    "bm25": -1.5 * rank_score,
+                    "distinctHits": distinct_hits,
+                    "titleKwHits": title_kw_hits,
+                    "cjkMatch": True,
+                    "distance": round(max(0.32, 0.82 - 0.12 * rank_score), 4),
+                },
+            ))
+
+        scored.sort(key=lambda pair: (-pair[0], -(pair[1]["validFrom"] or 0.0)))
+        return [item for _, item in scored[: max(int(limit) * 2, 6)]]
+
+    def _merge_lexical_groups(
+        self,
+        unicode_hits: List[Dict[str, Any]],
+        trigram_hits: List[Dict[str, Any]],
+        cjk_short_hits: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Merges unicode61, trigram, and 2-char CJK lexical matches without duplicates."""
+        merged: Dict[str, Dict[str, Any]] = {}
+        order: List[str] = []
+        for group in (unicode_hits, trigram_hits, cjk_short_hits):
+            for item in group:
+                mid = item["id"]
+                if mid not in merged:
+                    merged[mid] = dict(item)
+                    order.append(mid)
+                else:
+                    cur = merged[mid]
+                    cur["distinctHits"] = max(int(cur.get("distinctHits") or 0), int(item.get("distinctHits") or 0))
+                    cur["titleKwHits"] = max(int(cur.get("titleKwHits") or 0), int(item.get("titleKwHits") or 0))
+                    cur["bm25"] = min(float(cur.get("bm25") or 0.0), float(item.get("bm25") or 0.0))
+                    cur["cjkMatch"] = bool(cur.get("cjkMatch")) or bool(item.get("cjkMatch"))
+        return [merged[mid] for mid in order]
 
     def _load_memory_meta_map(self, mem_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         if not mem_ids:
@@ -268,9 +492,12 @@ class HybridSearchMixin:
             f_entry = fts_rank.get(mid)
             if v_entry is None and f_entry is not None:
                 f_item = f_entry[1]
-                # Gate standalone FTS hits so casual greetings/OOD never leak into prompt context
+                # Gate standalone FTS hits so casual greetings/OOD never leak into prompt context.
+                # Exact CJK compound/2-kanji matches in title/keywords or body (>=1 hit) pass the CJK gate.
+                is_cjk_hit = bool(f_item.get("cjkMatch")) and int(f_item.get("distinctHits") or 0) >= 1
                 if not (
-                    f_item["distinctHits"] >= 2
+                    is_cjk_hit
+                    or f_item["distinctHits"] >= 2
                     or (f_item["titleKwHits"] >= 1 and f_item["bm25"] <= FTS_STANDALONE_BM25_MAX)
                 ):
                     continue
@@ -305,6 +532,7 @@ class HybridSearchMixin:
             base.pop("bm25", None)
             base.pop("distinctHits", None)
             base.pop("titleKwHits", None)
+            base.pop("cjkMatch", None)
             fused.append(base)
 
         fused.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
@@ -319,6 +547,8 @@ class HybridSearchMixin:
         persona_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         terms = _extract_fts_terms(query)
+        cjk_tri, cjk_short = _extract_cjk_terms(query)
+        cjk_all = [*cjk_tri, *cjk_short]
         with self._conn() as conn:
             conn.row_factory = sqlite3.Row
             if persona_id:
@@ -344,13 +574,18 @@ class HybridSearchMixin:
 
         kurisu_cand: List[Dict[str, Any]] = []
         learned_cand: List[Dict[str, Any]] = []
+        has_terms = bool(terms or cjk_all)
         for r in rows:
             title = r["title"] or ""
             content = r["content"] or ""
             keywords = r["keywords"] or ""
-            tk_hits = _count_term_hits(terms, f"{title} {keywords}") if terms else 0
-            c_hits = _count_term_hits(terms, content) if terms else 0
-            if terms and (tk_hits + c_hits) == 0:
+            tk_hits = (_count_term_hits(terms, f"{title} {keywords}") if terms else 0) + (
+                _count_cjk_hits(cjk_all, f"{title} {keywords}") if cjk_all else 0
+            )
+            c_hits = (_count_term_hits(terms, content) if terms else 0) + (
+                _count_cjk_hits(cjk_all, content) if cjk_all else 0
+            )
+            if has_terms and (tk_hits + c_hits) == 0:
                 continue
             conf = float(r["confidence"] if r["confidence"] is not None else 0.85)
             score = (tk_hits * 2.0) + c_hits + _compute_actr_boost(conf, r["valid_from"], r["access_count"], as_of)
@@ -385,7 +620,7 @@ class HybridSearchMixin:
         query: str,
         max_kurisu: int = 2,
         max_learned: int = 2,
-        max_distance: float = MEMORY_MAX_DISTANCE,
+        max_distance: Optional[float] = None,
         n_results: Optional[int] = None,
         as_of: Optional[float] = None,
         affect_state: Optional[Dict[str, Any]] = None,
@@ -393,8 +628,7 @@ class HybridSearchMixin:
     ) -> List[Dict[str, Any]]:
         """
         Performs stratified Hybrid RRF search combining sqlite-vec vector similarity,
-        SQLite FTS5 BM25 lexical matching, and ACT-R belief weighting (active memories only,
-        or point-in-time snapshot when `as_of` is supplied), optionally scoped by `persona_id`.
+        SQLite FTS5 (`unicode61` + `trigram` + 2-char CJK fallback), and ACT-R belief weighting.
         """
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         if n_results is not None:
@@ -404,32 +638,102 @@ class HybridSearchMixin:
         if as_of is not None:
             return self._search_memories_as_of(query, max_kurisu, max_learned, float(as_of), persona_id=eff_pid)
 
+        eff_max_dist = (
+            float(max_distance)
+            if max_distance is not None
+            else (
+                self.get_memory_max_distance()
+                if hasattr(self, "get_memory_max_distance")
+                else MEMORY_MAX_DISTANCE
+            )
+        )
+
         now = time.time()
         # Keep recall strictly read-only on hot path (access_count updates on reinforcement writes)
         query_vec = self._embed_query(query)
         terms = _extract_fts_terms(query)
+        cjk_trigram, cjk_short = _extract_cjk_terms(query)
 
         vec_k_limit = max(max_kurisu, 4) if max_kurisu > 0 else 0
         vec_l_limit = max(max_learned, 4) if max_learned > 0 else 0
 
         with self.connection_scope():
-            if self.get_vector_count() == 0:
+            has_vectors = self.get_vector_count() > 0
+            if not has_vectors and not terms and not cjk_trigram and not cjk_short:
                 return []
 
-            kurisu_vec = self._query_memory_group(
-                query, is_learned=False, group_limit=vec_k_limit, max_distance=max_distance,
-                persona_id=eff_pid, query_embedding=query_vec,
+            kurisu_vec = (
+                self._query_memory_group(
+                    query, is_learned=False, group_limit=vec_k_limit, max_distance=eff_max_dist,
+                    persona_id=eff_pid, query_embedding=query_vec,
+                )
+                if has_vectors
+                else []
             )
-            learned_vec = self._query_memory_group(
-                query, is_learned=True, group_limit=vec_l_limit, max_distance=max_distance,
-                persona_id=eff_pid, query_embedding=query_vec,
+            learned_vec = (
+                self._query_memory_group(
+                    query, is_learned=True, group_limit=vec_l_limit, max_distance=eff_max_dist,
+                    persona_id=eff_pid, query_embedding=query_vec,
+                )
+                if has_vectors
+                else []
             )
-            kurisu_fts = self._fts_search_group(terms, is_learned=False, limit=max_kurisu, persona_id=eff_pid) if terms else []
-            learned_fts = self._fts_search_group(terms, is_learned=True, limit=max_learned, persona_id=eff_pid) if terms else []
+            kurisu_lex = self._merge_lexical_groups(
+                self._fts_search_group(terms, is_learned=False, limit=max_kurisu, persona_id=eff_pid) if terms else [],
+                self._fts_trigram_search_group(cjk_trigram, is_learned=False, limit=max_kurisu, persona_id=eff_pid) if cjk_trigram else [],
+                self._cjk_short_search_group(cjk_short, is_learned=False, limit=max_kurisu, persona_id=eff_pid) if cjk_short else [],
+            )
+            learned_lex = self._merge_lexical_groups(
+                self._fts_search_group(terms, is_learned=True, limit=max_learned, persona_id=eff_pid) if terms else [],
+                self._fts_trigram_search_group(cjk_trigram, is_learned=True, limit=max_learned, persona_id=eff_pid) if cjk_trigram else [],
+                self._cjk_short_search_group(cjk_short, is_learned=True, limit=max_learned, persona_id=eff_pid) if cjk_short else [],
+            )
 
-        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_fts, max_kurisu, {}, now, affect_state=affect_state)
-        learned_fused = self._fuse_hybrid_group(learned_vec, learned_fts, max_learned, {}, now, affect_state=affect_state)
+        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_lex, max_kurisu, {}, now, affect_state=affect_state)
+        learned_fused = self._fuse_hybrid_group(learned_vec, learned_lex, max_learned, {}, now, affect_state=affect_state)
 
         combined = kurisu_fused + learned_fused
         combined.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
         return combined
+
+    def prepare_rag_bundle(
+        self,
+        query: str,
+        *,
+        persona_id: str,
+        lang: str,
+        max_kurisu: int = 2,
+        max_learned: int = 2,
+        n_exemplars: int = 2,
+        intent: Optional[str] = None,
+        require_ja: bool = False,
+        affect_state: Optional[Dict[str, Any]] = None,
+    ) -> PrefetchedRagBundle:
+        """Executes read-only memory + exemplar recall in one connection scope (reusable by speculative RAG)."""
+        eff_pid = resolve_persona_id(persona_id)
+        with self.connection_scope():
+            memories = self.search_memories(
+                query,
+                max_kurisu=max_kurisu,
+                max_learned=max_learned,
+                affect_state=affect_state,
+                persona_id=eff_pid,
+            )
+            exemplars = self.search_exemplars(
+                query,
+                n_results=n_exemplars,
+                lang=lang,
+                persona_id=eff_pid,
+                intent=intent,
+                require_ja=require_ja,
+            )
+        model_id = self.get_embedding_model_id() if hasattr(self, "get_embedding_model_id") else "default"
+        return PrefetchedRagBundle(
+            query=query,
+            persona_id=eff_pid,
+            lang=(lang or "pt").strip().lower()[:2],
+            memories=memories,
+            exemplars=exemplars,
+            created_at=time.monotonic(),
+            model_id=model_id,
+        )

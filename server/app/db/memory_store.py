@@ -13,18 +13,28 @@ from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.config import (
+    DEFAULT_EMBEDDING_MODEL_ID,
     DEFAULT_PERSONA_ID,
+    EXEMPLAR_MAX_DISTANCE,
+    EXEMPLAR_MAX_DISTANCE_BY_MODEL,
+    FTS_TRIGRAM_SCHEMA_VERSION,
+    MEMORY_MAX_DISTANCE,
+    MEMORY_MAX_DISTANCE_BY_MODEL,
     SQLITE_PATH,
     CHROMA_DIR,
-    MEMORY_MAX_DISTANCE,
-    EXEMPLAR_MAX_DISTANCE,
     UPSERT_MAX_DISTANCE,
+    UPSERT_MAX_DISTANCE_BY_MODEL,
 )
 from app.services.persona_service import resolve_persona_id
 from app.db.approval_store import ToolApprovalMixin
 from app.db.chroma_migration import migrate_legacy_chroma_to_sqlite_vec
 from app.db.cognitive_store import CognitiveStateMixin
-from app.db.embeddings import ONNXMiniLM_L6_V2, serialize_f32
+from app.db.embeddings import (
+    ONNXMiniLM_L6_V2,
+    build_default_embedder,
+    get_embedder_model_id,
+    serialize_f32,
+)
 from app.db.hybrid_search import (
     HybridSearchMixin,
     _compute_actr_boost,
@@ -33,13 +43,16 @@ from app.db.hybrid_search import (
     _strip_accents,
 )
 from app.db.schema import (
+    backup_sqlite_database,
     delete_exemplar_ids,
     delete_fts_ids,
     delete_memory_vecs,
+    get_schema_meta,
     get_sqlite_vec_version,
     init_sqlite_schema,
     load_sqlite_vec,
     rebuild_fts,
+    set_schema_meta,
     sync_fts_row,
     upsert_exemplar_row_and_vec,
     upsert_memory_vec,
@@ -68,7 +81,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
     ):
         self.sqlite_path = Path(sqlite_path)
         self.chroma_dir = Path(chroma_dir) if chroma_dir is not None else None
-        self.embedding_fn = embedding_fn if embedding_fn is not None else ONNXMiniLM_L6_V2()
+        self.embedding_fn = embedding_fn if embedding_fn is not None else build_default_embedder()
         self._canonical_keywords: Dict[str, List[str]] = {}
         self._local = threading.local()
         self._embed_lock = threading.Lock()
@@ -81,13 +94,52 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self._write_lock = threading.Lock()
         self._init_sqlite()
 
+    def get_embedding_model_id(self) -> str:
+        return get_embedder_model_id(self.embedding_fn)
+
+    def get_memory_max_distance(self) -> float:
+        return float(MEMORY_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), MEMORY_MAX_DISTANCE))
+
+    def get_exemplar_max_distance(self) -> float:
+        return float(EXEMPLAR_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), EXEMPLAR_MAX_DISTANCE))
+
+    def get_upsert_max_distance(self) -> float:
+        return float(UPSERT_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), UPSERT_MAX_DISTANCE))
+
+    def unload_embedder(self) -> bool:
+        """Releases any open ONNX session held by the active embedder (safe for Windows file deletion)."""
+        with self._embed_lock:
+            self._embed_cache.clear()
+        unload_fn = getattr(self.embedding_fn, "unload", None)
+        if callable(unload_fn):
+            return bool(unload_fn())
+        return False
+
+    def switch_embedder(self, new_embedder: Any, *, create_backup: bool = True) -> Dict[str, Any]:
+        """Swaps the active embedder and atomically migrates vector indexes if model_id changed."""
+        self.unload_embedder()
+        self.embedding_fn = new_embedder
+        return self.sync_embedding_schema_if_needed(create_backup=create_backup)
+
     def _embed_texts(self, texts: Sequence[str]) -> List[List[float]]:
         if not texts or self.embedding_fn is None:
             return []
-        raw = self.embedding_fn(list(texts))
+        passages_fn = getattr(type(self.embedding_fn), "embed_passages", None)
+        raw = passages_fn(self.embedding_fn, list(texts)) if callable(passages_fn) else self.embedding_fn(list(texts))
         if raw is None or len(raw) == 0:
             return []
         return [v.tolist() if hasattr(v, "tolist") else list(v) for v in raw]
+
+    def _embed_passage(self, text: str) -> Optional[List[float]]:
+        """Computes a single passage embedding (with asymmetric 'passage: ' prefix for E5)."""
+        key = (text or "").strip()
+        if not key or self.embedding_fn is None:
+            return None
+        try:
+            vecs = self._embed_texts([key])
+            return vecs[0] if vecs else None
+        except Exception:
+            return None
 
     def _embed_query(self, query: str) -> Optional[List[float]]:
         """Computes the query embedding once and reuses it across memory + exemplar queries."""
@@ -100,7 +152,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 self._embed_cache.move_to_end(key)
                 return cached
         try:
-            raw = self.embedding_fn([key])
+            query_fn = getattr(type(self.embedding_fn), "embed_query", None)
+            raw = query_fn(self.embedding_fn, key) if callable(query_fn) else self.embedding_fn([key])
             if raw is None or len(raw) == 0:
                 return None
             vec = raw[0]
@@ -386,7 +439,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self,
         query: str,
         n_results: int = 2,
-        max_distance: float = EXEMPLAR_MAX_DISTANCE,
+        max_distance: Optional[float] = None,
         lang: Optional[str] = None,
         persona_id: Optional[str] = None,
         intent: Optional[str] = None,
@@ -401,6 +454,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         if count == 0:
             return []
 
+        eff_max_dist = float(max_distance) if max_distance is not None else self.get_exemplar_max_distance()
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         eff_lang = lang.strip().lower()[:2] if lang else None
         fetch_limit = min(max(n_results * 3, 6), count)
@@ -408,7 +462,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
         def _collect(
             rows: List[Dict[str, Any]],
-            dist_limit: float = max_distance,
+            dist_limit: float = eff_max_dist,
             lang_bonus: float = 0.0,
         ) -> List[Tuple[float, Dict[str, str]]]:
             out: List[Tuple[float, Dict[str, str]]] = []
@@ -445,7 +499,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         with self.connection_scope():
             try:
                 candidates.extend(
-                    _collect(self._run_exemplar_query(query, query_vec, fetch_limit, filters), max_distance, lang_bonus=0.25)
+                    _collect(self._run_exemplar_query(query, query_vec, fetch_limit, filters), eff_max_dist, lang_bonus=0.25)
                 )
             except Exception:
                 pass
@@ -458,20 +512,20 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     same_base: Dict[str, Any] = {"persona_id": eff_pid, "lang": eff_lang}
                     if require_ja:
                         same_base["has_ja"] = True
-                    same_intent_limit = max(max_distance, 1.95 if require_ja else 1.85)
-                    same_general_limit = max(max_distance, 1.95 if require_ja else 1.70)
+                    same_intent_limit = max(eff_max_dist, 1.95 if require_ja else 1.85)
+                    same_general_limit = max(eff_max_dist, 1.95 if require_ja else 1.70)
                     if intent:
                         backfill_queries.append(({**same_base, "intent": intent}, same_intent_limit, 0.25))
                     backfill_queries.append((same_base, same_general_limit, 0.25))
                     # Only fall back to English VN cadence when require_ja=False (prevents PT->EN leakage on canonicalVoice)
                     if not require_ja and eff_lang != "en":
                         if intent:
-                            backfill_queries.append(({"persona_id": eff_pid, "lang": "en", "intent": intent}, max(max_distance, 1.95), 0.0))
-                        backfill_queries.append(({"persona_id": eff_pid, "lang": "en"}, max(max_distance, 1.85), 0.0))
+                            backfill_queries.append(({"persona_id": eff_pid, "lang": "en", "intent": intent}, max(eff_max_dist, 1.95), 0.0))
+                        backfill_queries.append(({"persona_id": eff_pid, "lang": "en"}, max(eff_max_dist, 1.85), 0.0))
                 elif require_ja:
                     if intent:
-                        backfill_queries.append(({"persona_id": eff_pid, "has_ja": True, "intent": intent}, max(max_distance, 1.95), 0.0))
-                    backfill_queries.append(({"persona_id": eff_pid, "has_ja": True}, max(max_distance, 1.95), 0.0))
+                        backfill_queries.append(({"persona_id": eff_pid, "has_ja": True, "intent": intent}, max(eff_max_dist, 1.95), 0.0))
+                    backfill_queries.append(({"persona_id": eff_pid, "has_ja": True}, max(eff_max_dist, 1.95), 0.0))
 
                 for fb_filters, fb_limit, fb_bonus in backfill_queries:
                     if len(candidates) >= n_results:
@@ -487,7 +541,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             elif not candidates and not eff_pid:
                 try:
                     candidates.extend(
-                        _collect(self._run_exemplar_query(query, query_vec, fetch_limit, {}), max_distance, lang_bonus=0.0)
+                        _collect(self._run_exemplar_query(query, query_vec, fetch_limit, {}), eff_max_dist, lang_bonus=0.0)
                     )
                 except Exception:
                     pass
@@ -534,8 +588,142 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         row["source"] or "canonical",
                         serialize_f32(vec),
                     )
+                set_schema_meta(conn, "embedding_model_id", self.get_embedding_model_id())
+                set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
                 conn.commit()
             return len(rows)
+
+    def sync_embedding_schema_if_needed(self, *, create_backup: bool = True) -> Dict[str, Any]:
+        """Atomically re-embeds memories + exemplars when active embedding_model_id diverges from schema_meta.
+
+        Computes all embeddings outside the write transaction and creates an online SQLite backup
+        before mutating vec0 tables so crashes or offline boots never corrupt existing indexes.
+        """
+        current_model = self.get_embedding_model_id()
+        with self._conn() as conn:
+            stored_model = get_schema_meta(conn, "embedding_model_id")
+            stored_tri_ver = get_schema_meta(conn, "fts_trigram_version")
+            vec_count = int(conn.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0])
+            ex_vec_count = int(conn.execute("SELECT COUNT(*) FROM exemplars_vec").fetchone()[0])
+
+        has_existing_vecs = (vec_count + ex_vec_count) > 0
+        effective_stored = stored_model or (DEFAULT_EMBEDDING_MODEL_ID if has_existing_vecs else None)
+
+        if effective_stored is None:
+            with self._write_lock:
+                with self._conn() as conn:
+                    set_schema_meta(conn, "embedding_model_id", current_model)
+                    set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
+                    conn.commit()
+            return {
+                "migrated": False,
+                "from_model": None,
+                "to_model": current_model,
+                "memories_reindexed": 0,
+                "exemplars_reindexed": 0,
+                "backup_path": None,
+            }
+
+        if effective_stored == current_model:
+            if stored_model != current_model or stored_tri_ver != FTS_TRIGRAM_SCHEMA_VERSION:
+                with self._write_lock:
+                    with self._conn() as conn:
+                        if stored_tri_ver != FTS_TRIGRAM_SCHEMA_VERSION:
+                            self._rebuild_fts(conn)
+                        set_schema_meta(conn, "embedding_model_id", current_model)
+                        set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
+                        conn.commit()
+            return {
+                "migrated": False,
+                "from_model": effective_stored,
+                "to_model": current_model,
+                "memories_reindexed": 0,
+                "exemplars_reindexed": 0,
+                "backup_path": None,
+            }
+
+        backup_path_str: Optional[str] = None
+        if create_backup and str(self.sqlite_path) != ":memory:" and self.sqlite_path.exists():
+            safe_old = re.sub(r"[^A-Za-z0-9._-]+", "_", effective_stored).strip("_") or "legacy"
+            bak_path = self.sqlite_path.with_name(f"{self.sqlite_path.name}.pre-{safe_old}.bak")
+            backup_sqlite_database(self.sqlite_path, bak_path)
+            backup_path_str = str(bak_path)
+
+        with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            mem_rows = conn.execute(
+                "SELECT id, title, content, source, COALESCE(keywords, '') AS keywords, "
+                "COALESCE(persona_id, 'amadeus_kurisu') AS persona_id "
+                "FROM memories WHERE valid_to IS NULL"
+            ).fetchall()
+            ex_rows = conn.execute(
+                "SELECT id, persona_id, source_tag, lang, intent, has_ja, dataset_hash, user_text, assistant_text "
+                "FROM exemplars"
+            ).fetchall()
+
+        mem_docs: List[str] = []
+        for row in mem_rows:
+            doc_text = f"{row['title']}: {row['content']}"
+            kw_list = self._canonical_keywords.get(row["id"], [])
+            keywords = " ".join(kw_list) if kw_list else (row["keywords"] or "").strip()
+            mem_docs.append(f"{doc_text} (keywords: {keywords})" if keywords else doc_text)
+        ex_docs = [str(r["user_text"] or "") for r in ex_rows]
+
+        # Compute all embeddings outside SQLite write lock to avoid blocking concurrent reads
+        mem_vecs = self._embed_texts(mem_docs) if mem_docs else []
+        ex_vecs = self._embed_texts(ex_docs) if ex_docs else []
+
+        with self._write_lock:
+            with self._conn() as conn:
+                self._rebuild_fts(conn)
+                conn.execute("DELETE FROM memories_vec")
+                for row, vec in zip(mem_rows, mem_vecs):
+                    upsert_memory_vec(
+                        conn,
+                        row["id"],
+                        resolve_persona_id(row["persona_id"]),
+                        row["source"] or "canonical",
+                        serialize_f32(vec),
+                    )
+                conn.execute("DELETE FROM exemplars_vec")
+                for row, vec in zip(ex_rows, ex_vecs):
+                    upsert_exemplar_row_and_vec(
+                        conn,
+                        {
+                            "id": row["id"],
+                            "persona_id": row["persona_id"],
+                            "source_tag": row["source_tag"],
+                            "lang": row["lang"],
+                            "intent": row["intent"],
+                            "has_ja": bool(row["has_ja"]),
+                            "dataset_hash": row["dataset_hash"],
+                            "user": row["user_text"],
+                            "assistant": row["assistant_text"],
+                        },
+                        serialize_f32(vec),
+                    )
+                set_schema_meta(conn, "embedding_model_id", current_model)
+                set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
+                conn.commit()
+
+        with self._embed_lock:
+            self._embed_cache.clear()
+
+        logger.info(
+            "[Amadeus Core] Migrated vector index %s -> %s (%d memories, %d exemplars).",
+            effective_stored,
+            current_model,
+            len(mem_rows),
+            len(ex_rows),
+        )
+        return {
+            "migrated": True,
+            "from_model": effective_stored,
+            "to_model": current_model,
+            "memories_reindexed": len(mem_rows),
+            "exemplars_reindexed": len(ex_rows),
+            "backup_path": backup_path_str,
+        }
 
     def seed_canonical_memories(
         self,
@@ -727,7 +915,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
         now = time.time()
         doc_text = f"{clean_title}: {clean_content}"
-        doc_vec = self._embed_query(doc_text)
+        doc_vec = self._embed_passage(doc_text)
         colliding: Optional[sqlite3.Row] = None
         superseded_id: Optional[str] = None
         reinforced = False
@@ -754,7 +942,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                             """,
                             (serialize_f32(doc_vec), pid),
                         ).fetchone()
-                        if vec_row is not None and (float(vec_row["distance"]) ** 2) <= UPSERT_MAX_DISTANCE:
+                        if vec_row is not None and (float(vec_row["distance"]) ** 2) <= self.get_upsert_max_distance():
                             semantic_cand_id = str(vec_row["memory_id"])
                     except sqlite3.Error:
                         semantic_cand_id = None

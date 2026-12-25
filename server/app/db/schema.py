@@ -1,7 +1,9 @@
 """SQLite schema initialization, sqlite-vec extension loading, incremental migrations, and FTS5/vec0 sync helpers."""
 
+import os
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import sqlite_vec
@@ -152,6 +154,18 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    cursor.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts_trigram USING fts5(
+            memory_id UNINDEXED,
+            source UNINDEXED,
+            title,
+            content,
+            keywords,
+            tokenize='trigram'
+        )
+        """
+    )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS tool_approvals (
             id TEXT PRIMARY KEY,
@@ -240,7 +254,8 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL").fetchone()[0]
     )
     fts_count = int(cursor.execute("SELECT COUNT(*) FROM memories_fts").fetchone()[0])
-    if fts_count != active_count:
+    trigram_count = int(cursor.execute("SELECT COUNT(*) FROM memories_fts_trigram").fetchone()[0])
+    if fts_count != active_count or trigram_count != active_count:
         rebuild_fts(conn)
     conn.commit()
 
@@ -342,25 +357,67 @@ def sync_fts_row(
     content: str,
     keywords: str = "",
 ) -> None:
+    kw = keywords or ""
     conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (mem_id,))
     conn.execute(
         "INSERT INTO memories_fts (memory_id, source, title, content, keywords) VALUES (?, ?, ?, ?, ?)",
-        (mem_id, source, title, content, keywords or ""),
+        (mem_id, source, title, content, kw),
+    )
+    conn.execute("DELETE FROM memories_fts_trigram WHERE memory_id = ?", (mem_id,))
+    conn.execute(
+        "INSERT INTO memories_fts_trigram (memory_id, source, title, content, keywords) VALUES (?, ?, ?, ?, ?)",
+        (mem_id, source, title, content, kw),
     )
 
 
 def delete_fts_ids(conn: sqlite3.Connection, ids: List[str]) -> None:
     for mem_id in ids:
         conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (mem_id,))
+        conn.execute("DELETE FROM memories_fts_trigram WHERE memory_id = ?", (mem_id,))
 
 
 def rebuild_fts(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM memories_fts")
+    conn.execute("DELETE FROM memories_fts_trigram")
     rows = conn.execute(
         "SELECT id, source, title, content, COALESCE(keywords, '') FROM memories WHERE valid_to IS NULL"
     ).fetchall()
     for row in rows:
+        vals = (row[0], row[1] or "canonical", row[2] or "", row[3] or "", row[4] or "")
         conn.execute(
             "INSERT INTO memories_fts (memory_id, source, title, content, keywords) VALUES (?, ?, ?, ?, ?)",
-            (row[0], row[1] or "canonical", row[2] or "", row[3] or "", row[4] or ""),
+            vals,
         )
+        conn.execute(
+            "INSERT INTO memories_fts_trigram (memory_id, source, title, content, keywords) VALUES (?, ?, ?, ?, ?)",
+            vals,
+        )
+
+
+def backup_sqlite_database(src_path: Path, dst_path: Path) -> Path:
+    """Creates a consistent snapshot of a SQLite DB via the Online Backup API and atomic rename."""
+    src = Path(src_path)
+    dst = Path(dst_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.name}.tmp.{os.getpid()}.{int(time.time() * 1000)}")
+    src_conn: Optional[sqlite3.Connection] = None
+    dst_conn: Optional[sqlite3.Connection] = None
+    try:
+        src_conn = sqlite3.connect(src)
+        dst_conn = sqlite3.connect(tmp)
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    except Exception:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+    os.replace(tmp, dst)
+    return dst

@@ -55,6 +55,9 @@ DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
 CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
 RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
 CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
+MULTILINGUAL_E5_ITEM_ID = "multilingual_e5_small"
+_E5_SMALL_COMMIT = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
+_E5_SMALL_HF_BASE = f"https://huggingface.co/Xenova/multilingual-e5-small/resolve/{_E5_SMALL_COMMIT}"
 _CALLABLE_LIPSYNC_COMMIT = "08a9b3c6e31ee67f2362f2c4afc4666133f44c82"
 _CALLABLE_LIPSYNC_RAW_BASE = (
     f"https://raw.githubusercontent.com/callabledev/callable-lipsync/{_CALLABLE_LIPSYNC_COMMIT}/models"
@@ -342,6 +345,26 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
                 url="https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
                 rel_dest="camera_local_telemetry/face_landmarker.task",
                 sha256="64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+            ),
+        ),
+    ),
+    MULTILINGUAL_E5_ITEM_ID: HubCatalogItem(
+        id=MULTILINGUAL_E5_ITEM_ID,
+        tier="memory",
+        size_mb=135,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="embeddings/multilingual-e5-small",
+        requires_gpu=False,
+        files=(
+            HubDownloadFile(
+                url=f"{_E5_SMALL_HF_BASE}/onnx/model_quantized.onnx",
+                rel_dest="embeddings/multilingual-e5-small/model_quantized.onnx",
+                sha256="f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+            ),
+            HubDownloadFile(
+                url=f"{_E5_SMALL_HF_BASE}/tokenizer.json",
+                rel_dest="embeddings/multilingual-e5-small/tokenizer.json",
+                sha256="0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
             ),
         ),
     ),
@@ -675,6 +698,13 @@ def is_callable_lipsync_installed() -> bool:
     return all(resolve_hub_item_file(CALLABLE_LIPSYNC_ITEM_ID, i) is not None for i in range(len(item.files)))
 
 
+def is_multilingual_e5_installed() -> bool:
+    item = MODEL_HUB_CATALOG.get(MULTILINGUAL_E5_ITEM_ID)
+    if not item or not item.files:
+        return False
+    return all(resolve_hub_item_file(MULTILINGUAL_E5_ITEM_ID, i) is not None for i in range(len(item.files)))
+
+
 def get_callable_lipsync_asset_path(subdir: str, filename: str) -> Optional[Path]:
     """Resolves a callable-lipsync model file strictly inside WEIGHTS_DIR/callable_lipsync/{tiny,arkit}."""
     if subdir not in ("tiny", "arkit") or not _SAFE_ASSET_FILENAME_RE.match(filename or ""):
@@ -710,6 +740,8 @@ def is_item_installed(item_id: str) -> bool:
             return False
         weights_ok = all(resolve_hub_item_file(CAMERA_LOCAL_TELEMETRY_ITEM_ID, i) is not None for i in range(len(item.files)))
         return weights_ok and importlib.util.find_spec("cv2") is not None and importlib.util.find_spec("mediapipe") is not None
+    if item_id == MULTILINGUAL_E5_ITEM_ID:
+        return is_multilingual_e5_installed()
     return False
 
 
@@ -1460,6 +1492,14 @@ def _start_job(item_id: str, repair: bool = False) -> str:
                 await asyncio.to_thread(_run_install_job, job, item, True)
             else:
                 await asyncio.to_thread(_run_install_job, job, item)
+            if item_id == MULTILINGUAL_E5_ITEM_ID:
+                try:
+                    from app.db.embeddings import build_default_embedder
+                    from app.db.memory_store import memory_store
+
+                    await asyncio.to_thread(memory_store.switch_embedder, build_default_embedder(), create_backup=True)
+                except Exception as exc:
+                    logger.warning("Post-install E5 re-index skipped: %s", exc)
             job.stage = "done"
             job.percent = 100
             job.eta_s = 0
@@ -1526,6 +1566,12 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
             depth_generator.unload_session()
         except Exception:
             pass
+    elif item_id == MULTILINGUAL_E5_ITEM_ID:
+        try:
+            from app.db.memory_store import memory_store
+            memory_store.unload_embedder()
+        except Exception:
+            pass
 
     removed = False
     if item_id == QWEN_GPU_ITEM_ID:
@@ -1545,6 +1591,15 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
         if target.is_dir():
             shutil.rmtree(target)
             removed = True
+
+    if item_id == MULTILINGUAL_E5_ITEM_ID and removed:
+        try:
+            from app.db.embeddings import build_default_embedder
+            from app.db.memory_store import memory_store
+
+            memory_store.switch_embedder(build_default_embedder(), create_backup=True)
+        except Exception as exc:
+            logger.warning("Post-uninstall fallback re-index skipped: %s", exc)
 
     if item.tier == "vision":
         _invalidate_runtime_import_caches()

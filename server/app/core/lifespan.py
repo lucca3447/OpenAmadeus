@@ -63,6 +63,16 @@ def _seed_and_status_sync() -> None:
                 print(f"[Amadeus Core] Error seeding fine-tuning exemplars: {e}")
 
     try:
+        mig = memory_store.sync_embedding_schema_if_needed(create_backup=True)
+        if mig.get("migrated"):
+            print(
+                f"[Amadeus Core] Re-indexed vectors {mig.get('from_model')} -> {mig.get('to_model')} "
+                f"({mig.get('memories_reindexed')} memories, {mig.get('exemplars_reindexed')} exemplars)."
+            )
+    except Exception as e:
+        print(f"[Amadeus Core] Embedding schema migration note: {e}")
+
+    try:
         all_mems = memory_store.get_all_memories()
         learned_count = sum(1 for m in all_mems if m.get("source") != "canonical")
         exemplar_count = memory_store.get_exemplar_count()

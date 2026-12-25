@@ -44,6 +44,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                 "callable_lipsync_tiny",
                 "rapidocr_ppocrv5",
                 "camera_local_telemetry",
+                "multilingual_e5_small",
             },
         )
         for avatar_id in ("lipsync_2d", "depth_anything_v2_small"):
@@ -329,6 +330,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "callable_lipsync_tiny",
                         "rapidocr_ppocrv5",
                         "camera_local_telemetry",
+                        "multilingual_e5_small",
                     },
                 )
                 self.assertIn("gpu", body)
