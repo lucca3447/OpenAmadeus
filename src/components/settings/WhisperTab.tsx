@@ -336,6 +336,16 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
 
+    <EngravedToggleRow
+      className="space-y-1.5 pt-3 border-t border-amber-900/30"
+      label={t.whisperSec.voiceDuplexLabel}
+      description={t.whisperSec.voiceDuplexDesc}
+      active={voiceSettings.voiceDuplexEnabled !== false}
+      onChange={(voiceDuplexEnabled) =>
+        onSaveVoiceSettings({ ...voiceSettings, voiceDuplexEnabled })
+      }
+    />
+
     {/* Speakerphone Mode (WebRTC AEC3 + AGC2 + Min Speech Duration) */}
     <EngravedToggleRow
       className="space-y-1.5 pt-3 border-t border-amber-900/30"

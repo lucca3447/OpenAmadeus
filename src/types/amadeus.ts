@@ -338,6 +338,7 @@ export interface VoiceSettings {
   allowedTtsFallbacks?: TtsFallbackEngine[];
   prosodyFromAffect?: boolean;
   smartTurnEnabled?: boolean;
+  voiceDuplexEnabled?: boolean;
   microFillersEnabled?: boolean;
   speakerphoneMode?: boolean;
   minSpeechMs?: number;

@@ -639,6 +639,8 @@ export const JA_UI_TEXT = {
       globalPttDesc: 'どのアプリを使用していてもマイクの開始・停止を切り替えられます（PTT モードでは発話後の無音でも自動送信されます）。',
       globalPttShortcutLabel: 'グローバルショートカット',
       globalPttConflictError: 'このショートカットは他のアプリで使用中です。別のプリセットを選択してください。',
+      voiceDuplexLabel: 'フルデュプレックス音声 (ローカル WebSocket)',
+      voiceDuplexDesc: 'ループバック WebSocket でメディア連動 Smart Turn・投機的 RAG・60 FPS バックチャネル・即時サーバー割り込み処理を有効にします（切断時は HTTP/SSE へ自動フォールバック）。',
     },
     modelHub: {
       title: 'ローカル Model Hub (1-Click)',

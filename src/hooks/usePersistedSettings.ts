@@ -72,6 +72,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   allowedTtsFallbacks: DEFAULT_TTS_FALLBACKS,
   prosodyFromAffect: false,
   smartTurnEnabled: true,
+  voiceDuplexEnabled: true,
   microFillersEnabled: false,
   speakerphoneMode: false,
   minSpeechMs: 350,

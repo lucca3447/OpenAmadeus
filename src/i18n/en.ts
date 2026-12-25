@@ -639,6 +639,8 @@ export const EN_UI_TEXT = {
       globalPttDesc: 'Starts/stops microphone listening from any desktop app (also auto-commits after post-speech silence in PTT mode).',
       globalPttShortcutLabel: 'Global Shortcut',
       globalPttConflictError: 'Shortcut is already claimed by another app. Choose a different preset.',
+      voiceDuplexLabel: 'Voice Duplex (Local WebSocket)',
+      voiceDuplexDesc: 'Uses a loopback WebSocket channel for media-calibrated Smart Turn, speculative RAG, 60 FPS visual backchannels, and instant server-side barge-in (falls back automatically to HTTP/SSE).',
     },
     modelHub: {
       title: 'Local Model Hub (1-Click)',

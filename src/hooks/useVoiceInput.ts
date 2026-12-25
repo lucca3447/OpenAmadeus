@@ -122,7 +122,7 @@ export function useVoiceInput({
     const duplexEnabled =
       callState === 'connected' &&
       isBackendOnline &&
-      (voiceSettings as VoiceSettings & { voiceDuplexEnabled?: boolean }).voiceDuplexEnabled !== false;
+      voiceSettings.voiceDuplexEnabled !== false;
     const client = SpeechService.getVoiceDuplexClient();
     if (!duplexEnabled) {
       SpeechService.setDuplexBridge(null);
@@ -283,7 +283,7 @@ export function useVoiceInput({
   }, [
     callState,
     isBackendOnline,
-    (voiceSettings as VoiceSettings & { voiceDuplexEnabled?: boolean }).voiceDuplexEnabled,
+    voiceSettings.voiceDuplexEnabled,
   ]);
 
   useEffect(() => {

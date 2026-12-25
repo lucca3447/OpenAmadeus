@@ -639,6 +639,8 @@ export const PT_UI_TEXT = {
       globalPttDesc: 'Aciona/finaliza a escuta do microfone de qualquer aplicativo no desktop (também encerra automaticamente após silêncio pós-fala no modo PTT).',
       globalPttShortcutLabel: 'Atalho Global',
       globalPttConflictError: 'Atalho já em uso por outro aplicativo. Escolha outro preset.',
+      voiceDuplexLabel: 'Voz Duplex (WebSocket local)',
+      voiceDuplexDesc: 'Mantém um canal WebSocket loopback para Smart Turn calibrado por mídia, RAG especulativo, backchannels 60 FPS e barge-in instantâneo (fallback automático para HTTP/SSE se cair).',
     },
     modelHub: {
       title: 'Model Hub Local (1-Click)',
