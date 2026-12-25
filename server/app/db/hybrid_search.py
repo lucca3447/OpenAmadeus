@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.core.config import (
     BELIEF_HALF_LIFE_DAYS,
@@ -52,6 +52,100 @@ class PrefetchedRagBundle:
     exemplars: List[Dict[str, str]]
     created_at: float
     model_id: str
+    require_ja: bool = False
+    query_embedding: Optional[Tuple[float, ...]] = None
+
+
+def _cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    dot = 0.0
+    norm_a = 0.0
+    norm_b = 0.0
+    for a, b in zip(vec_a, vec_b):
+        fa = float(a)
+        fb = float(b)
+        dot += fa * fb
+        norm_a += fa * fa
+        norm_b += fb * fb
+    if norm_a <= 1e-12 or norm_b <= 1e-12:
+        return 0.0
+    return dot / math.sqrt(norm_a * norm_b)
+
+
+def _extract_bundle_terms(text: str) -> set[str]:
+    terms = set(_extract_fts_terms(text))
+    trigram_terms, short_terms = _extract_cjk_terms(text)
+    for tok in trigram_terms:
+        terms.add(tok)
+    for tok in short_terms:
+        terms.add(tok)
+    if not terms:
+        norm = _strip_accents((text or "").lower())
+        for tok in re.findall(r"[a-z0-9]{2,}", norm):
+            if tok not in _FTS_STOPWORDS:
+                terms.add(tok)
+    return terms
+
+
+def is_rag_bundle_valid(
+    bundle: Optional[PrefetchedRagBundle],
+    final_query: str,
+    *,
+    persona_id: str,
+    lang: str,
+    model_id: Optional[str] = None,
+    require_ja: Optional[bool] = None,
+    max_age_sec: float = 12.0,
+    min_overlap: float = 0.45,
+    min_borderline_overlap: float = 0.25,
+    min_cosine: float = 0.78,
+    embed_fn: Optional[Callable[[str], Optional[Sequence[float]]]] = None,
+    now_monotonic: Optional[float] = None,
+) -> Tuple[bool, str]:
+    """Validates whether a speculative PrefetchedRagBundle still matches the committed query."""
+    if bundle is None:
+        return False, "missing"
+    eff_pid = resolve_persona_id(persona_id)
+    norm_lang = (lang or "pt").strip().lower()[:2]
+    if bundle.persona_id != eff_pid:
+        return False, "persona_mismatch"
+    if bundle.lang != norm_lang:
+        return False, "lang_mismatch"
+    if model_id is not None and bundle.model_id != model_id:
+        return False, "model_mismatch"
+    if require_ja is not None and bool(bundle.require_ja) != bool(require_ja):
+        return False, "require_ja_mismatch"
+
+    now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    if (now - float(bundle.created_at)) > max(0.5, float(max_age_sec)):
+        return False, "expired"
+
+    q_bundle = re.sub(r"\s+", " ", (bundle.query or "").strip().lower())
+    q_final = re.sub(r"\s+", " ", (final_query or "").strip().lower())
+    if not q_bundle or not q_final:
+        return False, "empty_query"
+    if q_bundle == q_final:
+        return True, "exact_match"
+
+    terms_a = _extract_bundle_terms(q_bundle)
+    terms_b = _extract_bundle_terms(q_final)
+    overlap = (len(terms_a & terms_b) / float(len(terms_b))) if (terms_a and terms_b) else 0.0
+    if terms_a and terms_b and len(terms_a & terms_b) >= 1 and overlap >= min_overlap:
+        return True, "lexical_hit"
+
+    if q_final.startswith(q_bundle) and len(q_bundle) >= 12 and (len(q_bundle) / float(len(q_final))) >= 0.65:
+        return True, "prefix_hit"
+
+    if overlap >= min_borderline_overlap and bundle.query_embedding and embed_fn is not None:
+        try:
+            final_vec = embed_fn(final_query)
+            if final_vec is not None and _cosine_similarity(bundle.query_embedding, final_vec) >= min_cosine:
+                return True, "vector_hit"
+        except Exception:
+            pass
+
+    return False, "overlap_too_low"
 
 
 def _strip_accents(text: str) -> str:
@@ -728,6 +822,14 @@ class HybridSearchMixin:
                 require_ja=require_ja,
             )
         model_id = self.get_embedding_model_id() if hasattr(self, "get_embedding_model_id") else "default"
+        q_emb: Optional[Tuple[float, ...]] = None
+        if hasattr(self, "_embed_query"):
+            try:
+                vec = self._embed_query(query)
+                if vec is not None:
+                    q_emb = tuple(float(x) for x in vec)
+            except Exception:
+                q_emb = None
         return PrefetchedRagBundle(
             query=query,
             persona_id=eff_pid,
@@ -736,4 +838,29 @@ class HybridSearchMixin:
             exemplars=exemplars,
             created_at=time.monotonic(),
             model_id=model_id,
+            require_ja=bool(require_ja),
+            query_embedding=q_emb,
+        )
+
+    def validate_rag_bundle(
+        self,
+        bundle: Optional[PrefetchedRagBundle],
+        final_query: str,
+        *,
+        persona_id: str,
+        lang: str,
+        require_ja: Optional[bool] = None,
+        max_age_sec: float = 12.0,
+    ) -> Tuple[bool, str]:
+        model_id = self.get_embedding_model_id() if hasattr(self, "get_embedding_model_id") else "default"
+        embed_fn = self._embed_query if hasattr(self, "_embed_query") else None
+        return is_rag_bundle_valid(
+            bundle,
+            final_query,
+            persona_id=persona_id,
+            lang=lang,
+            model_id=model_id,
+            require_ja=require_ja,
+            max_age_sec=max_age_sec,
+            embed_fn=embed_fn,
         )

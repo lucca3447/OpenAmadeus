@@ -23,6 +23,7 @@ from app.core.config import (
     VISION_PROACTIVE_MAX_TOKENS,
 )
 from app.schemas.chat import ChatRequest, ChatResponse, ChatTruncateRequest, ChatTruncateResponse
+from app.db.hybrid_search import PrefetchedRagBundle
 from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona, resolve_persona_id
 from app.services.affect_engine import (
@@ -463,6 +464,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
         redact_secrets: bool = True,
         images_override: Optional[List[Any]] = None,
+        prefetched_rag: Optional[PrefetchedRagBundle] = None,
     ):
         """Shared by /chat and /chat/stream: session, history, semantic recall and the user-turn prompt."""
         persona_id = resolve_persona_id(getattr(req, "personaId", None))
@@ -504,18 +506,23 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 search_query = next((t["content"] for t in reversed(history_turns) if t["role"] == "user"), req.message)
             active_rapport_tier = rapport_tier(float((affect_state or {}).get("rapport", 0.15)))
             recent_lore_ages = memory_store.get_recent_lore_ages(session_id)
-            semantic_matches = match_lorebook(
+            lore_matches = match_lorebook(
                 search_query,
                 persona=persona,
                 rapport_tier=active_rapport_tier,
                 recent_lore_ages=recent_lore_ages,
-            ) + memory_store.search_memories(
-                search_query,
-                max_kurisu=2,
-                max_learned=2,
-                affect_state=affect_state,
-                persona_id=persona_id,
             )
+            if prefetched_rag is not None and not is_system_event:
+                recalled_memories = list(prefetched_rag.memories)
+            else:
+                recalled_memories = memory_store.search_memories(
+                    search_query,
+                    max_kurisu=2,
+                    max_learned=2,
+                    affect_state=affect_state,
+                    persona_id=persona_id,
+                )
+            semantic_matches = lore_matches + recalled_memories
             recalled_ids = [m["id"] for m in semantic_matches]
 
         if not is_system_event:
@@ -582,15 +589,33 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         char_budget: int = VISION_MAX_TOTAL_ATTACHMENT_CHARS,
         redact_secrets: bool = True,
         perception: Optional[Dict[str, Any]] = None,
+        prefetched_rag: Optional[PrefetchedRagBundle] = None,
     ):
         """Runs context preparation and optional system prompt assembly in a single SQLite connection."""
         images_override = perception["kept_images"] if perception is not None else None
+        req_lang_code = (req.lang or "pt").strip().lower()[:2]
+        canonical_voice = bool(getattr(req, "canonicalVoice", False)) and req_lang_code != "ja"
+        persona_id = resolve_persona_id(getattr(req, "personaId", None))
+        is_sys = bool((req.systemEvent or "").strip())
+        valid_bundle: Optional[PrefetchedRagBundle] = None
+        if prefetched_rag is not None and not is_sys and (req.message or "").strip():
+            ok_bundle, _reason = memory_store.validate_rag_bundle(
+                prefetched_rag,
+                req.message,
+                persona_id=persona_id,
+                lang=req_lang_code,
+                require_ja=canonical_voice,
+            )
+            if ok_bundle:
+                valid_bundle = prefetched_rag
+
         with memory_store.connection_scope():
             ctx = self._prepare_context(
                 req,
                 char_budget=char_budget,
                 redact_secrets=redact_secrets,
                 images_override=images_override,
+                prefetched_rag=valid_bundle,
             )
             system_prompt = None
             if build_prompt:
@@ -643,6 +668,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     mem_store=memory_store,
                     skip_exemplars=is_proactive_vision,
                     screen_context=screen_ctx,
+                    prefetched_exemplars=list(valid_bundle.exemplars) if valid_bundle is not None else None,
                 )
                 if zone3_tail:
                     eff_prompt = f"{eff_prompt}\n\n{zone3_tail}" if eff_prompt else zone3_tail

@@ -115,6 +115,10 @@ class ScreenPerceptionWorker:
         if self._paused or att.get("user_paused") or att.get("game_mode_active"):
             return {"status": "paused", "reason": att.get("suppressReason") or "paused"}
 
+        # 1b. Cooperative voice yield: skip UIA/capture/OCR during active voice STT/TTS bursts
+        if world_state_buffer.is_voice_busy():
+            return {"status": "yielded_voice_busy"}
+
         # 2. Pre-capture privacy filter (before touching pixels or UIA)
         win_title = await asyncio.to_thread(get_active_window_title) or ""
         is_sens, rule = is_sensitive_window_title(win_title)

@@ -235,6 +235,22 @@ def _query_macos_media_control() -> Dict[str, Any]:
         return _build_snapshot(supported=True, source="media-control")
 
 
+def get_cached_media_context(*, max_age_sec: float = 15.0) -> Optional[Dict[str, Any]]:
+    """Zero-blocking RAM cache read for voice hot path (never spawns OS subprocesses)."""
+    with _cache_lock:
+        if _cached_snapshot is None:
+            return None
+        if (time.monotonic() - _cached_at) > max(0.5, float(max_age_sec)):
+            return None
+        return dict(_cached_snapshot)
+
+
+def is_media_playing_cached(*, max_age_sec: float = 15.0) -> bool:
+    """Returns True iff cached OS media snapshot is fresh and actively playing."""
+    snap = get_cached_media_context(max_age_sec=max_age_sec)
+    return bool(snap and snap.get("status") == "playing")
+
+
 def query_media_context(*, force_refresh: bool = False) -> Dict[str, Any]:
     """Returns cached OS media playback metadata without invoking any LLM or heavy deps."""
     global _cached_at, _cached_snapshot

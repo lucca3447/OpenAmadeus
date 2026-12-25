@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import base64
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 import hashlib
 import io
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+import uuid
 
 import numpy as np
 from PIL import Image
@@ -166,6 +168,8 @@ class WorldStateBuffer:
         self._camera = CameraTelemetry()
         self._attention = AttentionGateState()
         self._global_revision: int = 0
+        # Cooperative voice_busy leases: token -> (reason, expires_at_monotonic)
+        self._voice_busy_leases: Dict[str, Tuple[str, float]] = {}
 
     def _get_or_create(self, session_id: str) -> _SessionWorldState:
         key = (session_id or "_default").strip() or "_default"
@@ -185,6 +189,57 @@ class WorldStateBuffer:
             self._camera = CameraTelemetry()
             self._attention = AttentionGateState()
             self._global_revision = 0
+            self._voice_busy_leases.clear()
+
+    # --- Cooperative Voice Busy Yield (RAM-only refcounted TTL leases) ---
+
+    def _prune_voice_busy_locked(self, now: Optional[float] = None) -> None:
+        if not self._voice_busy_leases:
+            return
+        ts = time.monotonic() if now is None else now
+        expired = [tok for tok, (_reason, exp) in self._voice_busy_leases.items() if exp <= ts]
+        for tok in expired:
+            self._voice_busy_leases.pop(tok, None)
+
+    def begin_voice_busy(self, reason: str = "voice", ttl_sec: float = 15.0) -> str:
+        """Acquires a RAM lease signaling Canal A/B workers to yield CPU during voice bursts."""
+        token = uuid.uuid4().hex[:12]
+        clean_reason = _sanitize_snippet(reason, 32) or "voice"
+        expires_at = time.monotonic() + max(0.5, min(60.0, float(ttl_sec)))
+        with self._lock:
+            self._prune_voice_busy_locked()
+            self._voice_busy_leases[token] = (clean_reason, expires_at)
+        return token
+
+    def end_voice_busy(self, token: Optional[str]) -> None:
+        if not token:
+            return
+        with self._lock:
+            self._voice_busy_leases.pop(token, None)
+            self._prune_voice_busy_locked()
+
+    @contextmanager
+    def voice_busy_scope(self, reason: str = "voice", ttl_sec: float = 15.0) -> Iterator[str]:
+        token = self.begin_voice_busy(reason=reason, ttl_sec=ttl_sec)
+        try:
+            yield token
+        finally:
+            self.end_voice_busy(token)
+
+    def is_voice_busy(self) -> bool:
+        with self._lock:
+            self._prune_voice_busy_locked()
+            return bool(self._voice_busy_leases)
+
+    def get_voice_busy_status(self) -> Dict[str, Any]:
+        with self._lock:
+            self._prune_voice_busy_locked()
+            reasons = sorted({reason for reason, _exp in self._voice_busy_leases.values()})
+            return {
+                "active": bool(self._voice_busy_leases),
+                "count": len(self._voice_busy_leases),
+                "reasons": reasons,
+            }
 
     # --- Attention Gate (Zero-Token, reusing v0.6.3 game_sensor + Pomodoro) ---
 
@@ -231,9 +286,11 @@ class WorldStateBuffer:
 
     def get_attention_gate(self) -> Dict[str, Any]:
         with self._lock:
+            self._prune_voice_busy_locked()
             data = asdict(self._attention)
             data["suppressed"] = self._attention.suppress_reason() is not None
             data["suppressReason"] = self._attention.suppress_reason()
+            data["voiceBusy"] = bool(self._voice_busy_leases)
             return data
 
     # --- Canal A: Asynchronous CPU Screen Digest (UIA / OCR / VLM) ---
@@ -567,10 +624,12 @@ class WorldStateBuffer:
 
     def get_snapshot(self, session_id: str = "_default") -> Dict[str, Any]:
         with self._lock:
+            self._prune_voice_busy_locked()
             st = self._get_or_create(session_id)
             att = asdict(self._attention)
             att["suppressed"] = self._attention.suppress_reason() is not None
             att["suppressReason"] = self._attention.suppress_reason()
+            att["voiceBusy"] = bool(self._voice_busy_leases)
             return {
                 "sessionId": session_id or "_default",
                 "revision": st.revision + self._global_revision,
@@ -581,6 +640,7 @@ class WorldStateBuffer:
                 "screenDigest": asdict(st.screen_digest),
                 "cameraTelemetry": asdict(self._camera),
                 "attentionGate": att,
+                "voiceBusy": bool(self._voice_busy_leases),
             }
 
 

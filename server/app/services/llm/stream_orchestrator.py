@@ -15,6 +15,7 @@ from app.core.config import (
     LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC,
     MCP_MAX_TOOL_STEPS,
 )
+from app.db.hybrid_search import PrefetchedRagBundle
 from app.db.memory_store import memory_store
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.persona_service import resolve_persona_id
@@ -93,7 +94,12 @@ class StreamOrchestratorMixin:
         pose, camera = infer_pose_and_camera(directive, emotion, user_message=user_ctx)
         return {"event": "meta", "emotion": emotion, "pose": pose, "camera": camera}
 
-    async def stream_chat(self, req: ChatRequest):
+    async def stream_chat(
+        self,
+        req: ChatRequest,
+        *,
+        prefetched_rag: Optional[PrefetchedRagBundle] = None,
+    ):
         """
         Async generator of events: meta -> sentence* -> done (or error after speech started).
         Offline / autonomous system events reuse handle_chat and emit a single sentence.
@@ -148,6 +154,7 @@ class StreamOrchestratorMixin:
             char_budget=vroute["char_budget"],
             redact_secrets=vroute["redact_secrets"],
             perception=perception,
+            prefetched_rag=prefetched_rag,
         )
         (
             _persona, session_id, history_turns, _context_summary, _sys, is_system_event,
@@ -318,6 +325,7 @@ class StreamOrchestratorMixin:
                 "recalled_count": len(recalled_ids),
                 "canonical_ja_tags": ja_tags_count,
                 "lang": req_lang,
+                "rag_speculative_provided": prefetched_rag is not None,
             })
 
         visual_ctx_token = set_turn_visual_context(

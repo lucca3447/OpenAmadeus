@@ -62,6 +62,8 @@ class TurnCheckResponse(BaseModel):
     latency_ms: float
     threshold: float
     duration_ms: float = 0.0
+    media_calibrated: bool = False
+    recommended_hold_ms: int = 600
 
 
 class FillerWarmRequest(BaseModel):

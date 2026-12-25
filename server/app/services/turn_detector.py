@@ -40,6 +40,10 @@ SMART_TURN_CANDIDATES = (
 SMART_TURN_URL = f"https://huggingface.co/{SMART_TURN_REPO}/resolve/main/{SMART_TURN_FILENAME}"
 DEFAULT_MODEL_PATH = WEIGHTS_DIR / "smart_turn" / SMART_TURN_FILENAME
 DEFAULT_THRESHOLD = 0.5
+MEDIA_PLAYING_THRESHOLD_BOOST = 0.14
+MAX_CALIBRATED_THRESHOLD = 0.88
+DEFAULT_HOLD_MS = 600
+MEDIA_PLAYING_HOLD_MS = 950
 MIN_ONNX_BYTES = 1_000_000
 MAX_ONNX_BYTES = 200 * 1024 * 1024
 
@@ -180,6 +184,8 @@ class TurnPrediction:
     backend: str
     latency_ms: float
     threshold: float
+    media_calibrated: bool = False
+    recommended_hold_ms: int = DEFAULT_HOLD_MS
 
 
 class SmartTurnDetector:
@@ -335,9 +341,28 @@ class SmartTurnDetector:
             return _sigmoid(val)
         return val
 
-    def predict(self, audio: np.ndarray, threshold: Optional[float] = None) -> TurnPrediction:
+    def resolve_effective_threshold(
+        self,
+        threshold: Optional[float] = None,
+        *,
+        media_playing: bool = False,
+    ) -> float:
+        base = self.threshold if threshold is None else float(threshold)
+        base = max(0.05, min(0.95, base))
+        if media_playing:
+            return round(min(MAX_CALIBRATED_THRESHOLD, base + MEDIA_PLAYING_THRESHOLD_BOOST), 4)
+        return round(base, 4)
+
+    def predict(
+        self,
+        audio: np.ndarray,
+        threshold: Optional[float] = None,
+        *,
+        media_playing: bool = False,
+    ) -> TurnPrediction:
         start = time.perf_counter()
-        thresh = self.threshold if threshold is None else float(threshold)
+        thresh = self.resolve_effective_threshold(threshold, media_playing=media_playing)
+        hold_ms = MEDIA_PLAYING_HOLD_MS if media_playing else DEFAULT_HOLD_MS
         wav = np.asarray(audio, dtype=np.float32).reshape(-1)
 
         session = self._ensure_session()
@@ -352,6 +377,8 @@ class SmartTurnDetector:
                     backend="smart_turn_onnx",
                     latency_ms=latency_ms,
                     threshold=thresh,
+                    media_calibrated=bool(media_playing),
+                    recommended_hold_ms=hold_ms,
                 )
             except Exception as exc:
                 logger.warning("Smart Turn ONNX inference error, using fallback: %s", exc)
@@ -364,6 +391,8 @@ class SmartTurnDetector:
             backend="heuristic_fallback",
             latency_ms=latency_ms,
             threshold=thresh,
+            media_calibrated=bool(media_playing),
+            recommended_hold_ms=hold_ms,
         )
 
 

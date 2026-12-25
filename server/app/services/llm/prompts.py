@@ -959,6 +959,7 @@ def build_zone3_tail(
     skip_exemplars: bool = False,
     screen_context: Optional[Dict[str, Any]] = None,
     now_utc: Optional[datetime] = None,
+    prefetched_exemplars: Optional[List[Dict[str, str]]] = None,
 ) -> str:
     """Zone 3 (Per-Turn Tail Injection): dynamic RAG, exemplars, clock, PAD/Rapport, and <live_perception> wrapped in <turn_context>."""
     lang_code = (getattr(req, "lang", None) or "pt").strip().lower()[:2]
@@ -1028,6 +1029,8 @@ def build_zone3_tail(
     turn_intent = classify_turn_intent(search_query)
     if skip_exemplars:
         exemplars = []
+    elif prefetched_exemplars is not None:
+        exemplars = list(prefetched_exemplars)
     else:
         try:
             exemplars = mem_store.search_exemplars(

@@ -114,8 +114,15 @@ def find_local_moonshine_dir() -> Optional[Path]:
     return _find_complete_stt_dir(_MOONSHINE_SUBDIR, _MOONSHINE_FILES)
 
 
+_sherpa_spec_available: Optional[bool] = None
+
+
 def _has_sherpa_onnx() -> bool:
-    return importlib.util.find_spec("sherpa_onnx") is not None
+    """Lightweight cached spec check so event-loop routing never runs a blocking import."""
+    global _sherpa_spec_available
+    if _sherpa_spec_available is None:
+        _sherpa_spec_available = importlib.util.find_spec("sherpa_onnx") is not None
+    return _sherpa_spec_available
 
 
 def _model_rank(name: str) -> Tuple[int, str]:
@@ -891,6 +898,169 @@ class LocalSTTService:
         if selected in ("parakeet", "moonshine"):
             return cls._transcribe_sherpa_sync(selected, audio_bytes, lang=lang, suffix=suffix)
         return cls._transcribe_sync(audio_bytes, lang=lang, suffix=suffix)
+
+    @classmethod
+    def transcribe_pcm16_sync(
+        cls,
+        pcm_bytes: bytes,
+        lang: str = "pt",
+        engine: str = "auto",
+        *,
+        is_partial: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Dict[str, Any]:
+        """Zero-temp-file in-RAM transcription for 16 kHz mono PCM16LE (WebSocket duplex hot path)."""
+        t0 = time.perf_counter()
+        norm_lang = _normalize_lang(lang)
+        selected = cls.resolve_engine(lang=norm_lang, requested_engine=engine)
+        if not selected:
+            if is_partial:
+                return {"text": "", "language": norm_lang, "skipped": "unavailable", "engine": ""}
+            raise RuntimeError("No local STT engine is installed.")
+
+        if is_partial and selected != "moonshine":
+            return {
+                "text": "",
+                "language": norm_lang,
+                "engine": selected,
+                "skipped": "unsupported_partial_engine",
+            }
+
+        if cancel_event is not None and cancel_event.is_set():
+            return {"text": "", "language": norm_lang, "engine": selected, "skipped": "cancelled"}
+
+        usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+        if usable <= 0:
+            return {"text": "", "language": norm_lang, "engine": selected, "discarded_reason": "empty"}
+
+        samples = np.frombuffer(pcm_bytes[:usable], dtype="<i2").astype(np.float32) / 32768.0
+        duration_s = float(samples.size) / float(TARGET_SAMPLE_RATE)
+        rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+        peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+
+        if duration_s < MIN_AUDIO_DURATION_SEC or (rms < MIN_AUDIO_RMS and peak < MIN_AUDIO_PEAK):
+            return {
+                "text": "",
+                "language": norm_lang,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "backend": f"sherpa_{selected}_cpu" if selected in ("parakeet", "moonshine") else "local_whisper",
+                "engine": selected,
+                "duration_s": round(duration_s, 2),
+                "discarded_reason": "silence",
+            }
+
+        if selected in ("parakeet", "moonshine"):
+            backend_id = f"sherpa_{selected}_cpu"
+            acquired = _model_lock.acquire(blocking=not is_partial)
+            if not acquired:
+                return {"text": "", "language": norm_lang, "engine": selected, "skipped": "busy"}
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    return {"text": "", "language": norm_lang, "engine": selected, "skipped": "cancelled"}
+                recognizer = cls._load_sherpa_locked(selected)
+                if recognizer is None:
+                    raise RuntimeError(f"Local STT engine '{selected}' is not installed.")
+                model_name = _sherpa_model_name or selected
+                stream = recognizer.create_stream()
+                stream.accept_waveform(TARGET_SAMPLE_RATE, samples)
+                recognizer.decode_stream(stream)
+                raw_text = str(getattr(getattr(stream, "result", None), "text", "") or "").strip()
+            finally:
+                _model_lock.release()
+
+            discard_reason: Optional[str] = None
+            text = raw_text
+            if not text:
+                discard_reason = "empty"
+            elif is_hallucination_text(text):
+                text = ""
+                discard_reason = "hallucination"
+
+            result: Dict[str, Any] = {
+                "text": text,
+                "language": norm_lang,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "backend": backend_id,
+                "engine": selected,
+                "model": model_name,
+                "device": "cpu",
+                "duration_s": round(duration_s, 2),
+                "partial": bool(is_partial),
+            }
+            if discard_reason:
+                result["discarded_reason"] = discard_reason
+            return result
+
+        # Whisper (MIT faster-whisper) accepts 16 kHz mono float32 ndarray directly in RAM
+        with _model_lock:
+            model = cls._load_model_locked(force_cpu=False)
+            model_name = _loaded_model_name or "whisper"
+            device = _loaded_device or "cpu"
+            compute = _loaded_compute or "int8"
+            initial_vad = duration_s > SHORT_CLIP_NO_VAD_SEC
+            try:
+                segments, info = cls._run_model_transcribe(
+                    model, samples, norm_lang, duration_s, use_vad=initial_vad
+                )
+            except Exception as exc:
+                if device == "cuda" and _is_cuda_runtime_error(exc):
+                    model = cls._load_model_locked(force_cpu=True)
+                    device = _loaded_device or "cpu"
+                    compute = _loaded_compute or "int8"
+                    segments, info = cls._run_model_transcribe(
+                        model, samples, norm_lang, duration_s, use_vad=initial_vad
+                    )
+                else:
+                    raise
+            if (
+                initial_vad
+                and not segments
+                and duration_s <= 6.0
+                and (rms >= 0.005 or peak >= 0.03)
+            ):
+                segments, info = cls._run_model_transcribe(
+                    model, samples, norm_lang, duration_s, use_vad=False
+                )
+
+        text, discard_reason, _raw = _filter_segments(segments)
+        detected_lang = getattr(info, "language", norm_lang) or norm_lang
+        result = {
+            "text": text,
+            "language": detected_lang,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "backend": f"local_whisper_{device}",
+            "engine": "whisper",
+            "model": model_name,
+            "device": device,
+            "compute_type": compute,
+            "duration_s": round(duration_s, 2),
+        }
+        if discard_reason:
+            result["discarded_reason"] = discard_reason
+        return result
+
+    @classmethod
+    async def transcribe_pcm16(
+        cls,
+        pcm_bytes: bytes,
+        lang: str = "pt",
+        engine: str = "auto",
+        *,
+        is_partial: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Dict[str, Any]:
+        if not pcm_bytes:
+            return {"text": "", "language": _normalize_lang(lang), "discarded_reason": "empty"}
+        if len(pcm_bytes) > MAX_STT_AUDIO_BYTES:
+            raise ValueError("Audio payload exceeds 10 MB limit.")
+        return await asyncio.to_thread(
+            cls.transcribe_pcm16_sync,
+            pcm_bytes,
+            lang,
+            engine,
+            is_partial=is_partial,
+            cancel_event=cancel_event,
+        )
 
     @classmethod
     async def transcribe(

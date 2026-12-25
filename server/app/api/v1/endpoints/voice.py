@@ -28,6 +28,8 @@ from app.services.turn_detector import (
     pcm16le_bytes_to_float32,
     smart_turn_detector,
 )
+from app.services.sensors.media_sensor import is_media_playing_cached
+from app.services.vision.world_state import world_state_buffer
 from app.services.metrics import metrics_registry
 
 router = APIRouter()
@@ -35,6 +37,7 @@ router = APIRouter()
 @router.post("/tts")
 async def text_to_speech(req: TTSRequest):
     tts_meta: dict = {}
+    busy_token = world_state_buffer.begin_voice_busy(reason="http_tts", ttl_sec=20.0)
     try:
         content_type, audio_stream = await synthesize_speech(
             text=req.text,
@@ -60,7 +63,18 @@ async def text_to_speech(req: TTSRequest):
             metrics_out=tts_meta,
         )
     except EmptySpeakableTextError:
+        world_state_buffer.end_voice_busy(busy_token)
         return Response(status_code=204, headers={"Cache-Control": "no-cache"})
+    except Exception:
+        world_state_buffer.end_voice_busy(busy_token)
+        raise
+
+    async def _tracked_audio_stream():
+        try:
+            async for chunk in audio_stream:
+                yield chunk
+        finally:
+            world_state_buffer.end_voice_busy(busy_token)
     headers = {
         "X-Accel-Buffering": "no",
         "Cache-Control": "no-cache",
@@ -77,7 +91,7 @@ async def text_to_speech(req: TTSRequest):
         headers["X-Audio-Format"] = "pcm_s16le"
         headers["X-Sample-Rate"] = "24000"
 
-    return StreamingResponse(audio_stream, media_type=content_type, headers=headers)
+    return StreamingResponse(_tracked_audio_stream(), media_type=content_type, headers=headers)
 
 
 @router.post("/voice/ping", response_model=QwenWorkerStatus)
@@ -173,7 +187,13 @@ async def check_turn_endpoint(
 
     audio = pcm16le_bytes_to_float32(raw_pcm)
     duration_ms = round((audio.size / TURN_SAMPLE_RATE) * 1000.0, 1)
-    prediction = await asyncio.to_thread(smart_turn_detector.predict, audio, threshold)
+    media_playing = is_media_playing_cached()
+    prediction = await asyncio.to_thread(
+        smart_turn_detector.predict,
+        audio,
+        threshold,
+        media_playing=media_playing,
+    )
 
     metrics_registry.record_turn_check(
         {
@@ -182,6 +202,7 @@ async def check_turn_endpoint(
             "backend": prediction.backend,
             "latency_ms": prediction.latency_ms,
             "duration_ms": duration_ms,
+            "media_calibrated": prediction.media_calibrated,
         }
     )
 
@@ -192,6 +213,8 @@ async def check_turn_endpoint(
         latency_ms=prediction.latency_ms,
         threshold=prediction.threshold,
         duration_ms=duration_ms,
+        media_calibrated=prediction.media_calibrated,
+        recommended_hold_ms=prediction.recommended_hold_ms,
     )
 
 
@@ -286,14 +309,15 @@ async def transcribe_local_audio(
         raise HTTPException(status_code=400, detail="Empty audio payload for transcription.")
 
     mime_type = request.headers.get("content-type", "audio/webm")
-    try:
-        return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type, engine=engine)
-    except ValueError as exc:
-        logger.warning("[STT] /api/voice/transcribe bad audio (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        logger.warning("[STT] /api/voice/transcribe failed (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
-        raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
+    with world_state_buffer.voice_busy_scope(reason="http_stt", ttl_sec=15.0):
+        try:
+            return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type, engine=engine)
+        except ValueError as exc:
+            logger.warning("[STT] /api/voice/transcribe bad audio (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            logger.warning("[STT] /api/voice/transcribe failed (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
+            raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
 
 
 class VoiceUnloadRequest(BaseModel):
