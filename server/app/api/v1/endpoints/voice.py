@@ -3,7 +3,7 @@ import logging
 import os
 from typing import Optional
 from urllib.parse import quote
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ from app.services.turn_detector import (
 )
 from app.services.sensors.media_sensor import is_media_playing_cached
 from app.services.vision.world_state import world_state_buffer
+from app.services.voice_duplex import handle_voice_duplex_ws
 from app.services.metrics import metrics_registry
 
 router = APIRouter()
@@ -339,6 +340,12 @@ async def unload_unused_voice_engines(req: Optional[VoiceUnloadRequest] = None):
         if KokoroTTSManager.unload():
             unloaded.append("kokoro")
     return {"status": "ok", "unloaded": unloaded}
+
+
+@router.websocket("/voice/ws")
+async def voice_duplex_websocket(websocket: WebSocket):
+    """Loopback-only full-duplex voice WebSocket facade."""
+    await handle_voice_duplex_ws(websocket)
 
 
 @router.get("/voice/models")
