@@ -52,6 +52,7 @@ class VoiceEngineStatus(BaseModel):
     rvc_models: List[str]
     active_engine: str
     smart_turn_available: bool = False
+    local_stt_engines: Optional[dict] = None
 
 
 class TurnCheckResponse(BaseModel):

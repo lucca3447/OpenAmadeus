@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import gc
+import importlib.util
 import io
 import logging
 import os
@@ -19,6 +20,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 from app.core import config
+from app.core.execution_policy import WorkloadClass, resolve_execution_budget
 from app.services.system_probe import probe_nvidia_gpu
 
 logger = logging.getLogger(__name__)
@@ -77,8 +79,43 @@ _model_instance = None
 _loaded_device: Optional[str] = None
 _loaded_compute: Optional[str] = None
 _loaded_model_name: Optional[str] = None
+_sherpa_recognizer = None
+_sherpa_engine: Optional[str] = None  # "parakeet" | "moonshine"
+_sherpa_model_name: Optional[str] = None
 _cuda_runtime_disabled: bool = False
 _model_lock = threading.Lock()
+
+VALID_STT_ENGINES = frozenset({"auto", "parakeet", "moonshine", "whisper"})
+_PARAKEET_SUBDIR = Path("stt") / "parakeet-tdt-0.6b-v3-int8"
+_PARAKEET_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+_MOONSHINE_SUBDIR = Path("stt") / "moonshine-base-en-int8"
+_MOONSHINE_FILES = (
+    "preprocess.onnx",
+    "encode.int8.onnx",
+    "uncached_decode.int8.onnx",
+    "cached_decode.int8.onnx",
+    "tokens.txt",
+)
+
+
+def _find_complete_stt_dir(rel_subdir: Path, required_files: Tuple[str, ...]) -> Optional[Path]:
+    for root in config.get_weights_search_roots():
+        cand = root / rel_subdir
+        if cand.is_dir() and all((cand / fname).is_file() for fname in required_files):
+            return cand
+    return None
+
+
+def find_local_parakeet_dir() -> Optional[Path]:
+    return _find_complete_stt_dir(_PARAKEET_SUBDIR, _PARAKEET_FILES)
+
+
+def find_local_moonshine_dir() -> Optional[Path]:
+    return _find_complete_stt_dir(_MOONSHINE_SUBDIR, _MOONSHINE_FILES)
+
+
+def _has_sherpa_onnx() -> bool:
+    return importlib.util.find_spec("sherpa_onnx") is not None
 
 
 def _model_rank(name: str) -> Tuple[int, str]:
@@ -120,7 +157,12 @@ def _suffix_from_mime(mime_type: str) -> str:
 
 def _normalize_lang(lang: str) -> str:
     lc = (lang or "pt").strip().lower()[:2]
-    return lc if lc in ("pt", "en", "ja") else "pt"
+    return lc if lc in ("pt", "en", "ja", "zh") else "pt"
+
+
+def _normalize_engine(engine: Optional[str]) -> str:
+    raw = (engine or "auto").strip().lower()
+    return raw if raw in VALID_STT_ENGINES else "auto"
 
 
 def _has_cublas12() -> bool:
@@ -337,7 +379,7 @@ def _is_cuda_runtime_error(exc: Exception) -> bool:
 
 class LocalSTTService:
     @classmethod
-    def is_available(cls) -> bool:
+    def is_whisper_available(cls) -> bool:
         if find_local_whisper_dir() is None:
             return False
         try:
@@ -347,13 +389,78 @@ class LocalSTTService:
             return False
 
     @classmethod
+    def is_parakeet_available(cls) -> bool:
+        return find_local_parakeet_dir() is not None and _has_sherpa_onnx()
+
+    @classmethod
+    def is_moonshine_available(cls) -> bool:
+        return find_local_moonshine_dir() is not None and _has_sherpa_onnx()
+
+    @classmethod
+    def is_available(cls) -> bool:
+        return (
+            cls.is_parakeet_available()
+            or cls.is_moonshine_available()
+            or cls.is_whisper_available()
+        )
+
+    @classmethod
     def is_loaded(cls) -> bool:
-        return _model_instance is not None
+        return _model_instance is not None or _sherpa_recognizer is not None
+
+    @classmethod
+    def get_engines_status(cls) -> Dict[str, Any]:
+        active_engine: Optional[str] = None
+        if _sherpa_recognizer is not None and _sherpa_engine:
+            active_engine = _sherpa_engine
+        elif _model_instance is not None:
+            active_engine = "whisper"
+        return {
+            "parakeet": cls.is_parakeet_available(),
+            "moonshine": cls.is_moonshine_available(),
+            "whisper": cls.is_whisper_available(),
+            "active_engine": active_engine,
+        }
+
+    @classmethod
+    def resolve_engine(cls, lang: str = "pt", requested_engine: str = "auto") -> Optional[str]:
+        """Language-aware CPU STT router (Option B: pure sherpa-onnx + faster-whisper OSI fallback)."""
+        norm_lang = _normalize_lang(lang)
+        req = _normalize_engine(requested_engine)
+        avail = {
+            "parakeet": cls.is_parakeet_available(),
+            "moonshine": cls.is_moonshine_available(),
+            "whisper": cls.is_whisper_available() or _model_instance is not None,
+        }
+        if req != "auto" and avail.get(req):
+            return req
+        if norm_lang == "pt":
+            order = ("parakeet", "whisper")
+        elif norm_lang == "en":
+            order = ("moonshine", "parakeet", "whisper")
+        else:
+            # JA / ZH use MIT faster-whisper (non-streaming Moonshine JA/ZH & SenseVoice are non-OSI).
+            order = ("whisper",)
+        for cand in order:
+            if avail.get(cand):
+                return cand
+        for fallback in ("whisper", "parakeet", "moonshine"):
+            if avail.get(fallback):
+                return fallback
+        return None
 
     @classmethod
     def get_runtime_info(cls) -> Dict[str, Optional[str]]:
+        if _sherpa_recognizer is not None and _sherpa_engine:
+            return {
+                "engine": _sherpa_engine,
+                "model": _sherpa_model_name,
+                "device": "cpu",
+                "compute_type": "int8",
+            }
         model_dir = find_local_whisper_dir()
         return {
+            "engine": "whisper" if _model_instance is not None else None,
             "model": _loaded_model_name or (model_dir.name if model_dir else None),
             "device": _loaded_device,
             "compute_type": _loaded_compute,
@@ -361,24 +468,101 @@ class LocalSTTService:
 
     @classmethod
     def unload(cls) -> bool:
-        """Releases CTranslate2 model handles so Windows allows deleting weight files."""
+        """Releases CTranslate2 and sherpa-onnx handles so Windows allows deleting weight files."""
         global _model_instance, _loaded_device, _loaded_compute, _loaded_model_name
+        global _sherpa_recognizer, _sherpa_engine, _sherpa_model_name
         with _model_lock:
-            was_loaded = _model_instance is not None
+            was_loaded = _model_instance is not None or _sherpa_recognizer is not None
             _model_instance = None
             _loaded_device = None
             _loaded_compute = None
             _loaded_model_name = None
+            _sherpa_recognizer = None
+            _sherpa_engine = None
+            _sherpa_model_name = None
         if was_loaded:
             gc.collect()
         return was_loaded
 
     @classmethod
+    def _load_sherpa_locked(cls, engine: str):
+        global _model_instance, _loaded_device, _loaded_compute, _loaded_model_name
+        global _sherpa_recognizer, _sherpa_engine, _sherpa_model_name
+        if _sherpa_recognizer is not None and _sherpa_engine == engine:
+            return _sherpa_recognizer
+
+        # Mutual RAM exclusion: unload any other resident STT engine before loading the target.
+        released = False
+        if _model_instance is not None:
+            _model_instance = None
+            _loaded_device = None
+            _loaded_compute = None
+            _loaded_model_name = None
+            released = True
+        if _sherpa_recognizer is not None:
+            _sherpa_recognizer = None
+            _sherpa_engine = None
+            _sherpa_model_name = None
+            released = True
+        if released:
+            gc.collect()
+
+        import sherpa_onnx
+
+        budget = resolve_execution_budget(WorkloadClass.STT_BURST)
+        num_threads = budget.intra_op_threads
+
+        if engine == "parakeet":
+            model_dir = find_local_parakeet_dir()
+            if model_dir is None:
+                return None
+            logger.info("[STT] Loading sherpa-onnx Parakeet TDT v3 INT8 (threads=%d) from %s", num_threads, model_dir)
+            _sherpa_recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=str(model_dir / "encoder.int8.onnx"),
+                decoder=str(model_dir / "decoder.int8.onnx"),
+                joiner=str(model_dir / "joiner.int8.onnx"),
+                tokens=str(model_dir / "tokens.txt"),
+                model_type="nemo_transducer",
+                provider="cpu",
+                num_threads=num_threads,
+            )
+            _sherpa_engine = "parakeet"
+            _sherpa_model_name = model_dir.name
+            return _sherpa_recognizer
+
+        if engine == "moonshine":
+            model_dir = find_local_moonshine_dir()
+            if model_dir is None:
+                return None
+            logger.info("[STT] Loading sherpa-onnx Moonshine Base EN INT8 (threads=%d) from %s", num_threads, model_dir)
+            _sherpa_recognizer = sherpa_onnx.OfflineRecognizer.from_moonshine(
+                preprocessor=str(model_dir / "preprocess.onnx"),
+                encoder=str(model_dir / "encode.int8.onnx"),
+                uncached_decoder=str(model_dir / "uncached_decode.int8.onnx"),
+                cached_decoder=str(model_dir / "cached_decode.int8.onnx"),
+                tokens=str(model_dir / "tokens.txt"),
+                provider="cpu",
+                num_threads=num_threads,
+            )
+            _sherpa_engine = "moonshine"
+            _sherpa_model_name = model_dir.name
+            return _sherpa_recognizer
+
+        return None
+
+    @classmethod
     def _load_model_locked(cls, force_cpu: bool = False):
         global _model_instance, _loaded_device, _loaded_compute, _loaded_model_name
+        global _sherpa_recognizer, _sherpa_engine, _sherpa_model_name
         model_dir = find_local_whisper_dir()
         if model_dir is None:
             return None
+
+        if _sherpa_recognizer is not None:
+            _sherpa_recognizer = None
+            _sherpa_engine = None
+            _sherpa_model_name = None
+            gc.collect()
 
         from faster_whisper import WhisperModel
 
@@ -598,6 +782,7 @@ class LocalSTTService:
             "language": detected_lang,
             "latency_ms": latency_ms,
             "backend": backend_id,
+            "engine": "whisper",
             "model": model_name,
             "device": device,
         }
@@ -608,10 +793,116 @@ class LocalSTTService:
         return result
 
     @classmethod
-    async def transcribe(cls, audio_bytes: bytes, lang: str = "pt", mime_type: str = "audio/webm") -> Dict[str, Any]:
+    def _transcribe_sherpa_sync(
+        cls,
+        engine: str,
+        audio_bytes: bytes,
+        lang: str = "pt",
+        suffix: str = ".webm",
+    ) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        norm_lang = _normalize_lang(lang)
+        backend_id = f"sherpa_{engine}_cpu"
+
+        tmp_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="amadeus_stt_", suffix=suffix, delete=False) as tmp:
+                tmp.write(audio_bytes)
+                tmp_path = Path(tmp.name)
+
+            decoded = _decode_audio_to_16k_mono(audio_bytes, tmp_path, suffix)
+            if decoded is None:
+                raise ValueError("Unable to decode audio into 16 kHz mono PCM for sherpa-onnx.")
+            samples, duration_s, rms, peak = decoded
+            if duration_s < MIN_AUDIO_DURATION_SEC or (rms < MIN_AUDIO_RMS and peak < MIN_AUDIO_PEAK):
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                return {
+                    "text": "",
+                    "language": norm_lang,
+                    "latency_ms": latency_ms,
+                    "backend": backend_id,
+                    "engine": engine,
+                    "model": _sherpa_model_name or engine,
+                    "device": "cpu",
+                    "duration_s": round(duration_s, 2),
+                    "discarded_reason": "silence",
+                }
+
+            with _model_lock:
+                recognizer = cls._load_sherpa_locked(engine)
+                if recognizer is None:
+                    raise RuntimeError(f"Local STT engine '{engine}' is not installed.")
+                model_name = _sherpa_model_name or engine
+                stream = recognizer.create_stream()
+                stream.accept_waveform(TARGET_SAMPLE_RATE, samples)
+                recognizer.decode_stream(stream)
+                raw_text = str(getattr(getattr(stream, "result", None), "text", "") or "").strip()
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        discard_reason: Optional[str] = None
+        text = raw_text
+        if not text:
+            discard_reason = "empty"
+        elif is_hallucination_text(text):
+            text = ""
+            discard_reason = "hallucination"
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        logger.info(
+            "[STT] provider=%s engine=%s model=%s lang=%s dur=%.2fs rms=%.4f latency=%.1fms chars=%d%s",
+            backend_id,
+            engine,
+            model_name,
+            norm_lang,
+            duration_s,
+            rms,
+            latency_ms,
+            len(text),
+            f" discarded={discard_reason}" if discard_reason else "",
+        )
+        result: Dict[str, Any] = {
+            "text": text,
+            "language": norm_lang,
+            "latency_ms": latency_ms,
+            "backend": backend_id,
+            "engine": engine,
+            "model": model_name,
+            "device": "cpu",
+            "duration_s": round(duration_s, 2),
+        }
+        if discard_reason:
+            result["discarded_reason"] = discard_reason
+        return result
+
+    @classmethod
+    def _transcribe_routed_sync(
+        cls,
+        audio_bytes: bytes,
+        lang: str = "pt",
+        suffix: str = ".webm",
+        engine: str = "auto",
+    ) -> Dict[str, Any]:
+        selected = cls.resolve_engine(lang=lang, requested_engine=engine)
+        if selected in ("parakeet", "moonshine"):
+            return cls._transcribe_sherpa_sync(selected, audio_bytes, lang=lang, suffix=suffix)
+        return cls._transcribe_sync(audio_bytes, lang=lang, suffix=suffix)
+
+    @classmethod
+    async def transcribe(
+        cls,
+        audio_bytes: bytes,
+        lang: str = "pt",
+        mime_type: str = "audio/webm",
+        engine: str = "auto",
+    ) -> Dict[str, Any]:
         if not audio_bytes:
             raise ValueError("Empty audio payload for transcription.")
         if len(audio_bytes) > MAX_STT_AUDIO_BYTES:
             raise ValueError("Audio payload exceeds 10 MB limit.")
         suffix = _suffix_from_mime(mime_type)
-        return await asyncio.to_thread(cls._transcribe_sync, audio_bytes, lang, suffix)
+        return await asyncio.to_thread(cls._transcribe_routed_sync, audio_bytes, lang, suffix, engine)

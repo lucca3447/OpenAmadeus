@@ -266,6 +266,106 @@ class TestLocalSTTPipeline(unittest.TestCase):
         self.assertEqual(vad_flags, [True, False])
         self.assertEqual(res["text"], "tudo certo")
 
+    def test_router_selects_engine_by_language_and_respects_override(self):
+        with patch.object(LocalSTTService, "is_parakeet_available", return_value=True), \
+             patch.object(LocalSTTService, "is_moonshine_available", return_value=True), \
+             patch.object(LocalSTTService, "is_whisper_available", return_value=True):
+            self.assertEqual(LocalSTTService.resolve_engine("pt"), "parakeet")
+            self.assertEqual(LocalSTTService.resolve_engine("pt-BR"), "parakeet")
+            self.assertEqual(LocalSTTService.resolve_engine("en"), "moonshine")
+            self.assertEqual(LocalSTTService.resolve_engine("ja"), "whisper")
+            self.assertEqual(LocalSTTService.resolve_engine("zh-CN"), "whisper")
+            # Explicit override works when installed
+            self.assertEqual(LocalSTTService.resolve_engine("pt", requested_engine="whisper"), "whisper")
+            self.assertEqual(LocalSTTService.resolve_engine("en", requested_engine="parakeet"), "parakeet")
+
+        # EN falls back to parakeet if moonshine is missing, and PT falls back to whisper if parakeet is missing
+        with patch.object(LocalSTTService, "is_parakeet_available", return_value=True), \
+             patch.object(LocalSTTService, "is_moonshine_available", return_value=False), \
+             patch.object(LocalSTTService, "is_whisper_available", return_value=True):
+            self.assertEqual(LocalSTTService.resolve_engine("en"), "parakeet")
+
+        with patch.object(LocalSTTService, "is_parakeet_available", return_value=False), \
+             patch.object(LocalSTTService, "is_moonshine_available", return_value=False), \
+             patch.object(LocalSTTService, "is_whisper_available", return_value=True):
+            self.assertEqual(LocalSTTService.resolve_engine("pt"), "whisper")
+
+    def test_sherpa_parakeet_and_moonshine_use_execution_policy_and_mutual_ram_exclusion(self):
+        import types
+        from app.core.execution_policy import WorkloadClass, resolve_execution_budget
+
+        expected_threads = resolve_execution_budget(WorkloadClass.STT_BURST).intra_op_threads
+        voiced = _make_wav_bytes(duration_s=0.6, sample_rate=16000, amplitude=0.2)
+        calls = []
+
+        class _FakeStream:
+            def __init__(self, text: str):
+                self.result = types.SimpleNamespace(text=text)
+                self.accepted = None
+
+            def accept_waveform(self, sr, samples):
+                self.accepted = (sr, len(samples))
+
+        class _FakeRecognizer:
+            def __init__(self, label: str):
+                self.label = label
+
+            def create_stream(self):
+                return _FakeStream(f"ok-{self.label}")
+
+            def decode_stream(self, stream):
+                return None
+
+        fake_sherpa = types.ModuleType("sherpa_onnx")
+
+        class _FakeOfflineRecognizer:
+            @staticmethod
+            def from_transducer(**kwargs):
+                calls.append(("parakeet", kwargs["num_threads"], kwargs["model_type"], kwargs["provider"]))
+                return _FakeRecognizer("parakeet")
+
+            @staticmethod
+            def from_moonshine(**kwargs):
+                calls.append(("moonshine", kwargs["num_threads"], kwargs["provider"]))
+                return _FakeRecognizer("moonshine")
+
+        fake_sherpa.OfflineRecognizer = _FakeOfflineRecognizer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pk_dir = root / "stt" / "parakeet-tdt-0.6b-v3-int8"
+            pk_dir.mkdir(parents=True)
+            for fname in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"):
+                (pk_dir / fname).write_bytes(b"stub")
+
+            ms_dir = root / "stt" / "moonshine-base-en-int8"
+            ms_dir.mkdir(parents=True)
+            for fname in ("preprocess.onnx", "encode.int8.onnx", "uncached_decode.int8.onnx", "cached_decode.int8.onnx", "tokens.txt"):
+                (ms_dir / fname).write_bytes(b"stub")
+
+            with patch.dict(sys.modules, {"sherpa_onnx": fake_sherpa}), \
+                 patch.object(local_stt, "_has_sherpa_onnx", return_value=True), \
+                 patch.object(local_stt.config, "get_weights_search_roots", return_value=[root]):
+                # Pretend whisper was previously loaded in RAM
+                local_stt._model_instance = object()
+
+                res_pt = asyncio.run(LocalSTTService.transcribe(voiced, lang="pt", mime_type="audio/wav"))
+                self.assertEqual(res_pt["engine"], "parakeet")
+                self.assertEqual(res_pt["backend"], "sherpa_parakeet_cpu")
+                self.assertEqual(res_pt["text"], "ok-parakeet")
+                # Mutual RAM exclusion unloaded whisper
+                self.assertIsNone(local_stt._model_instance)
+                self.assertEqual(local_stt._sherpa_engine, "parakeet")
+
+                res_en = asyncio.run(LocalSTTService.transcribe(voiced, lang="en", mime_type="audio/wav"))
+                self.assertEqual(res_en["engine"], "moonshine")
+                self.assertEqual(res_en["backend"], "sherpa_moonshine_cpu")
+                self.assertEqual(res_en["text"], "ok-moonshine")
+                self.assertEqual(local_stt._sherpa_engine, "moonshine")
+
+        self.assertEqual(calls[0], ("parakeet", expected_threads, "nemo_transducer", "cpu"))
+        self.assertEqual(calls[1], ("moonshine", expected_threads, "cpu"))
+
 
 if __name__ == "__main__":
     unittest.main()

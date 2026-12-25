@@ -837,7 +837,7 @@ def is_item_installed(item_id: str) -> bool:
     if item_id == QWEN_GPU_ITEM_ID:
         return read_qwen_ready_manifest() is not None
     if item_id == "whisper_local":
-        return LocalSTTService.is_available()
+        return LocalSTTService.is_whisper_available()
     if item_id == PARAKEET_TDT_V3_ITEM_ID:
         return is_parakeet_installed()
     if item_id == MOONSHINE_BASE_EN_ITEM_ID:

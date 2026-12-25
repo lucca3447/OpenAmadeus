@@ -148,6 +148,7 @@ async def get_voice_status(remote_url: Optional[str] = None):
         rvc_models=rvc_models,
         active_engine=active,
         smart_turn_available=smart_turn_detector.is_model_ready(),
+        local_stt_engines=LocalSTTService.get_engines_status(),
     )
 
 
@@ -262,13 +263,14 @@ async def warm_filler_endpoint(req: FillerWarmRequest):
 async def transcribe_local_audio(
     request: Request,
     lang: str = Query(default="pt"),
+    engine: str = Query(default="auto"),
 ):
-    """Offline speech-to-text via local faster-whisper (CUDA float16 or CPU INT8)."""
+    """Offline speech-to-text via language-aware CPU router (Parakeet TDT, Moonshine EN, faster-whisper)."""
     if not LocalSTTService.is_available():
-        logger.warning("[STT] /api/voice/transcribe rejected: local faster-whisper unavailable")
+        logger.warning("[STT] /api/voice/transcribe rejected: no local STT engine available")
         raise HTTPException(
             status_code=503,
-            detail="Whisper Local (faster-whisper) is not installed. Install it in Setup -> WHISPER.",
+            detail="No local STT engine is installed. Install Parakeet, Moonshine, or Whisper in Setup -> WHISPER.",
         )
     chunks = bytearray()
     async for chunk in request.stream():
@@ -282,7 +284,7 @@ async def transcribe_local_audio(
 
     mime_type = request.headers.get("content-type", "audio/webm")
     try:
-        return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type)
+        return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type, engine=engine)
     except ValueError as exc:
         logger.warning("[STT] /api/voice/transcribe bad audio (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
         raise HTTPException(status_code=400, detail=str(exc))
@@ -321,5 +323,6 @@ async def get_voice_models():
         "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha"],
         "kokoro_onnx_available": KokoroTTSManager.is_onnx_available(),
         "local_stt_available": LocalSTTService.is_available(),
+        "local_stt_engines": LocalSTTService.get_engines_status(),
         "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "en-US-JennyNeural", "ja-JP-NanamiNeural"],
     }
