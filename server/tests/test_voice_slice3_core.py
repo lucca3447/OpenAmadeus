@@ -1,8 +1,10 @@
 import asyncio
+import io
 import sys
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -224,6 +226,102 @@ class TestLocalSttPcm16Partial(unittest.TestCase):
         finally:
             local_stt._model_lock.release()
         self.assertEqual(res_busy.get("skipped"), "busy")
+
+    def test_whisper_http_and_ws_parity_reuses_cached_model_and_disables_cuda_on_error(self) -> None:
+        # Build 1.5s 16 kHz mono PCM16LE + matching WAV
+        samples_i16 = (np.sin(np.linspace(0, 180, 24000)) * 10000).astype("<i2")
+        pcm_bytes = samples_i16.tobytes()
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm_bytes)
+        wav_bytes = wav_buf.getvalue()
+
+        recorded_calls: list[tuple[np.ndarray, dict]] = []
+
+        class _FakeSeg:
+            text = "teste de paridade whisper"
+            no_speech_prob = 0.05
+            avg_logprob = -0.2
+            compression_ratio = 1.1
+
+        fake_info = MagicMock(language="pt", duration=1.5)
+        fake_model = MagicMock()
+
+        def _fake_transcribe(audio_input, **kwargs):
+            recorded_calls.append((np.asarray(audio_input, dtype=np.float32).copy(), dict(kwargs)))
+            return [_FakeSeg()], fake_info
+
+        fake_model.transcribe.side_effect = _fake_transcribe
+
+        prev_state = (
+            local_stt._model_instance,
+            local_stt._loaded_device,
+            local_stt._loaded_compute,
+            local_stt._loaded_model_name,
+            local_stt._cuda_runtime_disabled,
+        )
+        try:
+            local_stt._model_instance = fake_model
+            local_stt._loaded_device = "cpu"
+            local_stt._loaded_compute = "int8"
+            local_stt._loaded_model_name = "large-v3-turbo"
+            local_stt._cuda_runtime_disabled = False
+
+            with patch.object(local_stt.LocalSTTService, "resolve_engine", return_value="whisper"), \
+                 patch.object(local_stt.LocalSTTService, "_load_model_locked", side_effect=AssertionError("must reuse cached model")):
+                http_res = local_stt.LocalSTTService._transcribe_routed_sync(wav_bytes, lang="pt", suffix=".wav", engine="whisper")
+                ws_res = local_stt.LocalSTTService.transcribe_pcm16_sync(pcm_bytes, lang="pt", engine="whisper")
+
+            self.assertEqual(http_res["text"], "teste de paridade whisper")
+            self.assertEqual(ws_res["text"], "teste de paridade whisper")
+            self.assertEqual(http_res["backend"], "faster_whisper_cpu")
+            self.assertEqual(ws_res["backend"], "faster_whisper_cpu")
+            self.assertEqual(len(recorded_calls), 2)
+            self.assertTrue(np.array_equal(recorded_calls[0][0], recorded_calls[1][0]))
+            self.assertEqual(recorded_calls[0][1], recorded_calls[1][1])
+
+            # CUDA runtime error in transcribe_pcm16_sync must flip _cuda_runtime_disabled and retry on CPU
+            failing_cuda_model = MagicMock()
+            failing_cuda_model.transcribe.side_effect = RuntimeError("cublas64_12.dll missing")
+            local_stt._model_instance = failing_cuda_model
+            local_stt._loaded_device = "cuda"
+            local_stt._loaded_compute = "float16"
+
+            def _fake_load_cpu(force_cpu: bool = False):
+                self.assertTrue(force_cpu)
+                local_stt._model_instance = fake_model
+                local_stt._loaded_device = "cpu"
+                local_stt._loaded_compute = "int8"
+                return fake_model
+
+            with patch.object(local_stt.LocalSTTService, "resolve_engine", return_value="whisper"), \
+                 patch.object(local_stt.LocalSTTService, "_load_model_locked", side_effect=_fake_load_cpu):
+                fallback_res = local_stt.LocalSTTService.transcribe_pcm16_sync(pcm_bytes, lang="pt", engine="whisper")
+
+            self.assertTrue(local_stt._cuda_runtime_disabled)
+            self.assertEqual(fallback_res["backend"], "faster_whisper_cpu")
+            self.assertEqual(fallback_res["text"], "teste de paridade whisper")
+        finally:
+            (
+                local_stt._model_instance,
+                local_stt._loaded_device,
+                local_stt._loaded_compute,
+                local_stt._loaded_model_name,
+                local_stt._cuda_runtime_disabled,
+            ) = prev_state
+
+    def test_normalize_transcript_lore_matches_frontend_rules(self) -> None:
+        self.assertEqual(local_stt.normalize_transcript_lore("Oi amados, tudo bem Curisso?"), "Oi, Amadeus, tudo bem Kurisu?")
+        self.assertEqual(local_stt.normalize_transcript_lore("Amadeu e Ocabe em estains gate"), "Amadeus e Okabe em Steins;Gate")
+        self.assertEqual(
+            local_stt.normalize_transcript_lore("sileiro nurupo victor condria croma db iofine"),
+            "Silero Nullpo Viktor Chondria ChromaDB lo-fi",
+        )
+        self.assertEqual(local_stt.normalize_transcript_lore("salva anota notas ponto md"), "salva a nota notas.md")
+        self.assertEqual(local_stt.normalize_transcript_lore("Obrigado por assistir."), "")
 
 
 if __name__ == "__main__":

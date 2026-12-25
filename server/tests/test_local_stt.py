@@ -82,7 +82,9 @@ class TestLocalSTTPipeline(unittest.TestCase):
                 called.append(True)
                 return [], _Info()
 
-        with patch.object(LocalSTTService, "_get_model", return_value=_ShouldNotRun()):
+        with patch.object(local_stt, "find_local_parakeet_dir", return_value=None), \
+             patch.object(local_stt, "find_local_moonshine_dir", return_value=None), \
+             patch.object(LocalSTTService, "_get_model", return_value=_ShouldNotRun()):
             res = asyncio.run(LocalSTTService.transcribe(silent_wav, lang="pt", mime_type="audio/wav"))
         self.assertEqual(res["text"], "")
         self.assertEqual(res.get("discarded_reason"), "silence")
@@ -98,7 +100,9 @@ class TestLocalSTTPipeline(unittest.TestCase):
                 seen["kwargs"] = kwargs
                 return [_Seg("ola kurisu")], _Info(language="pt", duration=0.5)
 
-        with patch.object(LocalSTTService, "_get_model", return_value=_CaptureModel()):
+        with patch.object(local_stt, "find_local_parakeet_dir", return_value=None), \
+             patch.object(local_stt, "find_local_moonshine_dir", return_value=None), \
+             patch.object(LocalSTTService, "_get_model", return_value=_CaptureModel()):
             res = asyncio.run(LocalSTTService.transcribe(voiced_48k, lang="pt-BR", mime_type="audio/wav"))
 
         self.assertEqual(res["text"], "ola kurisu")
@@ -120,7 +124,9 @@ class TestLocalSTTPipeline(unittest.TestCase):
                 captured_kwargs.update(kwargs)
                 return [_Seg("Obrigado por assistir.")], _Info(language="pt", duration=2.0)
 
-        with patch.object(LocalSTTService, "_get_model", return_value=_HallucinatingModel()):
+        with patch.object(local_stt, "find_local_parakeet_dir", return_value=None), \
+             patch.object(local_stt, "find_local_moonshine_dir", return_value=None), \
+             patch.object(LocalSTTService, "_get_model", return_value=_HallucinatingModel()):
             res = asyncio.run(LocalSTTService.transcribe(long_wav, lang="pt", mime_type="audio/wav"))
         self.assertEqual(res["text"], "")
         self.assertEqual(res.get("discarded_reason"), "hallucination")
@@ -131,7 +137,9 @@ class TestLocalSTTPipeline(unittest.TestCase):
             def transcribe(self, _audio, **_kwargs):
                 return [_Seg("hmm", no_speech_prob=0.88, avg_logprob=-1.5)], _Info(language="en", duration=2.0)
 
-        with patch.object(LocalSTTService, "_get_model", return_value=_NoSpeechModel()):
+        with patch.object(local_stt, "find_local_parakeet_dir", return_value=None), \
+             patch.object(local_stt, "find_local_moonshine_dir", return_value=None), \
+             patch.object(LocalSTTService, "_get_model", return_value=_NoSpeechModel()):
             res2 = asyncio.run(LocalSTTService.transcribe(long_wav, lang="en", mime_type="audio/wav"))
         self.assertEqual(res2["text"], "")
         self.assertEqual(res2.get("discarded_reason"), "low_confidence")
@@ -260,7 +268,9 @@ class TestLocalSTTPipeline(unittest.TestCase):
                     return [], _Info(language="pt", duration=2.0)
                 return [_Seg("tudo certo")], _Info(language="pt", duration=2.0)
 
-        with patch.object(LocalSTTService, "_get_model", return_value=_OverAggressiveVadModel()):
+        with patch.object(local_stt, "find_local_parakeet_dir", return_value=None), \
+             patch.object(local_stt, "find_local_moonshine_dir", return_value=None), \
+             patch.object(LocalSTTService, "_get_model", return_value=_OverAggressiveVadModel()):
             res = asyncio.run(LocalSTTService.transcribe(voiced_2s, lang="pt", mime_type="audio/wav"))
 
         self.assertEqual(vad_flags, [True, False])

@@ -1,7 +1,9 @@
 import asyncio
+import io
 import sys
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -287,6 +289,133 @@ class TestVoiceDuplexWebSocket(unittest.TestCase):
                 cancel_msg = ws.receive_json()
                 self.assertEqual(cancel_msg["type"], "turn.cancelled")
                 self.assertFalse(world_state_buffer.is_voice_busy())
+
+    def test_http_and_ws_deliver_bit_exact_float32_audio_to_local_stt(self) -> None:
+        # Synthesize 16 kHz mono PCM16LE utterance:
+        # 600ms pre-roll + 96ms onset + 640ms speech + 128ms micro-pause + 320ms speech + 768ms tail
+        t_pre = np.sin(np.linspace(0, 20, 9600)) * 0.02
+        t_onset = np.sin(np.linspace(0, 60, 1536)) * 0.45
+        t_sp1 = np.sin(np.linspace(0, 240, 10240)) * 0.65
+        t_pause = np.sin(np.linspace(0, 8, 2048)) * 0.005
+        t_sp2 = np.sin(np.linspace(0, 140, 5120)) * 0.55
+        t_tail = np.zeros(12288, dtype=np.float64)
+        full_f32 = np.concatenate([t_pre, t_onset, t_sp1, t_pause, t_sp2, t_tail]).astype(np.float32)
+        pcm_int16 = np.round(np.clip(full_f32, -1.0, 1.0) * 32767.0).astype("<i2")
+        pcm_bytes = pcm_int16.tobytes()
+
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm_bytes)
+        wav_bytes = wav_buf.getvalue()
+
+        captured: list[tuple[int, np.ndarray]] = []
+
+        class _FakeStream:
+            def __init__(self) -> None:
+                self.result = MagicMock(text="Oi Kurisu, tudo bem?")
+
+            def accept_waveform(self, sr: int, samples: np.ndarray) -> None:
+                captured.append((sr, np.asarray(samples, dtype=np.float32).copy()))
+
+        fake_recognizer = MagicMock()
+        fake_recognizer.create_stream.side_effect = lambda: _FakeStream()
+        fake_recognizer.decode_stream.return_value = None
+
+        with patch.object(voice_duplex, "_is_loopback_host", return_value=True), \
+             patch.object(voice_duplex.LocalSTTService, "is_available", return_value=True), \
+             patch.object(voice_duplex.LocalSTTService, "resolve_engine", return_value="parakeet"), \
+             patch.object(voice_duplex.LocalSTTService, "_load_sherpa_locked", return_value=fake_recognizer):
+            # 1) Legacy HTTP path: POST /api/voice/transcribe with WAV
+            http_res = self.client.post(
+                "/api/voice/transcribe?lang=pt&engine=auto",
+                content=wav_bytes,
+                headers={"Content-Type": "audio/wav"},
+            )
+            self.assertEqual(http_res.status_code, 200)
+            self.assertEqual(http_res.json()["text"], "Oi Kurisu, tudo bem?")
+
+            # 2) WebSocket path: vad.speech + seeded pre-roll/onset chunk + live 512-sample chunks + turn.commit
+            with self.client.websocket_connect("/api/voice/ws") as ws:
+                ws.send_json({"type": "session.config", "lang": "pt", "sttEngine": "auto"})
+                ws.receive_json()
+                ws.send_json({"type": "vad.speech", "turnSeq": 1})
+                # Seeded pre-roll + onset sent right after vad.speech
+                seed_end = (9600 + 1536) * 2
+                ws.send_bytes(pcm_bytes[:seed_end])
+                # Live 512-sample (1024-byte) frames through speech, micro-pause, and silence tail
+                for offset in range(seed_end, len(pcm_bytes), 1024):
+                    ws.send_bytes(pcm_bytes[offset : offset + 1024])
+                ws.send_json({"type": "turn.commit", "turnSeq": 1, "sttOnly": True, "lang": "pt", "sttEngine": "auto"})
+                ws_stt = ws.receive_json()
+                self.assertEqual(ws_stt["type"], "stt.final")
+                self.assertEqual(ws_stt["text"], "Oi Kurisu, tudo bem?")
+
+        self.assertEqual(len(captured), 2)
+        (http_sr, http_samples), (ws_sr, ws_samples) = captured
+        self.assertEqual(http_sr, 16000)
+        self.assertEqual(ws_sr, 16000)
+        self.assertEqual(http_samples.shape, ws_samples.shape)
+        self.assertTrue(np.array_equal(http_samples, ws_samples))
+
+    def test_ws_normalizes_lore_names_in_partial_final_and_chat_message(self) -> None:
+        pcm_chunk = (np.sin(np.linspace(0, 120, 16000)) * 9000).astype("<i2").tobytes()
+        captured_messages: list[str] = []
+        fake_bundle = PrefetchedRagBundle(
+            query="Oi, Amadeus fala com Kurisu sobre Steins;Gate",
+            persona_id="amadeus_kurisu",
+            lang="pt",
+            memories=[],
+            exemplars=[],
+            created_at=time.monotonic(),
+            model_id="e5-small",
+        )
+
+        async def _fake_stream_chat(req, *, prefetched_rag=None):
+            captured_messages.append(req.message)
+            yield {"event": "turn", "turnId": "turn_lore_1", "sessionId": req.sessionId or "s_lore"}
+            yield {"event": "done", "response": {"response": "Entendido."}}
+
+        with patch.object(voice_duplex, "_is_loopback_host", return_value=True), \
+             patch.object(voice_duplex.LocalSTTService, "resolve_engine", return_value="moonshine"), \
+             patch.object(
+                 voice_duplex.LocalSTTService,
+                 "transcribe_pcm16",
+                 new_callable=AsyncMock,
+                 side_effect=[
+                     {"text": "Oi amados fala com Curisso sobre estains gate", "engine": "moonshine"},
+                     {"text": "Ei Amadeu, pergunta pra Makise Curisso e Ocabe sobre croma db", "latency_ms": 30.0, "engine": "moonshine"},
+                 ],
+             ), \
+             patch.object(voice_duplex.memory_store, "prepare_rag_bundle", return_value=fake_bundle) as mock_rag, \
+             patch.object(voice_duplex.orchestrator, "stream_chat", side_effect=_fake_stream_chat):
+            with self.client.websocket_connect("/api/voice/ws") as ws:
+                ws.send_json({"type": "session.config", "sessionId": "s_lore", "lang": "pt"})
+                ws.receive_json()
+                ws.send_json({"type": "vad.speech", "turnSeq": 1})
+                ws.send_bytes(pcm_chunk)
+                partial = ws.receive_json()
+                self.assertEqual(partial["type"], "stt.partial")
+                self.assertEqual(partial["text"], "Oi, Amadeus fala com Kurisu sobre Steins;Gate")
+
+                ws.send_json({"type": "turn.commit", "turnSeq": 1, "chatRequest": {"sessionId": "s_lore", "lang": "pt"}})
+                ev_stt = ws.receive_json()
+                self.assertEqual(ev_stt["type"], "stt.final")
+                self.assertEqual(
+                    ev_stt["text"],
+                    "Ei Amadeus, pergunta pra Kurisu e Okabe sobre ChromaDB",
+                )
+                ws.receive_json()  # turn
+                ws.receive_json()  # done
+
+        mock_rag.assert_called_once()
+        self.assertEqual(mock_rag.call_args.args[0], "Oi, Amadeus fala com Kurisu sobre Steins;Gate")
+        self.assertEqual(
+            captured_messages,
+            ["Ei Amadeus, pergunta pra Kurisu e Okabe sobre ChromaDB"],
+        )
 
 
 if __name__ == "__main__":

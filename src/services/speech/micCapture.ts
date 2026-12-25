@@ -10,8 +10,9 @@ import type { VoiceTurnDecision } from './voiceDuplexClient';
 
 export interface VoiceDuplexMicBridge {
   isActive(): boolean;
-  onVadSpeech(turnSeq: number): void;
-  sendAudioFrame(frame: Float32Array): void;
+  isTurnActive?(turnSeq: number): boolean;
+  onVadSpeech(turnSeq: number, initialChunks?: readonly Int16Array[]): boolean;
+  sendAudioFrame(frame: Float32Array | Int16Array): boolean;
   checkTurnEnd(turnSeq: number, silenceMs: number, voicedMs: number): Promise<VoiceTurnDecision | null>;
   commitUtterance(
     turnSeq: number,
@@ -61,6 +62,7 @@ export class MicCaptureController {
   private wakeWindowUntil = 0;
   private duplexBridge: VoiceDuplexMicBridge | null = null;
   private duplexTurnSeq = 0;
+  private duplexTurnActiveSeq = 0;
   private voicedDurationMs = 0;
   private sttLang = 'pt-BR';
 
@@ -130,6 +132,12 @@ export class MicCaptureController {
 
   private shouldUseLocalStt(): boolean {
     return this.localSttAvailable && (this.preferLocalStt || !this.getEffectiveGroqKey());
+  }
+
+  private isDuplexTurnReady(turnSeq: number): boolean {
+    if (turnSeq <= 0 || this.duplexTurnActiveSeq !== turnSeq) return false;
+    if (!this.shouldUseLocalStt() || !this.duplexBridge?.isActive()) return false;
+    return this.duplexBridge.isTurnActive ? this.duplexBridge.isTurnActive(turnSeq) : true;
   }
 
   private isWakeWordGatedNow(): boolean {
@@ -708,6 +716,7 @@ export class MicCaptureController {
 
   private resetTurnBuffer(): void {
     this.pcmBuffer.resetTurn();
+    this.duplexTurnActiveSeq = 0;
     this.turnHoldUntil = 0;
     this.turnHoldUsed = false;
     this.turnCheckInFlight = false;
@@ -723,14 +732,19 @@ export class MicCaptureController {
       return;
     }
     const isSpeech = this.hasVocalActivity || this.voiceStartTime > 0;
-    this.pcmBuffer.appendFrame(frame, isSpeech);
-    if (frame && isSpeech && this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
-      this.duplexBridge.sendAudioFrame(frame);
+    const pcm = this.pcmBuffer.appendFrame(frame, isSpeech);
+    // Stream live PCM only after onVadSpeech() has flushed pre-roll + onset frames for this turn
+    if (pcm && this.hasVocalActivity && this.isDuplexTurnReady(this.duplexTurnSeq)) {
+      if (!this.duplexBridge!.sendAudioFrame(pcm)) {
+        this.duplexTurnActiveSeq = 0;
+      }
     }
   }
 
   private commitHandsFreeUtterance(): void {
     const sileroActive = this.silero !== null;
+    const activeDuplexSeq = this.duplexTurnActiveSeq;
+    const canCommitWs = this.isDuplexTurnReady(activeDuplexSeq);
     const { chunks, sampleCount } = this.pcmBuffer.takeUtterance();
     const activeSpeechMs = Math.round(this.voicedDurationMs);
     const effectiveMinSpeechMs = getEffectiveMinSpeechMs(this.minSpeechMs, this.speakerphoneMode);
@@ -758,8 +772,8 @@ export class MicCaptureController {
         })
       ) {
         const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
-        if (this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
-          const seq = this.duplexTurnSeq || ++this.duplexTurnSeq;
+        if (canCommitWs && this.duplexBridge) {
+          const seq = activeDuplexSeq;
           const wakeGated = this.isWakeWordGatedNow();
           this.onUtteranceEndCb?.();
           this.onTranscribingCb?.(true);
@@ -794,8 +808,8 @@ export class MicCaptureController {
           void this.transcribeWithGroq(wavBlob);
         }
       } else {
-        if (this.duplexBridge?.isActive() && this.duplexTurnSeq > 0) {
-          this.duplexBridge.cancelTurn(this.duplexTurnSeq);
+        if (activeDuplexSeq > 0 && this.duplexBridge?.isActive()) {
+          this.duplexBridge.cancelTurn(activeDuplexSeq);
         }
         this.onInterimCb?.('');
         console.info(
@@ -931,7 +945,11 @@ export class MicCaptureController {
             this.hasVocalActivity = true;
             this.duplexTurnSeq += 1;
             if (this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
-              this.duplexBridge.onVadSpeech(this.duplexTurnSeq);
+              const seedChunks = this.pcmBuffer.promoteAndSnapshotSpeechChunks();
+              const seeded = this.duplexBridge.onVadSpeech(this.duplexTurnSeq, seedChunks);
+              this.duplexTurnActiveSeq = seeded ? this.duplexTurnSeq : 0;
+            } else {
+              this.duplexTurnActiveSeq = 0;
             }
             if (this.usingGroqRecorder) {
               const capLabel = this.sttLang.startsWith('ja')
@@ -985,7 +1003,7 @@ export class MicCaptureController {
                 this.commitHandsFreeUtterance();
               }
             } else if (silenceMs >= 750 && !this.turnCheckInFlight) {
-              const useWsTurnCheck = this.shouldUseLocalStt() && Boolean(this.duplexBridge?.isActive());
+              const useWsTurnCheck = this.isDuplexTurnReady(this.duplexTurnSeq);
               const pcmBuf = useWsTurnCheck ? null : this.pcmBuffer.snapshotForSmartTurn();
               if (!useWsTurnCheck && !pcmBuf) {
                 this.commitHandsFreeUtterance();
@@ -1201,7 +1219,11 @@ export class MicCaptureController {
     this.isHoldingPtt = false;
 
     const hadSilero = this.silero !== null;
+    const activeDuplexSeq = this.duplexTurnActiveSeq;
     const { chunks: pcmChunks, sampleCount: pcmSamples } = this.pcmBuffer.takeUtterance();
+    if (activeDuplexSeq > 0 && this.duplexBridge?.isActive()) {
+      this.duplexBridge.cancelTurn(activeDuplexSeq);
+    }
     // In PTT mode, MediaRecorder owns the full clip from t=0 so late-loaded Silero never drops first syllables
     const shouldTranscribeSilero =
       !discard &&

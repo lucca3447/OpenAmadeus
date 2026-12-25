@@ -61,12 +61,39 @@ function makeFrame(len: number, fillValue: number): Float32Array {
 // 4. takeUtterance returns accumulated chunks and clears active turn
 {
   const buf = new PcmCaptureBuffer();
-  buf.appendFrame(makeFrame(1200, -1.5), true); // clamped to -1.0
+  const pcm = buf.appendFrame(makeFrame(1200, -1.5), true); // clamped to -1.0
+  assert.ok(pcm !== null);
+  assert.equal(pcm[0], -32767);
   const { chunks, sampleCount } = buf.takeUtterance();
   assert.equal(sampleCount, 1200);
   assert.equal(chunks.length, 1);
   assert.equal(chunks[0][0], -32767);
   assert.equal(buf.speechSamples, 0);
+}
+
+// 5. promoteAndSnapshotSpeechChunks promotes unpromoted pre-roll and preserves pre-roll + onset order
+{
+  const buf = new PcmCaptureBuffer();
+  buf.appendFrame(makeFrame(512, 0.1), false);
+  buf.appendFrame(makeFrame(512, 0.2), false);
+  const seededBeforeOnset = buf.promoteAndSnapshotSpeechChunks();
+  assert.equal(seededBeforeOnset.length, 2);
+  assert.equal(buf.preRollSampleCount, 0);
+  assert.equal(buf.speechSamples, 1024);
+
+  // Subsequent speech frames append cleanly without duplicating pre-roll
+  buf.appendFrame(makeFrame(512, 0.5), true);
+  assert.equal(buf.speechSamples, 1536);
+
+  // Also works when onset frames already promoted pre-roll before minHoldMs
+  buf.resetAll();
+  buf.appendFrame(makeFrame(512, 0.05), false);
+  buf.appendFrame(makeFrame(512, 0.35), true);
+  buf.appendFrame(makeFrame(512, 0.45), true);
+  const seededAfterOnset = buf.promoteAndSnapshotSpeechChunks();
+  assert.equal(seededAfterOnset.length, 3);
+  assert.equal(seededAfterOnset[0][0], Math.round(0.05 * 32767));
+  assert.equal(seededAfterOnset[2][0], Math.round(0.45 * 32767));
 }
 
 console.log('pcmCaptureBuffer.check: all checks passed');

@@ -20,7 +20,7 @@ from app.db.hybrid_search import PrefetchedRagBundle
 from app.db.memory_store import memory_store
 from app.schemas.chat import ChatRequest, ChatTruncateRequest
 from app.services.llm.orchestrator import orchestrator
-from app.services.local_stt import LocalSTTService, is_hallucination_text
+from app.services.local_stt import LocalSTTService, is_hallucination_text, normalize_transcript_lore
 from app.services.persona_service import resolve_persona_id
 from app.services.sensors.media_sensor import is_media_playing_cached
 from app.services.turn_detector import (
@@ -198,7 +198,7 @@ class VoiceDuplexSession:
             )
             if cancel_ev.is_set() or turn_seq != self._turn_seq:
                 return
-            partial_text = str(res.get("text") or "").strip()
+            partial_text = normalize_transcript_lore(str(res.get("text") or ""), lang=self.lang)
             if not partial_text:
                 return
             await self.send_json(
@@ -438,7 +438,11 @@ class VoiceDuplexSession:
             )
             return
 
-        final_text = str(stt_res.get("text") or "").strip()
+        raw_final_text = str(stt_res.get("text") or "").strip()
+        final_text = normalize_transcript_lore(raw_final_text, lang=lang)
+        discarded_reason = stt_res.get("discarded_reason")
+        if raw_final_text and not final_text and not discarded_reason:
+            discarded_reason = "hallucination"
         await self.send_json(
             {
                 "type": "stt.final",
@@ -447,7 +451,7 @@ class VoiceDuplexSession:
                 "latencyMs": stt_res.get("latency_ms"),
                 "engine": stt_res.get("engine"),
                 "backend": stt_res.get("backend"),
-                "discardedReason": stt_res.get("discarded_reason"),
+                "discardedReason": discarded_reason,
             }
         )
 

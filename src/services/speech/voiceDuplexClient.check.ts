@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { encodePcm16Wav } from '../speechDsp.ts';
+import { PcmCaptureBuffer } from './pcmCaptureBuffer.ts';
 import {
   VoiceDuplexClient,
   WS_MAX_BINARY_CHUNK_BYTES,
@@ -116,7 +118,92 @@ async function run(): Promise<void> {
   const pendingAfterDrop = client.commitTurn(5, { sttOnly: true, lang: 'pt' });
   sock.close();
   assert.equal(client.isConnected(), false);
+  assert.equal(client.isTurnSeeded(5), false);
   assert.equal(await pendingAfterDrop.sttPromise, null);
+
+  // 5. End-to-end PCM16LE byte parity: HTTP WAV payload vs WS vad.speech + pre-roll/onset seed + live frames
+  const paritySockets: MockWebSocket[] = [];
+  const parityClient = new VoiceDuplexClient('http://127.0.0.1:8000', () => {
+    const s = new MockWebSocket();
+    paritySockets.push(s);
+    return s as unknown as WebSocket;
+  });
+  parityClient.connect();
+  const psock = paritySockets[0];
+  psock.emitOpen();
+
+  const pcmBuf = new PcmCaptureBuffer();
+  const makeSineFrame = (frameIdx: number, amp: number): Float32Array => {
+    const f = new Float32Array(512);
+    for (let i = 0; i < 512; i++) {
+      f[i] = Math.sin((frameIdx * 512 + i) * 0.08) * amp;
+    }
+    return f;
+  };
+
+  // Pre-roll (19 frames = 608ms, capped at 9600 samples) — NOT sent to WS yet
+  for (let i = 0; i < 19; i++) {
+    pcmBuf.appendFrame(makeSineFrame(i, 0.02), false);
+  }
+  assert.equal(psock.sent.length, 0);
+
+  // Onset before minHoldMs (3 frames = 96ms, including out-of-range values to verify [-1, 1] clamping)
+  for (let i = 19; i < 22; i++) {
+    const f = makeSineFrame(i, i === 20 ? 1.4 : 0.45);
+    pcmBuf.appendFrame(f, true);
+  }
+  assert.equal(psock.sent.length, 0);
+
+  // minHoldMs reached: send vad.speech + flush promoted pre-roll + onset chunks in strict order
+  const seedChunks = pcmBuf.promoteAndSnapshotSpeechChunks();
+  assert.equal(parityClient.sendVadSpeech(10, seedChunks), true);
+  assert.equal(parityClient.isTurnSeeded(10), true);
+  assert.equal(typeof psock.sent[0], 'string');
+  assert.equal(JSON.parse(psock.sent[0] as string).type, 'vad.speech');
+
+  // Active speech (10 frames) + micro-pause (4 low-energy frames) + more speech (6 frames) + silence tail (24 frames)
+  for (let i = 22; i < 66; i++) {
+    const amp = i < 32 ? 0.6 : i < 36 ? 0.005 : i < 42 ? 0.5 : 0.0;
+    const chunk = pcmBuf.appendFrame(makeSineFrame(i, amp), true);
+    assert.ok(chunk !== null);
+    // Also exercise non-zero byteOffset Int16Array subarray view on one frame
+    if (i === 25) {
+      const padded = new Int16Array(chunk.length + 17);
+      padded.set(chunk, 17);
+      const sub = padded.subarray(17, 17 + chunk.length);
+      assert.equal(parityClient.sendAudioFrame(sub), true);
+    } else {
+      assert.equal(parityClient.sendAudioFrame(chunk), true);
+    }
+  }
+
+  // Reassemble WS binary payload sent BEFORE turn.commit
+  const wsBinFrames = psock.sent.filter((x): x is Uint8Array => x instanceof Uint8Array);
+  assert.ok(wsBinFrames.length > 0);
+  for (const frame of wsBinFrames) {
+    assert.ok(frame.byteLength <= WS_MAX_BINARY_CHUNK_BYTES);
+  }
+  const wsTotalBytes = wsBinFrames.reduce((acc, f) => acc + f.byteLength, 0);
+  const wsBytes = new Uint8Array(wsTotalBytes);
+  let off = 0;
+  for (const f of wsBinFrames) {
+    wsBytes.set(new Uint8Array(f.buffer, f.byteOffset, f.byteLength), off);
+    off += f.byteLength;
+  }
+
+  // Compare against HTTP WAV PCM16LE payload (44-byte RIFF header stripped)
+  const { chunks: httpChunks, sampleCount: httpSamples } = pcmBuf.takeUtterance();
+  const wavBlob = encodePcm16Wav(httpChunks, httpSamples, 16000);
+  const wavBytes = new Uint8Array(await wavBlob.arrayBuffer());
+  const httpPcmBytes = wavBytes.subarray(44);
+
+  assert.equal(wsBytes.byteLength, httpPcmBytes.byteLength);
+  assert.deepEqual(wsBytes, httpPcmBytes);
+
+  // Mid-utterance drop clears seededTurnSeq even if socket later reconnects
+  psock.close();
+  assert.equal(parityClient.isTurnSeeded(10), false);
+  parityClient.disconnect();
 
   client.disconnect();
   console.log('voiceDuplexClient.check.ts OK');

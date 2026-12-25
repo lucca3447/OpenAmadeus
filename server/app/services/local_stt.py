@@ -75,6 +75,39 @@ _HALLUCINATION_RE = re.compile(
 
 _REPETITION_LOOP_RE = re.compile(r"\b(\w+(?:\s+\w+){0,2})(?:[,\s]+\1){3,}\b", re.IGNORECASE)
 
+_LORE_TRANSCRIPT_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:makise\s+)?(?:curisso|kurisso|curisu|crisu)\b", re.IGNORECASE), "Kurisu"),
+    (re.compile(r"\b(?:ocabe|okabi|ocabi)\b", re.IGNORECASE), "Okabe"),
+    (
+        re.compile(
+            r"\b(?:estains?\s*gate|steins?\s*gate|stains?\s*gate|steins\s*gueite)\b",
+            re.IGNORECASE,
+        ),
+        "Steins;Gate",
+    ),
+    (re.compile(r"\b(?:amadeu)\b", re.IGNORECASE), "Amadeus"),
+    (
+        re.compile(
+            r"\b(oi|ol[aá]|e\s+a[ií]|ei|fala|bom\s+dia|boa\s+tarde|boa\s+noite),?\s+amados\b",
+            re.IGNORECASE,
+        ),
+        r"\1, Amadeus",
+    ),
+    (re.compile(r"\b(?:sileiro)\b", re.IGNORECASE), "Silero"),
+    (re.compile(r"\b(?:nulpo|nurupo|nupo)\b", re.IGNORECASE), "Nullpo"),
+    (re.compile(r"\b(?:v[ií]ctor\s+c[oô]ndria|viktor\s+condria)\b", re.IGNORECASE), "Viktor Chondria"),
+    (re.compile(r"\b(?:croma\s*d\s*b|chroma\s*d\s*b)\b", re.IGNORECASE), "ChromaDB"),
+    (re.compile(r"\b(?:iofine|lo\s+fi|lofi)\b", re.IGNORECASE), "lo-fi"),
+    (re.compile(r"([a-zA-Z0-9_-]+)\s+ponto\s+m\s*d\b", re.IGNORECASE), r"\1.md"),
+    (
+        re.compile(
+            r"\b(?:s[oó]\s+vou\s+(?:uma\s+|a\s+)?anota|s[oó]\s+vou\s+(?:uma\s+|a\s+)?nota|salva\s+anota)\b",
+            re.IGNORECASE,
+        ),
+        "salva a nota",
+    ),
+)
+
 _model_instance = None
 _loaded_device: Optional[str] = None
 _loaded_compute: Optional[str] = None
@@ -330,6 +363,18 @@ def is_hallucination_text(text: str) -> bool:
     if _REPETITION_LOOP_RE.search(stripped):
         return True
     return False
+
+
+def normalize_transcript_lore(raw_text: str, lang: str = "pt") -> str:
+    """Filters silence hallucinations and normalizes phonetic lore/tech terms (parity with TS normalizeTranscriptLore)."""
+    _ = lang
+    trimmed = (raw_text or "").strip()
+    if not trimmed or is_hallucination_text(trimmed):
+        return ""
+    text = trimmed
+    for pattern, repl in _LORE_TRANSCRIPT_RULES:
+        text = pattern.sub(repl, text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _filter_segments(segments: Iterable[Any]) -> Tuple[str, Optional[str], str]:
@@ -939,11 +984,12 @@ class LocalSTTService:
         peak = float(np.max(np.abs(samples))) if samples.size else 0.0
 
         if duration_s < MIN_AUDIO_DURATION_SEC or (rms < MIN_AUDIO_RMS and peak < MIN_AUDIO_PEAK):
+            whisper_backend = "faster_whisper_cuda" if _loaded_device == "cuda" else "faster_whisper_cpu"
             return {
                 "text": "",
                 "language": norm_lang,
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                "backend": f"sherpa_{selected}_cpu" if selected in ("parakeet", "moonshine") else "local_whisper",
+                "backend": f"sherpa_{selected}_cpu" if selected in ("parakeet", "moonshine") else whisper_backend,
                 "engine": selected,
                 "duration_s": round(duration_s, 2),
                 "discarded_reason": "silence",
@@ -993,20 +1039,29 @@ class LocalSTTService:
 
         # Whisper (MIT faster-whisper) accepts 16 kHz mono float32 ndarray directly in RAM
         with _model_lock:
-            model = cls._load_model_locked(force_cpu=False)
+            model = _model_instance if _model_instance is not None else cls._load_model_locked(force_cpu=False)
+            if model is None:
+                raise RuntimeError("Whisper Local (faster-whisper) is not installed.")
             model_name = _loaded_model_name or "whisper"
             device = _loaded_device or "cpu"
             compute = _loaded_compute or "int8"
+            backend_id = "faster_whisper_cuda" if device == "cuda" else "faster_whisper_cpu"
             initial_vad = duration_s > SHORT_CLIP_NO_VAD_SEC
             try:
                 segments, info = cls._run_model_transcribe(
                     model, samples, norm_lang, duration_s, use_vad=initial_vad
                 )
             except Exception as exc:
-                if device == "cuda" and _is_cuda_runtime_error(exc):
+                if _loaded_device == "cuda" and _is_cuda_runtime_error(exc):
+                    global _cuda_runtime_disabled
+                    _cuda_runtime_disabled = True
+                    logger.warning("[STT] CUDA transcribe failed (%s); falling back to CPU INT8.", exc)
                     model = cls._load_model_locked(force_cpu=True)
+                    if model is None:
+                        raise
                     device = _loaded_device or "cpu"
                     compute = _loaded_compute or "int8"
+                    backend_id = "faster_whisper_cpu"
                     segments, info = cls._run_model_transcribe(
                         model, samples, norm_lang, duration_s, use_vad=initial_vad
                     )
@@ -1028,7 +1083,7 @@ class LocalSTTService:
             "text": text,
             "language": detected_lang,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            "backend": f"local_whisper_{device}",
+            "backend": backend_id,
             "engine": "whisper",
             "model": model_name,
             "device": device,

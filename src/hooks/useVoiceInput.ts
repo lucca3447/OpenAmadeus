@@ -148,12 +148,9 @@ export function useVoiceInput({
 
     SpeechService.setDuplexBridge({
       isActive: () => client.isConnected(),
-      onVadSpeech: (turnSeq) => {
-        client.sendVadSpeech(turnSeq);
-      },
-      sendAudioFrame: (frame) => {
-        client.sendAudioFrame(frame);
-      },
+      isTurnActive: (turnSeq) => client.isTurnSeeded(turnSeq),
+      onVadSpeech: (turnSeq, initialChunks) => client.sendVadSpeech(turnSeq, initialChunks),
+      sendAudioFrame: (frame) => client.sendAudioFrame(frame),
       checkTurnEnd: (turnSeq, silenceMs, voicedMs) => client.sendVadSilence(turnSeq, silenceMs, voicedMs, 260),
       cancelTurn: (turnSeq) => {
         client.sendTurnCancel(turnSeq);

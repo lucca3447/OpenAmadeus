@@ -120,6 +120,8 @@ export class VoiceDuplexClient {
 
   /** Monotonic guard: late events from obsolete turnSeq values are ignored. */
   private latestTurnSeq = 0;
+  /** Tracks the turnSeq whose vad.speech + pre-roll seed succeeded on the current live socket. */
+  private seededTurnSeq = 0;
   private pendingTurnCheck: PendingTurnCheck | null = null;
   private pendingCommit: PendingCommit | null = null;
 
@@ -141,6 +143,10 @@ export class VoiceDuplexClient {
 
   isConnected(): boolean {
     return this.ws !== null && this.ws.readyState === 1;
+  }
+
+  isTurnSeeded(turnSeq: number): boolean {
+    return this.isConnected() && turnSeq > 0 && this.seededTurnSeq === turnSeq;
   }
 
   setBackchannelListener(cb: ((ev: VoiceBackchannelEvent) => void) | null): void {
@@ -189,6 +195,7 @@ export class VoiceDuplexClient {
       sock.onclose = () => {
         if (this.ws !== sock) return;
         this.ws = null;
+        this.seededTurnSeq = 0;
         this.failPendingOperations('Voice WebSocket disconnected');
         this.onConnectionCb?.(false);
         if (this.wantConnected) {
@@ -209,6 +216,7 @@ export class VoiceDuplexClient {
     this.clearReconnectTimer();
     const sock = this.ws;
     this.ws = null;
+    this.seededTurnSeq = 0;
     this.failPendingOperations('Voice WebSocket closed');
     if (sock) {
       try {
@@ -231,16 +239,40 @@ export class VoiceDuplexClient {
     }
   }
 
-  sendVadSpeech(turnSeq: number): boolean {
+  sendVadSpeech(turnSeq: number, initialChunks?: readonly Int16Array[]): boolean {
     if (turnSeq > this.latestTurnSeq) {
       this.latestTurnSeq = turnSeq;
     }
+    this.seededTurnSeq = 0;
     this.cancelPendingTurnCheck();
-    return this.sendJson({ type: 'vad.speech', turnSeq });
+    if (!this.sendJson({ type: 'vad.speech', turnSeq })) {
+      return false;
+    }
+    if (initialChunks && initialChunks.length > 0) {
+      let totalSamples = 0;
+      for (const chunk of initialChunks) totalSamples += chunk.length;
+      if (totalSamples > 0) {
+        const merged = new Int16Array(totalSamples);
+        let offset = 0;
+        for (const chunk of initialChunks) {
+          merged.set(chunk, offset);
+          offset += chunk.length;
+        }
+        if (!this.sendAudioFrame(merged)) {
+          this.seededTurnSeq = 0;
+          return false;
+        }
+      }
+    }
+    this.seededTurnSeq = turnSeq;
+    return true;
   }
 
   sendAudioFrame(frame: Float32Array | Int16Array | Uint8Array): boolean {
-    if (!this.isConnected() || !this.ws) return false;
+    if (!this.isConnected() || !this.ws) {
+      this.seededTurnSeq = 0;
+      return false;
+    }
     let bytes: Uint8Array;
     if (frame instanceof Float32Array) {
       bytes = float32ToPcm16Bytes(frame);
@@ -257,6 +289,7 @@ export class VoiceDuplexClient {
       }
       return true;
     } catch {
+      this.seededTurnSeq = 0;
       return false;
     }
   }
@@ -355,6 +388,7 @@ export class VoiceDuplexClient {
   sendBargeIn(payload: VoiceBargeInPayload): boolean {
     const seq = payload.turnSeq ?? this.latestTurnSeq;
     this.latestTurnSeq = Math.max(this.latestTurnSeq, seq) + 1;
+    this.seededTurnSeq = 0;
     this.cancelPendingTurnCheck();
     this.clearPendingCommit(false);
     return this.sendJson({
@@ -371,6 +405,7 @@ export class VoiceDuplexClient {
   sendTurnCancel(turnSeq?: number): boolean {
     const seq = turnSeq ?? this.latestTurnSeq;
     this.latestTurnSeq = Math.max(this.latestTurnSeq, seq) + 1;
+    this.seededTurnSeq = 0;
     this.cancelPendingTurnCheck();
     this.clearPendingCommit(false);
     return this.sendJson({ type: 'turn.cancel', turnSeq: seq });
