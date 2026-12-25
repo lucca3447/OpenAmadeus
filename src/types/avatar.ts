@@ -1,6 +1,6 @@
 import type { MutableRefObject } from 'react';
 import type { AffectState, CameraFraming, CameraMode, CharacterPose, Emotion, MouthState } from './amadeus';
-import type { BehaviorAffectSignal, ExternalGazeTarget } from '../services/avatar/types';
+import type { BackchannelSignal, BehaviorAffectSignal, ExternalGazeTarget } from '../services/avatar/types';
 import type { Live2DStatusSnapshot } from '../services/backendService';
 
 export type AvatarRendererKind = 'sprite_2d' | 'sprite_25d' | 'vrm_3d' | 'live2d';
@@ -32,6 +32,8 @@ export interface AvatarStageProps {
   isVisionChecking?: boolean;
   /** Optional mutable ref carrying 1-2 Hz Canal B symbolic gaze target (zero React setState churn). */
   cameraGazeRef?: MutableRefObject<ExternalGazeTarget | null>;
+  /** Optional mutable ref carrying voice-duplex visual backchannel cues (nod / anticipate, zero React churn). */
+  backchannelRef?: MutableRefObject<BackchannelSignal | null>;
   /** Optional monotonic counter bumped when user interrupts active speech (barge-in). */
   bargeInNonce?: number;
   /** Optional externally driven mouth state (used by Floating Companion IPC snapshots). */

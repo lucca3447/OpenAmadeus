@@ -6,6 +6,19 @@ import type { SpeechAudioEngine } from './audioEngine';
 import { PcmCaptureBuffer, SMART_TURN_MIN_SAMPLES } from './pcmCaptureBuffer';
 import { DEFAULT_WAKE_WORD_PHRASES, matchWakeWord, parseWakeWordPhrases } from './wakeWord';
 import type { MicConfig, SpeechCallback, SpeechStateCallback } from './types';
+import type { VoiceTurnDecision } from './voiceDuplexClient';
+
+export interface VoiceDuplexMicBridge {
+  isActive(): boolean;
+  onVadSpeech(turnSeq: number): void;
+  sendAudioFrame(frame: Float32Array): void;
+  checkTurnEnd(turnSeq: number, silenceMs: number, voicedMs: number): Promise<VoiceTurnDecision | null>;
+  commitUtterance(
+    turnSeq: number,
+    opts: { lang: string; sttEngine: string; wakeWordGated: boolean }
+  ): Promise<{ handled: boolean; transcript?: string; latencyMs?: number }>;
+  cancelTurn(turnSeq: number): void;
+}
 
 interface ChromiumAudioConstraints extends MediaTrackConstraints {
   googEchoCancellation?: boolean;
@@ -46,6 +59,8 @@ export class MicCaptureController {
   private wakeWordPhrases: string[] = parseWakeWordPhrases(DEFAULT_WAKE_WORD_PHRASES);
   private wakeWordWindowSec = 15;
   private wakeWindowUntil = 0;
+  private duplexBridge: VoiceDuplexMicBridge | null = null;
+  private duplexTurnSeq = 0;
   private voicedDurationMs = 0;
   private sttLang = 'pt-BR';
 
@@ -107,6 +122,18 @@ export class MicCaptureController {
     const val = this.lastSttMs;
     this.lastSttMs = null;
     return val;
+  }
+
+  setDuplexBridge(bridge: VoiceDuplexMicBridge | null): void {
+    this.duplexBridge = bridge;
+  }
+
+  private shouldUseLocalStt(): boolean {
+    return this.localSttAvailable && (this.preferLocalStt || !this.getEffectiveGroqKey());
+  }
+
+  private isWakeWordGatedNow(): boolean {
+    return this.wakeWordEnabled && this.micMode === 'hands_free' && Date.now() >= this.wakeWindowUntil;
   }
 
   isRecognitionSupported(): boolean {
@@ -695,7 +722,11 @@ export class MicCaptureController {
     if ((this.engine.isSpeakingAudio || Date.now() < this.ttsEchoGuardUntil) && !this.hasVocalActivity) {
       return;
     }
-    this.pcmBuffer.appendFrame(frame, this.hasVocalActivity || this.voiceStartTime > 0);
+    const isSpeech = this.hasVocalActivity || this.voiceStartTime > 0;
+    this.pcmBuffer.appendFrame(frame, isSpeech);
+    if (frame && isSpeech && this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
+      this.duplexBridge.sendAudioFrame(frame);
+    }
   }
 
   private commitHandsFreeUtterance(): void {
@@ -726,9 +757,46 @@ export class MicCaptureController {
           sampleCount,
         })
       ) {
-        const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
-        void this.transcribeWithGroq(wavBlob);
+        const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+        if (this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
+          const seq = this.duplexTurnSeq || ++this.duplexTurnSeq;
+          const wakeGated = this.isWakeWordGatedNow();
+          this.onUtteranceEndCb?.();
+          this.onTranscribingCb?.(true);
+          void this.duplexBridge
+            .commitUtterance(seq, {
+              lang: whisperLang,
+              sttEngine: this.localSttEngine,
+              wakeWordGated: wakeGated,
+            })
+            .then((res) => {
+              this.onTranscribingCb?.(false);
+              this.onInterimCb?.('');
+              if (res.handled) {
+                if (typeof res.latencyMs === 'number') this.lastSttMs = Math.round(res.latencyMs);
+                // When wake-word gated (sttOnly=true), deliver transcript through wake-word filter
+                if (res.transcript) {
+                  const cleaned = normalizeTranscriptLore(res.transcript);
+                  if (cleaned) this.deliverTranscript(cleaned);
+                }
+                return;
+              }
+              const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
+              void this.transcribeWithGroq(wavBlob);
+            })
+            .catch(() => {
+              this.onTranscribingCb?.(false);
+              const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
+              void this.transcribeWithGroq(wavBlob);
+            });
+        } else {
+          const wavBlob = encodePcm16Wav(chunks, sampleCount, 16000);
+          void this.transcribeWithGroq(wavBlob);
+        }
       } else {
+        if (this.duplexBridge?.isActive() && this.duplexTurnSeq > 0) {
+          this.duplexBridge.cancelTurn(this.duplexTurnSeq);
+        }
         this.onInterimCb?.('');
         console.info(
           `[STT] Skipped short utterance (voicedMs=${activeSpeechMs}, minSpeechMs=${effectiveMinSpeechMs}, samples=${sampleCount})`
@@ -861,6 +929,10 @@ export class MicCaptureController {
         if (now - this.voiceStartTime >= minHoldMs) {
           if (!this.hasVocalActivity) {
             this.hasVocalActivity = true;
+            this.duplexTurnSeq += 1;
+            if (this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
+              this.duplexBridge.onVadSpeech(this.duplexTurnSeq);
+            }
             if (this.usingGroqRecorder) {
               const capLabel = this.sttLang.startsWith('ja')
                 ? '音声を収音中...'
@@ -913,8 +985,9 @@ export class MicCaptureController {
                 this.commitHandsFreeUtterance();
               }
             } else if (silenceMs >= 750 && !this.turnCheckInFlight) {
-              const pcmBuf = this.pcmBuffer.snapshotForSmartTurn();
-              if (!pcmBuf) {
+              const useWsTurnCheck = this.shouldUseLocalStt() && Boolean(this.duplexBridge?.isActive());
+              const pcmBuf = useWsTurnCheck ? null : this.pcmBuffer.snapshotForSmartTurn();
+              if (!useWsTurnCheck && !pcmBuf) {
                 this.commitHandsFreeUtterance();
               } else {
                 const reqSeq = ++this.turnCheckSeq;
@@ -922,7 +995,27 @@ export class MicCaptureController {
                 const abortCtrl = new AbortController();
                 this.turnCheckAbortCtrl = abortCtrl;
                 this.turnCheckInFlight = true;
-                BackendService.checkTurnEnd(pcmBuf, 260, abortCtrl.signal)
+                const checkPromise = useWsTurnCheck
+                  ? this.duplexBridge!.checkTurnEnd(this.duplexTurnSeq, silenceMs, this.voicedDurationMs).then(
+                      (dec) =>
+                        dec
+                          ? {
+                              complete: dec.complete,
+                              backend: dec.backend,
+                              holdMs: dec.recommendedHoldMs || 600,
+                            }
+                          : null
+                    )
+                  : BackendService.checkTurnEnd(pcmBuf!, 260, abortCtrl.signal).then((res) =>
+                      res
+                        ? {
+                            complete: res.complete,
+                            backend: res.backend,
+                            holdMs: res.recommended_hold_ms || 600,
+                          }
+                        : null
+                    );
+                checkPromise
                   .then((res) => {
                     if (reqSeq !== this.turnCheckSeq) return;
                     this.turnCheckInFlight = false;
@@ -930,7 +1023,7 @@ export class MicCaptureController {
                     if (!this.hasVocalActivity || !this.isListening) return;
                     if (res && res.backend === 'smart_turn_onnx' && !res.complete) {
                       this.turnHoldUsed = true;
-                      this.turnHoldUntil = Date.now() + 600;
+                      this.turnHoldUntil = Date.now() + res.holdMs;
                     } else {
                       this.commitHandsFreeUtterance();
                     }

@@ -15,13 +15,24 @@ import {
   ToolExecutionEvent,
   VoiceSettings,
 } from '../types/amadeus';
-import { AIStatus, ModelOption, inferListeningReaction } from '../services/llmCatalog';
+import { AIResult, AIStatus, ModelOption, inferListeningReaction } from '../services/llmCatalog';
 import { resolveToolFillerReason } from '../services/speech/fillerPolicy';
 import { BackendHealth, BackendService } from '../services/backendService';
 import type { PreparedTurnVision } from './useVision';
 import { SessionCache } from '../services/sessionCache';
-import { SentenceSpeaker, SpeakOptions, SpeechService } from '../services/speechService';
+import {
+  SentenceSpeaker,
+  SpeakOptions,
+  SpeechService,
+  type VoiceChatStreamHandlers,
+} from '../services/speechService';
 import { preloadEmotionSprites } from '../services/spriteCatalog';
+
+export interface VoiceDuplexTurnSource {
+  turnSeq: number;
+  sttMs?: number | null;
+  awaitResult: (handlers: VoiceChatStreamHandlers) => Promise<AIResult>;
+}
 
 const newId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -141,11 +152,12 @@ export function useChatTurn(params: UseChatTurnParams) {
     nowPlaying = null,
   } = params;
 
-  const handleSendMessage = async (text: string) => {
+  const handleSendMessage = async (text: string, duplexSource?: VoiceDuplexTurnSource) => {
     const cleanInput = text.trim();
     if (!cleanInput && !hasPendingAttachments) return;
     const nowMs = Date.now();
     if (
+      !duplexSource &&
       cleanInput &&
       isProcessing &&
       cleanInput === lastUserSentRef.current.text &&
@@ -155,7 +167,7 @@ export function useChatTurn(params: UseChatTurnParams) {
     }
 
     let preparedVision: PreparedTurnVision = { uiAttachments: [] };
-    if (prepareTurnVisionPayload) {
+    if (!duplexSource && prepareTurnVisionPayload) {
       preparedVision = await prepareTurnVisionPayload(cleanInput);
       if (preparedVision.blockedByConsent) {
         return;
@@ -208,7 +220,7 @@ export function useChatTurn(params: UseChatTurnParams) {
     setCurrentPose(preReaction.pose);
     if (preReaction.camera) setCurrentCamera(preReaction.camera);
 
-    const turnSttMs = SpeechService.consumeLastSttMs();
+    const turnSttMs = duplexSource?.sttMs ?? SpeechService.consumeLastSttMs();
     const turnTs = Date.now();
     const speakOpts = buildSpeakOptions();
     const fillerVariant = Math.floor(Math.random() * 3);
@@ -298,28 +310,15 @@ export function useChatTurn(params: UseChatTurnParams) {
     };
 
     try {
-      const result = await BackendService.queryTurn({
-        message: cleanInput,
-        sessionId,
-        personaId,
-        apiKey,
-        history: nextHistory,
-        selectedModel: currentModel,
-        ...llmSettings,
-        ...langOpts,
-        vision: nowPlaying
-          ? { ...(preparedVision.visionOpts || {}), nowPlaying }
-          : preparedVision.visionOpts,
-        offlineMessage: backendOfflineMsg,
-        stream: {
-            onToolStatus: (ev) => {
+      const streamCallbacks = {
+            onToolStatus: (ev: ToolExecutionEvent) => {
               if (!isTurnActive()) return;
               setActiveToolStatus(ev);
               streamedToolEvents = [...streamedToolEvents, ev];
               const reason = resolveToolFillerReason(ev);
               if (reason) scheduleFiller(650, reason);
             },
-            onToolApprovalRequired: (appr) => {
+            onToolApprovalRequired: (appr: PendingToolApproval) => {
               if (!isTurnActive()) return;
               cancelPendingFiller();
               if (!streamedApprovals.some((a) => a.id === appr.id)) {
@@ -329,7 +328,7 @@ export function useChatTurn(params: UseChatTurnParams) {
                 prev.some((p) => p.id === appr.id) ? prev : [...prev, appr]
               );
             },
-            onTurnStart: (srvTurnId, srvSessionId) => {
+            onTurnStart: (srvTurnId: string, srvSessionId?: string) => {
               if (!isTurnActive() || bargeInTriggered) return;
               serverTurnId = srvTurnId;
               const effectiveSid = srvSessionId || turnSessionId;
@@ -352,10 +351,21 @@ export function useChatTurn(params: UseChatTurnParams) {
                   SessionCache.saveActiveSession(effectiveSid, nextList);
                   return nextList;
                 });
-                void BackendService.truncateTurn(effectiveSid, srvTurnId, truncatedText, undefined, personaId);
+                const sentWs = duplexSource
+                  ? SpeechService.sendVoiceBargeIn({
+                      turnSeq: duplexSource.turnSeq,
+                      turnId: srvTurnId,
+                      sessionId: effectiveSid,
+                      playedText: truncatedText,
+                      personaId,
+                    })
+                  : false;
+                if (!sentWs) {
+                  void BackendService.truncateTurn(effectiveSid, srvTurnId, truncatedText, undefined, personaId);
+                }
               });
             },
-            onMeta: (m) => {
+            onMeta: (m: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => {
               if (!isTurnActive()) return;
               currentMeta = { ...currentMeta, emotion: m.emotion, pose: m.pose, camera: m.camera };
               speakOpts.emotion = m.emotion;
@@ -364,7 +374,7 @@ export function useChatTurn(params: UseChatTurnParams) {
               if (m.pose) setCurrentPose(m.pose);
               if (m.camera) setCurrentCamera(m.camera);
             },
-            onThinking: (chunk) => {
+            onThinking: (chunk: string) => {
               if (!isTurnActive() || !chunk) return;
               if (accumulatedThinking.length < MAX_CLIENT_THINKING_CHARS) {
                 accumulatedThinking += chunk.slice(0, MAX_CLIENT_THINKING_CHARS - accumulatedThinking.length);
@@ -394,7 +404,12 @@ export function useChatTurn(params: UseChatTurnParams) {
                 return nextList;
               });
             },
-            onSentence: (sentence, sentenceIndex, visual, ttsText) => {
+            onSentence: (
+              sentence: string,
+              sentenceIndex: number,
+              visual?: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming },
+              ttsText?: string
+            ) => {
               if (!isTurnActive() || bargeInTriggered || (!sentence && !ttsText)) return;
               cancelPendingFiller();
               streamedAny = true;
@@ -484,8 +499,51 @@ export function useChatTurn(params: UseChatTurnParams) {
                 else reveal();
               }
             },
-        },
-      });
+      };
+
+      const result = duplexSource
+        ? await duplexSource.awaitResult({
+            onTurnStart: streamCallbacks.onTurnStart,
+            onMeta: (m) =>
+              streamCallbacks.onMeta({
+                emotion: (m.emotion || 'neutral') as Emotion,
+                pose: m.pose as CharacterPose | undefined,
+                camera: m.camera as CameraFraming | undefined,
+              }),
+            onThinking: streamCallbacks.onThinking,
+            onThinkingReset: streamCallbacks.onThinkingReset,
+            onSentence: (s, idx, vis, tts) =>
+              streamCallbacks.onSentence(
+                s,
+                idx,
+                vis
+                  ? {
+                      emotion: (vis.emotion || 'neutral') as Emotion,
+                      pose: vis.pose as CharacterPose | undefined,
+                      camera: vis.camera as CameraFraming | undefined,
+                    }
+                  : undefined,
+                tts
+              ),
+            onToolStatus: (ev) => streamCallbacks.onToolStatus(ev as unknown as ToolExecutionEvent),
+            onToolApprovalRequired: (appr) =>
+              streamCallbacks.onToolApprovalRequired(appr as unknown as PendingToolApproval),
+          })
+        : await BackendService.queryTurn({
+            message: cleanInput,
+            sessionId,
+            personaId,
+            apiKey,
+            history: nextHistory,
+            selectedModel: currentModel,
+            ...llmSettings,
+            ...langOpts,
+            vision: nowPlaying
+              ? { ...(preparedVision.visionOpts || {}), nowPlaying }
+              : preparedVision.visionOpts,
+            offlineMessage: backendOfflineMsg,
+            stream: streamCallbacks,
+          });
 
       if (result.aborted || !isTurnActive()) {
         speaker?.cancel();
@@ -783,5 +841,25 @@ export function useChatTurn(params: UseChatTurnParams) {
     }
   };
 
-  return { handleSendMessage, triggerCallGreeting };
+  const buildVoiceDuplexChatRequest = (): Record<string, unknown> | null => {
+    // Keep WebSocket thin: turns with staged images/files use HTTP /api/chat/stream directly
+    if (hasPendingAttachments) return null;
+    return BackendService.buildVoiceChatRequestPayload({
+      sessionId,
+      personaId,
+      apiKey,
+      history,
+      selectedModel: currentModel,
+      allowModelFallback: llmSettings.allowModelFallback,
+      allowOfflineSimulatorFallback: llmSettings.allowOfflineSimulatorFallback,
+      lang: langOpts.lang,
+      canonicalVoice: langOpts.canonicalVoice,
+      allowAutoOpenMedia: llmSettings.allowAutoOpenMedia,
+      enableSubtext: llmSettings.enableSubtext,
+      enableReasoning: llmSettings.enableReasoning,
+      nowPlaying,
+    });
+  };
+
+  return { handleSendMessage, triggerCallGreeting, buildVoiceDuplexChatRequest };
 }

@@ -701,6 +701,41 @@ export class BackendService {
   /**
    * Queries OpenAmadeus via the Python backend (with ChromaDB semantic retrieval & SQLite persistence)
    */
+  static buildVoiceChatRequestPayload(params: {
+    sessionId: string | null;
+    personaId?: string;
+    apiKey: string;
+    history: ChatMessage[];
+    selectedModel?: string;
+    allowModelFallback?: boolean;
+    allowOfflineSimulatorFallback?: boolean;
+    lang?: string;
+    canonicalVoice?: boolean;
+    allowAutoOpenMedia?: boolean;
+    enableSubtext?: boolean;
+    enableReasoning?: boolean;
+    nowPlaying?: string | null;
+  }): Record<string, unknown> {
+    const raw = this.chatBody(
+      '',
+      params.sessionId,
+      params.apiKey,
+      params.history,
+      params.selectedModel,
+      params.allowModelFallback !== false,
+      params.allowOfflineSimulatorFallback !== false,
+      undefined,
+      params.lang,
+      Boolean(params.canonicalVoice),
+      Boolean(params.allowAutoOpenMedia),
+      params.nowPlaying ? { nowPlaying: params.nowPlaying } : undefined,
+      params.personaId || 'amadeus_kurisu',
+      Boolean(params.enableSubtext),
+      Boolean(params.enableReasoning)
+    );
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
+
   private static chatBody(
     message: string,
     sessionId: string | null,

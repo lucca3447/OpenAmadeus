@@ -379,6 +379,8 @@ export interface TurnCheckResult {
   latency_ms: number;
   threshold: number;
   duration_ms: number;
+  media_calibrated?: boolean;
+  recommended_hold_ms?: number;
 }
 
 export interface ChatTurnMetrics {

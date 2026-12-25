@@ -15,11 +15,21 @@ import {
   normalizeTranscriptLore,
   encodePcm16Wav,
 } from './speechDsp';
+import { BACKEND_URL } from './backendService';
 import { SpeechAudioEngine, type SpeechFrameCallback } from './speech/audioEngine';
-import { MicCaptureController } from './speech/micCapture';
+import { MicCaptureController, type VoiceDuplexMicBridge } from './speech/micCapture';
 import { PlayedAudioLedger, type PlayedAudioSnapshot } from './speech/playedAudioLedger';
 import { SpeechPlaybackController } from './speech/playbackController';
 import { createSentenceSpeaker } from './speech/sentenceSpeaker';
+import {
+  VoiceDuplexClient,
+  type VoiceBackchannelEvent,
+  type VoiceBargeInPayload,
+  type VoiceChatStreamHandlers,
+  type VoiceDuplexSessionConfig,
+  type VoiceSttFinalEvent,
+  type VoiceTurnDecision,
+} from './speech/voiceDuplexClient';
 import type {
   LipSyncCallback,
   MicConfig,
@@ -50,11 +60,19 @@ export type {
   SpeakOptions,
   SpeechCallback,
   SpeechStateCallback,
+  VoiceBackchannelEvent,
+  VoiceBargeInPayload,
+  VoiceChatStreamHandlers,
+  VoiceDuplexMicBridge,
+  VoiceDuplexSessionConfig,
+  VoiceSttFinalEvent,
+  VoiceTurnDecision,
 };
 
 const audioEngine = new SpeechAudioEngine();
 const playback = new SpeechPlaybackController(audioEngine);
 const playedLedger = new PlayedAudioLedger();
+const voiceDuplex = new VoiceDuplexClient(BACKEND_URL);
 let bargeInHandler: ((snapshot: PlayedAudioSnapshot) => void) | null = null;
 
 function handleStopWithLedger(): PlayedAudioSnapshot | null {
@@ -105,6 +123,18 @@ export class SpeechService {
 
   static setLocalSttAvailable(available: boolean): void {
     micCapture.setLocalSttAvailable(available);
+  }
+
+  static setDuplexBridge(bridge: VoiceDuplexMicBridge | null): void {
+    micCapture.setDuplexBridge(bridge);
+  }
+
+  static getVoiceDuplexClient(): VoiceDuplexClient {
+    return voiceDuplex;
+  }
+
+  static sendVoiceBargeIn(payload: VoiceBargeInPayload): boolean {
+    return voiceDuplex.sendBargeIn(payload);
   }
 
   static isLocalSttAvailable(): boolean {

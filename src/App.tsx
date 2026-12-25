@@ -773,7 +773,7 @@ export const App: React.FC = () => {
     };
   }, [isBackendOnline]);
 
-  const { handleSendMessage, triggerCallGreeting } = useChatTurn({
+  const { handleSendMessage, triggerCallGreeting, buildVoiceDuplexChatRequest } = useChatTurn({
     sessionId,
     personaId: activePersonaId,
     sessionIdRef,
@@ -853,10 +853,15 @@ export const App: React.FC = () => {
     micError,
     setMicError,
     handleToggleMic,
+    backchannelRef,
   } = useVoiceInput({
     callState,
     voiceSettings,
     convLang,
+    sessionId,
+    personaId: activePersonaId,
+    canonicalVoice: langOpts.canonicalVoice,
+    mediaPlaying: desktopSensors.media?.status === 'playing',
     apiKey,
     isBackendOnline: Boolean(backendHealth),
     isProcessing,
@@ -864,6 +869,7 @@ export const App: React.FC = () => {
     micUnsupportedMsg: t.appNotices.micUnsupported,
     onAcceptCall: handleAcceptCall,
     onTranscript: handleSendMessage,
+    buildVoiceDuplexChatRequest,
     setCurrentEmotion,
   });
 
@@ -1397,6 +1403,7 @@ export const App: React.FC = () => {
                 isToolRunning={isToolRunning}
                 isVisionChecking={isVisionChecking}
                 cameraGazeRef={vision.cameraGazeRef}
+                backchannelRef={backchannelRef}
                 memoryPulse={memoryPulse}
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}

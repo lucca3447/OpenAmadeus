@@ -5,6 +5,8 @@ import {
   clampRange,
   type ArkitBlendshapeName,
   type AvatarActivityState,
+  type BackchannelAction,
+  type BackchannelSignal,
   type BehaviorPostureState,
   type NichijouIdleAction,
   type TouchRapportTier,
@@ -24,6 +26,12 @@ const BARGE_IN_DURATION_SEC = 0.45;
 const NICHIJOU_IDLE_THRESHOLD_SEC = 12.0;
 const TOUCH_COOLDOWN_SEC = 1.8;
 const TOUCH_REACTION_DURATION_SEC = 1.4;
+const BACKCHANNEL_NOD_DEFAULT_SEC = 0.42;
+const BACKCHANNEL_NOD_MIN_SEC = 0.26;
+const BACKCHANNEL_NOD_MAX_SEC = 0.65;
+const BACKCHANNEL_ANTICIPATE_DEFAULT_SEC = 0.15;
+const BACKCHANNEL_ANTICIPATE_MIN_SEC = 0.12;
+const BACKCHANNEL_ANTICIPATE_MAX_SEC = 0.18;
 
 /** Smooth 1D Simplex-style gradient noise in [-1, 1] with quintic interpolation (zero deps). */
 export function gradientNoise1D(x: number, seed = 0): number {
@@ -60,6 +68,13 @@ interface ActiveTouchState {
   baseDeltas: Partial<Record<ArkitBlendshapeName, number>>;
 }
 
+interface ActiveBackchannelState {
+  action: BackchannelAction;
+  elapsedSec: number;
+  durationSec: number;
+  intensity: number;
+}
+
 export interface PostureDirectorInput {
   emotion: Emotion;
   pose?: CharacterPose;
@@ -73,6 +88,7 @@ export interface PostureDirectorInput {
   isToolRunning: boolean;
   voiceAmp: number;
   bargeInNonce?: number;
+  backchannel?: BackchannelSignal | null;
 }
 
 export interface PostureDirectorOutput {
@@ -82,6 +98,7 @@ export interface PostureDirectorOutput {
   headOffsetPitchDeg: number;
   headOffsetRollDeg: number;
   touchReaction: TouchReaction | null;
+  backchannelDeltas: Partial<Record<ArkitBlendshapeName, number>> | null;
 }
 
 /**
@@ -103,6 +120,8 @@ export class PostureAndIdleDirector {
 
   private activeTouch: ActiveTouchState | null = null;
   private touchCooldownRemainingSec = 0;
+  private lastBackchannelNonce: number | undefined = undefined;
+  private activeBackchannel: ActiveBackchannelState | null = null;
   private readonly noiseSeed: number;
 
   constructor(seed = 1048596) {
@@ -122,6 +141,8 @@ export class PostureAndIdleDirector {
     this.bargeInRemainingSec = 0;
     this.activeTouch = null;
     this.touchCooldownRemainingSec = 0;
+    this.lastBackchannelNonce = undefined;
+    this.activeBackchannel = null;
   }
 
   /**
@@ -211,11 +232,40 @@ export class PostureAndIdleDirector {
     const abruptTransition = this.wasSpeaking && !input.isSpeaking && input.isListening;
     if (nonceTriggered || abruptTransition) {
       this.bargeInRemainingSec = BARGE_IN_DURATION_SEC;
+      this.activeBackchannel = null;
     }
     this.wasSpeaking = input.isSpeaking;
 
     if (this.bargeInRemainingSec > 0) {
       this.bargeInRemainingSec = Math.max(0, this.bargeInRemainingSec - dt);
+    }
+
+    // 1b. Visual backchannel cue detection (nod when complete=false; anticipate 120-180ms when complete=true)
+    const bc = input.backchannel;
+    if (bc && bc.nonce !== this.lastBackchannelNonce) {
+      this.lastBackchannelNonce = bc.nonce;
+      if (this.bargeInRemainingSec <= 0) {
+        const intensity = clampRange(bc.intensity ?? 0.75, 0.2, 1.0);
+        const rawSec = typeof bc.durationMs === 'number' && Number.isFinite(bc.durationMs) ? bc.durationMs / 1000 : NaN;
+        const durationSec =
+          bc.action === 'anticipate'
+            ? clampRange(
+                Number.isFinite(rawSec) ? rawSec : BACKCHANNEL_ANTICIPATE_DEFAULT_SEC,
+                BACKCHANNEL_ANTICIPATE_MIN_SEC,
+                BACKCHANNEL_ANTICIPATE_MAX_SEC,
+              )
+            : clampRange(
+                Number.isFinite(rawSec) ? rawSec : BACKCHANNEL_NOD_DEFAULT_SEC,
+                BACKCHANNEL_NOD_MIN_SEC,
+                BACKCHANNEL_NOD_MAX_SEC,
+              );
+        this.activeBackchannel = {
+          action: bc.action,
+          elapsedSec: 0,
+          durationSec,
+          intensity,
+        };
+      }
     }
 
     // 2. Activity FSM
@@ -356,6 +406,34 @@ export class PostureAndIdleDirector {
       }
     }
 
+    // 6b. Voice-duplex visual backchannels (nod / 120-180ms anticipate pre-articulation)
+    let backchannelDeltas: Partial<Record<ArkitBlendshapeName, number>> | null = null;
+    let activeBackchannelAction: BackchannelAction | null = null;
+    if (this.activeBackchannel) {
+      this.activeBackchannel.elapsedSec += dt;
+      const t = this.activeBackchannel.elapsedSec / this.activeBackchannel.durationSec;
+      if (t >= 1.0 || state === 'barge_in') {
+        this.activeBackchannel = null;
+      } else {
+        const env = Math.sin(clamp01(t) * Math.PI);
+        const k = env * this.activeBackchannel.intensity;
+        activeBackchannelAction = this.activeBackchannel.action;
+        if (this.activeBackchannel.action === 'nod') {
+          headOffsetPitchDeg += 4.8 * k;
+          spinePitchDeg += 0.9 * k;
+        } else {
+          // Light pre-articulation breath lift (~120-180ms) before first TTS audio frame
+          headOffsetPitchDeg -= 1.8 * k;
+          spinePitchDeg -= 0.7 * k;
+          backchannelDeltas = {
+            jawOpen: clamp01(0.14 * k),
+            mouthFunnel: clamp01(0.08 * k),
+            browInnerUp: clamp01(0.14 * k),
+          };
+        }
+      }
+    }
+
     // 7. Pose suggestion (never overrides explicit non-default pose tag)
     let suggestedPose: CharacterPose = input.pose ?? 'default';
     if (suggestedPose === 'default') {
@@ -382,11 +460,13 @@ export class PostureAndIdleDirector {
         hairSway,
         suggestedPose,
         idleAction: this.nichijouAction,
+        backchannelAction: activeBackchannelAction,
       },
       headOffsetYawDeg,
       headOffsetPitchDeg,
       headOffsetRollDeg,
       touchReaction,
+      backchannelDeltas,
     };
   }
 }
