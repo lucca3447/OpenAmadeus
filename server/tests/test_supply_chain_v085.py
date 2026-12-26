@@ -107,6 +107,12 @@ class TestSupplyChainAndVramV085(unittest.TestCase):
             profile="auto", gpu=gpu_6gb, local_llm_active=True, local_llm_model="qwen3.5-4b"
         )
         self.assertEqual(d6.vram_tier, "6gb")
+        self.assertEqual(d6.envelope, "E1")
+        self.assertEqual(d6.active_subprofile, "E1-A")
+        self.assertEqual(d6.desktop_reserve_mb, 973)
+        self.assertEqual(d6.anti_sysmem_margin_mb, 666)
+        self.assertIn("--no-mmproj", d6.llamacpp_flags)
+        self.assertIn("-ctk", d6.kv_cache_flags)
         self.assertEqual(d6.continuous_perception_vram_mb, 0)
         self.assertFalse(d6.allow_local_qwen_tts)
 

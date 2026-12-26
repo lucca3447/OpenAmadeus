@@ -214,6 +214,28 @@ export interface VramCoexistencePlan {
   kv_cache_quant: string;
 }
 
+export interface VramEnvelopeSubprofile {
+  id: string;
+  envelope: string;
+  vram_ceiling_mb: number;
+  desktop_reserve_mb: number;
+  anti_sysmem_margin_mb: number;
+  neural_vram_budget_mb: number;
+  expected_free_margin_mb: number;
+  ram_budget_mb: number;
+  active_stack: string[];
+}
+
+export interface LlamacppGuardSnapshot {
+  model: string;
+  isQwen35: boolean;
+  cudaGraphOptEnv: string | null;
+  blockedEnvVars: string[];
+  flags: string[];
+  warnings: string[];
+  kvReprocessCount: number;
+}
+
 export interface VramPolicySnapshot {
   profile_requested: string;
   effective_profile: string;
@@ -239,6 +261,13 @@ export interface VramPolicySnapshot {
   continuous_perception_vram_mb?: number;
   coexistence_plan?: VramCoexistencePlan | null;
   kv_cache_flags?: string[];
+  envelope?: 'E0' | 'E1' | 'E2' | 'E3' | string;
+  active_subprofile?: 'E0' | 'E1-A' | 'E1-B' | 'E1-C' | 'E1-D' | 'E2' | 'E3' | string;
+  available_subprofiles?: Record<string, VramEnvelopeSubprofile>;
+  desktop_reserve_mb?: number;
+  anti_sysmem_margin_mb?: number;
+  llamacpp_flags?: string[];
+  llamacpp_warnings?: string[];
 }
 
 export interface LlmStatusSnapshot {
@@ -269,6 +298,7 @@ export interface LlmStatusSnapshot {
     envModel: string | null;
   };
   cooldowns: { models: Record<string, number>; providers: Record<string, number> };
+  llamacppGuard?: LlamacppGuardSnapshot;
   vram: VramPolicySnapshot;
 }
 

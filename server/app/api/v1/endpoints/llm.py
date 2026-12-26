@@ -16,7 +16,7 @@ from app.core.config import (
     DEFAULT_OLLAMA_URL,
     OPENROUTER_DEFAULT_MODEL,
 )
-from app.schemas.chat import LlmConnectionInput
+from app.schemas.chat import LlmConnectionInput, VramProfileLiteral
 from app.services.llm.catalog import (
     build_catalog_snapshot,
     discover_connection_models,
@@ -41,8 +41,10 @@ from app.services.llm.registry import (
 from app.services.llm.targets import (
     build_cloud_target,
     discover_local_llm_endpoints,
+    inspect_llamacpp_runtime_guard,
 )
 from app.services.cognitive_worker import cognitive_worker
+from app.services.metrics import metrics_registry
 from app.services.vram_profile import vram_coordinator
 
 router = APIRouter()
@@ -68,19 +70,7 @@ class LlmTestRequest(BaseModel):
 
 
 class VramProfileUpdateRequest(BaseModel):
-    profile: Optional[
-        Literal[
-            "auto",
-            "tier_6gb",
-            "tier_8gb",
-            "tier_12gb",
-            "tier_16gb",
-            "balanced_8gb",
-            "gpu_abundant",
-            "cloud_cpu",
-            "manual",
-        ]
-    ] = None
+    profile: Optional[VramProfileLiteral] = None
     autoOffloadLocalTts: Optional[bool] = None
     autoOffloadLocalVision: Optional[bool] = None
 
@@ -90,6 +80,14 @@ async def llm_status() -> Dict[str, Any]:
     key_counts = get_configured_key_counts()
     env_local_url = (os.environ.get("AMADEUS_LOCAL_LLM_URL") or "").strip()
     env_local_model = (os.environ.get("AMADEUS_LOCAL_LLM_MODEL") or "").strip()
+    vram_snap = vram_coordinator.snapshot()
+    active_llamacpp_model = str(vram_snap.get("local_llm_model") or env_local_model or "")
+    llamacpp_guard = inspect_llamacpp_runtime_guard(
+        active_llamacpp_model,
+        cpu_vision_active=True,
+        vram_tier=str(vram_snap.get("vram_tier") or "6gb"),
+    )
+    llamacpp_guard["kvReprocessCount"] = metrics_registry.get_llamacpp_kv_reprocess_count()
     return {
         "ok": True,
         "presets": get_presets_payload(),
@@ -114,7 +112,8 @@ async def llm_status() -> Dict[str, Any]:
             "envModel": env_local_model or None,
         },
         "cooldowns": get_active_cooldowns(),
-        "vram": vram_coordinator.snapshot(),
+        "llamacppGuard": llamacpp_guard,
+        "vram": vram_snap,
     }
 
 

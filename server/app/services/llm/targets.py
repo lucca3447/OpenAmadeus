@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List, Optional, Tuple
+import os
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import httpx
 
@@ -218,3 +219,55 @@ def has_cross_provider_backups(req: Any, primary_or_provider: Any) -> bool:
     if cfg_url and mode != "cloud" and primary_provider not in ("local", "openai_compat"):
         return True
     return False
+
+
+def build_llamacpp_launch_guard(
+    model: str = "",
+    *,
+    cpu_vision_active: bool = True,
+    vram_tier: str = "6gb",
+    env: Optional[Mapping[str, str]] = None,
+) -> Dict[str, Any]:
+    """Builds hardened llama.cpp flags and sanitized env without mutating the caller's env."""
+    from app.services.vram_profile import build_llamacpp_server_flags, sanitize_llamacpp_env
+
+    flags = build_llamacpp_server_flags(
+        model,
+        cpu_vision_active=cpu_vision_active,
+        vram_tier=vram_tier,
+    )
+    sanitized_env, warnings = sanitize_llamacpp_env(env, model)
+    blocked = ["GGML_CUDA_GRAPH_OPT"] if warnings else []
+    return {
+        "flags": list(flags),
+        "sanitizedEnv": sanitized_env,
+        "blockedEnvVars": blocked,
+        "warnings": warnings,
+    }
+
+
+def inspect_llamacpp_runtime_guard(
+    model: str = "",
+    *,
+    cpu_vision_active: bool = True,
+    vram_tier: str = "6gb",
+) -> Dict[str, Any]:
+    """Inspects GGML_CUDA_GRAPH_OPT in os.environ for llama.cpp safety without mutating the parent process."""
+    from app.services.vram_profile import build_llamacpp_server_flags, is_qwen35_model, sanitize_llamacpp_env
+
+    raw_cuda_graph_opt = os.environ.get("GGML_CUDA_GRAPH_OPT")
+    probe_env = {"GGML_CUDA_GRAPH_OPT": raw_cuda_graph_opt} if raw_cuda_graph_opt is not None else {}
+    _, warnings = sanitize_llamacpp_env(probe_env, model)
+    flags = build_llamacpp_server_flags(
+        model,
+        cpu_vision_active=cpu_vision_active,
+        vram_tier=vram_tier,
+    )
+    return {
+        "model": (model or "").strip(),
+        "isQwen35": is_qwen35_model(model),
+        "cudaGraphOptEnv": raw_cuda_graph_opt,
+        "blockedEnvVars": ["GGML_CUDA_GRAPH_OPT"] if warnings else [],
+        "flags": list(flags),
+        "warnings": warnings,
+    }

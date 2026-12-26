@@ -2,19 +2,49 @@
 
 from __future__ import annotations
 
+import os
 import sys
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from app.api.v1.endpoints.llm import VramProfileUpdateRequest, llm_status, update_vram_profile
 from app.schemas.chat import ChatRequest, LLMRequestConfig, VisionImageAttachment, VisionRequestConfig
+from app.services.llm.codecs import (
+    _LLAMACPP_SEEN_ZONE1_KEYS,
+    _LLAMACPP_ZONE1_CACHE_MAX_ENTRIES,
+    _mark_llamacpp_zone1_seen,
+    openai_complete_turn,
+    openai_stream_turn,
+    reset_llamacpp_zone1_cache,
+)
 from app.services.llm.orchestrator import LLMOrchestrator
-from app.services.llm.targets import build_cloud_target
-from app.services.vram_profile import evaluate_vram_policy, vram_coordinator
+from app.services.llm.targets import (
+    build_cloud_target,
+    build_llamacpp_launch_guard,
+    build_local_target,
+    inspect_llamacpp_runtime_guard,
+)
+from app.services.metrics import metrics_registry
+from app.services.vram_profile import (
+    ANTI_SYSMEM_MARGIN_MB,
+    DESKTOP_VRM_RESERVE_MB,
+    ENVELOPE_SUBPROFILES,
+    RECOMMENDED_KV_CACHE_FLAGS,
+    VRAM_SAFETY_MARGIN_MB,
+    build_llamacpp_server_flags,
+    classify_hardware_envelope,
+    detect_llamacpp_kv_reprocess,
+    evaluate_vram_policy,
+    is_qwen35_model,
+    sanitize_llamacpp_env,
+    vram_coordinator,
+)
 from app.services.voice_service import synthesize_speech
 
 _TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
@@ -23,9 +53,13 @@ _TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAA
 class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         vram_coordinator.reset_for_tests()
+        metrics_registry.reset()
+        reset_llamacpp_zone1_cache()
 
     def tearDown(self) -> None:
         vram_coordinator.reset_for_tests()
+        metrics_registry.reset()
+        reset_llamacpp_zone1_cache()
 
     def test_01_8gb_gpu_with_local_llm_blocks_local_tts_and_vision_when_toggles_on(self) -> None:
         gpu_8gb = {"available": True, "name": "RTX 4060", "vram_total_mb": 8192, "vram_free_mb": 6500}
@@ -157,6 +191,174 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
         mock_shutdown.assert_awaited()
         self.assertEqual(metrics_out.get("engine_used"), "kokoro")
         self.assertIn("offloaded_to_kokoro_cpu", metrics_out.get("vram_action", ""))
+
+    def test_06_envelopes_e0_to_e3_and_6gb_reserve_subprofiles(self) -> None:
+        self.assertEqual(DESKTOP_VRM_RESERVE_MB, 973)
+        self.assertEqual(ANTI_SYSMEM_MARGIN_MB, 666)
+        self.assertEqual(VRAM_SAFETY_MARGIN_MB, 1024)
+        self.assertEqual(classify_hardware_envelope(0, False, "auto"), "E0")
+        self.assertEqual(classify_hardware_envelope(6144, True, "auto"), "E1")
+        self.assertEqual(classify_hardware_envelope(12288, True, "auto"), "E2")
+        self.assertEqual(classify_hardware_envelope(16384, True, "auto"), "E3")
+
+        gpu_6gb = {"available": True, "name": "RTX 3060 Laptop", "vram_total_mb": 6144, "vram_free_mb": 5100}
+        for key in ("E0", "E1-A", "E1-B", "E1-C", "E1-D"):
+            self.assertIn(key, ENVELOPE_SUBPROFILES)
+            if key.startswith("E1-"):
+                sp = ENVELOPE_SUBPROFILES[key]
+                self.assertEqual(sp["vram_ceiling_mb"], 6144)
+                self.assertEqual(sp["desktop_reserve_mb"], DESKTOP_VRM_RESERVE_MB)
+                self.assertGreaterEqual(sp["expected_free_margin_mb"], ANTI_SYSMEM_MARGIN_MB)
+
+        d_e1a = evaluate_vram_policy(profile="e1_a", gpu=gpu_6gb, local_llm_active=True, local_llm_model="qwen3.5-4b")
+        self.assertEqual(d_e1a.envelope, "E1")
+        self.assertEqual(d_e1a.active_subprofile, "E1-A")
+        self.assertFalse(d_e1a.allow_local_qwen_tts)
+        self.assertFalse(d_e1a.allow_local_vision)
+
+        d_e1b = evaluate_vram_policy(profile="e1_b", gpu=gpu_6gb, local_llm_active=False)
+        self.assertEqual(d_e1b.active_subprofile, "E1-B")
+        self.assertTrue(d_e1b.allow_local_qwen_tts)
+        self.assertFalse(d_e1b.allow_local_vision)
+
+        d_e1c = evaluate_vram_policy(profile="e1_c", gpu=gpu_6gb, local_llm_active=False)
+        self.assertEqual(d_e1c.active_subprofile, "E1-C")
+        self.assertFalse(d_e1c.allow_local_qwen_tts)
+        self.assertTrue(d_e1c.allow_local_vision)
+
+        d_e1d = evaluate_vram_policy(profile="e1_d", gpu=gpu_6gb, local_llm_active=False)
+        self.assertEqual(d_e1d.active_subprofile, "E1-D")
+        self.assertFalse(d_e1d.allow_local_qwen_tts)
+        self.assertFalse(d_e1d.allow_local_vision)
+
+        d_e0 = evaluate_vram_policy(profile="e0", gpu=gpu_6gb, local_llm_active=False)
+        self.assertEqual(d_e0.envelope, "E0")
+        self.assertEqual(d_e0.active_subprofile, "E0")
+        self.assertFalse(d_e0.allow_local_qwen_tts)
+        self.assertFalse(d_e0.allow_local_vision)
+
+    def test_07_llamacpp_cuda_graph_guard_flags_and_reprocess_detection(self) -> None:
+        self.assertTrue(is_qwen35_model("Qwen3.5-4B-Q4_K_M.gguf"))
+        self.assertTrue(is_qwen35_model("qwen_3.5:9b"))
+        self.assertFalse(is_qwen35_model("qwen2.5:7b"))
+        self.assertFalse(is_qwen35_model("llama3.1:8b"))
+
+        orig_env = {"GGML_CUDA_GRAPH_OPT": "1", "PATH": "/usr/bin"}
+        sanitized, warnings = sanitize_llamacpp_env(orig_env, "Qwen3.5-4B-Instruct")
+        self.assertEqual(orig_env["GGML_CUDA_GRAPH_OPT"], "1")
+        self.assertEqual(sanitized["GGML_CUDA_GRAPH_OPT"], "0")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("GGML_CUDA_GRAPH_OPT", warnings[0])
+
+        sanitized_other, warnings_other = sanitize_llamacpp_env(orig_env, "llama3.1:8b")
+        self.assertEqual(sanitized_other["GGML_CUDA_GRAPH_OPT"], "1")
+        self.assertEqual(warnings_other, [])
+
+        flags_6gb = build_llamacpp_server_flags("Qwen3.5-4B", cpu_vision_active=True, vram_tier="6gb")
+        for expected in RECOMMENDED_KV_CACHE_FLAGS:
+            self.assertIn(expected, flags_6gb)
+        self.assertIn("--no-mmproj", flags_6gb)
+        self.assertIn("q8_0", flags_6gb)
+
+        flags_16gb_vlm = build_llamacpp_server_flags("Qwen3.5-9B", cpu_vision_active=False, vram_tier="16gb_plus")
+        self.assertNotIn("--no-mmproj", flags_16gb_vlm)
+        self.assertIn("f16", flags_16gb_vlm)
+
+        guard = build_llamacpp_launch_guard("qwen3.5-4b", cpu_vision_active=True, vram_tier="6gb", env=orig_env)
+        self.assertEqual(guard["sanitizedEnv"]["GGML_CUDA_GRAPH_OPT"], "0")
+        self.assertEqual(guard["blockedEnvVars"], ["GGML_CUDA_GRAPH_OPT"])
+        self.assertIn("--no-mmproj", guard["flags"])
+
+        self.assertTrue(detect_llamacpp_kv_reprocess("WARN slot 0: Forcing Full Prompt Re-Processing due to prefix shift"))
+        self.assertFalse(detect_llamacpp_kv_reprocess("slot 0: kv cache reused 512 tokens"))
+
+    async def test_08_codecs_llamacpp_kv_reprocess_tracking_and_bounded_cache(self) -> None:
+        target = build_local_target("http://127.0.0.1:8080/v1", runtime="llamacpp")
+        sys_msg = {"role": "system", "content": "Zone 1 frozen persona prompt"}
+        turn1_msgs = [sys_msg, {"role": "user", "content": "oi"}]
+        turn2_msgs = [sys_msg, {"role": "user", "content": "oi"}, {"role": "assistant", "content": "olá"}, {"role": "user", "content": "tudo bem?"}]
+        turn3_changed_zone1 = [{"role": "system", "content": "Zone 1 switched persona"}, *turn2_msgs[1:]]
+
+        def _make_resp(timings):
+            msg = SimpleNamespace(content="ok", tool_calls=[])
+            return SimpleNamespace(choices=[SimpleNamespace(message=msg)], timings=timings)
+
+        fake_sdk = MagicMock()
+        fake_sdk.chat.completions.create = AsyncMock(
+            side_effect=[
+                _make_resp({"prompt_n": 300, "cache_n": 0}),   # turn 1 -> no alert
+                _make_resp({"prompt_n": 320, "cache_n": 0}),   # turn 2 same Zone 1 -> alert!
+                _make_resp({"prompt_n": 40, "cache_n": 280}),  # turn 2 cache hit -> no alert
+                _make_resp({"prompt_n": 350, "cache_n": 0}),   # turn 3 new Zone 1 -> no alert
+                _make_resp(None),                               # missing timings -> silent noop
+            ]
+        )
+
+        with patch("app.services.llm.codecs.build_openai_client", return_value=fake_sdk):
+            await openai_complete_turn(MagicMock(), target, "qwen3.5-4b", turn1_msgs)
+            self.assertEqual(metrics_registry.get_llamacpp_kv_reprocess_count(), 0)
+
+            await openai_complete_turn(MagicMock(), target, "qwen3.5-4b", turn2_msgs)
+            self.assertEqual(metrics_registry.get_llamacpp_kv_reprocess_count(), 1)
+
+            await openai_complete_turn(MagicMock(), target, "qwen3.5-4b", turn2_msgs)
+            self.assertEqual(metrics_registry.get_llamacpp_kv_reprocess_count(), 1)
+
+            await openai_complete_turn(MagicMock(), target, "qwen3.5-4b", turn3_changed_zone1)
+            self.assertEqual(metrics_registry.get_llamacpp_kv_reprocess_count(), 1)
+
+            await openai_complete_turn(MagicMock(), target, "qwen3.5-4b", turn2_msgs)
+            self.assertEqual(metrics_registry.get_llamacpp_kv_reprocess_count(), 1)
+
+        # Streaming path: timings on final empty-choices chunk triggers increment once
+        async def _fake_stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi", tool_calls=None))])
+            yield SimpleNamespace(choices=[], model_extra={"timings": {"prompt_n": 250, "cache_n": 0}})
+
+        stream_sdk = MagicMock()
+        stream_sdk.chat.completions.create = AsyncMock(return_value=_fake_stream())
+        with patch("app.services.llm.codecs.build_openai_client", return_value=stream_sdk):
+            events = [ev async for ev in openai_stream_turn(MagicMock(), target, "qwen3.5-4b", turn2_msgs)]
+        self.assertEqual(events, [("delta", "hi")])
+        self.assertEqual(metrics_registry.get_llamacpp_kv_reprocess_count(), 2)
+
+        # Bounded cache never grows past _LLAMACPP_ZONE1_CACHE_MAX_ENTRIES (128)
+        reset_llamacpp_zone1_cache()
+        for idx in range(_LLAMACPP_ZONE1_CACHE_MAX_ENTRIES + 40):
+            _mark_llamacpp_zone1_seen(("http://127.0.0.1:8080/v1", "qwen3.5-4b", f"hash-{idx}"))
+        self.assertEqual(len(_LLAMACPP_SEEN_ZONE1_KEYS), _LLAMACPP_ZONE1_CACHE_MAX_ENTRIES)
+        self.assertNotIn(("http://127.0.0.1:8080/v1", "qwen3.5-4b", "hash-0"), _LLAMACPP_SEEN_ZONE1_KEYS)
+        self.assertIn(
+            ("http://127.0.0.1:8080/v1", "qwen3.5-4b", f"hash-{_LLAMACPP_ZONE1_CACHE_MAX_ENTRIES + 39}"),
+            _LLAMACPP_SEEN_ZONE1_KEYS,
+        )
+
+    async def test_09_llm_status_and_vram_profile_endpoint_expose_guard_and_subprofiles(self) -> None:
+        gpu_6gb = {"available": True, "name": "RTX 3060 Laptop", "vram_total_mb": 6144, "vram_free_mb": 5200}
+        vram_coordinator.mark_local_llm_active(model="Qwen3.5-4B-Q4_K_M", vram_mb=4100)
+        metrics_registry.record_llamacpp_kv_reprocess()
+
+        with (
+            patch("app.services.vram_profile.probe_nvidia_gpu", return_value=gpu_6gb),
+            patch.dict(os.environ, {"GGML_CUDA_GRAPH_OPT": "1"}, clear=False),
+        ):
+            guard = inspect_llamacpp_runtime_guard("Qwen3.5-4B-Q4_K_M", vram_tier="6gb")
+            self.assertEqual(os.environ.get("GGML_CUDA_GRAPH_OPT"), "1")
+            self.assertEqual(guard["blockedEnvVars"], ["GGML_CUDA_GRAPH_OPT"])
+
+            status = await llm_status()
+            self.assertEqual(status["vram"]["envelope"], "E1")
+            self.assertEqual(status["vram"]["active_subprofile"], "E1-A")
+            self.assertIn("E1-A", status["vram"]["available_subprofiles"])
+            self.assertEqual(status["llamacppGuard"]["kvReprocessCount"], 1)
+            self.assertIn("--no-mmproj", status["llamacppGuard"]["flags"])
+            self.assertEqual(status["llamacppGuard"]["blockedEnvVars"], ["GGML_CUDA_GRAPH_OPT"])
+
+            # Verify legacy + new subprofile payloads are accepted without breaking compatibility
+            for prof in ("tier_6gb", "tier_8gb", "tier_12gb", "tier_16gb", "auto", "manual", "e0", "e1_a", "e1_d"):
+                res = await update_vram_profile(VramProfileUpdateRequest(profile=prof))
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["vram"]["profile_requested"], prof)
 
 
 if __name__ == "__main__":

@@ -56,7 +56,12 @@ export type VramProfileMode =
   | 'balanced_8gb'
   | 'gpu_abundant'
   | 'cloud_cpu'
-  | 'manual';
+  | 'manual'
+  | 'e0'
+  | 'e1_a'
+  | 'e1_b'
+  | 'e1_c'
+  | 'e1_d';
 export type LlmCodec = 'openai' | 'gemini';
 export type LlmHealthStatus =
   | 'ok'
@@ -444,6 +449,7 @@ export interface BackendMetricsSnapshot {
     chat_errors: number;
     chat_aborts: number;
     llm_fallbacks: number;
+    llamacpp_kv_reprocess_events?: number;
     tts_total: number;
     tts_errors: number;
     tts_aborts: number;
