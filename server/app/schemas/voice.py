@@ -55,6 +55,7 @@ class VoiceEngineStatus(BaseModel):
     rvc_models: List[str]
     active_engine: str
     smart_turn_available: bool = False
+    turn_detector_backend: str = "heuristic_fallback"
     local_stt_engines: Optional[dict] = None
     wake_word_available: bool = False
     wake_word_backend: str = "fallback_text"

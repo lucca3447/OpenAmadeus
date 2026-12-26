@@ -172,6 +172,7 @@ async def get_voice_status(remote_url: Optional[str] = None):
         rvc_models=rvc_models,
         active_engine=active,
         smart_turn_available=smart_turn_detector.is_model_ready(),
+        turn_detector_backend=smart_turn_detector.active_backend_name(),
         local_stt_engines=LocalSTTService.get_engines_status(),
         wake_word_available=bool(wake_status.get("available")),
         wake_word_backend=str(wake_status.get("backend") or "fallback_text"),

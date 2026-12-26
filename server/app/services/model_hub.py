@@ -64,6 +64,7 @@ PARAKEET_TDT_V3_ITEM_ID = "parakeet_tdt_v3_int8"
 MOONSHINE_BASE_EN_ITEM_ID = "moonshine_base_en_int8"
 KWS_ZIPFORMER_EN_ITEM_ID = "kws_zipformer_en_int8"
 POCKET_TTS_EN_ITEM_ID = "pocket_tts_en_int8"
+DUPLEX_TURN_NANO_ITEM_ID = "duplex_turn_nano"
 _E5_SMALL_COMMIT = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 _E5_SMALL_HF_BASE = f"https://huggingface.co/Xenova/multilingual-e5-small/resolve/{_E5_SMALL_COMMIT}"
 _PARAKEET_TDT_V3_COMMIT = "1b9656b62082e659d631466eedad15e7fa75b2e0"
@@ -77,6 +78,10 @@ _MOONSHINE_BASE_EN_HF_BASE = (
 _POCKET_TTS_EN_COMMIT = "4145e1e8ec6c81dc73a28641c6ab031ab57ea5b3"
 _POCKET_TTS_EN_HF_BASE = (
     f"https://huggingface.co/csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26/resolve/{_POCKET_TTS_EN_COMMIT}"
+)
+_DUPLEX_TURN_NANO_COMMIT = "9083f0c1e10cd5409970276155f318883be490cc"
+_DUPLEX_TURN_NANO_HF_BASE = (
+    f"https://huggingface.co/neilonix88/DuplexTurn/resolve/{_DUPLEX_TURN_NANO_COMMIT}"
 )
 _KWS_ZIPFORMER_EN_ARCHIVE_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/"
@@ -351,6 +356,21 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         weight_subdir="kws/zipformer-gigaspeech-en-int8",
         requires_gpu=False,
         core_pip_packages=("sherpa-onnx",),
+    ),
+    DUPLEX_TURN_NANO_ITEM_ID: HubCatalogItem(
+        id=DUPLEX_TURN_NANO_ITEM_ID,
+        tier="stt",
+        size_mb=21,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="duplex_turn",
+        requires_gpu=False,
+        files=(
+            HubDownloadFile(
+                url=f"{_DUPLEX_TURN_NANO_HF_BASE}/weights/duplexturn-nano/onnx/duplexturn_nano_eou_int8.onnx",
+                rel_dest="duplex_turn/duplexturn_nano_eou_int8.onnx",
+                sha256="79acaf5c7fce52cdb8250d1b03824da8ede0d08c3f0e35a65383a8eea9bacefd",
+            ),
+        ),
     ),
     "whisper_local": HubCatalogItem(
         id="whisper_local",
@@ -916,6 +936,14 @@ def get_pocket_tts_model_dir() -> Optional[Path]:
     return _resolve_complete_item_dir(POCKET_TTS_EN_ITEM_ID)
 
 
+def get_duplex_turn_nano_model_path() -> Optional[Path]:
+    return resolve_hub_item_file(DUPLEX_TURN_NANO_ITEM_ID, 0)
+
+
+def is_duplex_turn_nano_installed() -> bool:
+    return get_duplex_turn_nano_model_path() is not None
+
+
 def get_kws_en_model_dir() -> Optional[Path]:
     item = MODEL_HUB_CATALOG.get(KWS_ZIPFORMER_EN_ITEM_ID)
     if not item:
@@ -973,6 +1001,8 @@ def is_item_installed(item_id: str) -> bool:
         return is_moonshine_en_installed()
     if item_id == KWS_ZIPFORMER_EN_ITEM_ID:
         return is_kws_en_installed()
+    if item_id == DUPLEX_TURN_NANO_ITEM_ID:
+        return is_duplex_turn_nano_installed()
     if item_id == POCKET_TTS_EN_ITEM_ID:
         return is_pocket_tts_en_installed()
     if item_id == LIPSYNC_2D_ITEM_ID:
@@ -1893,6 +1923,12 @@ def _unload_item_runtime(item_id: str) -> None:
             wake_word_service.unload()
         except Exception:
             pass
+    elif item_id == DUPLEX_TURN_NANO_ITEM_ID:
+        try:
+            from app.services.turn_detector import smart_turn_detector
+            smart_turn_detector.unload()
+        except Exception:
+            pass
     elif item_id == QWEN_GPU_ITEM_ID:
         from app.services.qwen_tts.qwen_manager import QwenTTSManager
         QwenTTSManager.shutdown_sync()
@@ -2084,6 +2120,8 @@ def _start_job(item_id: str, repair: bool = False) -> str:
                     await asyncio.to_thread(memory_store.switch_embedder, build_default_embedder(), create_backup=True)
                 except Exception as exc:
                     logger.warning("Post-install E5 re-index skipped: %s", exc)
+            elif item_id == DUPLEX_TURN_NANO_ITEM_ID:
+                _unload_item_runtime(DUPLEX_TURN_NANO_ITEM_ID)
             job.stage = "done"
             job.percent = 100
             job.eta_s = 0

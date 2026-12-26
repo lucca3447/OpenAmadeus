@@ -304,7 +304,7 @@ class MetricsRegistry:
                 self.turn_counters["complete_count"] += 1
             else:
                 self.turn_counters["held_count"] += 1
-            if clean["backend"] == "smart_turn_onnx":
+            if clean["backend"] in ("duplex_turn_nano_onnx", "smart_turn_onnx"):
                 self.turn_counters["onnx_count"] += 1
             else:
                 self.turn_counters["fallback_count"] += 1

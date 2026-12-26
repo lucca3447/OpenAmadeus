@@ -42,6 +42,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                 "parakeet_tdt_v3_int8",
                 "moonshine_base_en_int8",
                 "kws_zipformer_en_int8",
+                "duplex_turn_nano",
                 "whisper_local",
                 "lipsync_2d",
                 "depth_anything_v2_small",
@@ -334,6 +335,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "parakeet_tdt_v3_int8",
                         "moonshine_base_en_int8",
                         "kws_zipformer_en_int8",
+                        "duplex_turn_nano",
                         "whisper_local",
                         "lipsync_2d",
                         "depth_anything_v2_small",
@@ -1160,6 +1162,42 @@ class TestModelHubAndEngines(unittest.TestCase):
             for fname in model_hub._KWS_ZIPFORMER_EN_REQUIRED_FILES:
                 self.assertTrue((out_ok / fname).is_file(), f"Missing extracted {fname}")
             self.assertEqual((out_ok / "bpe.vocab").read_text(encoding="utf-8"), vocab_txt)
+
+    def test_duplex_turn_nano_catalog_sha256_pinned_and_delete_unloads(self):
+        from app.services.turn_detector import smart_turn_detector
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.DUPLEX_TURN_NANO_ITEM_ID]
+        self.assertEqual(item.tier, "stt")
+        self.assertFalse(item.requires_gpu)
+        self.assertEqual(item.weight_subdir, "duplex_turn")
+        self.assertEqual(len(item.files), 1)
+        fspec = item.files[0]
+        self.assertIn(model_hub._DUPLEX_TURN_NANO_COMMIT, fspec.url)
+        self.assertNotIn("/main/", fspec.url)
+        self.assertIsNotNone(fspec.sha256)
+        self.assertEqual(len(fspec.sha256), 64)
+        model_hub.validate_hub_download_url(fspec.url)
+        model_hub.validate_weight_filename_safe(fspec.rel_dest)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            onnx_file = wdir / fspec.rel_dest
+            with patch.object(config, "get_weights_search_roots", return_value=[wdir]):
+                self.assertFalse(model_hub.is_duplex_turn_nano_installed())
+                self.assertFalse(model_hub.is_item_installed(model_hub.DUPLEX_TURN_NANO_ITEM_ID))
+
+                onnx_file.parent.mkdir(parents=True, exist_ok=True)
+                onnx_file.write_bytes(b"fake-duplex-turn-onnx")
+                self.assertTrue(model_hub.is_duplex_turn_nano_installed())
+                self.assertEqual(model_hub.get_duplex_turn_nano_model_path(), onnx_file.resolve())
+                self.assertTrue(model_hub.is_item_installed(model_hub.DUPLEX_TURN_NANO_ITEM_ID))
+
+                with patch.object(smart_turn_detector, "unload", return_value=True) as mock_unload:
+                    out = model_hub.delete_item_weights(model_hub.DUPLEX_TURN_NANO_ITEM_ID)
+                mock_unload.assert_called_once()
+                self.assertTrue(out["removed"])
+                self.assertFalse((wdir / "duplex_turn").exists())
+                self.assertFalse(model_hub.is_duplex_turn_nano_installed())
 
 
 if __name__ == "__main__":

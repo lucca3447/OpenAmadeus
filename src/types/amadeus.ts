@@ -373,6 +373,7 @@ export interface VoiceEngineStatus {
   rvc_models: string[];
   active_engine: string;
   smart_turn_available?: boolean;
+  turn_detector_backend?: string;
   wake_word_available?: boolean;
   wake_word_backend?: string;
   local_stt_engines?: {

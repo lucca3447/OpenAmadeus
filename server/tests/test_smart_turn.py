@@ -17,11 +17,16 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from main import app
+from app.core import config as app_config
 from app.services.metrics import metrics_registry
 from app.services.turn_detector import (
+    DUPLEX_TURN_MAX_FRAMES,
+    DUPLEX_TURN_WINDOW_SECONDS,
     MAX_ONNX_BYTES,
     MAX_PCM_BYTES,
     MAX_SAMPLES,
+    MEDIA_PLAYING_HOLD_MS,
+    MEDIA_PLAYING_THRESHOLD_BOOST,
     SAMPLE_RATE,
     SmartTurnDetector,
     compute_whisper_log_mel,
@@ -31,26 +36,29 @@ from app.services.turn_detector import (
 
 
 class _DummyNode:
-    def __init__(self, name: str):
+    def __init__(self, name: str, shape=None):
         self.name = name
+        self.shape = shape
 
 
 class _FakeSession:
-    def __init__(self, output_name: str, raw_value: np.ndarray):
+    def __init__(self, output_name: str, raw_value: np.ndarray, input_name: str = "input_features", input_shape=None):
+        self._input_name = input_name
+        self._input_shape = input_shape
         self._output_name = output_name
         self._raw_value = raw_value
         self.calls = 0
         self.last_shape = None
 
     def get_inputs(self):
-        return [_DummyNode("input_features")]
+        return [_DummyNode(self._input_name, self._input_shape)]
 
     def get_outputs(self):
         return [_DummyNode(self._output_name)]
 
     def run(self, _outputs, feed):
         self.calls += 1
-        arr = feed["input_features"]
+        arr = feed[self._input_name]
         self.last_shape = arr.shape
         return [self._raw_value]
 
@@ -233,6 +241,109 @@ class SmartTurnTests(unittest.TestCase):
         self.assertEqual(turn_metrics["checks_total"], 1)
         self.assertEqual(turn_metrics["held_count"], 1)
         self.assertEqual(turn_metrics["onnx_count"], 1)
+
+    def test_duplex_turn_nano_6s_mel_3class_priority_smtc_and_unload(self) -> None:
+        short = np.sin(2.0 * np.pi * 440.0 * np.arange(SAMPLE_RATE) / SAMPLE_RATE).astype(np.float32) * 0.25
+        feats_6s = compute_whisper_log_mel(
+            short,
+            max_seconds=DUPLEX_TURN_WINDOW_SECONDS,
+            nb_max_frames=DUPLEX_TURN_MAX_FRAMES,
+        )
+        self.assertEqual(feats_6s.shape, (1, 80, 600))
+        self.assertEqual(feats_6s.dtype, np.float32)
+        self.assertTrue(np.all(np.isfinite(feats_6s)))
+
+        long_audio = np.zeros(SAMPLE_RATE * 9, dtype=np.float32)
+        long_audio[-SAMPLE_RATE:] = short
+        feats_6s_long = compute_whisper_log_mel(
+            long_audio,
+            max_seconds=DUPLEX_TURN_WINDOW_SECONDS,
+            nb_max_frames=DUPLEX_TURN_MAX_FRAMES,
+        )
+        np.testing.assert_allclose(feats_6s_long, feats_6s, rtol=1e-5, atol=1e-5)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wdir = Path(tmpdir)
+            duplex_path = wdir / "duplex_turn" / "duplexturn_nano_eou_int8.onnx"
+            legacy_path = wdir / "smart_turn" / "smart-turn-v3.2-cpu.onnx"
+            legacy_path.parent.mkdir(parents=True, exist_ok=True)
+            legacy_path.write_bytes(b"legacy-smart-turn")
+
+            with patch.object(app_config, "get_weights_dir", return_value=wdir), patch.object(
+                app_config, "get_weights_search_roots", return_value=[wdir]
+            ):
+                detector = SmartTurnDetector(allow_background_download=False)
+                # Without DuplexTurn Nano, legacy Smart Turn v3 is selected
+                self.assertTrue(detector.is_model_ready())
+                self.assertEqual(detector.active_backend_name(), "smart_turn_onnx")
+
+                # Once DuplexTurn Nano is installed, it takes priority over Smart Turn v3
+                duplex_path.parent.mkdir(parents=True, exist_ok=True)
+                duplex_path.write_bytes(b"duplex-turn-nano")
+                self.assertEqual(detector.active_backend_name(), "duplex_turn_nano_onnx")
+
+                # 3-class EoU logits: [complete=0.45, hold=0.0, filler=-1.0] -> softmax[0] ~= 0.54
+                fake_duplex = _FakeSession(
+                    "eou_logits",
+                    np.array([[0.45, 0.0, -1.0]], dtype=np.float32),
+                    input_name="mel",
+                    input_shape=[1, 80, 600],
+                )
+                with patch("onnxruntime.InferenceSession", return_value=fake_duplex):
+                    pred_quiet = detector.predict(short, threshold=0.5, media_playing=False)
+                    pred_media = detector.predict(short, threshold=0.5, media_playing=True)
+
+                self.assertEqual(fake_duplex.last_shape, (1, 80, 600))
+                self.assertEqual(pred_quiet.backend, "duplex_turn_nano_onnx")
+                self.assertTrue(pred_quiet.complete)
+                self.assertGreater(pred_quiet.probability, 0.5)
+                self.assertLess(pred_quiet.probability, 0.6)
+
+                # Under SMTC media_playing=True, threshold rises to 0.64 -> same ~0.54 prob is held
+                self.assertEqual(pred_media.backend, "duplex_turn_nano_onnx")
+                self.assertTrue(pred_media.media_calibrated)
+                self.assertAlmostEqual(pred_media.threshold, 0.5 + MEDIA_PLAYING_THRESHOLD_BOOST, places=3)
+                self.assertEqual(pred_media.recommended_hold_ms, MEDIA_PLAYING_HOLD_MS)
+                self.assertFalse(pred_media.complete)
+
+                # unload() releases active session cleanly
+                self.assertTrue(detector.unload())
+                self.assertFalse(detector.unload())
+
+                # Removing both models falls back cleanly to heuristic_fallback
+                duplex_path.unlink()
+                legacy_path.unlink()
+                self.assertFalse(detector.is_model_ready())
+                self.assertEqual(detector.active_backend_name(), "heuristic_fallback")
+                pred_fb = detector.predict(short)
+                self.assertEqual(pred_fb.backend, "heuristic_fallback")
+
+        # Voice status & metrics recognize duplex_turn_nano_onnx
+        pcm = (np.zeros(SAMPLE_RATE, dtype="<i2")).tobytes()
+        fake_duplex_http = _FakeSession(
+            "eou_logits",
+            np.array([[2.5, -1.0, -2.0]], dtype=np.float32),
+            input_name="mel",
+            input_shape=[1, 80, 600],
+        )
+        with patch.object(smart_turn_detector, "_ensure_session", return_value=fake_duplex_http), patch.object(
+            smart_turn_detector, "is_model_ready", return_value=True
+        ), patch.object(
+            smart_turn_detector, "active_backend_name", return_value="duplex_turn_nano_onnx"
+        ), patch("app.services.qwen_tts.qwen_manager.QwenTTSManager.ping_worker") as mock_ping:
+            mock_ping.return_value = {"status": "offline", "url": "http://127.0.0.1:8005"}
+            res = self.client.post("/api/voice/turn-check", content=pcm)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["backend"], "duplex_turn_nano_onnx")
+            self.assertTrue(res.json()["complete"])
+
+            st = self.client.get("/api/voice/status")
+            self.assertEqual(st.status_code, 200)
+            self.assertTrue(st.json()["smart_turn_available"])
+            self.assertEqual(st.json()["turn_detector_backend"], "duplex_turn_nano_onnx")
+
+        metrics_res = self.client.get("/api/metrics")
+        self.assertEqual(metrics_res.json()["turn_taking"]["onnx_count"], 1)
 
 
 if __name__ == "__main__":

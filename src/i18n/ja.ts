@@ -738,6 +738,10 @@ export const JA_UI_TEXT = {
           title: 'Wake Word KWS Zipformer 3.3M INT8（CPU）',
           desc: 'sherpa-onnx による常時ローカル CPU ウェイクワード検出（Apache-2.0・公式 k2-fsa リリース・SHA-256検証済み・1スレッド）。',
         },
+        duplex_turn_nano: {
+          title: 'DuplexTurn Nano EoU INT8（CPU）',
+          desc: 'PT/EN/JA/ZH を含む 14 言語対応のローカル CPU 発話終了（EoU）検出モデル（Apache-2.0・約21 MB ONNX INT8・SHA-256検証済み）。',
+        },
         whisper_local: {
           title: 'ローカル Whisper（faster-whisper INT8 CPU）',
           desc: 'Groq キー不要の完全オフライン文字起こし（MIT）。JA / ZH の既定エンジンおよび汎用フォールバック。',

@@ -738,6 +738,10 @@ export const EN_UI_TEXT = {
           title: 'Wake Word KWS Zipformer 3.3M INT8 (CPU)',
           desc: 'Local CPU keyword spotting via sherpa-onnx (Apache-2.0, official k2-fsa release, SHA-256 verified, 1 CPU thread).',
         },
+        duplex_turn_nano: {
+          title: 'DuplexTurn Nano EoU INT8 (CPU)',
+          desc: 'Local semantic end-of-utterance turn detector across 14 languages incl. PT/EN/JA/ZH (Apache-2.0, ~21 MB CPU INT8 ONNX, SHA-256 verified).',
+        },
         whisper_local: {
           title: 'Local Whisper (faster-whisper INT8 CPU)',
           desc: '100% offline transcription (MIT) for PT/EN/JA/ZH — default engine for JA/ZH and universal fallback without a Groq key.',

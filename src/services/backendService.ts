@@ -515,6 +515,7 @@ export interface ModelHubItem {
     | 'parakeet_tdt_v3_int8'
     | 'moonshine_base_en_int8'
     | 'kws_zipformer_en_int8'
+    | 'duplex_turn_nano'
     | 'whisper_local'
     | 'lipsync_2d'
     | 'depth_anything_v2_small'
