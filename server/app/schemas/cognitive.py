@@ -251,3 +251,43 @@ class SleepTimeConsolidation(BaseModel):
             if len(out) >= MAX_CONTRADICTIONS_PER_CYCLE:
                 break
         return out
+
+
+ANTI_DRIFT_DIRECTIVE_MAX_CHARS: int = 220
+
+
+class DriftAuditResult(BaseModel):
+    """Structured output contract for periodic anti-drift / anti-sycophancy persona audits."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    drift_detected: bool = False
+    sycophancy_risk: float = Field(default=0.0, ge=0.0, le=1.0)
+    directive: Optional[str] = Field(
+        default=None,
+        max_length=ANTI_DRIFT_DIRECTIVE_MAX_CHARS,
+        description="Surgical 1-2 line Zone-3 calibration directive (<=220 chars) when drift_detected is true; null otherwise.",
+    )
+
+    @field_validator("sycophancy_risk", mode="before")
+    @classmethod
+    def _clamp_risk(cls, value: Any) -> float:
+        if value is None:
+            return 0.0
+        if isinstance(value, bool):
+            raise ValueError("sycophancy_risk must be numeric")
+        num = float(value)
+        if not math.isfinite(num):
+            raise ValueError("sycophancy_risk must be finite")
+        return max(0.0, min(1.0, num))
+
+    @field_validator("directive", mode="before")
+    @classmethod
+    def _sanitize_directive(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        raw = value if isinstance(value, str) else str(value)
+        lines = [_clean_text(line, ANTI_DRIFT_DIRECTIVE_MAX_CHARS) for line in raw.splitlines()]
+        lines = [ln for ln in lines if ln][:2]
+        cleaned = "\n".join(lines)[:ANTI_DRIFT_DIRECTIVE_MAX_CHARS].strip()
+        return cleaned or None

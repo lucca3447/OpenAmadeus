@@ -56,7 +56,7 @@ from app.services.llm.gemini import (
     is_gemini_retryable_400,
     mark_provider_cooldown,
 )
-from app.services.cognitive_worker import cognitive_worker
+from app.services.cognitive_worker import cognitive_worker, get_anti_drift_audit_interval
 from app.services.llm.prompts import (  # noqa: F401 - re-exported for tests/evals compatibility
     LOREBOOK,
     _build_call_telemetry,
@@ -83,6 +83,7 @@ from app.services.llm.providers import (
     resolve_api_key as _resolve_api_key,
     resolve_api_keys as _resolve_api_keys,
 )
+from app.services.llm.reconsider_gate import evaluate_reconsider_gate
 from app.services.llm.registry import connection_health, runtime_connections
 from app.services.llm.targets import (
     ProviderTarget,
@@ -522,7 +523,24 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     affect_state=affect_state,
                     persona_id=persona_id,
                 )
-            semantic_matches = lore_matches + recalled_memories
+            core_snap = memory_store.get_core_memory_snapshot()
+            gated_memories = evaluate_reconsider_gate(
+                recalled_memories,
+                query=search_query,
+                persona_id=persona_id,
+                core_memory_snapshot=core_snap,
+                history_turns=history_turns,
+                system_event=system_event,
+            )
+            gated_lore = evaluate_reconsider_gate(
+                [{**m, "source": m.get("source") or "lorebook"} for m in lore_matches],
+                query=search_query,
+                persona_id=persona_id,
+                core_memory_snapshot=core_snap,
+                history_turns=history_turns,
+                system_event=system_event,
+            )
+            semantic_matches = gated_lore + gated_memories
             recalled_ids = [m["id"] for m in semantic_matches]
 
         if not is_system_event:
@@ -726,6 +744,9 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 user_turns = sum(1 for m in msgs if m.get("sender") == "user")
                 if user_turns == 2 or (user_turns > 2 and user_turns % 4 == 0):
                     cognitive_worker.enqueue_session(session_id, reason="turn_checkpoint")
+                drift_interval = get_anti_drift_audit_interval()
+                if user_turns >= drift_interval and user_turns % drift_interval == 0:
+                    cognitive_worker.enqueue_drift_audit(session_id, persona_id=pid)
 
             return persisted_affect
 

@@ -29,6 +29,15 @@ def _sanitize_cognitive_field(value: Optional[str], max_len: int) -> str:
     return clean[:max_len]
 
 
+def _sanitize_anti_drift_directive(value: Optional[str], max_len: int = 220) -> str:
+    lines = [
+        _sanitize_cognitive_field(line, max_len)
+        for line in str(value or "").splitlines()
+        if _sanitize_cognitive_field(line, max_len)
+    ][:2]
+    return "\n".join(lines)[:max_len].strip()
+
+
 class CognitiveStateMixin:
     """Provides RAM-cached Shared Core Memory, Per-Persona Diary Memory, and 3D PAD + Rapport persistence."""
 
@@ -64,6 +73,24 @@ class CognitiveStateMixin:
                 }
         self._persona_memory_cache = pm_loaded
 
+        ad_rows = conn.execute(
+            "SELECT persona_id, directive, drift_score, audited_turn_count, updated_at "
+            "FROM anti_drift_directives"
+        ).fetchall()
+        ad_loaded: Dict[str, Dict[str, Any]] = {}
+        for row in ad_rows:
+            pid = resolve_persona_id(row[0])
+            directive = _sanitize_anti_drift_directive(row[1], 220)
+            if directive:
+                ad_loaded[pid] = {
+                    "personaId": pid,
+                    "directive": directive,
+                    "driftScore": float(row[2] or 0.0),
+                    "auditedTurnCount": int(row[3] or 0),
+                    "updatedAt": float(row[4] or 0.0),
+                }
+        self._anti_drift_cache = ad_loaded
+
     def _hydrate_core_memory_cache(self, conn: sqlite3.Connection) -> None:
         with self._core_memory_lock:
             self._hydrate_core_memory_cache_locked(conn)
@@ -79,6 +106,70 @@ class CognitiveStateMixin:
         with self._core_memory_lock:
             blocks = getattr(self, "_persona_memory_cache", {}).get(pid, {})
             return {k: dict(v) for k, v in blocks.items()}
+
+    def get_anti_drift_directive(self, persona_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Reads the active Zone-3 anti-drift persona directive strictly from RAM (0 ms SQLite I/O)."""
+        pid = resolve_persona_id(persona_id)
+        with self._core_memory_lock:
+            entry = getattr(self, "_anti_drift_cache", {}).get(pid)
+            return dict(entry) if entry else None
+
+    def save_anti_drift_directive(
+        self,
+        persona_id: Optional[str],
+        directive: str,
+        *,
+        drift_score: float = 0.0,
+        audited_turn_count: int = 0,
+    ) -> Optional[Dict[str, Any]]:
+        """Persists a surgical 1-2 line anti-drift directive for Zone 3 (never injected into Zone 1)."""
+        pid = resolve_persona_id(persona_id)
+        clean = _sanitize_anti_drift_directive(directive, 220)
+        if not clean:
+            self.clear_anti_drift_directive(pid)
+            return None
+
+        score = max(0.0, min(1.0, float(drift_score or 0.0)))
+        turns = max(0, int(audited_turn_count or 0))
+        now = time.time()
+        entry = {
+            "personaId": pid,
+            "directive": clean,
+            "driftScore": round(score, 4),
+            "auditedTurnCount": turns,
+            "updatedAt": now,
+        }
+        with self._core_memory_lock:
+            with self._conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO anti_drift_directives (
+                        persona_id, directive, drift_score, audited_turn_count, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(persona_id) DO UPDATE SET
+                        directive = excluded.directive,
+                        drift_score = excluded.drift_score,
+                        audited_turn_count = excluded.audited_turn_count,
+                        updated_at = excluded.updated_at
+                    """,
+                    (pid, clean, entry["driftScore"], turns, now),
+                )
+                conn.commit()
+            if not hasattr(self, "_anti_drift_cache"):
+                self._anti_drift_cache = {}
+            self._anti_drift_cache[pid] = entry
+            return dict(entry)
+
+    def clear_anti_drift_directive(self, persona_id: Optional[str] = None) -> bool:
+        """Clears any active Zone-3 anti-drift directive for a persona."""
+        pid = resolve_persona_id(persona_id)
+        with self._core_memory_lock:
+            with self._conn() as conn:
+                cur = conn.execute("DELETE FROM anti_drift_directives WHERE persona_id = ?", (pid,))
+                conn.commit()
+            if hasattr(self, "_anti_drift_cache"):
+                self._anti_drift_cache.pop(pid, None)
+            return bool(cur.rowcount)
 
     def format_core_memory_block(
         self,

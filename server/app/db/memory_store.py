@@ -917,15 +917,23 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             conn.row_factory = sqlite3.Row
             if eff_pid:
                 rows = conn.execute(
-                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from "
-                    "FROM memories WHERE source = 'learned' AND valid_to IS NULL AND persona_id = ? "
+                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from, "
+                    "COALESCE(memory_type, 'semantic') AS memory_type, "
+                    "COALESCE(closure_state, 'open') AS closure_state, "
+                    "COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
+                    "FROM memories WHERE source = 'learned' AND valid_to IS NULL "
+                    "AND COALESCE(closure_state, 'open') != 'closed' AND persona_id = ? "
                     "ORDER BY COALESCE(last_accessed_at, created_at) DESC LIMIT ?",
                     (eff_pid, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from "
+                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from, "
+                    "COALESCE(memory_type, 'semantic') AS memory_type, "
+                    "COALESCE(closure_state, 'open') AS closure_state, "
+                    "COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
                     "FROM memories WHERE source = 'learned' AND valid_to IS NULL "
+                    "AND COALESCE(closure_state, 'open') != 'closed' "
                     "ORDER BY COALESCE(last_accessed_at, created_at) DESC LIMIT ?",
                     (limit,),
                 ).fetchall()
@@ -938,6 +946,12 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 "source": "learned",
                 "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
                 "validFrom": r["valid_from"],
+                "memoryType": str(r["memory_type"] or "semantic"),
+                "memory_type": str(r["memory_type"] or "semantic"),
+                "closureState": str(r["closure_state"] or "open"),
+                "closure_state": str(r["closure_state"] or "open"),
+                "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
+                "emotional_intensity": float(r["emotional_intensity"] or 0.0),
             }
             for r in rows
             if r["title"] and r["content"]

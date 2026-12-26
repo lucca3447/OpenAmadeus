@@ -305,6 +305,15 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_external_events_unconsumed ON external_events(consumed_at, created_at)"
     )
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS anti_drift_directives (
+            persona_id TEXT PRIMARY KEY,
+            directive TEXT NOT NULL,
+            drift_score REAL NOT NULL DEFAULT 0.0,
+            audited_turn_count INTEGER NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL
+        )
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS exemplars (
             id TEXT PRIMARY KEY,
             persona_id TEXT NOT NULL,
