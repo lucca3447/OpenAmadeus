@@ -20,6 +20,7 @@ except ImportError:
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.qwen_tts.qwen_manager import QwenTTSManager
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
+from app.services.pocket_tts.pocket_manager import PocketTTSManager, is_custom_ref_voice
 from app.services.llm.sentence_stream import strip_italic_stage_directions
 from app.services.metrics import metrics_registry
 
@@ -239,14 +240,31 @@ def clean_text_for_tts(text: str, lang: str = "pt") -> str:
     return clean_text if has_speakable_text(clean_text) else ""
 
 
-def resolve_qwen_language(lang: Optional[str] = "pt", text: str = "") -> str:
-    """Maps ISO/BCP-47 language tag (or CJK text detection) to Qwen3-TTS language name."""
-    if text and re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", text):
-        return "Japanese"
+def resolve_tts_lang_code(lang: Optional[str] = "pt", text: str = "") -> str:
+    """Resolves effective TTS language (`pt`, `en`, `ja`, `zh`), keeping hybrid zh-CN + JA canonical voice in `ja`."""
+    # Hiragana/Katakana unambiguously signals Japanese spoken text (including <!--ja:...--> under zh-CN UI)
+    if text and re.search(r"[\u3040-\u30ff]", text):
+        return "ja"
     norm = (lang or "pt").strip().lower()
     if norm.startswith("ja"):
-        return "Japanese"
+        return "ja"
+    if norm.startswith("zh"):
+        return "zh"
+    if text and re.search(r"[\u4e00-\u9faf]", text):
+        return "ja"
     if norm.startswith("en"):
+        return "en"
+    return "pt"
+
+
+def resolve_qwen_language(lang: Optional[str] = "pt", text: str = "") -> str:
+    """Maps ISO/BCP-47 language tag (or CJK text detection) to Qwen3-TTS language name."""
+    code = resolve_tts_lang_code(lang, text)
+    if code == "ja":
+        return "Japanese"
+    if code == "zh":
+        return "Chinese"
+    if code == "en":
         return "English"
     return "Portuguese"
 
@@ -304,14 +322,17 @@ async def synthesize_speech(
     lang: Optional[str] = "pt",
     vram_profile: Optional[str] = None,
     auto_offload_local_tts: Optional[bool] = None,
+    pocket_ref_voice: Optional[str] = None,
+    pocket_voice_consent: bool = False,
     metrics_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, AsyncGenerator[bytes, None]]:
     """
     Modular speech orchestrator with user-controlled strict mode vs. sequential fallback:
     1. Qwen3-TTS (Remote Colab URL if configured / Local if designated)
     2. Qwen3-TTS (Local loopback fallback if remote is offline and 'qwen_local' allowed)
-    3. Kokoro-TTS (Lightweight 82M offline local synthesis if 'kokoro' allowed)
-    4. Edge-TTS (Neural cloud fallback if 'edge_rvc' allowed)
+    3. Pocket TTS ONNX INT8 (CPU English via sherpa-onnx; RAM-mutually-exclusive with Kokoro)
+    4. Kokoro-TTS (Lightweight 82M offline local CPU synthesis for PT-BR / JA / ZH / EN)
+    5. Edge-TTS (Neural cloud fallback if 'edge_rvc' allowed)
     """
     t0 = time.perf_counter()
     if not (text or "").strip():
@@ -320,26 +341,41 @@ async def synthesize_speech(
     if not clean_text:
         raise EmptySpeakableTextError("Texto sem conteúdo falável após sanitização.")
 
+    if is_custom_ref_voice(pocket_ref_voice) and not bool(pocket_voice_consent):
+        raise HTTPException(
+            status_code=400,
+            detail="Consentimento explícito do titular da voz (ADR-02) é obrigatório para usar áudio de referência customizado no Pocket TTS.",
+        )
+
     requested_engine = (engine or "qwen3").lower()
     active_engine = requested_engine
     eff_requested_qwen_mode = (qwen_mode or "remote").lower()
 
+    eff_lang_code = resolve_tts_lang_code(lang, clean_text)
+    qwen_lang = resolve_qwen_language(lang, clean_text)
+
     # Release inactive engine memory/VRAM when explicitly switching TTS engines
     if requested_engine == "qwen3":
         KokoroTTSManager.unload()
+        PocketTTSManager.unload()
         if eff_requested_qwen_mode == "remote" and QwenTTSManager.is_running_local():
             await QwenTTSManager.shutdown()
     else:
         if QwenTTSManager.is_running_local():
             await QwenTTSManager.shutdown()
-        if requested_engine != "kokoro":
+        if requested_engine == "pocket":
+            if eff_lang_code == "en":
+                KokoroTTSManager.unload()
+            else:
+                PocketTTSManager.unload()
+        elif requested_engine == "kokoro":
+            PocketTTSManager.unload()
+        else:
             KokoroTTSManager.unload()
+            PocketTTSManager.unload()
 
-    permitted = set(allowed_fallbacks if allowed_fallbacks is not None else ["qwen_local", "kokoro", "edge_rvc"])
+    permitted = set(allowed_fallbacks if allowed_fallbacks is not None else ["qwen_local", "pocket", "kokoro", "edge_rvc"])
     fallback_chain: List[str] = []
-
-    qwen_lang = resolve_qwen_language(lang, clean_text)
-    eff_lang_code = "ja" if qwen_lang == "Japanese" else ("en" if qwen_lang == "English" else "pt")
     vram_action: Optional[str] = None
 
     # ADR-05 VRAM Guard: offload local Qwen3-TTS only when there is an active conflict (or cloud_cpu) and user toggle allows it
@@ -360,6 +396,11 @@ async def synthesize_speech(
                 eff_requested_qwen_mode = "remote"
                 vram_action = f"offloaded_to_qwen_remote:{vram_decision.reason_code}"
                 fallback_chain.append("vram_qwen_remote")
+            elif eff_lang_code == "en" and PocketTTSManager.is_available():
+                active_engine = "pocket"
+                use_rvc = False
+                vram_action = f"offloaded_to_pocket_cpu:{vram_decision.reason_code}"
+                fallback_chain.append("vram_pocket_cpu")
             elif KokoroTTSManager.is_available() and (
                 eff_lang_code == "pt" or KokoroTTSManager.supports_language(eff_lang_code)
             ):
@@ -523,7 +564,12 @@ async def synthesize_speech(
                         print(f"[{_ts()}] [OpenAmadeus Voice] Local Qwen fallback error: {local_err}")
 
         # Next cascade step from Qwen3
-        if "kokoro" in permitted and (eff_lang_code == "pt" or KokoroTTSManager.supports_language(eff_lang_code)):
+        if eff_lang_code == "en" and "pocket" in permitted and PocketTTSManager.is_available():
+            fallback_chain.append("pocket")
+            print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 offline; cascading to Pocket TTS (EN CPU).")
+            active_engine = "pocket"
+            use_rvc = False
+        elif "kokoro" in permitted and (eff_lang_code == "pt" or KokoroTTSManager.supports_language(eff_lang_code)):
             fallback_chain.append("kokoro")
             print(f"[{_ts()}] [OpenAmadeus Voice] Qwen3 offline; cascading to Kokoro-TTS + RVC.")
             active_engine = "kokoro"
@@ -540,6 +586,75 @@ async def synthesize_speech(
                 "qwen3",
                 eff_qwen_mode,
             )
+
+    # =========================================================================
+    # STEP 1.5: Pocket TTS ONNX INT8 (CPU English via sherpa-onnx; D1 routing)
+    # =========================================================================
+    if active_engine == "pocket":
+        if eff_lang_code != "en":
+            # D1: Pocket TTS is EN-only; PT-BR / JA / ZH (incl. hybrid zh-CN + JA canonical) seamlessly route to Kokoro ONNX
+            PocketTTSManager.unload()
+            active_engine = "kokoro"
+        else:
+            pocket_err = None
+            print(f"[{_ts()}] [OpenAmadeus Voice] Pocket-TTS Synthesis (en, ref={pocket_ref_voice or 'default'}) | Text: \"{clean_text}\"")
+            try:
+                pocket_wav = await PocketTTSManager.synthesize(
+                    text=clean_text,
+                    speed=_rate_to_kokoro_speed(rate),
+                    ref_voice=pocket_ref_voice if pocket_voice_consent else None,
+                )
+                if pocket_wav:
+                    if use_rvc:
+                        converted_wav = await RVCManager.convert(
+                            audio_bytes=pocket_wav,
+                            pitch_shift=rvc_pitch,
+                            index_rate=rvc_index_rate,
+                            protect=rvc_protect,
+                            model_name=rvc_model or "KurisuRVCv147",
+                        )
+                        if converted_wav:
+                            async def _pocket_rvc_gen():
+                                yield converted_wav
+                            return _finish("audio/wav", _pocket_rvc_gen(), "pocket_rvc", "local", False)
+                        if not allow_fallback:
+                            _fail(
+                                503,
+                                f"[MODO ESTRITO DE VOZ] Conversão de timbre RVC ({rvc_model}) falhou sobre o áudio Pocket TTS.",
+                                "pocket_rvc",
+                                "local",
+                            )
+                        fallback_chain.append("pocket_base")
+
+                    async def _pocket_gen():
+                        yield pocket_wav
+                    return _finish("audio/wav", _pocket_gen(), "pocket", "local", False)
+            except HTTPException:
+                raise
+            except Exception as e:
+                pocket_err = e
+                print(f"[{_ts()}] [OpenAmadeus Voice] Pocket-TTS failed ({e}).")
+
+            if not allow_fallback:
+                _fail(
+                    503,
+                    f"[MODO ESTRITO DE VOZ] Falha no motor Pocket TTS: {pocket_err or 'Modelo indisponível'}.",
+                    "pocket",
+                    "local",
+                )
+            if "kokoro" in permitted and KokoroTTSManager.supports_language("en"):
+                fallback_chain.append("kokoro")
+                active_engine = "kokoro"
+            elif "edge_rvc" in permitted:
+                fallback_chain.append("edge_rvc")
+                active_engine = "edge_rvc"
+            else:
+                _fail(
+                    503,
+                    f"Falha no Pocket TTS ({pocket_err or 'Modelo não instalado'}) e nenhum fallback autorizado.",
+                    "pocket",
+                    "local",
+                )
 
     # =========================================================================
     # STEP 2: Kokoro-TTS (Lightweight local 82M — Trilingual ONNX or legacy PT-BR)
@@ -623,7 +738,12 @@ async def synthesize_speech(
             "cloud",
         )
     if (not voice or voice == "pt-BR-FranciscaNeural") and eff_lang_code != "pt":
-        voice = "ja-JP-NanamiNeural" if eff_lang_code == "ja" else "en-US-JennyNeural"
+        if eff_lang_code == "ja":
+            voice = "ja-JP-NanamiNeural"
+        elif eff_lang_code == "zh":
+            voice = "zh-CN-XiaoxiaoNeural"
+        else:
+            voice = "en-US-JennyNeural"
     print(f"[{_ts()}] [OpenAmadeus Voice] Edge-TTS Synthesis (RVC: {use_rvc}, voice: {voice}) | Text: \"{clean_text}\"")
     try:
         if not use_rvc:

@@ -3,7 +3,7 @@ import logging
 import os
 from typing import Optional
 from urllib.parse import quote
-from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,7 @@ from app.services.filler_service import get_cached_filler, is_filler_reason_allo
 from app.services.voice_service import EmptySpeakableTextError, synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
+from app.services.pocket_tts.pocket_manager import MAX_CUSTOM_REF_BYTES, PocketTTSManager
 from app.services.local_stt import LocalSTTService, MAX_STT_AUDIO_BYTES
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.turn_detector import (
@@ -62,6 +63,8 @@ async def text_to_speech(req: TTSRequest):
             lang=req.lang or "pt",
             vram_profile=req.vram_profile,
             auto_offload_local_tts=req.auto_offload_local_tts,
+            pocket_ref_voice=req.pocket_ref_voice,
+            pocket_voice_consent=bool(req.pocket_voice_consent),
             metrics_out=tts_meta,
         )
     except EmptySpeakableTextError:
@@ -147,6 +150,7 @@ async def get_voice_status(remote_url: Optional[str] = None):
         )
 
     kokoro_ok = KokoroTTSManager.is_available()
+    pocket_ok = PocketTTSManager.is_available()
     rvc_models = RVCManager.list_available_models()
     rvc_ok = len(rvc_models) > 0
 
@@ -155,12 +159,15 @@ async def get_voice_status(remote_url: Optional[str] = None):
         active = "qwen3"
     elif kokoro_ok:
         active = "kokoro"
+    elif pocket_ok:
+        active = "pocket"
 
     wake_status = wake_word_service.get_status()
     return VoiceEngineStatus(
         qwen_remote=remote_status,
         qwen_local=local_status,
         kokoro_available=kokoro_ok,
+        pocket_available=pocket_ok,
         rvc_available=rvc_ok,
         rvc_models=rvc_models,
         active_engine=active,
@@ -343,7 +350,44 @@ async def unload_unused_voice_engines(req: Optional[VoiceUnloadRequest] = None):
     if target != "kokoro":
         if KokoroTTSManager.unload():
             unloaded.append("kokoro")
+    if target != "pocket":
+        if PocketTTSManager.unload():
+            unloaded.append("pocket")
     return {"status": "ok", "unloaded": unloaded}
+
+
+@router.post("/voice/pocket/reference")
+async def upload_pocket_reference_voice(
+    file: UploadFile = File(...),
+    consent: bool = Form(False),
+):
+    """Stores a user-supplied zero-shot WAV reference for Pocket TTS (ADR-02 consent enforced fail-closed)."""
+    if not consent:
+        raise HTTPException(
+            status_code=400,
+            detail="Consentimento explícito do titular da voz (ADR-02) é obrigatório para enviar áudio de referência.",
+        )
+    fname = (file.filename or "").strip()
+    if not fname.lower().endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Apenas arquivos PCM WAV (.wav) são aceitos.")
+    raw = await file.read(MAX_CUSTOM_REF_BYTES + 1)
+    if len(raw) > MAX_CUSTOM_REF_BYTES:
+        raise HTTPException(status_code=413, detail="Áudio de referência excede o limite de 15 MB.")
+    try:
+        ref_id = PocketTTSManager.save_custom_reference(fname, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "ref_id": ref_id, "pocket_ref_voices": PocketTTSManager.list_custom_references()}
+
+
+@router.delete("/voice/pocket/reference/{ref_id}")
+async def delete_pocket_reference_voice(ref_id: str):
+    """Deletes a stored custom Pocket TTS reference WAV."""
+    try:
+        removed = PocketTTSManager.delete_custom_reference(ref_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "removed": removed, "pocket_ref_voices": PocketTTSManager.list_custom_references()}
 
 
 @router.websocket("/voice/ws")
@@ -361,6 +405,8 @@ async def get_voice_models():
         "rvc_models": RVCManager.list_available_models(),
         "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha", "zf_xiaobei"],
         "kokoro_onnx_available": KokoroTTSManager.is_onnx_available(),
+        "pocket_tts_available": PocketTTSManager.is_available(),
+        "pocket_ref_voices": PocketTTSManager.list_custom_references(),
         "local_stt_available": LocalSTTService.is_available(),
         "local_stt_engines": LocalSTTService.get_engines_status(),
         "wake_word_available": bool(wake_status.get("available")),
