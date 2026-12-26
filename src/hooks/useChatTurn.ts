@@ -21,11 +21,13 @@ import { BackendHealth, BackendService } from '../services/backendService';
 import type { PreparedTurnVision } from './useVision';
 import { SessionCache } from '../services/sessionCache';
 import {
+  type EmotionClockEvent,
   SentenceSpeaker,
   SpeakOptions,
   SpeechService,
   type VoiceChatStreamHandlers,
 } from '../services/speechService';
+import { createTurnVisualSyncController } from '../services/speech/audioClockSync';
 import { preloadEmotionSprites } from '../services/spriteCatalog';
 
 export interface VoiceDuplexTurnSource {
@@ -279,6 +281,13 @@ export function useChatTurn(params: UseChatTurnParams) {
       pose: 'default',
       camera: 'closeup',
     };
+    const visualSync = createTurnVisualSyncController({
+      hasSpeaker: Boolean(speaker),
+      applyEmotion: (emotion) => setCurrentEmotion(emotion),
+      applyPose: (pose) => setCurrentPose(pose),
+      applyCamera: (camera) => setCurrentCamera(camera),
+      onPreload: (emotion, pose, camera) => preloadEmotionSprites(emotion, pose || 'default', camera),
+    });
 
     let fillerTimer: number | null = null;
     let fillerTriggered = false;
@@ -365,14 +374,21 @@ export function useChatTurn(params: UseChatTurnParams) {
                 }
               });
             },
-            onMeta: (m: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => {
+            onMeta: (m: {
+              emotion: Emotion;
+              pose?: CharacterPose;
+              camera?: CameraFraming;
+              turnId?: string;
+              sentenceIdx?: number;
+              audioClockMs?: number;
+              emotionEvents?: EmotionClockEvent[];
+            }) => {
               if (!isTurnActive()) return;
               currentMeta = { ...currentMeta, emotion: m.emotion, pose: m.pose, camera: m.camera };
               speakOpts.emotion = m.emotion;
-              preloadEmotionSprites(m.emotion, m.pose || 'default', m.camera);
-              setCurrentEmotion(m.emotion);
-              if (m.pose) setCurrentPose(m.pose);
-              if (m.camera) setCurrentCamera(m.camera);
+              // Anti-AIRI #3167: when speaker playback is active, defer visual mutation until
+              // AudioContext.currentTime hits the sentence onset in reveal().
+              visualSync.handleMeta({ emotion: m.emotion, pose: m.pose, camera: m.camera });
             },
             onThinking: (chunk: string) => {
               if (!isTurnActive() || !chunk) return;
@@ -407,7 +423,15 @@ export function useChatTurn(params: UseChatTurnParams) {
             onSentence: (
               sentence: string,
               sentenceIndex: number,
-              visual?: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming },
+              visual?: {
+                emotion: Emotion;
+                pose?: CharacterPose;
+                camera?: CameraFraming;
+                turnId?: string;
+                sentenceIdx?: number;
+                audioClockMs?: number;
+                emotionEvents?: EmotionClockEvent[];
+              },
               ttsText?: string
             ) => {
               if (!isTurnActive() || bargeInTriggered || (!sentence && !ttsText)) return;
@@ -419,20 +443,27 @@ export function useChatTurn(params: UseChatTurnParams) {
               if (visual?.emotion) {
                 preloadEmotionSprites(visual.emotion, visual.pose || currentMeta.pose || 'default', visual.camera || currentMeta.camera);
               }
-              const reveal = () => {
-                if (!isTurnActive()) return;
-                setIsProcessing(false);
-                if (visual?.emotion) {
-                  currentMeta = {
-                    ...currentMeta,
-                    emotion: visual.emotion,
-                    pose: visual.pose || currentMeta.pose,
-                    camera: visual.camera || currentMeta.camera,
-                  };
-                  setCurrentEmotion(visual.emotion);
-                  if (visual.pose) setCurrentPose(visual.pose);
-                  if (visual.camera) setCurrentCamera(visual.camera);
+              if (visual?.emotionEvents) {
+                for (const ev of visual.emotionEvents) {
+                  preloadEmotionSprites(ev.emotion, ev.pose || currentMeta.pose || 'default', ev.camera || currentMeta.camera);
                 }
+              }
+              const reveal = () => {
+                if (!isTurnActive() || bargeInTriggered) return;
+                setIsProcessing(false);
+                visualSync.handleSentenceReveal(
+                  visual
+                    ? { emotion: visual.emotion, pose: visual.pose, camera: visual.camera }
+                    : undefined,
+                  visual?.emotionEvents
+                );
+                const synced = visualSync.getMeta();
+                currentMeta = {
+                  ...currentMeta,
+                  emotion: synced.emotion,
+                  pose: synced.pose,
+                  camera: synced.camera,
+                };
                 if (sentence) {
                   subtitleText = subtitleText ? `${subtitleText} ${sentence}` : sentence;
                   setCurrentSubtitle(subtitleText);
@@ -483,19 +514,39 @@ export function useChatTurn(params: UseChatTurnParams) {
                 serverTurnId && sentence
                   ? { turnId: serverTurnId, index: sentenceIndex, displayedText: sentence }
                   : undefined;
+              const clockSpeakOpts: Partial<SpeakOptions> | undefined =
+                visual?.emotionEvents && visual.emotionEvents.length > 0
+                  ? {
+                      emotionEvents: visual.emotionEvents,
+                      onEmotionEvent: (ev: EmotionClockEvent) => {
+                        if (!isTurnActive() || bargeInTriggered) return;
+                        visualSync.handleEmotionClockEvent(ev);
+                        const synced = visualSync.getMeta();
+                        currentMeta = {
+                          ...currentMeta,
+                          emotion: synced.emotion,
+                          pose: synced.pose,
+                          camera: synced.camera,
+                        };
+                      },
+                    }
+                  : undefined;
               if (canonicalJp) {
                 if (ttsText) {
-                  if (speaker) speaker.enqueue(ttsText, reveal, visual?.emotion, undefined, ledgerMeta);
+                  if (speaker) speaker.enqueue(ttsText, reveal, visual?.emotion, clockSpeakOpts, ledgerMeta);
                   else reveal();
                 } else if (accumulatedTtsText) {
-                  if (speaker) speaker.enqueue('', reveal, visual?.emotion, undefined, ledgerMeta);
+                  if (speaker) speaker.enqueue('', reveal, visual?.emotion, clockSpeakOpts, ledgerMeta);
                   else reveal();
                 } else {
-                  if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, getConvSpeakFallback(), ledgerMeta);
+                  const fallbackOpts = clockSpeakOpts
+                    ? { ...getConvSpeakFallback(), ...clockSpeakOpts }
+                    : getConvSpeakFallback();
+                  if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, fallbackOpts, ledgerMeta);
                   else reveal();
                 }
               } else {
-                if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, undefined, ledgerMeta);
+                if (speaker) speaker.enqueue(sentence, reveal, visual?.emotion, clockSpeakOpts, ledgerMeta);
                 else reveal();
               }
             },
@@ -509,6 +560,10 @@ export function useChatTurn(params: UseChatTurnParams) {
                 emotion: (m.emotion || 'neutral') as Emotion,
                 pose: m.pose as CharacterPose | undefined,
                 camera: m.camera as CameraFraming | undefined,
+                turnId: m.turnId,
+                sentenceIdx: m.sentenceIdx,
+                audioClockMs: m.audioClockMs,
+                emotionEvents: m.emotionEvents,
               }),
             onThinking: streamCallbacks.onThinking,
             onThinkingReset: streamCallbacks.onThinkingReset,
@@ -521,6 +576,10 @@ export function useChatTurn(params: UseChatTurnParams) {
                       emotion: (vis.emotion || 'neutral') as Emotion,
                       pose: vis.pose as CharacterPose | undefined,
                       camera: vis.camera as CameraFraming | undefined,
+                      turnId: vis.turnId,
+                      sentenceIdx: vis.sentenceIdx,
+                      audioClockMs: vis.audioClockMs,
+                      emotionEvents: vis.emotionEvents,
                     }
                   : undefined,
                 tts
@@ -601,28 +660,40 @@ export function useChatTurn(params: UseChatTurnParams) {
 
       if (!streamedAny) setCurrentSubtitle(result.response);
 
-      const finalPose = result.pose || 'default';
+      const finalPose = result.pose || currentMeta.pose || 'default';
+      const finalEmotion = result.emotion || currentMeta.emotion;
+      const finalCamera = result.camera || currentMeta.camera;
       currentMeta = { ...currentMeta, recalledIds: finalRecalledIds };
       if (!streamedAny) {
-        currentMeta = { emotion: result.emotion, pose: result.pose, camera: result.camera, recalledIds: finalRecalledIds };
-        if (result.leadEmotion && (result.leadEmotion !== result.emotion || (result.leadPose && result.leadPose !== finalPose))) {
+        currentMeta = { emotion: finalEmotion, pose: finalPose, camera: finalCamera, recalledIds: finalRecalledIds };
+        if (result.leadEmotion && (result.leadEmotion !== finalEmotion || (result.leadPose && result.leadPose !== finalPose))) {
           const initialPose = result.leadPose || 'default';
-          preloadEmotionSprites(result.leadEmotion, initialPose, result.camera);
-          preloadEmotionSprites(result.emotion, finalPose, result.camera);
+          preloadEmotionSprites(result.leadEmotion, initialPose, finalCamera);
+          preloadEmotionSprites(finalEmotion, finalPose, finalCamera);
           setCurrentEmotion(result.leadEmotion);
           setCurrentPose(initialPose);
-          setCurrentCamera(result.camera);
+          setCurrentCamera(finalCamera);
           leadTransitionTimerRef.current = window.setTimeout(() => {
             leadTransitionTimerRef.current = null;
             if (!isTurnActive()) return;
-            setCurrentEmotion(result.emotion);
+            setCurrentEmotion(finalEmotion);
             setCurrentPose(finalPose);
-            setCurrentCamera(result.camera);
+            setCurrentCamera(finalCamera);
           }, 1500);
         } else {
-          setCurrentEmotion(result.emotion);
-          setCurrentPose(finalPose);
-          setCurrentCamera(result.camera);
+          // Covers non-streamed responses, noComment, and non-fatal stream close after meta without speakable sentences
+          const appliedFallback = visualSync.applyFallbackIfUnapplied({
+            emotion: finalEmotion,
+            pose: finalPose,
+            camera: finalCamera,
+            isError: result.isError,
+            bargeInTriggered,
+          });
+          if (!appliedFallback) {
+            setCurrentEmotion(finalEmotion);
+            setCurrentPose(finalPose);
+            setCurrentCamera(finalCamera);
+          }
         }
       }
 

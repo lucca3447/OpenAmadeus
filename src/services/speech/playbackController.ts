@@ -2,6 +2,7 @@ import { BackendService, BACKEND_URL } from '../backendService';
 import type { AudioTurnMetrics } from '../../types/amadeus';
 import { formatEdgePitchHz, formatEdgeRatePercent, normalizeForSpeech } from '../speechDsp';
 import type { SpeechAudioEngine } from './audioEngine';
+import { scheduleEmotionClockEvents } from './audioClockSync';
 import type { PcmTimeline, SpeakOptions } from './types';
 import { cancelWebSpeech, speakWebSpeech } from './webSpeechFallback';
 
@@ -233,6 +234,7 @@ export class SpeechPlaybackController {
     }
 
     return new Promise((resolve, reject) => {
+      let cancelEmotionClock: (() => void) | null = null;
       const onAbort = () => {
         detachHandlers();
         URL.revokeObjectURL(audioUrl);
@@ -241,6 +243,8 @@ export class SpeechPlaybackController {
       };
 
       const detachHandlers = () => {
+        cancelEmotionClock?.();
+        cancelEmotionClock = null;
         audio.onplay = null;
         audio.onended = null;
         audio.onerror = null;
@@ -267,6 +271,13 @@ export class SpeechPlaybackController {
         });
         this.engine.startLipSyncMonitoring();
         options.onStart?.();
+        cancelEmotionClock = scheduleEmotionClockEvents({
+          events: options.emotionEvents,
+          sentenceStartSec: playOriginSec,
+          audioNowSec: ctx.currentTime,
+          signal,
+          onEvent: options.onEmotionEvent,
+        });
       };
 
       audio.onended = () => {
@@ -452,6 +463,13 @@ export class SpeechPlaybackController {
           this.engine.startLipSyncMonitoring();
           const sentenceStartSec = nextStartTime;
           options.onAudioWindow?.(sentenceStartSec, sentenceStartSec + audioBuffer.duration, false);
+          scheduleEmotionClockEvents({
+            events: options.emotionEvents,
+            sentenceStartSec,
+            audioNowSec: now,
+            signal,
+            onEvent: options.onEmotionEvent,
+          });
           if (timeline) {
             // Reveal (subtitle/state) when this sentence is actually audible, not when it is scheduled
             const audibleInMs = Math.max(0, (nextStartTime - now) * 1000);

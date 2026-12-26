@@ -33,6 +33,7 @@ import {
   type VoiceTurnDecision,
 } from './speech/voiceDuplexClient';
 import type {
+  EmotionClockEvent,
   LipSyncCallback,
   MicConfig,
   PcmTimeline,
@@ -54,6 +55,7 @@ export {
 };
 
 export type {
+  EmotionClockEvent,
   LipSyncCallback,
   MicConfig,
   PcmTimeline,

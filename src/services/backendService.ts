@@ -1,5 +1,7 @@
 import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import { OFFLINE_MODEL_ID, type AIResult } from './llmCatalog';
+import { normalizeEmotionClockEvents } from './speech/audioClockSync';
+import type { EmotionClockEvent } from './speech/types';
 import type {
   VisionImagePayload,
   VisionProactiveStyle,
@@ -633,15 +635,33 @@ export interface PersonaImportResult {
   format: 'png' | 'charx' | string;
 }
 
+export type { EmotionClockEvent };
+
 export interface ChatStreamHandlers {
   onTurnStart?: (turnId: string, sessionId?: string) => void;
-  onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
+  onMeta?: (meta: {
+    emotion: Emotion;
+    pose?: CharacterPose;
+    camera?: CameraFraming;
+    turnId?: string;
+    sentenceIdx?: number;
+    audioClockMs?: number;
+    emotionEvents?: EmotionClockEvent[];
+  }) => void;
   onThinking?: (text: string) => void;
   onThinkingReset?: () => void;
   onSentence?: (
     text: string,
     index: number,
-    visual?: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming },
+    visual?: {
+      emotion: Emotion;
+      pose?: CharacterPose;
+      camera?: CameraFraming;
+      turnId?: string;
+      sentenceIdx?: number;
+      audioClockMs?: number;
+      emotionEvents?: EmotionClockEvent[];
+    },
     ttsText?: string
   ) => void;
   onToolStatus?: (ev: ToolExecutionEvent) => void;
@@ -1005,7 +1025,14 @@ export class BackendService {
         }
       } else if (ev.event === 'meta') {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
-        handlers.onMeta?.(lastMeta);
+        const emotionEvents = normalizeEmotionClockEvents(ev.emotionEvents);
+        handlers.onMeta?.({
+          ...lastMeta,
+          turnId: typeof ev.turnId === 'string' ? ev.turnId : undefined,
+          sentenceIdx: typeof ev.sentenceIdx === 'number' ? ev.sentenceIdx : -1,
+          audioClockMs: typeof ev.audioClockMs === 'number' ? ev.audioClockMs : 0,
+          emotionEvents,
+        });
       } else if (ev.event === 'thinking') {
         if (typeof ev.text === 'string' && ev.text) {
           if (streamedThinking.length < MAX_STREAMED_THINKING_CHARS) {
@@ -1018,10 +1045,30 @@ export class BackendService {
         handlers.onThinkingReset?.();
       } else if (ev.event === 'sentence') {
         if (ev.text) spoken.push(ev.text);
-        const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
+        const emotionEvents = normalizeEmotionClockEvents(ev.emotionEvents);
+        const baseVisual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
           ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
           : lastMeta ?? undefined;
-        if (visual) lastMeta = visual;
+        if (baseVisual) lastMeta = baseVisual;
+        const visual = baseVisual
+          ? {
+              ...baseVisual,
+              turnId: typeof ev.turnId === 'string' ? ev.turnId : undefined,
+              sentenceIdx: typeof ev.sentenceIdx === 'number' ? ev.sentenceIdx : ev.index,
+              audioClockMs: typeof ev.audioClockMs === 'number' ? ev.audioClockMs : 0,
+              emotionEvents,
+            }
+          : emotionEvents
+            ? {
+                emotion: emotionEvents[0].emotion,
+                pose: emotionEvents[0].pose,
+                camera: emotionEvents[0].camera,
+                turnId: typeof ev.turnId === 'string' ? ev.turnId : undefined,
+                sentenceIdx: typeof ev.sentenceIdx === 'number' ? ev.sentenceIdx : ev.index,
+                audioClockMs: typeof ev.audioClockMs === 'number' ? ev.audioClockMs : 0,
+                emotionEvents,
+              }
+            : undefined;
         handlers.onSentence?.(ev.text, ev.index, visual, typeof ev.ttsText === 'string' ? ev.ttsText : undefined);
       } else if (ev.event === 'tool_status') {
         const toolEv: ToolExecutionEvent = {

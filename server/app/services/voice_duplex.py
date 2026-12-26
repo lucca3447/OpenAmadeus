@@ -512,13 +512,52 @@ class VoiceDuplexSession:
         self._active_turn_session_id = req.sessionId or self.session_id or None
 
         async def _runner() -> None:
+            # Audio-clock contract: `audioClockMs` and `emotionEvents[].offsetMs` are always
+            # offsets in ms relative to the acoustic start of that sentence on AudioContext.
             gen = orchestrator.stream_chat(req, prefetched_rag=prefetched)
             try:
                 async for ev in gen:
-                    if ev.get("event") == "turn":
+                    ev_name = ev.get("event")
+                    if ev_name == "turn":
                         self._active_turn_id = str(ev.get("turnId") or "") or None
                         self._active_turn_session_id = str(ev.get("sessionId") or "") or self._active_turn_session_id
-                    await self.send_json({"type": "chat.event", "turnSeq": turn_seq, "event": ev})
+                    frame: Dict[str, Any] = {"type": "chat.event", "turnSeq": turn_seq, "event": ev}
+                    if ev_name in ("meta", "sentence"):
+                        ev_turn_id = str(ev.get("turnId") or self._active_turn_id or f"turn_ws_{turn_seq}")
+                        ev_sentence_idx = ev.get("sentenceIdx")
+                        if not isinstance(ev_sentence_idx, int):
+                            ev_sentence_idx = -1 if ev_name == "meta" else int(ev.get("index", 0) or 0)
+                        raw_clock = ev.get("audioClockMs", 0)
+                        ev_audio_clock_ms = int(raw_clock) if isinstance(raw_clock, (int, float)) and raw_clock >= 0 else 0
+                        ev_emotions = ev.get("emotionEvents")
+                        if not isinstance(ev_emotions, list):
+                            ev_emotions = [
+                                {
+                                    "emotion": str(ev.get("emotion") or "neutral"),
+                                    "pose": str(ev.get("pose") or "default"),
+                                    "camera": str(ev.get("camera") or "closeup"),
+                                    "offsetMs": 0,
+                                }
+                            ]
+                        if (
+                            "turnId" not in ev
+                            or "sentenceIdx" not in ev
+                            or "audioClockMs" not in ev
+                            or "emotionEvents" not in ev
+                        ):
+                            ev = {
+                                **ev,
+                                "turnId": ev_turn_id,
+                                "sentenceIdx": ev_sentence_idx,
+                                "audioClockMs": ev_audio_clock_ms,
+                                "emotionEvents": ev_emotions,
+                            }
+                            frame["event"] = ev
+                        frame["turnId"] = ev_turn_id
+                        frame["sentenceIdx"] = ev_sentence_idx
+                        frame["audioClockMs"] = ev_audio_clock_ms
+                        frame["emotionEvents"] = ev_emotions
+                    await self.send_json(frame)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

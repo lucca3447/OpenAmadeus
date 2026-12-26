@@ -3,6 +3,9 @@
  * Keeps MicCaptureController lean and provides transparent fallback to HTTP/SSE when offline.
  */
 
+import { normalizeEmotionClockEvents } from './audioClockSync.ts';
+import type { EmotionClockEvent } from './types.ts';
+
 export const WS_MAX_BINARY_CHUNK_BYTES = 32 * 1024;
 const DEFAULT_TURN_CHECK_TIMEOUT_MS = 260;
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000] as const;
@@ -65,13 +68,29 @@ export interface VoiceSttFinalEvent {
 
 export interface VoiceChatStreamHandlers {
   onTurnStart?: (turnId: string, sessionId?: string) => void;
-  onMeta?: (meta: { emotion: string; pose?: string; camera?: string }) => void;
+  onMeta?: (meta: {
+    emotion: string;
+    pose?: string;
+    camera?: string;
+    turnId?: string;
+    sentenceIdx?: number;
+    audioClockMs?: number;
+    emotionEvents?: EmotionClockEvent[];
+  }) => void;
   onThinking?: (chunk: string) => void;
   onThinkingReset?: () => void;
   onSentence?: (
     text: string,
     index: number,
-    visual?: { emotion: string; pose?: string; camera?: string },
+    visual?: {
+      emotion: string;
+      pose?: string;
+      camera?: string;
+      turnId?: string;
+      sentenceIdx?: number;
+      audioClockMs?: number;
+      emotionEvents?: EmotionClockEvent[];
+    },
     ttsText?: string
   ) => void;
   onToolStatus?: (ev: Record<string, unknown>) => void;
@@ -633,27 +652,74 @@ export class VoiceDuplexClient {
           h?.onTurnStart?.(ev.turnId, typeof ev.sessionId === 'string' ? ev.sessionId : undefined);
         }
       } else if (evName === 'meta') {
+        const turnId =
+          typeof ev.turnId === 'string'
+            ? ev.turnId
+            : typeof msg.turnId === 'string'
+              ? msg.turnId
+              : undefined;
+        const sentenceIdx =
+          typeof ev.sentenceIdx === 'number'
+            ? ev.sentenceIdx
+            : typeof msg.sentenceIdx === 'number'
+              ? msg.sentenceIdx
+              : -1;
+        const audioClockMs =
+          typeof ev.audioClockMs === 'number'
+            ? ev.audioClockMs
+            : typeof msg.audioClockMs === 'number'
+              ? msg.audioClockMs
+              : 0;
+        const emotionEvents = normalizeEmotionClockEvents(ev.emotionEvents ?? msg.emotionEvents);
         h?.onMeta?.({
           emotion: String(ev.emotion || 'neutral'),
           pose: typeof ev.pose === 'string' ? ev.pose : undefined,
           camera: typeof ev.camera === 'string' ? ev.camera : undefined,
+          turnId,
+          sentenceIdx,
+          audioClockMs,
+          emotionEvents,
         });
       } else if (evName === 'thinking') {
         if (typeof ev.text === 'string' && ev.text) h?.onThinking?.(ev.text);
       } else if (evName === 'thinking_reset') {
         h?.onThinkingReset?.();
       } else if (evName === 'sentence') {
+        const turnId =
+          typeof ev.turnId === 'string'
+            ? ev.turnId
+            : typeof msg.turnId === 'string'
+              ? msg.turnId
+              : undefined;
+        const sentIndex = typeof ev.index === 'number' ? ev.index : 0;
+        const sentenceIdx =
+          typeof ev.sentenceIdx === 'number'
+            ? ev.sentenceIdx
+            : typeof msg.sentenceIdx === 'number'
+              ? msg.sentenceIdx
+              : sentIndex;
+        const audioClockMs =
+          typeof ev.audioClockMs === 'number'
+            ? ev.audioClockMs
+            : typeof msg.audioClockMs === 'number'
+              ? msg.audioClockMs
+              : 0;
+        const emotionEvents = normalizeEmotionClockEvents(ev.emotionEvents ?? msg.emotionEvents);
         const visual =
-          typeof ev.emotion === 'string'
+          typeof ev.emotion === 'string' || emotionEvents
             ? {
-                emotion: ev.emotion,
-                pose: typeof ev.pose === 'string' ? ev.pose : undefined,
-                camera: typeof ev.camera === 'string' ? ev.camera : undefined,
+                emotion: typeof ev.emotion === 'string' ? ev.emotion : String(emotionEvents?.[0]?.emotion || 'neutral'),
+                pose: typeof ev.pose === 'string' ? ev.pose : emotionEvents?.[0]?.pose,
+                camera: typeof ev.camera === 'string' ? ev.camera : emotionEvents?.[0]?.camera,
+                turnId,
+                sentenceIdx,
+                audioClockMs,
+                emotionEvents,
               }
             : undefined;
         h?.onSentence?.(
           String(ev.text || ''),
-          typeof ev.index === 'number' ? ev.index : 0,
+          sentIndex,
           visual,
           typeof ev.ttsText === 'string' ? ev.ttsText : undefined
         );
