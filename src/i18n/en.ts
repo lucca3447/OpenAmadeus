@@ -544,6 +544,8 @@ export const EN_UI_TEXT = {
       primaryEngineLabel: 'Primary Voice Synthesis Engine',
       engineQwenTitle: 'QWEN3-TTS 1.7B',
       engineQwenSub: 'Prosody & Emotion (Colab / CUDA)',
+      enginePocketTitle: 'POCKET TTS (EN)',
+      enginePocketSub: 'CPU English + Kokoro PT/JA/ZH',
       engineKokoroTitle: 'KOKORO-TTS 82M',
       engineKokoroSub: 'Ultra-Fast Local Engine (~100ms)',
       engineEdgeTitle: 'EDGE-TTS + RVC',
@@ -566,7 +568,17 @@ export const EN_UI_TEXT = {
       statusDisconnected: 'Disconnected',
       statusUnchecked: 'Not verified',
       kokoroRvcLabel: 'RVC Timbre Conversion over Kokoro',
-      kokoroTrilingualNote: 'Kokoro ONNX v1.0 supports PT-BR (pf_dora), EN-US (af_heart), and JA-JP (jf_alpha) locally on CPU.',
+      kokoroTrilingualNote: 'Kokoro ONNX v1.0 supports PT-BR (pf_dora), EN-US (af_heart), JA-JP (jf_alpha), and ZH-CN (zf_xiaobei) locally on CPU (RAM-mutually-exclusive with Pocket TTS).',
+      pocketRoutingNote: 'Pocket TTS ONNX INT8 (sherpa-onnx, 0 GB VRAM) synthesizes English (EN) on CPU. PT-BR, JA, and ZH (including canonical Japanese voice) automatically route to Kokoro ONNX with RAM mutual exclusion.',
+      pocketNotInstalledNotice: 'Pocket TTS EN pack is not installed — install it in the Model Hub above to enable local English synthesis.',
+      pocketRefVoiceLabel: 'Reference Voice (EN Zero-Shot):',
+      pocketDefaultVoiceOption: 'Default Bria (Apache-2.0)',
+      pocketDeleteRefTitle: 'Delete custom reference audio',
+      pocketConsentWarning: 'ADR-02 — Zero-Shot Voice Cloning: only upload or use reference audio of your own voice or with explicit consent from the voice owner.',
+      pocketConsentCheckbox: 'I confirm that I own this voice or have explicit consent from the voice owner for local zero-shot cloning.',
+      pocketUploadRefBtn: 'Upload Reference WAV',
+      pocketConsentRequiredErr: 'Please check the ADR-02 consent confirmation before uploading a custom reference WAV.',
+      pocketUploadErr: 'Failed to manage Pocket TTS reference audio.',
       rvcModelLabel: 'RVC Model (.pth):',
       baseVoiceSourceLabel: 'Base Voice Source',
       edgeNeuralToggle: 'EDGE NEURAL',
@@ -627,6 +639,9 @@ export const EN_UI_TEXT = {
       wakeWordLabel: 'WAKE WORD (SILERO VAD GATED)',
       wakeWordDesc: 'In Hands-Free mode, only forwards transcripts to the LLM after hearing a wake word (opens a 15s active follow-up window).',
       wakeWordPhrasesLabel: 'WAKE PHRASES (COMMA-SEPARATED)',
+      wakeWordBackendLocalKws: 'ACTIVE BACKEND: SHERPA KWS (LOCAL CPU)',
+      wakeWordBackendFallback: 'ACTIVE BACKEND: POST-VAD FALLBACK (wakeWord.ts)',
+      wakeWordInstallKwsHint: 'Install "Wake Word KWS Zipformer" in the Model Hub above for continuous local CPU spotting without pausing perception.',
       preferLocalSttLabel: 'Prefer Local CPU STT (Parakeet / Moonshine / Whisper)',
       preferLocalSttDesc: 'When ON and at least one local STT engine is installed, transcribes 100% offline on CPU even if a Groq key is configured.',
       localSttEngineLabel: 'Local STT Engine (CPU)',
@@ -700,8 +715,12 @@ export const EN_UI_TEXT = {
       },
       items: {
         kokoro_onnx: {
-          title: 'Kokoro ONNX v1.0 (Trilingual PT / EN / JA)',
-          desc: 'Ultra-fast local CPU neural speech (~100ms, voices pf_dora, af_heart, and jf_alpha).',
+          title: 'Kokoro ONNX v1.0 (Multilingual PT / EN / JA / ZH)',
+          desc: 'Ultra-fast local CPU neural speech (~100ms, voices pf_dora, af_heart, jf_alpha, and zf_xiaobei).',
+        },
+        pocket_tts_en_int8: {
+          title: 'Pocket TTS ONNX INT8 (EN · CPU)',
+          desc: 'Local CPU English TTS via sherpa-onnx (CC-BY-4.0 / MIT / Apache-2.0, ~191 MB, SHA-256 verified, RAM-mutually-exclusive with Kokoro).',
         },
         'qwen3-tts-gpu': {
           title: 'Qwen3-TTS 1.7B (NVIDIA GPU CUDA)',
@@ -714,6 +733,10 @@ export const EN_UI_TEXT = {
         moonshine_base_en_int8: {
           title: 'Moonshine Base EN INT8 (EN · CPU)',
           desc: 'Low-latency English CPU STT via sherpa-onnx (MIT, ~274 MB, SHA-256 verified).',
+        },
+        kws_zipformer_en_int8: {
+          title: 'Wake Word KWS Zipformer 3.3M INT8 (CPU)',
+          desc: 'Local CPU keyword spotting via sherpa-onnx (Apache-2.0, official k2-fsa release, SHA-256 verified, 1 CPU thread).',
         },
         whisper_local: {
           title: 'Local Whisper (faster-whisper INT8 CPU)',

@@ -544,6 +544,8 @@ export const JA_UI_TEXT = {
       primaryEngineLabel: 'メイン音声合成エンジン',
       engineQwenTitle: 'QWEN3-TTS 1.7B',
       engineQwenSub: '豊かな抑揚・感情表現 (Colab / CUDA)',
+      enginePocketTitle: 'POCKET TTS (EN)',
+      enginePocketSub: '英語CPU + Kokoro PT/JA/ZH',
       engineKokoroTitle: 'KOKORO-TTS 82M',
       engineKokoroSub: '超高速ローカルエンジン (~100ms)',
       engineEdgeTitle: 'EDGE-TTS + RVC',
@@ -566,7 +568,17 @@ export const JA_UI_TEXT = {
       statusDisconnected: '切断',
       statusUnchecked: '未確認',
       kokoroRvcLabel: 'Kokoro 上の RVC 声質変換',
-      kokoroTrilingualNote: 'Kokoro ONNX v1.0 は CPU ローカルで PT-BR (pf_dora)・EN-US (af_heart)・JA-JP (jf_alpha) に対応します。',
+      kokoroTrilingualNote: 'Kokoro ONNX v1.0 は CPU ローカルで PT-BR (pf_dora)・EN-US (af_heart)・JA-JP (jf_alpha)・ZH-CN (zf_xiaobei) に対応します（Pocket TTS とは RAM 排他）。',
+      pocketRoutingNote: 'Pocket TTS ONNX INT8（sherpa-onnx・VRAM 0 GB）は英語 (EN) を CPU 合成します。PT-BR / JA / ZH（日本語オリジナル音声モード含む）は RAM 排他で自動的に Kokoro ONNX へ振り分けられます。',
+      pocketNotInstalledNotice: 'Pocket TTS EN パックが未導入です — 上の Model Hub から導入すると英語ローカル合成が有効になります。',
+      pocketRefVoiceLabel: '参照音声 (EN ゼロショット):',
+      pocketDefaultVoiceOption: '標準 Bria (Apache-2.0)',
+      pocketDeleteRefTitle: 'カスタム参照音声を削除',
+      pocketConsentWarning: 'ADR-02 — ゼロショット音声クローン: ご自身の声、または話者本人から明示的な同意を得た参照音声のみアップロード・使用してください。',
+      pocketConsentCheckbox: 'この音声の権利を保有しているか、話者本人からローカル音声クローンの明示的同意を得ていることを確認します。',
+      pocketUploadRefBtn: '参照 WAV をアップロード',
+      pocketConsentRequiredErr: '参照 WAV をアップロードする前に ADR-02 同意チェックをオンにしてください。',
+      pocketUploadErr: 'Pocket TTS 参照音声の処理に失敗しました。',
       rvcModelLabel: 'RVC モデル (.pth):',
       baseVoiceSourceLabel: 'ベース音声ソース',
       edgeNeuralToggle: 'EDGE NEURAL',
@@ -627,6 +639,9 @@ export const JA_UI_TEXT = {
       wakeWordLabel: 'ウェイクワード (Silero VAD連動)',
       wakeWordDesc: 'ハンズフリー時に呼びかけ語を検出した時のみLLMへ送信します（検出後15秒は連続会話可能）。',
       wakeWordPhrasesLabel: 'ウェイクワード（カンマ区切り）',
+      wakeWordBackendLocalKws: '有効バックエンド: SHERPA KWS（ローカル CPU）',
+      wakeWordBackendFallback: '有効バックエンド: VAD後テキスト判定 (wakeWord.ts)',
+      wakeWordInstallKwsHint: '上の Model Hub で「Wake Word KWS Zipformer」を導入すると、画面認識を止めずに常時ローカル検出できます。',
       preferLocalSttLabel: 'ローカル CPU STT を優先 (Parakeet / Moonshine / Whisper)',
       preferLocalSttDesc: 'ON かつローカル STT エンジンが1つ以上導入済みの場合、Groq キーがあっても CPU 上で完全オフライン文字起こしを行います。',
       localSttEngineLabel: 'ローカル STT エンジン (CPU)',
@@ -700,8 +715,12 @@ export const JA_UI_TEXT = {
       },
       items: {
         kokoro_onnx: {
-          title: 'Kokoro ONNX v1.0（PT / EN / JA 3言語対応）',
-          desc: 'CPU で高速動作するオフライン音声合成（約100ms、pf_dora / af_heart / jf_alpha）。',
+          title: 'Kokoro ONNX v1.0（PT / EN / JA / ZH 多言語対応）',
+          desc: 'CPU で高速動作するオフライン音声合成（約100ms、pf_dora / af_heart / jf_alpha / zf_xiaobei）。',
+        },
+        pocket_tts_en_int8: {
+          title: 'Pocket TTS ONNX INT8（EN · CPU）',
+          desc: 'sherpa-onnx による英語ローカル CPU 音声合成（CC-BY-4.0 / MIT / Apache-2.0・約191 MB・SHA-256検証済み・Kokoro と RAM 排他）。',
         },
         'qwen3-tts-gpu': {
           title: 'Qwen3-TTS 1.7B（NVIDIA GPU CUDA）',
@@ -714,6 +733,10 @@ export const JA_UI_TEXT = {
         moonshine_base_en_int8: {
           title: 'Moonshine Base EN INT8（EN · CPU）',
           desc: 'sherpa-onnx による低遅延英語ローカル CPU STT（MIT・約274 MB・SHA-256検証済み）。',
+        },
+        kws_zipformer_en_int8: {
+          title: 'Wake Word KWS Zipformer 3.3M INT8（CPU）',
+          desc: 'sherpa-onnx による常時ローカル CPU ウェイクワード検出（Apache-2.0・公式 k2-fsa リリース・SHA-256検証済み・1スレッド）。',
         },
         whisper_local: {
           title: 'ローカル Whisper（faster-whisper INT8 CPU）',

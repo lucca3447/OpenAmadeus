@@ -65,7 +65,7 @@ export class SpeechPlaybackController {
     if (seq !== this.speakSeq) return;
     const useNeural = options.useNeural !== false && Boolean(health);
 
-    if (useNeural || options.engine === 'qwen3' || options.engine === 'kokoro') {
+    if (useNeural || options.engine === 'qwen3' || options.engine === 'kokoro' || options.engine === 'pocket') {
       try {
         await this.speakNeural(cleanText, options);
         return;
@@ -140,7 +140,10 @@ export class SpeechPlaybackController {
           rvcIndexRate: options.rvcIndexRate ?? 0.75,
           rvcProtect: options.rvcProtect ?? 0.33,
           allowTtsFallback: options.allowTtsFallback !== false,
-          allowedTtsFallbacks: options.allowedTtsFallbacks || ['qwen_local', 'kokoro', 'edge_rvc'],
+          allowedTtsFallbacks: options.allowedTtsFallbacks || ['qwen_local', 'pocket', 'kokoro', 'edge_rvc'],
+          ...(options.pocketRefVoice && options.pocketVoiceConsent
+            ? { pocketRefVoice: options.pocketRefVoice, pocketVoiceConsent: true }
+            : {}),
           ...(vramVoiceCfg.vramProfile ? { vramProfile: vramVoiceCfg.vramProfile } : {}),
           ...(typeof vramVoiceCfg.autoOffloadLocalTts === 'boolean'
             ? { autoOffloadLocalTts: vramVoiceCfg.autoOffloadLocalTts }

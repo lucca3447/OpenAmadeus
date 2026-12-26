@@ -29,6 +29,7 @@ import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 
 export const DEFAULT_TTS_FALLBACKS: TtsFallbackEngine[] = [
   'qwen_local',
+  'pocket',
   'kokoro',
   'edge_rvc',
   'web_speech',
@@ -56,6 +57,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   engine: 'qwen3',
   qwenMode: 'remote',
   qwenRemoteUrl: '',
+  pocketRefVoice: '',
+  pocketVoiceConsent: false,
   stream: false,
   useNeural: true,
   neuralVoice: 'pt-BR-FranciscaNeural',
@@ -552,6 +555,8 @@ export function usePersistedSettings({
         engine: voiceSettings.engine || 'qwen3',
         qwenMode: voiceSettings.qwenMode || 'remote',
         qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? undefined : (voiceSettings.qwenRemoteUrl || undefined),
+        pocketRefVoice: voiceSettings.pocketVoiceConsent ? (voiceSettings.pocketRefVoice || undefined) : undefined,
+        pocketVoiceConsent: Boolean(voiceSettings.pocketVoiceConsent),
         emotion,
         stream: voiceSettings.engine === 'qwen3' ? Boolean(voiceSettings.stream) : false,
         useNeural: voiceSettings.useNeural !== false,

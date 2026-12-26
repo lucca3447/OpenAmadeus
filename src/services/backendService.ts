@@ -480,7 +480,11 @@ export interface ModelHubDriftDetails {
 export interface ModelHubItem {
   id:
     | 'kokoro_onnx'
+    | 'pocket_tts_en_int8'
     | 'qwen3-tts-gpu'
+    | 'parakeet_tdt_v3_int8'
+    | 'moonshine_base_en_int8'
+    | 'kws_zipformer_en_int8'
     | 'whisper_local'
     | 'lipsync_2d'
     | 'depth_anything_v2_small'
@@ -1870,7 +1874,11 @@ export class BackendService {
     rvc_models: string[];
     kokoro_voices: string[];
     kokoro_onnx_available?: boolean;
+    pocket_tts_available?: boolean;
+    pocket_ref_voices?: string[];
     local_stt_available?: boolean;
+    wake_word_available?: boolean;
+    wake_word_backend?: string;
     edge_voices: string[];
   } | null> {
     try {
@@ -1882,6 +1890,35 @@ export class BackendService {
       // ignore
     }
     return null;
+  }
+
+  static async uploadPocketReference(
+    file: File,
+    consent: boolean
+  ): Promise<{ ref_id: string; pocket_ref_voices: string[] }> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('consent', consent ? 'true' : 'false');
+    const res = await fetch(`${BACKEND_URL}/api/voice/pocket/reference`, {
+      method: 'POST',
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.detail || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  static async deletePocketReference(refId: string): Promise<{ removed: boolean; pocket_ref_voices: string[] }> {
+    const res = await fetch(`${BACKEND_URL}/api/voice/pocket/reference/${encodeURIComponent(refId)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.detail || `HTTP ${res.status}`);
+    }
+    return data;
   }
 
   /**

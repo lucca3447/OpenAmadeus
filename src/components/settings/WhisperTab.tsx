@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Keyboard, Mic, RefreshCw } from 'lucide-react';
 import { VoiceSettings } from '../../types/amadeus';
+import { BackendService, type ModelHubCatalogSnapshot } from '../../services/backendService';
 import { getUiText } from '../../i18n';
 import {
   DEFAULT_GLOBAL_PTT_ACCELERATOR,
@@ -41,6 +42,23 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
   setTempSttKey,
   onOpenStorage,
 }) => {
+  const [sttHubCatalog, setSttHubCatalog] = useState<ModelHubCatalogSnapshot | null>(null);
+  const [wakeBackend, setWakeBackend] = useState<string>('fallback_text');
+  const kwsPackItem = sttHubCatalog?.items.find((i) => i.id === 'kws_zipformer_en_int8');
+  const isLocalKwsInstalled = Boolean(kwsPackItem?.installed || wakeBackend === 'sherpa_kws');
+
+  useEffect(() => {
+    let cancelled = false;
+    BackendService.getVoiceModels().then((models) => {
+      if (!cancelled && models?.wake_word_backend) {
+        setWakeBackend(models.wake_word_backend);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sttHubCatalog]);
+
   const desktopBridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
   const [globalPttEnabled, setGlobalPttEnabled] = useState<boolean>(() => {
     try {
@@ -279,7 +297,7 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
     />
 
     {/* 1-Click Local Model Hub (Parakeet TDT / Moonshine EN / Whisper CPU) */}
-    <ModelHubPanel t={t} filter="stt" onOpenStorage={onOpenStorage} />
+    <ModelHubPanel t={t} filter="stt" onOpenStorage={onOpenStorage} onCatalogUpdated={setSttHubCatalog} />
 
     <EngravedToggleRow
       className="space-y-1.5 pt-3 border-t border-amber-900/30"
@@ -382,7 +400,21 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
         }
       />
       {voiceSettings.wakeWordEnabled && (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <span
+              className={`px-2 py-0.5 border ${
+                isLocalKwsInstalled
+                  ? 'border-emerald-500/50 bg-emerald-950/30 text-emerald-300'
+                  : 'border-amber-700/60 bg-amber-950/25 text-amber-300'
+              }`}
+            >
+              {isLocalKwsInstalled ? t.whisperSec.wakeWordBackendLocalKws : t.whisperSec.wakeWordBackendFallback}
+            </span>
+            {!isLocalKwsInstalled && (
+              <span className="text-zinc-400 font-sans text-[11px]">{t.whisperSec.wakeWordInstallKwsHint}</span>
+            )}
+          </div>
           <label htmlFor="setup-wake-word-phrases" className="engraved-label block">
             {t.whisperSec.wakeWordPhrasesLabel}
           </label>

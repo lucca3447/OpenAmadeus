@@ -34,7 +34,7 @@ export type MouthState = 'closed' | 'half' | 'open';
 export type AppLanguage = 'pt' | 'en' | 'ja';
 export type MicMode = 'ptt' | 'hands_free';
 export type SttKeyMode = 'unified' | 'separate';
-export type TtsFallbackEngine = 'qwen_local' | 'kokoro' | 'edge_rvc' | 'web_speech';
+export type TtsFallbackEngine = 'qwen_local' | 'pocket' | 'kokoro' | 'edge_rvc' | 'web_speech';
 export type SettingsSectionId = 'cortex' | 'voice' | 'whisper' | 'vision' | 'display' | 'system';
 
 export type IdleInitiativeMode = 'off' | 'silent' | 'voice';
@@ -315,9 +315,11 @@ export interface VoiceSettings {
   lang: string;
   uiLang?: AppLanguage;
   canonicalJpVoice?: boolean;
-  engine?: 'qwen3' | 'kokoro' | 'edge_rvc';
+  engine?: 'qwen3' | 'pocket' | 'kokoro' | 'edge_rvc';
   qwenMode?: 'remote' | 'local' | 'auto';
   qwenRemoteUrl?: string;
+  pocketRefVoice?: string;
+  pocketVoiceConsent?: boolean;
   stream?: boolean;
   useNeural?: boolean;
   neuralVoice?: string;
@@ -361,10 +363,13 @@ export interface VoiceEngineStatus {
   qwen_remote: QwenWorkerStatus;
   qwen_local: QwenWorkerStatus;
   kokoro_available: boolean;
+  pocket_available?: boolean;
   rvc_available: boolean;
   rvc_models: string[];
   active_engine: string;
   smart_turn_available?: boolean;
+  wake_word_available?: boolean;
+  wake_word_backend?: string;
   local_stt_engines?: {
     parakeet: boolean;
     moonshine: boolean;

@@ -46,9 +46,11 @@ export interface SpeakOptions {
   pitch?: number;
   volume?: number;
   lang?: string;
-  engine?: 'qwen3' | 'kokoro' | 'edge_rvc';
+  engine?: 'qwen3' | 'pocket' | 'kokoro' | 'edge_rvc';
   qwenMode?: 'remote' | 'local' | 'auto';
   qwenRemoteUrl?: string;
+  pocketRefVoice?: string;
+  pocketVoiceConsent?: boolean;
   emotion?: string;
   instruct?: string;
   stream?: boolean;
