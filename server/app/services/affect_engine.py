@@ -1,40 +1,85 @@
-"""Continuous 3D PAD (Pleasure, Arousal, Dominance) + Rapport affective engine for Amadeus."""
+"""ALMA 3-scale affective engine (OCEAN -> PAD, acute OCC, mood inertia, relational vector) with ZifaMem prompt hygiene."""
 
 from __future__ import annotations
 
 import math
 import re
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-BASELINE_PLEASURE: float = 0.10
-BASELINE_AROUSAL: float = -0.05
-BASELINE_DOMINANCE: float = 0.30
-BASELINE_PAD: Tuple[float, float, float] = (
-    BASELINE_PLEASURE,
-    BASELINE_AROUSAL,
-    BASELINE_DOMINANCE,
-)
 
-# Per-persona PAD baselines and teasing/ambivalence calibration
+def _clamp(val: float, lo: float, hi: float) -> float:
+    if not math.isfinite(val):
+        return lo
+    return max(lo, min(hi, val))
+
+
+def ocean_to_baseline_pad(
+    openness: float,
+    conscientiousness: float,
+    extraversion: float,
+    agreeableness: float,
+    neuroticism: float,
+) -> Tuple[float, float, float]:
+    """Mehrabian (1996) / Gebhard ALMA (2005) Big-Five OCEAN -> baseline PAD mapping (ES = -N)."""
+    o = _clamp(float(openness), -1.0, 1.0)
+    c = _clamp(float(conscientiousness), -1.0, 1.0)
+    e = _clamp(float(extraversion), -1.0, 1.0)
+    a = _clamp(float(agreeableness), -1.0, 1.0)
+    es = -_clamp(float(neuroticism), -1.0, 1.0)
+    p0 = _clamp(0.21 * e + 0.59 * a + 0.19 * es, -1.0, 1.0)
+    a0 = _clamp(0.15 * o + 0.30 * a - 0.57 * es, -1.0, 1.0)
+    d0 = _clamp(0.25 * o + 0.17 * c + 0.60 * e - 0.32 * a, -1.0, 1.0)
+    return (round(p0, 4), round(a0, 4), round(d0, 4))
+
+
+# Makise Kurisu OCEAN: O=0.85, C=0.75, E=-0.10, A=-0.15, N=0.25 (ES=-0.25) -> PAD ~ (-0.16, +0.22, +0.33)
+KURISU_OCEAN: Tuple[float, float, float, float, float] = (0.85, 0.75, -0.10, -0.15, 0.25)
+BASELINE_PAD: Tuple[float, float, float] = ocean_to_baseline_pad(*KURISU_OCEAN)
+BASELINE_PLEASURE: float = BASELINE_PAD[0]
+BASELINE_AROUSAL: float = BASELINE_PAD[1]
+BASELINE_DOMINANCE: float = BASELINE_PAD[2]
+
+# ALMA 3-scale temporal constants
+ACUTE_HALF_LIFE_HOURS: float = 0.25      # 15 min: acute OCC emotion decays toward current mood
+MOOD_HALF_LIFE_HOURS: float = 6.0        # 6 h: mood decays toward OCEAN personality baseline
+MOOD_INERTIA_ALPHA: float = 0.28         # Mood pull toward acute emotion per turn
+PAD_HALF_LIFE_HOURS: float = MOOD_HALF_LIFE_HOURS  # Backwards-compatible alias
+
+ACUTE_SURFACE_WEIGHT: float = 0.65       # Effective PAD projection weight on acute emotion
+MOOD_SURFACE_WEIGHT: float = 0.35        # Effective PAD projection weight on underlying mood
+
+FRICTION_HALF_LIFE_HOURS: float = 18.0   # Residual friction decays slowly across hours
+FRICTION_GUARD_THRESHOLD: float = 0.35   # Anti-flattery guard threshold
+ANTI_FLATTERY_GAIN_MULT: float = 0.25    # Dampens sudden praise gain when friction > threshold
+
+RAPPORT_DECAY_GRACE_DAYS: float = 7.0
+MOOD_CONGRUENCE_MAX_BOOST: float = 0.0015
+TRAJECTORY_MAX_LEN: int = 3
+
+# Per-persona OCEAN profiles, PAD baselines, and teasing/ambivalence calibration
 PERSONA_AFFECT_PROFILES: Dict[str, Dict[str, Any]] = {
     "amadeus_kurisu": {
-        "baseline": (0.16, -0.02, 0.20),
+        "ocean": KURISU_OCEAN,
+        "baseline": BASELINE_PAD,
         "teasing_scale": 0.55,
         "allow_ambivalence": True,
     },
     "makise_kurisu": {
-        "baseline": (0.12, 0.00, 0.24),
+        "ocean": KURISU_OCEAN,
+        "baseline": BASELINE_PAD,
         "teasing_scale": 0.70,
         "allow_ambivalence": True,
     },
     "amadeus_real": {
-        "baseline": (0.18, -0.02, 0.22),
+        "ocean": KURISU_OCEAN,
+        "baseline": BASELINE_PAD,
         "teasing_scale": 0.60,
         "allow_ambivalence": True,
     },
     "kurisu": {
-        "baseline": (BASELINE_PLEASURE, BASELINE_AROUSAL, BASELINE_DOMINANCE),
+        "ocean": KURISU_OCEAN,
+        "baseline": BASELINE_PAD,
         "teasing_scale": 0.70,
         "allow_ambivalence": True,
     },
@@ -45,9 +90,6 @@ def get_persona_affect_profile(persona_id: Optional[str] = None) -> Dict[str, An
     pid = (persona_id or "kurisu").strip()
     return PERSONA_AFFECT_PROFILES.get(pid, PERSONA_AFFECT_PROFILES["kurisu"])
 
-PAD_HALF_LIFE_HOURS: float = 2.0
-RAPPORT_DECAY_GRACE_DAYS: float = 7.0
-MOOD_CONGRUENCE_MAX_BOOST: float = 0.0015
 
 # Calibrated (Pleasure, Arousal, Dominance) anchors for all 22 VALID_EMOTIONS
 EMOTION_PAD_VECTORS: Dict[str, Tuple[float, float, float]] = {
@@ -73,6 +115,64 @@ EMOTION_PAD_VECTORS: Dict[str, Tuple[float, float, float]] = {
     "puzzled": (0.00, 0.25, 0.05),
     "desperate": (-0.65, 0.85, -0.55),
     "look_side": (0.15, 0.20, -0.15),
+}
+
+_EMOTION_TO_TONE_KEY: Dict[str, str] = {
+    "analytical": "analytical",
+    "thinking": "analytical",
+    "serious": "analytical",
+    "puzzled": "analytical",
+    "happy": "amused",
+    "smile": "warm",
+    "wink": "amused",
+    "smug": "amused",
+    "blushing": "guarded",
+    "flustered": "guarded",
+    "tsundere": "guarded",
+    "look_side": "guarded",
+    "annoyed": "mildly_defensive",
+    "stern": "mildly_defensive",
+    "disdain": "mildly_defensive",
+    "worried": "empathetic",
+    "sad": "empathetic",
+    "holding_back_tears": "empathetic",
+    "desperate": "empathetic",
+    "surprised": "alert",
+    "eyes_closed": "composed",
+    "neutral": "composed",
+}
+
+_TONE_LABELS: Dict[str, Dict[str, str]] = {
+    "pt": {
+        "analytical": "analítico",
+        "amused": "divertido",
+        "warm": "cordial",
+        "guarded": "contido",
+        "mildly_defensive": "defensivo",
+        "empathetic": "empático",
+        "alert": "atento",
+        "composed": "composto",
+    },
+    "en": {
+        "analytical": "analytical",
+        "amused": "amused",
+        "warm": "warm",
+        "guarded": "guarded",
+        "mildly_defensive": "mildly defensive",
+        "empathetic": "empathetic",
+        "alert": "alert",
+        "composed": "composed",
+    },
+    "ja": {
+        "analytical": "分析的",
+        "amused": "軽やか",
+        "warm": "穏やか",
+        "guarded": "控えめ",
+        "mildly_defensive": "警戒気味",
+        "empathetic": "共感的",
+        "alert": "注目",
+        "composed": "落ち着き",
+    },
 }
 
 _TEASING_RE = re.compile(
@@ -114,10 +214,58 @@ _NEG_VALENCE_RE = re.compile(
 )
 
 
-def _clamp(val: float, lo: float, hi: float) -> float:
-    if not math.isfinite(val):
-        return lo
-    return max(lo, min(hi, val))
+def compute_rapport_from_relational(trust: float, intimacy: float, friction: float) -> float:
+    """Projects relational vector (trust, intimacy, friction) onto legacy rapport [0, 1]."""
+    t = _clamp(float(trust), 0.0, 1.0)
+    i = _clamp(float(intimacy), 0.0, 1.0)
+    f = _clamp(float(friction), 0.0, 1.0)
+    return round(_clamp(0.50 * t + 0.50 * i - 0.45 * f, 0.0, 1.0), 4)
+
+
+def _extract_pad_tuple(
+    raw: Any,
+    fallback: Tuple[float, float, float],
+) -> Tuple[float, float, float]:
+    if isinstance(raw, dict):
+        return (
+            _clamp(float(raw.get("pleasure", fallback[0])), -1.0, 1.0),
+            _clamp(float(raw.get("arousal", fallback[1])), -1.0, 1.0),
+            _clamp(float(raw.get("dominance", fallback[2])), -1.0, 1.0),
+        )
+    return fallback
+
+
+def _sanitize_trajectory(raw: Any) -> List[Dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, str]] = []
+    for item in raw[-TRAJECTORY_MAX_LEN:]:
+        if not isinstance(item, dict):
+            continue
+        tone = str(item.get("tone") or "").strip()[:32]
+        emotion = str(item.get("emotion") or "").strip()[:32]
+        trigger = str(item.get("trigger") or "").strip()[:32]
+        if tone or emotion:
+            out.append({
+                "tone": tone or _EMOTION_TO_TONE_KEY.get(emotion, "composed"),
+                "emotion": emotion or "neutral",
+                "trigger": trigger or "conversation",
+            })
+    return out[-TRAJECTORY_MAX_LEN:]
+
+
+def _extract_relational(state: Dict[str, Any]) -> Tuple[float, float, float]:
+    base_r = _clamp(float(state.get("rapport", 0.15)), 0.0, 1.0)
+    has_rel = ("trust" in state) or ("intimacy" in state) or ("friction" in state)
+    if has_rel:
+        t = _clamp(float(state.get("trust", min(1.0, base_r + 0.05))), 0.0, 1.0)
+        i = _clamp(float(state.get("intimacy", max(0.0, base_r - 0.05))), 0.0, 1.0)
+        f = _clamp(float(state.get("friction", 0.0)), 0.0, 1.0)
+        return (t, i, f)
+    # Legacy fallback: derive (trust, intimacy, friction=0) matching rapport exactly
+    t = _clamp(base_r + 0.05, 0.0, 1.0)
+    i = _clamp(base_r - 0.05, 0.0, 1.0)
+    return (t, i, 0.0)
 
 
 def rapport_tier(rapport: float) -> int:
@@ -204,21 +352,43 @@ def resolve_dominant_emotion(
 
 def _build_snapshot(
     persona_id: str,
-    pleasure: float,
-    arousal: float,
-    dominance: float,
-    rapport: float,
+    acute_pad: Tuple[float, float, float],
+    mood_pad: Tuple[float, float, float],
+    trust: float,
+    intimacy: float,
+    friction: float,
     last_emotion: str,
     tsundere_active: bool,
     updated_at: float,
+    trajectory: Optional[List[Dict[str, str]]] = None,
     lang: str = "pt",
+    rapport_override: Optional[float] = None,
 ) -> Dict[str, Any]:
-    p = round(_clamp(pleasure, -1.0, 1.0), 4)
-    a = round(_clamp(arousal, -1.0, 1.0), 4)
-    d = round(_clamp(dominance, -1.0, 1.0), 4)
-    r = round(_clamp(rapport, 0.0, 1.0), 4)
+    ap = round(_clamp(acute_pad[0], -1.0, 1.0), 4)
+    aa = round(_clamp(acute_pad[1], -1.0, 1.0), 4)
+    ad = round(_clamp(acute_pad[2], -1.0, 1.0), 4)
+
+    mp = round(_clamp(mood_pad[0], -1.0, 1.0), 4)
+    ma = round(_clamp(mood_pad[1], -1.0, 1.0), 4)
+    md = round(_clamp(mood_pad[2], -1.0, 1.0), 4)
+
+    p = round(_clamp(ACUTE_SURFACE_WEIGHT * ap + MOOD_SURFACE_WEIGHT * mp, -1.0, 1.0), 4)
+    a = round(_clamp(ACUTE_SURFACE_WEIGHT * aa + MOOD_SURFACE_WEIGHT * ma, -1.0, 1.0), 4)
+    d = round(_clamp(ACUTE_SURFACE_WEIGHT * ad + MOOD_SURFACE_WEIGHT * md, -1.0, 1.0), 4)
+
+    t = round(_clamp(trust, 0.0, 1.0), 4)
+    i = round(_clamp(intimacy, 0.0, 1.0), 4)
+    f = round(_clamp(friction, 0.0, 1.0), 4)
+    r = (
+        round(_clamp(rapport_override, 0.0, 1.0), 4)
+        if rapport_override is not None
+        else compute_rapport_from_relational(t, i, f)
+    )
+
     stage_key, stage_label = rapport_stage(r, lang=lang)
     dom = resolve_dominant_emotion(p, a, d, r, tsundere_active=tsundere_active)
+    clean_traj = _sanitize_trajectory(trajectory)
+
     return {
         "personaId": persona_id or "kurisu",
         "pleasure": p,
@@ -231,6 +401,13 @@ def _build_snapshot(
         "lastEmotion": last_emotion or "neutral",
         "tsundereActive": bool(tsundere_active),
         "updatedAt": float(updated_at),
+        # Additive ALMA 3-scale state (optional for legacy UI consumers)
+        "acutePad": {"pleasure": ap, "arousal": aa, "dominance": ad},
+        "moodPad": {"pleasure": mp, "arousal": ma, "dominance": md},
+        "trust": t,
+        "intimacy": i,
+        "friction": f,
+        "trajectory": clean_traj,
     }
 
 
@@ -241,17 +418,22 @@ def default_affect_state(
     lang: str = "pt",
 ) -> Dict[str, Any]:
     ts = float(now if now is not None else time.time())
-    init_rapport = min(0.45, round(0.15 + 0.04 * max(0, int(learned_count)), 4))
-    bp, ba, bd = get_persona_affect_profile(persona_id)["baseline"]
+    count = max(0, int(learned_count))
+    init_rapport = min(0.45, round(0.15 + 0.04 * count, 4))
+    init_trust = _clamp(init_rapport + 0.05, 0.0, 1.0)
+    init_intimacy = _clamp(init_rapport - 0.05, 0.0, 1.0)
+    baseline = get_persona_affect_profile(persona_id)["baseline"]
     return _build_snapshot(
         persona_id=persona_id,
-        pleasure=bp,
-        arousal=ba,
-        dominance=bd,
-        rapport=init_rapport,
+        acute_pad=baseline,
+        mood_pad=baseline,
+        trust=init_trust,
+        intimacy=init_intimacy,
+        friction=0.0,
         last_emotion="neutral",
         tsundere_active=False,
         updated_at=ts,
+        trajectory=[],
         lang=lang,
     )
 
@@ -261,39 +443,75 @@ def decay_affect(
     now: Optional[float] = None,
     lang: str = "pt",
 ) -> Dict[str, Any]:
-    """Applies homeostatic exponential decay toward the persona's baseline PAD."""
+    """Applies ALMA 3-scale exponential decay: acute (15m -> mood), mood (6h -> OCEAN baseline), relational."""
     ts = float(now if now is not None else time.time())
     prev_ts = float(state.get("updatedAt") or ts)
     dt_sec = max(0.0, ts - prev_ts)
     dt_hours = dt_sec / 3600.0
-    factor = 2.0 ** (-dt_hours / PAD_HALF_LIFE_HOURS) if dt_hours > 0.0 else 1.0
 
     pid = str(state.get("personaId") or "kurisu")
     profile = get_persona_affect_profile(pid)
     bp, ba, bd = profile["baseline"]
 
-    p = bp + (float(state.get("pleasure", bp)) - bp) * factor
-    a = ba + (float(state.get("arousal", ba)) - ba) * factor
-    d = bd + (float(state.get("dominance", bd)) - bd) * factor
+    surface_fallback = (
+        _clamp(float(state.get("pleasure", bp)), -1.0, 1.0),
+        _clamp(float(state.get("arousal", ba)), -1.0, 1.0),
+        _clamp(float(state.get("dominance", bd)), -1.0, 1.0),
+    )
+    mp_prev, ma_prev, md_prev = _extract_pad_tuple(state.get("moodPad"), surface_fallback)
+    ap_prev, aa_prev, ad_prev = _extract_pad_tuple(state.get("acutePad"), surface_fallback)
 
-    r = float(state.get("rapport", 0.15))
+    # Scale 2: Mood decays toward OCEAN personality baseline with 6 h half-life
+    mood_factor = 2.0 ** (-dt_hours / MOOD_HALF_LIFE_HOURS) if dt_hours > 0.0 else 1.0
+    mp = bp + (mp_prev - bp) * mood_factor
+    ma = ba + (ma_prev - ba) * mood_factor
+    md = bd + (md_prev - bd) * mood_factor
+
+    # Scale 1: Acute OCC emotion decays toward current mood with 15 min (0.25 h) half-life
+    acute_factor = 2.0 ** (-dt_hours / ACUTE_HALF_LIFE_HOURS) if dt_hours > 0.0 else 1.0
+    ap = mp + (ap_prev - mp) * acute_factor
+    aa = ma + (aa_prev - ma) * acute_factor
+    ad = md + (ad_prev - md) * acute_factor
+
+    # Scale 3: Relational vector (trust, intimacy, friction) evolves slowly
+    trust, intimacy, friction = _extract_relational(state)
+    if dt_hours > 0.0 and friction > 0.0:
+        friction = friction * (2.0 ** (-dt_hours / FRICTION_HALF_LIFE_HOURS))
+        if friction < 1e-4:
+            friction = 0.0
+
     dt_days = dt_sec / 86400.0
     if dt_days > RAPPORT_DECAY_GRACE_DAYS:
         excess_days = dt_days - RAPPORT_DECAY_GRACE_DAYS
-        r = max(0.10, r - 0.005 * excess_days)
+        dip = 0.005 * excess_days
+        # Keep cumulative relational floor corresponding to rapport >= 0.10
+        trust = max(0.15, trust - dip)
+        intimacy = max(0.05, intimacy - dip)
+
+    eff_p = ACUTE_SURFACE_WEIGHT * ap + MOOD_SURFACE_WEIGHT * mp
+    eff_a = ACUTE_SURFACE_WEIGHT * aa + MOOD_SURFACE_WEIGHT * ma
+    eff_d = ACUTE_SURFACE_WEIGHT * ad + MOOD_SURFACE_WEIGHT * md
+    r = compute_rapport_from_relational(trust, intimacy, friction)
 
     tsundere_active = bool(
-        profile["allow_ambivalence"] and r >= 0.45 and p >= 0.32 and a >= 0.35 and d <= 0.20
+        profile["allow_ambivalence"]
+        and friction <= FRICTION_GUARD_THRESHOLD
+        and r >= 0.45
+        and eff_p >= 0.25
+        and eff_a >= 0.35
+        and eff_d <= 0.20
     )
     return _build_snapshot(
         persona_id=pid,
-        pleasure=p,
-        arousal=a,
-        dominance=d,
-        rapport=r,
+        acute_pad=(ap, aa, ad),
+        mood_pad=(mp, ma, md),
+        trust=trust,
+        intimacy=intimacy,
+        friction=friction,
         last_emotion=str(state.get("lastEmotion") or "neutral"),
         tsundere_active=tsundere_active,
         updated_at=ts,
+        trajectory=_sanitize_trajectory(state.get("trajectory")),
         lang=lang,
     )
 
@@ -306,13 +524,14 @@ def update_affect(
     now: Optional[float] = None,
     lang: str = "pt",
 ) -> Dict[str, Any]:
-    """Updates 3D PAD + Rapport from user stimulus and reply emotion with smooth inertia."""
+    """Updates ALMA 3-scale state (acute OCC, mood alpha=0.28, relational vector + anti-flattery guard)."""
     ts = float(now if now is not None else time.time())
     decayed = decay_affect(state, now=ts, lang=lang)
-    p = float(decayed["pleasure"])
-    a = float(decayed["arousal"])
-    d = float(decayed["dominance"])
-    r = float(decayed["rapport"])
+
+    ap, aa, ad = _extract_pad_tuple(decayed.get("acutePad"), BASELINE_PAD)
+    mp, ma, md = _extract_pad_tuple(decayed.get("moodPad"), BASELINE_PAD)
+    trust, intimacy, friction = _extract_relational(decayed)
+    r_before = float(decayed["rapport"])
 
     pid = str(state.get("personaId") or "kurisu")
     profile = get_persona_affect_profile(pid)
@@ -320,81 +539,193 @@ def update_affect(
 
     msg = (user_message or "").strip()
     affection_hit = False
+    hostile_hit = False
+    flattery_guarded = False
+    trigger = "system" if is_system_event else "conversation"
+
     if msg and not is_system_event:
         if _HOSTILE_RE.search(msg):
-            p -= 0.28
-            a += 0.22
-            d += 0.10
-            r -= 0.05
+            hostile_hit = True
+            trigger = "hostile"
+            ap -= 0.28
+            aa += 0.22
+            ad += 0.10
+            friction = _clamp(friction + 0.28, 0.0, 1.0)
+            trust = _clamp(trust - 0.08, 0.0, 1.0)
+            intimacy = _clamp(intimacy - 0.03, 0.0, 1.0)
         if _TEASING_RE.search(msg):
-            p -= 0.08 * teasing_scale
-            a += 0.22 * teasing_scale
-            d += 0.06 * teasing_scale
-            # Playful banter strengthens rapport once familiarity exists
-            r += 0.015 if (r >= 0.35 or pid == "amadeus_real") else -0.015 * teasing_scale
+            if trigger == "conversation":
+                trigger = "teasing"
+            ap -= 0.08 * teasing_scale
+            aa += 0.22 * teasing_scale
+            ad += 0.06 * teasing_scale
+            if r_before >= 0.35 or pid == "amadeus_real":
+                intimacy = _clamp(intimacy + 0.02, 0.0, 1.0)
+                trust = _clamp(trust + 0.01, 0.0, 1.0)
+            else:
+                trust = _clamp(trust - 0.015 * teasing_scale, 0.0, 1.0)
+                friction = _clamp(friction + 0.04 * teasing_scale, 0.0, 1.0)
         if _AFFECTION_RE.search(msg):
             affection_hit = True
-            p += 0.22
-            a += 0.20 if profile["allow_ambivalence"] else 0.10
-            d -= 0.22 if profile["allow_ambivalence"] else 0.05
-            r += 0.035
+            if friction > FRICTION_GUARD_THRESHOLD:
+                # Anti-flattery rule: residual friction blocks instant forgiveness / sycophantic swing
+                flattery_guarded = True
+                trigger = "flattery_guarded"
+                ap += 0.22 * ANTI_FLATTERY_GAIN_MULT
+                aa += 0.06
+                trust = _clamp(trust + 0.035 * ANTI_FLATTERY_GAIN_MULT, 0.0, 1.0)
+                intimacy = _clamp(intimacy + 0.030 * ANTI_FLATTERY_GAIN_MULT, 0.0, 1.0)
+                friction = _clamp(friction - 0.06, 0.0, 1.0)
+            else:
+                if trigger == "conversation":
+                    trigger = "affection"
+                ap += 0.22
+                aa += 0.20 if profile["allow_ambivalence"] else 0.10
+                ad -= 0.22 if profile["allow_ambivalence"] else 0.05
+                trust = _clamp(trust + 0.035, 0.0, 1.0)
+                intimacy = _clamp(intimacy + 0.035, 0.0, 1.0)
+                friction = _clamp(friction - 0.08, 0.0, 1.0)
         if _SCIENCE_RE.search(msg):
-            p += 0.10
-            a += 0.06
-            d += 0.08
-            r += 0.02
+            if trigger == "conversation":
+                trigger = "science"
+            ap += 0.10
+            aa += 0.06
+            ad += 0.08
+            trust = _clamp(trust + 0.025, 0.0, 1.0)
+            intimacy = _clamp(intimacy + 0.015, 0.0, 1.0)
+            friction = _clamp(friction - 0.04, 0.0, 1.0)
         if _SAD_USER_RE.search(msg):
-            p -= 0.14
-            a -= 0.06
-            d -= 0.08
-            r += 0.025
+            if trigger == "conversation":
+                trigger = "empathy"
+            ap -= 0.14
+            aa -= 0.06
+            ad -= 0.08
+            trust = _clamp(trust + 0.025, 0.0, 1.0)
+            intimacy = _clamp(intimacy + 0.025, 0.0, 1.0)
+            friction = _clamp(friction - 0.03, 0.0, 1.0)
         if _EXISTENTIAL_RE.search(msg):
-            a -= 0.04
-            d += 0.04
-            r += 0.015
+            if trigger == "conversation":
+                trigger = "existential"
+            aa -= 0.04
+            ad += 0.04
+            trust = _clamp(trust + 0.015, 0.0, 1.0)
+            intimacy = _clamp(intimacy + 0.015, 0.0, 1.0)
         if _HUMOR_RE.search(msg):
-            p += 0.08
-            a += 0.05
-            r += 0.012
-        # Small baseline conversational rapport gain for genuine engagement
-        if not _HOSTILE_RE.search(msg) and len(msg) >= 12:
-            r += 0.008
+            if trigger == "conversation":
+                trigger = "humor"
+            mult = 0.5 if friction > FRICTION_GUARD_THRESHOLD else 1.0
+            ap += 0.08 * mult
+            aa += 0.05 * mult
+            trust = _clamp(trust + 0.010 * mult, 0.0, 1.0)
+            intimacy = _clamp(intimacy + 0.015 * mult, 0.0, 1.0)
+            friction = _clamp(friction - 0.03 * mult, 0.0, 1.0)
+        # Small baseline conversational gain for genuine non-hostile engagement
+        if not hostile_hit and len(msg) >= 12:
+            if friction > FRICTION_GUARD_THRESHOLD:
+                trust = _clamp(trust + 0.004, 0.0, 1.0)
+                friction = _clamp(friction - 0.02, 0.0, 1.0)
+            else:
+                trust = _clamp(trust + 0.008, 0.0, 1.0)
+                intimacy = _clamp(intimacy + 0.008, 0.0, 1.0)
 
     emo_key = (reply_emotion or "neutral").strip().lower()
     if emo_key not in EMOTION_PAD_VECTORS:
         emo_key = "neutral"
     ep, ea, ed = EMOTION_PAD_VECTORS[emo_key]
 
-    # Prevent sincere compliments from spiraling into an "annoyed" mood if the LLM replies sharply once
-    hostile_hit = bool(msg and not is_system_event and _HOSTILE_RE.search(msg))
-    if affection_hit and not hostile_hit and emo_key in ("annoyed", "stern", "disdain"):
+    # Prevent sincere compliments (without high friction) from spiraling into an "annoyed" mood
+    if affection_hit and not hostile_hit and not flattery_guarded and emo_key in ("annoyed", "stern", "disdain"):
         ep, ea, ed = EMOTION_PAD_VECTORS["blushing"]
         emo_key = "blushing"
 
-    # Inertia blend: 55% current decayed+stimulated state, 45% reply emotion anchor
-    p = _clamp(0.55 * p + 0.45 * ep, -1.0, 1.0)
-    a = _clamp(0.55 * a + 0.45 * ea, -1.0, 1.0)
-    d = _clamp(0.55 * d + 0.45 * ed, -1.0, 1.0)
-    r = _clamp(r, 0.0, 1.0)
+    # Scale 1: Acute OCC emotion blend (55% stimulated acute, 45% reply anchor)
+    ap = _clamp(0.55 * ap + 0.45 * ep, -1.0, 1.0)
+    aa = _clamp(0.55 * aa + 0.45 * ea, -1.0, 1.0)
+    ad = _clamp(0.55 * ad + 0.45 * ed, -1.0, 1.0)
 
-    # Subtle affective ambivalence (triggers even on early compliments so Kurisu blushes instead of turning cold)
+    # Scale 2: Mood inertia pull (alpha = 0.28 toward acute emotion)
+    mp = _clamp((1.0 - MOOD_INERTIA_ALPHA) * mp + MOOD_INERTIA_ALPHA * ap, -1.0, 1.0)
+    ma = _clamp((1.0 - MOOD_INERTIA_ALPHA) * ma + MOOD_INERTIA_ALPHA * aa, -1.0, 1.0)
+    md = _clamp((1.0 - MOOD_INERTIA_ALPHA) * md + MOOD_INERTIA_ALPHA * ad, -1.0, 1.0)
+
+    eff_p = ACUTE_SURFACE_WEIGHT * ap + MOOD_SURFACE_WEIGHT * mp
+    eff_a = ACUTE_SURFACE_WEIGHT * aa + MOOD_SURFACE_WEIGHT * ma
+    eff_d = ACUTE_SURFACE_WEIGHT * ad + MOOD_SURFACE_WEIGHT * md
+    r = compute_rapport_from_relational(trust, intimacy, friction)
+
     tsundere_active = bool(
         profile["allow_ambivalence"]
+        and friction <= FRICTION_GUARD_THRESHOLD
         and (
-            (affection_hit and not hostile_hit and r >= 0.15 and p >= 0.18)
-            or (r >= 0.45 and p >= 0.32 and a >= 0.35 and d <= 0.20)
+            (affection_hit and not hostile_hit and r >= 0.15 and eff_p >= 0.08)
+            or (r >= 0.45 and eff_p >= 0.25 and eff_a >= 0.35 and eff_d <= 0.20)
         )
     )
 
+    prev_traj = _sanitize_trajectory(decayed.get("trajectory"))
+    tone_key = "mildly_defensive" if flattery_guarded else _EMOTION_TO_TONE_KEY.get(emo_key, "composed")
+    new_traj = (prev_traj + [{"tone": tone_key, "emotion": emo_key, "trigger": trigger}])[-TRAJECTORY_MAX_LEN:]
+
     return _build_snapshot(
         persona_id=pid,
-        pleasure=p,
-        arousal=a,
-        dominance=d,
-        rapport=r,
+        acute_pad=(ap, aa, ad),
+        mood_pad=(mp, ma, md),
+        trust=trust,
+        intimacy=intimacy,
+        friction=friction,
         last_emotion=emo_key,
         tsundere_active=tsundere_active,
         updated_at=ts,
+        trajectory=new_traj,
+        lang=lang,
+    )
+
+
+def apply_external_mood_nudge(
+    state: Dict[str, Any],
+    emotion: str,
+    intensity: float = 0.6,
+    now: Optional[float] = None,
+    lang: str = "pt",
+) -> Dict[str, Any]:
+    """Applies a bounded external MCP mood nudge across acute PAD, mood inertia, and trajectory."""
+    ts = float(now if now is not None else time.time())
+    decayed = decay_affect(state, now=ts, lang=lang)
+    emo_key = (emotion or "neutral").strip().lower()
+    if emo_key not in EMOTION_PAD_VECTORS:
+        emo_key = "neutral"
+
+    alpha = _clamp(float(intensity), 0.1, 1.0)
+    blend = alpha * 0.65
+    tp, ta, td = EMOTION_PAD_VECTORS[emo_key]
+
+    ap, aa, ad = _extract_pad_tuple(decayed.get("acutePad"), BASELINE_PAD)
+    mp, ma, md = _extract_pad_tuple(decayed.get("moodPad"), BASELINE_PAD)
+    trust, intimacy, friction = _extract_relational(decayed)
+
+    ap = _clamp(ap * (1.0 - blend) + tp * blend, -1.0, 1.0)
+    aa = _clamp(aa * (1.0 - blend) + ta * blend, -1.0, 1.0)
+    ad = _clamp(ad * (1.0 - blend) + td * blend, -1.0, 1.0)
+
+    mp = _clamp((1.0 - MOOD_INERTIA_ALPHA) * mp + MOOD_INERTIA_ALPHA * ap, -1.0, 1.0)
+    ma = _clamp((1.0 - MOOD_INERTIA_ALPHA) * ma + MOOD_INERTIA_ALPHA * aa, -1.0, 1.0)
+    md = _clamp((1.0 - MOOD_INERTIA_ALPHA) * md + MOOD_INERTIA_ALPHA * ad, -1.0, 1.0)
+
+    prev_traj = _sanitize_trajectory(decayed.get("trajectory"))
+    tone_key = _EMOTION_TO_TONE_KEY.get(emo_key, "composed")
+    new_traj = (prev_traj + [{"tone": tone_key, "emotion": emo_key, "trigger": "external_mood"}])[-TRAJECTORY_MAX_LEN:]
+
+    return _build_snapshot(
+        persona_id=str(decayed.get("personaId") or "kurisu"),
+        acute_pad=(ap, aa, ad),
+        mood_pad=(mp, ma, md),
+        trust=trust,
+        intimacy=intimacy,
+        friction=friction,
+        last_emotion=emo_key,
+        tsundere_active=bool(decayed.get("tsundereActive", False)),
+        updated_at=ts,
+        trajectory=new_traj,
         lang=lang,
     )
 
@@ -411,16 +742,23 @@ def apply_consolidation_rapport(
         return decay_affect(state, now=now, lang=lang)
     ts = float(now if now is not None else time.time())
     decayed = decay_affect(state, now=ts, lang=lang)
-    new_r = _clamp(float(decayed["rapport"]) + 0.015 * count, 0.0, 1.0)
+    ap, aa, ad = _extract_pad_tuple(decayed.get("acutePad"), BASELINE_PAD)
+    mp, ma, md = _extract_pad_tuple(decayed.get("moodPad"), BASELINE_PAD)
+    trust, intimacy, friction = _extract_relational(decayed)
+    delta = 0.015 * count
+    trust = _clamp(trust + delta, 0.0, 1.0)
+    intimacy = _clamp(intimacy + delta, 0.0, 1.0)
     return _build_snapshot(
         persona_id=str(decayed.get("personaId") or "kurisu"),
-        pleasure=float(decayed["pleasure"]),
-        arousal=float(decayed["arousal"]),
-        dominance=float(decayed["dominance"]),
-        rapport=new_r,
+        acute_pad=(ap, aa, ad),
+        mood_pad=(mp, ma, md),
+        trust=trust,
+        intimacy=intimacy,
+        friction=friction,
         last_emotion=str(decayed.get("lastEmotion") or "neutral"),
         tsundere_active=bool(decayed.get("tsundereActive", False)),
         updated_at=ts,
+        trajectory=_sanitize_trajectory(decayed.get("trajectory")),
         lang=lang,
     )
 
@@ -445,42 +783,71 @@ def compute_mood_congruence_boost(
     return 0.0
 
 
+def _qualitative_trust_label(trust: float, lc: str) -> str:
+    if trust >= 0.70:
+        return {"en": "high trust", "ja": "高い信頼", "pt": "confiança alta"}.get(lc, "confiança alta")
+    if trust >= 0.40:
+        return {"en": "growing trust", "ja": "育ちつつある信頼", "pt": "confiança em construção"}.get(lc, "confiança em construção")
+    return {"en": "measured distance", "ja": "慎重な距離感", "pt": "reserva inicial"}.get(lc, "reserva inicial")
+
+
 def format_affect_prompt(state: Optional[Dict[str, Any]], lang: str = "pt") -> str:
-    """Formats a compact trilingual affective steering directive for the dynamic prompt suffix."""
+    """ZifaMem-hygienic trilingual affective directive: qualitative 3-turn trajectory, ZERO raw PAD/Rapport floats."""
     if not state:
         return ""
     lc = (lang or "pt").strip().lower()[:2]
+    if lc not in ("pt", "en", "ja"):
+        lc = "pt"
+
     p = float(state.get("pleasure", BASELINE_PLEASURE))
-    a = float(state.get("arousal", BASELINE_AROUSAL))
-    d = float(state.get("dominance", BASELINE_DOMINANCE))
     r = float(state.get("rapport", 0.15))
-    tier = rapport_tier(r)
+    trust, _intimacy, friction = _extract_relational(state)
     _, stage_lbl = rapport_stage(r, lang=lc)
     mood = str(state.get("dominantEmotion") or "neutral")
     tsundere = bool(state.get("tsundereActive", False))
     empathy_mode = p <= -0.25 or mood in ("worried", "sad", "holding_back_tears")
-    coords = f"P={p:+.2f} A={a:+.2f} D={d:+.2f} | Rapport={r:.2f} (Tier {tier}/3 — {stage_lbl}) | Mood={mood}"
+
+    tone_map = _TONE_LABELS[lc]
+    traj = _sanitize_trajectory(state.get("trajectory"))
+    if traj:
+        traj_str = " → ".join(tone_map.get(item["tone"], tone_map["composed"]) for item in traj)
+    else:
+        traj_str = tone_map.get(_EMOTION_TO_TONE_KEY.get(mood, "composed"), tone_map["composed"])
+
+    high_friction = friction > FRICTION_GUARD_THRESHOLD
+    trust_lbl = _qualitative_trust_label(trust, lc)
 
     if lc == "en":
-        if empathy_mode:
-            cue = " | Empathy mode: 0% irony, calm practical presence."
-        elif tsundere:
-            cue = " | Subtle self-consciousness: brief dry composure with genuine warmth (no clichés)."
+        cues: List[str] = []
+        if high_friction:
+            cues.append("Residual friction: keep dry reserve, no instant forgiveness")
         else:
-            cue = ""
-        return f"[AFFECTIVE STATE — PAD + RAPPORT]: {coords}{cue}"
+            cues.append(f"Posture: {trust_lbl}")
+        if empathy_mode:
+            cues.append("Empathy mode: zero irony, calm practical presence")
+        elif tsundere and not high_friction:
+            cues.append("Subtle self-consciousness: brief dry composure with genuine warmth (no clichés)")
+        return f"[AFFECTIVE STATE — TRAJECTORY]: {stage_lbl} | Trend: {traj_str} | {' | '.join(cues)}."
+
     if lc == "ja":
-        if empathy_mode:
-            cue = " | 共感優先: 皮肉0%、落ち着いた実用的な寄り添い。"
-        elif tsundere:
-            cue = " | 控えめな照れ: 親愛と理知的な落ち着きを同居させる（誇張禁止）。"
+        cues = []
+        if high_friction:
+            cues.append("摩擦残存: 乾いた距離感を保ち、即座に許さない")
         else:
-            cue = ""
-        return f"[感情状態 — PAD + 親密度]: {coords}{cue}"
-    if empathy_mode:
-        cue = " | Modo empático: 0% ironia, presença calma e prática."
-    elif tsundere:
-        cue = " | Contenção afetiva sutil: carinho genuíno com ironia seca ou sobriedade (sem caricatura)."
+            cues.append(f"距離感: {trust_lbl}")
+        if empathy_mode:
+            cues.append("共感優先: 皮肉なし、落ち着いた実用的な寄り添い")
+        elif tsundere and not high_friction:
+            cues.append("控えめな照れ: 親愛と理知的な落ち着きを同居させる（誇張禁止）")
+        return f"[感情状態 — 推移]: {stage_lbl} | 推移: {traj_str} | {' | '.join(cues)}。"
+
+    cues = []
+    if high_friction:
+        cues.append("Atrito residual: manter reserva seca, sem perdão instantâneo")
     else:
-        cue = ""
-    return f"[ESTADO AFETIVO — PAD + RAPPORT]: {coords}{cue}"
+        cues.append(f"Postura: {trust_lbl}")
+    if empathy_mode:
+        cues.append("Modo empático: zero ironia, presença calma e prática")
+    elif tsundere and not high_friction:
+        cues.append("Contenção afetiva sutil: carinho genuíno com ironia seca ou sobriedade (sem caricatura)")
+    return f"[ESTADO AFETIVO — TRAJETÓRIA]: {stage_lbl} | Tendência: {traj_str} | {' | '.join(cues)}."

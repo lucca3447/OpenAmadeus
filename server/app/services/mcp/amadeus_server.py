@@ -29,7 +29,7 @@ import unicodedata
 from urllib.parse import urlparse
 
 from app.core import config
-from app.services.affect_engine import EMOTION_PAD_VECTORS, _clamp
+from app.services.affect_engine import EMOTION_PAD_VECTORS, _clamp, apply_external_mood_nudge
 from app.services.persona_service import resolve_persona_id
 
 MIN_MCP_VERSION = (2, 3, 0)
@@ -314,17 +314,9 @@ def handle_set_mood(
 
     clean_reason = sanitize_external_text(reason or "", REASON_MAX_CHARS)
     pid = resolve_persona_id(persona_id)
-    target_p, target_a, target_d = EMOTION_PAD_VECTORS[clean_emotion]
-    blend = alpha * 0.65
 
     def _nudge(cur: Dict[str, Any]) -> Dict[str, Any]:
-        nxt = dict(cur)
-        nxt["pleasure"] = _clamp(float(cur.get("pleasure", 0.0)) * (1.0 - blend) + target_p * blend, -1.0, 1.0)
-        nxt["arousal"] = _clamp(float(cur.get("arousal", 0.0)) * (1.0 - blend) + target_a * blend, -1.0, 1.0)
-        nxt["dominance"] = _clamp(float(cur.get("dominance", 0.0)) * (1.0 - blend) + target_d * blend, -1.0, 1.0)
-        nxt["lastEmotion"] = clean_emotion
-        nxt["updatedAt"] = time.time()
-        return nxt
+        return apply_external_mood_nudge(cur, clean_emotion, intensity=alpha, now=time.time())
 
     store.refresh_affect_cache(pid)
     updated_affect = store.update_affect_state(pid, _nudge)

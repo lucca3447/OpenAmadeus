@@ -256,9 +256,42 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             rapport REAL NOT NULL,
             last_emotion TEXT DEFAULT 'neutral',
             tsundere_active INTEGER DEFAULT 0,
-            updated_at REAL NOT NULL
+            updated_at REAL NOT NULL,
+            mood_pleasure REAL,
+            mood_arousal REAL,
+            mood_dominance REAL,
+            trust REAL NOT NULL DEFAULT 0.25,
+            intimacy REAL NOT NULL DEFAULT 0.15,
+            friction REAL NOT NULL DEFAULT 0.0,
+            trajectory_json TEXT NOT NULL DEFAULT '[]'
         )
     """)
+    cursor.execute("PRAGMA table_info(affect_state)")
+    affect_cols = {row[1] for row in cursor.fetchall()}
+    for col_name, col_ddl in (
+        ("mood_pleasure", "REAL"),
+        ("mood_arousal", "REAL"),
+        ("mood_dominance", "REAL"),
+        ("trust", "REAL NOT NULL DEFAULT 0.25"),
+        ("intimacy", "REAL NOT NULL DEFAULT 0.15"),
+        ("friction", "REAL NOT NULL DEFAULT 0.0"),
+        ("trajectory_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if col_name not in affect_cols:
+            cursor.execute(f"ALTER TABLE affect_state ADD COLUMN {col_name} {col_ddl}")
+    cursor.execute(
+        """
+        UPDATE affect_state
+        SET mood_pleasure = pleasure,
+            mood_arousal = arousal,
+            mood_dominance = dominance,
+            trust = MIN(1.0, MAX(0.0, rapport + 0.05)),
+            intimacy = MIN(1.0, MAX(0.0, rapport - 0.05)),
+            friction = COALESCE(friction, 0.0),
+            trajectory_json = COALESCE(NULLIF(TRIM(trajectory_json), ''), '[]')
+        WHERE mood_pleasure IS NULL OR mood_arousal IS NULL OR mood_dominance IS NULL
+        """
+    )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS external_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

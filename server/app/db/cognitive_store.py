@@ -1,5 +1,6 @@
 """RAM-resident Shared Core Memory, Per-Persona Diary Memory & 3D PAD + Rapport mixin for MemoryStore."""
 
+import json
 import re
 import sqlite3
 import time
@@ -12,7 +13,13 @@ from app.core.config import (
     PERSONA_MEMORY_BLOCK_KEYS,
     SHARED_CORE_MEMORY_KEYS,
 )
-from app.services.affect_engine import decay_affect, default_affect_state
+from app.services.affect_engine import (
+    BASELINE_AROUSAL,
+    BASELINE_DOMINANCE,
+    BASELINE_PLEASURE,
+    decay_affect,
+    default_affect_state,
+)
 from app.services.persona_service import resolve_persona_id
 
 
@@ -250,7 +257,8 @@ class CognitiveStateMixin:
 
     def _hydrate_affect_cache(self, conn: sqlite3.Connection) -> None:
         rows = conn.execute(
-            "SELECT persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at "
+            "SELECT persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at, "
+            "mood_pleasure, mood_arousal, mood_dominance, trust, intimacy, friction, trajectory_json "
             "FROM affect_state"
         ).fetchall()
         learned_counts_rows = conn.execute(
@@ -261,12 +269,34 @@ class CognitiveStateMixin:
         loaded: Dict[str, Dict[str, Any]] = {}
         for row in rows:
             pid = resolve_persona_id(str(row[0] or DEFAULT_PERSONA_ID))
+            pleasure = float(row[1])
+            arousal = float(row[2])
+            dominance = float(row[3])
+            rapport = float(row[4])
+            mp = float(row[8]) if row[8] is not None else pleasure
+            ma = float(row[9]) if row[9] is not None else arousal
+            md = float(row[10]) if row[10] is not None else dominance
+            trust = float(row[11]) if row[11] is not None else min(1.0, max(0.0, rapport + 0.05))
+            intimacy = float(row[12]) if row[12] is not None else min(1.0, max(0.0, rapport - 0.05))
+            friction = float(row[13]) if row[13] is not None else 0.0
+            try:
+                traj_raw = json.loads(row[14]) if row[14] else []
+            except Exception:
+                traj_raw = []
+            trajectory = traj_raw if isinstance(traj_raw, list) else []
+
             loaded[pid] = {
                 "personaId": pid,
-                "pleasure": float(row[1]),
-                "arousal": float(row[2]),
-                "dominance": float(row[3]),
-                "rapport": float(row[4]),
+                "pleasure": pleasure,
+                "arousal": arousal,
+                "dominance": dominance,
+                "acutePad": {"pleasure": pleasure, "arousal": arousal, "dominance": dominance},
+                "moodPad": {"pleasure": mp, "arousal": ma, "dominance": md},
+                "rapport": rapport,
+                "trust": trust,
+                "intimacy": intimacy,
+                "friction": friction,
+                "trajectory": trajectory,
                 "lastEmotion": str(row[5] or "neutral"),
                 "tsundereActive": bool(row[6]),
                 "updatedAt": float(row[7] or time.time()),
@@ -285,7 +315,7 @@ class CognitiveStateMixin:
         now: Optional[float] = None,
         lang: str = "pt",
     ) -> Dict[str, Any]:
-        """Reads PAD + Rapport strictly from RAM (0 ms SQLite I/O) and applies homeostatic decay."""
+        """Reads ALMA 3-scale PAD + relational state strictly from RAM (0 ms SQLite I/O) and applies decay."""
         pid = resolve_persona_id(persona_id)
         with self._affect_lock:
             raw = self._affect_cache.get(pid)
@@ -294,22 +324,51 @@ class CognitiveStateMixin:
 
     def _persist_affect_locked(self, pid: str, state: Dict[str, Any], lang: str = "pt") -> Dict[str, Any]:
         now = float(state.get("updatedAt") or time.time())
+        normalized = decay_affect(
+            {**state, "personaId": pid, "updatedAt": now},
+            now=now,
+            lang=lang,
+        )
+        acute_pad = normalized.get("acutePad") or {
+            "pleasure": float(normalized.get("pleasure", BASELINE_PLEASURE)),
+            "arousal": float(normalized.get("arousal", BASELINE_AROUSAL)),
+            "dominance": float(normalized.get("dominance", BASELINE_DOMINANCE)),
+        }
+        mood_pad = normalized.get("moodPad") or dict(acute_pad)
+        trajectory = normalized.get("trajectory") if isinstance(normalized.get("trajectory"), list) else []
+        trajectory_json = json.dumps(trajectory, ensure_ascii=False)
+
         record = {
             "personaId": pid,
-            "pleasure": float(state.get("pleasure", 0.14)),
-            "arousal": float(state.get("arousal", -0.05)),
-            "dominance": float(state.get("dominance", 0.22)),
-            "rapport": float(state.get("rapport", 0.15)),
-            "lastEmotion": str(state.get("lastEmotion") or "neutral"),
-            "tsundereActive": bool(state.get("tsundereActive", False)),
+            "pleasure": float(normalized["pleasure"]),
+            "arousal": float(normalized["arousal"]),
+            "dominance": float(normalized["dominance"]),
+            "acutePad": {
+                "pleasure": float(acute_pad["pleasure"]),
+                "arousal": float(acute_pad["arousal"]),
+                "dominance": float(acute_pad["dominance"]),
+            },
+            "moodPad": {
+                "pleasure": float(mood_pad["pleasure"]),
+                "arousal": float(mood_pad["arousal"]),
+                "dominance": float(mood_pad["dominance"]),
+            },
+            "rapport": float(normalized["rapport"]),
+            "trust": float(normalized["trust"]),
+            "intimacy": float(normalized["intimacy"]),
+            "friction": float(normalized["friction"]),
+            "trajectory": list(trajectory),
+            "lastEmotion": str(normalized.get("lastEmotion") or "neutral"),
+            "tsundereActive": bool(normalized.get("tsundereActive", False)),
             "updatedAt": now,
         }
         with self._conn() as conn:
             conn.execute(
                 """
                 INSERT INTO affect_state (
-                    persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    persona_id, pleasure, arousal, dominance, rapport, last_emotion, tsundere_active, updated_at,
+                    mood_pleasure, mood_arousal, mood_dominance, trust, intimacy, friction, trajectory_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(persona_id) DO UPDATE SET
                     pleasure = excluded.pleasure,
                     arousal = excluded.arousal,
@@ -317,7 +376,14 @@ class CognitiveStateMixin:
                     rapport = excluded.rapport,
                     last_emotion = excluded.last_emotion,
                     tsundere_active = excluded.tsundere_active,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    mood_pleasure = excluded.mood_pleasure,
+                    mood_arousal = excluded.mood_arousal,
+                    mood_dominance = excluded.mood_dominance,
+                    trust = excluded.trust,
+                    intimacy = excluded.intimacy,
+                    friction = excluded.friction,
+                    trajectory_json = excluded.trajectory_json
                 """,
                 (
                     pid,
@@ -328,6 +394,13 @@ class CognitiveStateMixin:
                     record["lastEmotion"],
                     1 if record["tsundereActive"] else 0,
                     record["updatedAt"],
+                    record["moodPad"]["pleasure"],
+                    record["moodPad"]["arousal"],
+                    record["moodPad"]["dominance"],
+                    record["trust"],
+                    record["intimacy"],
+                    record["friction"],
+                    trajectory_json,
                 ),
             )
             conn.commit()
@@ -340,7 +413,7 @@ class CognitiveStateMixin:
         persona_id: str = DEFAULT_PERSONA_ID,
         lang: str = "pt",
     ) -> Dict[str, Any]:
-        """Persists updated PAD + Rapport to SQLite and refreshes RAM cache under lock."""
+        """Persists updated ALMA state to SQLite and refreshes RAM cache under lock."""
         pid = resolve_persona_id(persona_id or str(state.get("personaId") or DEFAULT_PERSONA_ID))
         with self._affect_lock:
             return self._persist_affect_locked(pid, state, lang=lang)
@@ -353,7 +426,7 @@ class CognitiveStateMixin:
         now: Optional[float] = None,
         lang: str = "pt",
     ) -> Dict[str, Any]:
-        """Atomically reads, transforms, persists, and caches PAD + Rapport under _affect_lock."""
+        """Atomically reads, transforms, persists, and caches ALMA state under _affect_lock."""
         pid = resolve_persona_id(persona_id)
         with self._affect_lock:
             raw = self._affect_cache.get(pid)
@@ -368,12 +441,15 @@ class CognitiveStateMixin:
         reset_rapport: bool = False,
         lang: str = "pt",
     ) -> Dict[str, Any]:
-        """Resets PAD coordinates to persona baseline while optionally preserving cumulative rapport."""
+        """Resets acute/mood PAD coordinates to OCEAN baseline while optionally preserving relational state."""
         pid = resolve_persona_id(persona_id)
 
         def _reset(current: Dict[str, Any]) -> Dict[str, Any]:
             fresh = default_affect_state(learned_count=0, persona_id=pid, lang=lang)
             if not reset_rapport:
+                fresh["trust"] = float(current.get("trust", fresh["trust"]))
+                fresh["intimacy"] = float(current.get("intimacy", fresh["intimacy"]))
+                fresh["friction"] = float(current.get("friction", fresh["friction"]))
                 fresh["rapport"] = float(current.get("rapport", fresh["rapport"]))
             return fresh
 

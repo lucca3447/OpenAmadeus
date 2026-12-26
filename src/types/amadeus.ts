@@ -168,6 +168,12 @@ export interface MemoryItem {
   emotionalIntensity?: number;
 }
 
+export interface AffectTrajectoryEntry {
+  tone: string;
+  emotion: string;
+  trigger: string;
+}
+
 export interface AffectState {
   personaId: string;
   pleasure: number;
@@ -180,6 +186,10 @@ export interface AffectState {
   lastEmotion: Emotion;
   tsundereActive: boolean;
   updatedAt: number;
+  trust?: number;
+  intimacy?: number;
+  friction?: number;
+  trajectory?: AffectTrajectoryEntry[];
 }
 
 export interface CoreMemoryBlock {
