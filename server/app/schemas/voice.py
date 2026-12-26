@@ -53,6 +53,8 @@ class VoiceEngineStatus(BaseModel):
     active_engine: str
     smart_turn_available: bool = False
     local_stt_engines: Optional[dict] = None
+    wake_word_available: bool = False
+    wake_word_backend: str = "fallback_text"
 
 
 class TurnCheckResponse(BaseModel):

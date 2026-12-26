@@ -417,6 +417,79 @@ class TestVoiceDuplexWebSocket(unittest.TestCase):
             ["Ei Amadeus, pergunta pra Kurisu e Okabe sobre ChromaDB"],
         )
 
+    def test_wake_standby_never_holds_voice_busy_and_triggers_cleanly(self):
+        from app.services.wake_word_service import WakeDetection, WakeStreamSession
+
+        fake_session = WakeStreamSession(
+            phrases=("amadeus", "kurisu"),
+            active_phrases=("amadeus", "kurisu"),
+            media_calibrated=False,
+            generation=1,
+            stream=object(),
+        )
+        busy_during_feed = []
+
+        def _fake_feed(sess, data, *, media_playing=False):
+            busy_during_feed.append(world_state_buffer.is_voice_busy())
+            if len(busy_during_feed) == 2:
+                return WakeDetection(
+                    keyword="AMADEUS",
+                    raw_phrase="amadeus",
+                    backend="sherpa_kws",
+                    media_calibrated=bool(media_playing),
+                    timestamp=1234.5,
+                )
+            return None
+
+        pcm_frame = b"\x10\x00" * 512
+        with patch.object(voice_duplex, "_is_loopback_host", return_value=True), \
+             patch.object(voice_duplex.wake_word_service, "is_available", return_value=True), \
+             patch.object(voice_duplex.wake_word_service, "create_stream_session", return_value=fake_session), \
+             patch.object(voice_duplex.wake_word_service, "feed_pcm16", side_effect=_fake_feed), \
+             patch.object(voice_duplex.wake_word_service, "close_stream_session") as mock_close:
+            with self.client.websocket_connect("/api/voice/ws") as ws:
+                ws.send_json({
+                    "type": "session.config",
+                    "sessionId": "s_wake",
+                    "personaId": "amadeus_kurisu",
+                    "wakeWordEnabled": True,
+                    "wakeWordPhrases": "amadeus, kurisu",
+                    "wakeWordWindowSec": 15,
+                })
+                cfg_ack = ws.receive_json()
+                self.assertEqual(cfg_ack["type"], "session.configured")
+                self.assertTrue(cfg_ack["wakeWord"]["active"])
+                self.assertEqual(cfg_ack["wakeWord"]["backend"], "sherpa_kws")
+
+                ws.send_json({"type": "wake.standby", "active": True})
+                sb_ack = ws.receive_json()
+                self.assertEqual(sb_ack["type"], "wake.standby.ack")
+                self.assertTrue(sb_ack["active"])
+                self.assertFalse(world_state_buffer.is_voice_busy())
+
+                # Frame 1: no match, voice_busy MUST remain False
+                ws.send_bytes(pcm_frame)
+                # Frame 2: match triggers wake.triggered while voice_busy remained False during standby
+                ws.send_bytes(pcm_frame)
+                trig = ws.receive_json()
+                self.assertEqual(trig["type"], "wake.triggered")
+                self.assertEqual(trig["keyword"], "AMADEUS")
+                self.assertEqual(trig["rawPhrase"], "amadeus")
+                self.assertEqual(trig["backend"], "sherpa_kws")
+                self.assertEqual(trig["windowSec"], 15)
+                self.assertFalse(world_state_buffer.is_voice_busy())
+
+                # Subsequent vad.speech transitions cleanly to utterance mode and acquires voice_busy
+                ws.send_json({"type": "vad.speech", "turnSeq": 1})
+                ws.send_bytes(pcm_frame)
+                ws.send_json({"type": "turn.cancel", "turnSeq": 1})
+                cancel_ack = ws.receive_json()
+                self.assertEqual(cancel_ack["type"], "turn.cancelled")
+
+            self.assertEqual(busy_during_feed, [False, False])
+            self.assertFalse(world_state_buffer.is_voice_busy())
+            mock_close.assert_called()
+
 
 if __name__ == "__main__":
     unittest.main()

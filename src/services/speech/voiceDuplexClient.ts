@@ -15,6 +15,25 @@ export interface VoiceDuplexSessionConfig {
   smartTurnEnabled?: boolean;
   canonicalVoice?: boolean;
   mediaPlaying?: boolean;
+  wakeWordEnabled?: boolean;
+  wakeWordPhrases?: string;
+  wakeWordWindowSec?: number;
+}
+
+export interface VoiceWakeStatus {
+  available: boolean;
+  active: boolean;
+  backend: 'sherpa_kws' | 'fallback_text' | string;
+  activePhrases: string[];
+}
+
+export interface VoiceWakeTriggeredEvent {
+  keyword: string;
+  rawPhrase: string;
+  backend: string;
+  windowSec: number;
+  mediaCalibrated: boolean;
+  ts?: number;
 }
 
 export interface VoiceTurnDecision {
@@ -128,6 +147,14 @@ export class VoiceDuplexClient {
   private onBackchannelCb: ((ev: VoiceBackchannelEvent) => void) | null = null;
   private onPartialCb: ((text: string, turnSeq: number) => void) | null = null;
   private onConnectionCb: ((connected: boolean) => void) | null = null;
+  private onWakeTriggeredCb: ((ev: VoiceWakeTriggeredEvent) => void) | null = null;
+  private wakeStatus: VoiceWakeStatus = {
+    available: false,
+    active: false,
+    backend: 'fallback_text',
+    activePhrases: [],
+  };
+  private wakeStandbyActive = false;
 
   constructor(
     backendHttpUrl = 'http://127.0.0.1:8000',
@@ -159,6 +186,45 @@ export class VoiceDuplexClient {
 
   setConnectionListener(cb: ((connected: boolean) => void) | null): void {
     this.onConnectionCb = cb;
+  }
+
+  setWakeTriggeredListener(cb: ((ev: VoiceWakeTriggeredEvent) => void) | null): void {
+    this.onWakeTriggeredCb = cb;
+  }
+
+  getWakeStatus(): VoiceWakeStatus {
+    return this.wakeStatus;
+  }
+
+  isLocalKwsActive(): boolean {
+    return this.isConnected() && this.wakeStatus.active && this.wakeStatus.backend === 'sherpa_kws';
+  }
+
+  setWakeStandby(active: boolean): boolean {
+    if (!this.isConnected()) {
+      this.wakeStandbyActive = false;
+      return false;
+    }
+    if (active && !this.isLocalKwsActive()) {
+      this.wakeStandbyActive = false;
+      return false;
+    }
+    if (this.wakeStandbyActive === active) {
+      return true;
+    }
+    const sent = this.sendJson({ type: 'wake.standby', active });
+    if (sent) {
+      this.wakeStandbyActive = active;
+    }
+    return sent;
+  }
+
+  sendWakeStandbyFrame(frame: Float32Array | Int16Array | Uint8Array): boolean {
+    if (!this.isLocalKwsActive()) return false;
+    if (!this.wakeStandbyActive && !this.setWakeStandby(true)) {
+      return false;
+    }
+    return this.sendAudioFrame(frame);
   }
 
   connect(): void {
@@ -196,6 +262,8 @@ export class VoiceDuplexClient {
         if (this.ws !== sock) return;
         this.ws = null;
         this.seededTurnSeq = 0;
+        this.wakeStandbyActive = false;
+        this.wakeStatus = { available: false, active: false, backend: 'fallback_text', activePhrases: [] };
         this.failPendingOperations('Voice WebSocket disconnected');
         this.onConnectionCb?.(false);
         if (this.wantConnected) {
@@ -217,6 +285,8 @@ export class VoiceDuplexClient {
     const sock = this.ws;
     this.ws = null;
     this.seededTurnSeq = 0;
+    this.wakeStandbyActive = false;
+    this.wakeStatus = { available: false, active: false, backend: 'fallback_text', activePhrases: [] };
     this.failPendingOperations('Voice WebSocket closed');
     if (sock) {
       try {
@@ -244,6 +314,7 @@ export class VoiceDuplexClient {
       this.latestTurnSeq = turnSeq;
     }
     this.seededTurnSeq = 0;
+    this.wakeStandbyActive = false;
     this.cancelPendingTurnCheck();
     if (!this.sendJson({ type: 'vad.speech', turnSeq })) {
       return false;
@@ -389,6 +460,7 @@ export class VoiceDuplexClient {
     const seq = payload.turnSeq ?? this.latestTurnSeq;
     this.latestTurnSeq = Math.max(this.latestTurnSeq, seq) + 1;
     this.seededTurnSeq = 0;
+    this.wakeStandbyActive = false;
     this.cancelPendingTurnCheck();
     this.clearPendingCommit(false);
     return this.sendJson({
@@ -406,6 +478,7 @@ export class VoiceDuplexClient {
     const seq = turnSeq ?? this.latestTurnSeq;
     this.latestTurnSeq = Math.max(this.latestTurnSeq, seq) + 1;
     this.seededTurnSeq = 0;
+    this.wakeStandbyActive = false;
     this.cancelPendingTurnCheck();
     this.clearPendingCommit(false);
     return this.sendJson({ type: 'turn.cancel', turnSeq: seq });
@@ -434,6 +507,40 @@ export class VoiceDuplexClient {
     const msgSeq = typeof msg.turnSeq === 'number' ? msg.turnSeq : null;
     // Ignore late events from obsolete turnSeq values
     if (msgSeq !== null && msgSeq < this.latestTurnSeq) {
+      return;
+    }
+
+    if (mtype === 'session.configured') {
+      const ww = msg.wakeWord && typeof msg.wakeWord === 'object' ? (msg.wakeWord as Record<string, unknown>) : null;
+      if (ww) {
+        this.wakeStatus = {
+          available: Boolean(ww.available),
+          active: Boolean(ww.active),
+          backend: typeof ww.backend === 'string' ? ww.backend : 'fallback_text',
+          activePhrases: Array.isArray(ww.activePhrases) ? ww.activePhrases.map(String) : [],
+        };
+        if (!this.wakeStatus.active) {
+          this.wakeStandbyActive = false;
+        }
+      }
+      return;
+    }
+
+    if (mtype === 'wake.standby.ack') {
+      this.wakeStandbyActive = Boolean(msg.active);
+      return;
+    }
+
+    if (mtype === 'wake.triggered') {
+      this.wakeStandbyActive = false;
+      this.onWakeTriggeredCb?.({
+        keyword: String(msg.keyword || ''),
+        rawPhrase: String(msg.rawPhrase || msg.keyword || ''),
+        backend: String(msg.backend || 'sherpa_kws'),
+        windowSec: typeof msg.windowSec === 'number' ? msg.windowSec : 15,
+        mediaCalibrated: Boolean(msg.mediaCalibrated),
+        ts: typeof msg.ts === 'number' ? msg.ts : undefined,
+      });
       return;
     }
 

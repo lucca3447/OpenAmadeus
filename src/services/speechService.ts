@@ -27,6 +27,8 @@ import {
   type VoiceBargeInPayload,
   type VoiceChatStreamHandlers,
   type VoiceDuplexSessionConfig,
+  type VoiceWakeStatus,
+  type VoiceWakeTriggeredEvent,
   type VoiceSttFinalEvent,
   type VoiceTurnDecision,
 } from './speech/voiceDuplexClient';
@@ -65,6 +67,8 @@ export type {
   VoiceChatStreamHandlers,
   VoiceDuplexMicBridge,
   VoiceDuplexSessionConfig,
+  VoiceWakeStatus,
+  VoiceWakeTriggeredEvent,
   VoiceSttFinalEvent,
   VoiceTurnDecision,
 };
@@ -127,6 +131,10 @@ export class SpeechService {
 
   static setDuplexBridge(bridge: VoiceDuplexMicBridge | null): void {
     micCapture.setDuplexBridge(bridge);
+  }
+
+  static handleLocalWakeTriggered(ev: VoiceWakeTriggeredEvent): void {
+    micCapture.handleLocalWakeTriggered(ev);
   }
 
   static getVoiceDuplexClient(): VoiceDuplexClient {

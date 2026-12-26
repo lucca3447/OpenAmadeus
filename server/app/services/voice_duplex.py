@@ -29,6 +29,7 @@ from app.services.turn_detector import (
     smart_turn_detector,
 )
 from app.services.vision.world_state import world_state_buffer
+from app.services.wake_word_service import WakeStreamSession, wake_word_service
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,14 @@ class VoiceDuplexSession:
         self.smart_turn_enabled: bool = True
         self.canonical_voice: bool = False
         self.media_playing_hint: bool = False
+        self.wake_word_enabled: bool = False
+        self.wake_word_phrases: str = "amadeus, kurisu"
+        self.wake_word_window_sec: int = 15
+
+        # Explicit audio stream state: standby NEVER acquires voice_busy
+        self._audio_mode: str = "idle"  # "idle" | "wake_standby" | "utterance"
+        self._wake_stream: Optional[WakeStreamSession] = None
+        self._wake_active_phrases: tuple[str, ...] = ()
 
         # Active utterance / turn state
         self._turn_seq: int = 0
@@ -231,6 +240,50 @@ class VoiceDuplexSession:
         except Exception as exc:
             logger.debug("[VoiceWS] speculative partial error (non-fatal): %s", exc)
 
+    def _reset_wake_stream(self) -> None:
+        if self._wake_stream is not None:
+            wake_word_service.close_stream_session(self._wake_stream)
+            self._wake_stream = None
+        self._wake_active_phrases = ()
+
+    def _configure_wake_stream(self) -> Dict[str, Any]:
+        self._reset_wake_stream()
+        avail = wake_word_service.is_available()
+        if not self.wake_word_enabled or not avail:
+            if self._audio_mode == "wake_standby":
+                self._audio_mode = "idle"
+            return {
+                "available": avail,
+                "active": False,
+                "backend": wake_word_service.backend.backend_name if avail else "fallback_text",
+                "activePhrases": [],
+            }
+
+        media_playing = bool(self.media_playing_hint) or is_media_playing_cached()
+        stream = wake_word_service.create_stream_session(
+            self.wake_word_phrases,
+            persona_id=self.persona_id,
+            media_playing=media_playing,
+        )
+        if stream is None:
+            if self._audio_mode == "wake_standby":
+                self._audio_mode = "idle"
+            return {
+                "available": avail,
+                "active": False,
+                "backend": "fallback_text",
+                "activePhrases": [],
+            }
+
+        self._wake_stream = stream
+        self._wake_active_phrases = stream.active_phrases
+        return {
+            "available": True,
+            "active": True,
+            "backend": wake_word_service.backend.backend_name,
+            "activePhrases": list(stream.active_phrases),
+        }
+
     async def _handle_binary(self, data: bytes) -> None:
         if len(data) > WS_MAX_BINARY_FRAME_BYTES:
             await self.send_json(
@@ -244,6 +297,33 @@ class VoiceDuplexSession:
             raise WebSocketDisconnect(code=1009)
         if not data:
             return
+
+        if self._audio_mode == "wake_standby":
+            # Critical invariant: wake-word standby NEVER acquires voice_busy or buffers STT audio
+            if self._wake_stream is None:
+                return
+            media_playing = bool(self.media_playing_hint) or is_media_playing_cached()
+            detection = await asyncio.to_thread(
+                wake_word_service.feed_pcm16,
+                self._wake_stream,
+                data,
+                media_playing=media_playing,
+            )
+            if detection is not None and self._audio_mode == "wake_standby":
+                self._audio_mode = "idle"
+                await self.send_json(
+                    {
+                        "type": "wake.triggered",
+                        "keyword": detection.keyword,
+                        "rawPhrase": detection.raw_phrase,
+                        "backend": detection.backend,
+                        "windowSec": self.wake_word_window_sec,
+                        "mediaCalibrated": detection.media_calibrated,
+                        "ts": detection.timestamp,
+                    }
+                )
+            return
+
         if self._voice_busy_token is None:
             self._acquire_voice_busy(reason="ws_speech", ttl_sec=15.0)
         self._audio_buf.extend(data)
@@ -253,10 +333,14 @@ class VoiceDuplexSession:
         self._maybe_schedule_speculative()
 
     async def _handle_session_config(self, msg: Dict[str, Any]) -> None:
+        wake_changed = False
         if msg.get("sessionId") is not None:
             self.session_id = str(msg.get("sessionId") or "").strip()
         if msg.get("personaId") is not None:
-            self.persona_id = resolve_persona_id(str(msg.get("personaId") or ""))
+            next_pid = resolve_persona_id(str(msg.get("personaId") or ""))
+            if next_pid != self.persona_id:
+                self.persona_id = next_pid
+                wake_changed = True
         if msg.get("lang") is not None:
             self.lang = str(msg.get("lang") or "pt").strip().lower()[:2] or "pt"
         if msg.get("sttEngine") is not None:
@@ -267,11 +351,67 @@ class VoiceDuplexSession:
             self.canonical_voice = bool(msg.get("canonicalVoice"))
         if msg.get("mediaPlaying") is not None:
             self.media_playing_hint = bool(msg.get("mediaPlaying"))
-        await self.send_json({"type": "session.configured", "ok": True})
+        if msg.get("wakeWordEnabled") is not None:
+            next_ww = bool(msg.get("wakeWordEnabled"))
+            if next_ww != self.wake_word_enabled:
+                self.wake_word_enabled = next_ww
+                wake_changed = True
+        if msg.get("wakeWordPhrases") is not None:
+            next_phrases = str(msg.get("wakeWordPhrases") or "").strip()
+            if next_phrases != self.wake_word_phrases:
+                self.wake_word_phrases = next_phrases
+                wake_changed = True
+        if msg.get("wakeWordWindowSec") is not None:
+            try:
+                self.wake_word_window_sec = max(5, min(60, int(msg.get("wakeWordWindowSec"))))
+            except (TypeError, ValueError):
+                pass
+
+        if wake_changed or (self.wake_word_enabled and self._wake_stream is None):
+            wake_info = await asyncio.to_thread(self._configure_wake_stream)
+        else:
+            avail = wake_word_service.is_available()
+            wake_info = {
+                "available": avail,
+                "active": bool(self.wake_word_enabled and self._wake_stream is not None),
+                "backend": (
+                    wake_word_service.backend.backend_name
+                    if (avail and self._wake_stream is not None)
+                    else ("fallback_text" if not avail else wake_word_service.backend.backend_name)
+                ),
+                "activePhrases": list(self._wake_active_phrases),
+            }
+        await self.send_json({"type": "session.configured", "ok": True, "wakeWord": wake_info})
+
+    async def _handle_wake_standby(self, msg: Dict[str, Any]) -> None:
+        active = bool(msg.get("active", True))
+        if active:
+            if self._wake_stream is None and self.wake_word_enabled:
+                await asyncio.to_thread(self._configure_wake_stream)
+            if self._wake_stream is not None:
+                self._cancel_speculative()
+                self._cancel_turn_check()
+                self._audio_buf.clear()
+                self._audio_mode = "wake_standby"
+                # Release any lingering speech lease so Canal A/B remains completely free during standby
+                self._release_voice_busy()
+            else:
+                self._audio_mode = "idle"
+        else:
+            if self._audio_mode == "wake_standby":
+                self._audio_mode = "idle"
+        await self.send_json(
+            {
+                "type": "wake.standby.ack",
+                "active": self._audio_mode == "wake_standby",
+                "backend": wake_word_service.backend.backend_name if self._wake_stream is not None else "fallback_text",
+            }
+        )
 
     async def _handle_vad_speech(self, msg: Dict[str, Any]) -> None:
         self._cancel_speculative()
         self._cancel_turn_check()
+        self._audio_mode = "utterance"
         seq = msg.get("turnSeq")
         self._turn_seq = int(seq) if isinstance(seq, int) and seq > 0 else (self._turn_seq + 1)
         self._audio_buf.clear()
@@ -591,6 +731,8 @@ class VoiceDuplexSession:
             await self.send_json({"type": "pong", "ts": time.time()})
         elif mtype == "session.config":
             await self._handle_session_config(msg)
+        elif mtype == "wake.standby":
+            await self._handle_wake_standby(msg)
         elif mtype == "vad.speech":
             await self._handle_vad_speech(msg)
         elif mtype == "vad.silence":
@@ -627,6 +769,8 @@ class VoiceDuplexSession:
         self._cancel_turn_check()
         await self._cancel_generation()
         self._release_voice_busy()
+        self._audio_mode = "idle"
+        self._reset_wake_stream()
         self._audio_buf.clear()
         self._prefetched_bundle = None
 

@@ -205,6 +205,49 @@ async function run(): Promise<void> {
   assert.equal(parityClient.isTurnSeeded(10), false);
   parityClient.disconnect();
 
+  // Wake Word standby & wake.triggered protocol + post-wake pre-roll/onset parity
+  const wakeSockets: MockWebSocket[] = [];
+  const wakeClient = new VoiceDuplexClient('http://127.0.0.1:8000', () => {
+    const s = new MockWebSocket();
+    wakeSockets.push(s);
+    return s as unknown as WebSocket;
+  });
+  let triggeredKeyword = '';
+  wakeClient.setWakeTriggeredListener((ev) => {
+    triggeredKeyword = ev.keyword;
+  });
+  wakeClient.connect();
+  const wsock = wakeSockets[0];
+  wsock.emitOpen();
+  assert.equal(wakeClient.isLocalKwsActive(), false);
+
+  wsock.emitJson({
+    type: 'session.configured',
+    ok: true,
+    wakeWord: { available: true, active: true, backend: 'sherpa_kws', activePhrases: ['amadeus', 'kurisu'] },
+  });
+  assert.equal(wakeClient.isLocalKwsActive(), true);
+
+  const standbyPcm = new Int16Array(512).fill(1200);
+  assert.equal(wakeClient.sendWakeStandbyFrame(standbyPcm), true);
+  assert.equal(JSON.parse(wsock.sent[0] as string).type, 'wake.standby');
+  assert.equal(JSON.parse(wsock.sent[0] as string).active, true);
+  assert.ok(wsock.sent[1] instanceof Uint8Array);
+
+  wsock.emitJson({
+    type: 'wake.triggered',
+    keyword: 'AMADEUS',
+    rawPhrase: 'amadeus',
+    backend: 'sherpa_kws',
+    windowSec: 15,
+    mediaCalibrated: false,
+  });
+  assert.equal(triggeredKeyword, 'AMADEUS');
+  // Post-wake turn still seeds pre-roll cleanly
+  assert.equal(wakeClient.sendVadSpeech(11, [standbyPcm]), true);
+  assert.equal(wakeClient.isTurnSeeded(11), true);
+  wakeClient.disconnect();
+
   client.disconnect();
   console.log('voiceDuplexClient.check.ts OK');
 }

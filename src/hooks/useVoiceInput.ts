@@ -128,6 +128,7 @@ export function useVoiceInput({
       SpeechService.setDuplexBridge(null);
       client.setBackchannelListener(null);
       client.setPartialTranscriptListener(null);
+      client.setWakeTriggeredListener(null);
       client.disconnect();
       return;
     }
@@ -144,11 +145,17 @@ export function useVoiceInput({
     client.setPartialTranscriptListener((partial) => {
       if (partial.trim()) setInterimTranscript(partial.trim());
     });
+    client.setWakeTriggeredListener((ev) => {
+      SpeechService.handleLocalWakeTriggered(ev);
+    });
     client.connect();
 
     SpeechService.setDuplexBridge({
       isActive: () => client.isConnected(),
       isTurnActive: (turnSeq) => client.isTurnSeeded(turnSeq),
+      isLocalKwsActive: () => client.isLocalKwsActive(),
+      setWakeStandby: (active) => client.setWakeStandby(active),
+      sendWakeStandbyFrame: (frame) => client.sendWakeStandbyFrame(frame),
       onVadSpeech: (turnSeq, initialChunks) => client.sendVadSpeech(turnSeq, initialChunks),
       sendAudioFrame: (frame) => client.sendAudioFrame(frame),
       checkTurnEnd: (turnSeq, silenceMs, voicedMs) => client.sendVadSilence(turnSeq, silenceMs, voicedMs, 260),
@@ -275,6 +282,7 @@ export function useVoiceInput({
       SpeechService.setDuplexBridge(null);
       client.setBackchannelListener(null);
       client.setPartialTranscriptListener(null);
+      client.setWakeTriggeredListener(null);
       client.disconnect();
     };
   }, [
@@ -293,6 +301,9 @@ export function useVoiceInput({
       smartTurnEnabled: voiceSettings.smartTurnEnabled !== false,
       canonicalVoice,
       mediaPlaying,
+      wakeWordEnabled: Boolean(voiceSettings.wakeWordEnabled),
+      wakeWordPhrases: voiceSettings.wakeWordPhrases || 'amadeus, kurisu',
+      wakeWordWindowSec: voiceSettings.wakeWordWindowSec ?? 15,
     });
   }, [
     sessionId,
@@ -300,6 +311,9 @@ export function useVoiceInput({
     convLang,
     voiceSettings.localSttEngine,
     voiceSettings.smartTurnEnabled,
+    voiceSettings.wakeWordEnabled,
+    voiceSettings.wakeWordPhrases,
+    voiceSettings.wakeWordWindowSec,
     canonicalVoice,
     mediaPlaying,
   ]);

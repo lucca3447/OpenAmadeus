@@ -6,11 +6,14 @@ import type { SpeechAudioEngine } from './audioEngine';
 import { PcmCaptureBuffer, SMART_TURN_MIN_SAMPLES } from './pcmCaptureBuffer';
 import { DEFAULT_WAKE_WORD_PHRASES, matchWakeWord, parseWakeWordPhrases } from './wakeWord';
 import type { MicConfig, SpeechCallback, SpeechStateCallback } from './types';
-import type { VoiceTurnDecision } from './voiceDuplexClient';
+import type { VoiceTurnDecision, VoiceWakeTriggeredEvent } from './voiceDuplexClient';
 
 export interface VoiceDuplexMicBridge {
   isActive(): boolean;
   isTurnActive?(turnSeq: number): boolean;
+  isLocalKwsActive?(): boolean;
+  setWakeStandby?(active: boolean): boolean;
+  sendWakeStandbyFrame?(frame: Float32Array | Int16Array): boolean;
   onVadSpeech(turnSeq: number, initialChunks?: readonly Int16Array[]): boolean;
   sendAudioFrame(frame: Float32Array | Int16Array): boolean;
   checkTurnEnd(turnSeq: number, silenceMs: number, voicedMs: number): Promise<VoiceTurnDecision | null>;
@@ -60,6 +63,7 @@ export class MicCaptureController {
   private wakeWordPhrases: string[] = parseWakeWordPhrases(DEFAULT_WAKE_WORD_PHRASES);
   private wakeWordWindowSec = 15;
   private wakeWindowUntil = 0;
+  private stripNextWakePrefix = false;
   private duplexBridge: VoiceDuplexMicBridge | null = null;
   private duplexTurnSeq = 0;
   private duplexTurnActiveSeq = 0;
@@ -142,6 +146,39 @@ export class MicCaptureController {
 
   private isWakeWordGatedNow(): boolean {
     return this.wakeWordEnabled && this.micMode === 'hands_free' && Date.now() >= this.wakeWindowUntil;
+  }
+
+  private isLocalKwsStandbyNow(): boolean {
+    return this.isWakeWordGatedNow() && Boolean(this.duplexBridge?.isLocalKwsActive?.());
+  }
+
+  /** Called when server-side sherpa-onnx KeywordSpotter triggers `wake.triggered` on /api/voice/ws. */
+  handleLocalWakeTriggered(ev: VoiceWakeTriggeredEvent): void {
+    if (!this.isListening || this.micMode !== 'hands_free' || !this.wakeWordEnabled) {
+      return;
+    }
+    const winSec = Math.max(5, Math.min(60, Math.round(ev.windowSec || this.wakeWordWindowSec)));
+    this.wakeWindowUntil = Date.now() + winSec * 1000;
+    this.stripNextWakePrefix = true;
+    this.duplexBridge?.setWakeStandby?.(false);
+
+    const readyHint = this.sttLang.startsWith('ja')
+      ? 'はい、聞いてるよ…'
+      : this.sttLang.startsWith('en')
+        ? `Listening (${ev.rawPhrase || ev.keyword})...`
+        : `Ouvindo você (${ev.rawPhrase || ev.keyword})...`;
+    this.onInterimCb?.(readyHint);
+
+    // If user is already mid-utterance ("Amadeus, what time is it?"), immediately promote buffered
+    // pre-roll + onset PCM to a live WS utterance turn with zero frame loss.
+    if ((this.voiceStartTime > 0 || this.hasVocalActivity) && this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
+      this.hasVocalActivity = true;
+      this.lastVoiceTime = Date.now();
+      this.duplexTurnSeq += 1;
+      const seedChunks = this.pcmBuffer.promoteAndSnapshotSpeechChunks();
+      const seeded = this.duplexBridge.onVadSpeech(this.duplexTurnSeq, seedChunks);
+      this.duplexTurnActiveSeq = seeded ? this.duplexTurnSeq : 0;
+    }
   }
 
   isRecognitionSupported(): boolean {
@@ -249,6 +286,16 @@ export class MicCaptureController {
     const now = Date.now();
     if (now < this.wakeWindowUntil) {
       this.wakeWindowUntil = now + this.wakeWordWindowSec * 1000;
+      if (this.stripNextWakePrefix) {
+        this.stripNextWakePrefix = false;
+        const hit = matchWakeWord(cleaned, this.wakeWordPhrases);
+        if (hit.matched) {
+          if (hit.remainder) {
+            this.onResultCb?.(hit.remainder);
+          }
+          return;
+        }
+      }
       this.onResultCb?.(cleaned);
       return;
     }
@@ -731,10 +778,18 @@ export class MicCaptureController {
     if ((this.engine.isSpeakingAudio || Date.now() < this.ttsEchoGuardUntil) && !this.hasVocalActivity) {
       return;
     }
-    const isSpeech = this.hasVocalActivity || this.voiceStartTime > 0;
+    const localKwsStandby = this.isLocalKwsStandbyNow();
+    const isSpeech = !localKwsStandby && (this.hasVocalActivity || this.voiceStartTime > 0);
     const pcm = this.pcmBuffer.appendFrame(frame, isSpeech);
+    if (!pcm) return;
+
+    if (localKwsStandby) {
+      // Stream single-mic PCM directly to server KWS without opening a speech turn or acquiring voice_busy
+      this.duplexBridge?.sendWakeStandbyFrame?.(pcm);
+      return;
+    }
     // Stream live PCM only after onVadSpeech() has flushed pre-roll + onset frames for this turn
-    if (pcm && this.hasVocalActivity && this.isDuplexTurnReady(this.duplexTurnSeq)) {
+    if (this.hasVocalActivity && this.isDuplexTurnReady(this.duplexTurnSeq)) {
       if (!this.duplexBridge!.sendAudioFrame(pcm)) {
         this.duplexTurnActiveSeq = 0;
       }
@@ -942,6 +997,10 @@ export class MicCaptureController {
         }
         if (now - this.voiceStartTime >= minHoldMs) {
           if (!this.hasVocalActivity) {
+            if (this.isLocalKwsStandbyNow()) {
+              // Wait for server-side KWS wake.triggered before promoting to an active STT turn (keeps voice_busy free)
+              return;
+            }
             this.hasVocalActivity = true;
             this.duplexTurnSeq += 1;
             if (this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
@@ -1224,6 +1283,7 @@ export class MicCaptureController {
     if (activeDuplexSeq > 0 && this.duplexBridge?.isActive()) {
       this.duplexBridge.cancelTurn(activeDuplexSeq);
     }
+    this.duplexBridge?.setWakeStandby?.(false);
     // In PTT mode, MediaRecorder owns the full clip from t=0 so late-loaded Silero never drops first syllables
     const shouldTranscribeSilero =
       !discard &&

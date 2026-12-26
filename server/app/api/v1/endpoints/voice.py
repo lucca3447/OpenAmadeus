@@ -31,6 +31,7 @@ from app.services.turn_detector import (
 from app.services.sensors.media_sensor import is_media_playing_cached
 from app.services.vision.world_state import world_state_buffer
 from app.services.voice_duplex import handle_voice_duplex_ws
+from app.services.wake_word_service import wake_word_service
 from app.services.metrics import metrics_registry
 
 router = APIRouter()
@@ -155,6 +156,7 @@ async def get_voice_status(remote_url: Optional[str] = None):
     elif kokoro_ok:
         active = "kokoro"
 
+    wake_status = wake_word_service.get_status()
     return VoiceEngineStatus(
         qwen_remote=remote_status,
         qwen_local=local_status,
@@ -164,6 +166,8 @@ async def get_voice_status(remote_url: Optional[str] = None):
         active_engine=active,
         smart_turn_available=smart_turn_detector.is_model_ready(),
         local_stt_engines=LocalSTTService.get_engines_status(),
+        wake_word_available=bool(wake_status.get("available")),
+        wake_word_backend=str(wake_status.get("backend") or "fallback_text"),
     )
 
 
@@ -352,11 +356,14 @@ async def voice_duplex_websocket(websocket: WebSocket):
 @router.get("/models")
 async def get_voice_models():
     """Returns available local voice/STT capabilities discovered in weights directories."""
+    wake_status = wake_word_service.get_status()
     return {
         "rvc_models": RVCManager.list_available_models(),
-        "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha"],
+        "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha", "zf_xiaobei"],
         "kokoro_onnx_available": KokoroTTSManager.is_onnx_available(),
         "local_stt_available": LocalSTTService.is_available(),
         "local_stt_engines": LocalSTTService.get_engines_status(),
+        "wake_word_available": bool(wake_status.get("available")),
+        "wake_word_backend": str(wake_status.get("backend") or "fallback_text"),
         "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "en-US-JennyNeural", "ja-JP-NanamiNeural"],
     }
