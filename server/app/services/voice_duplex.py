@@ -255,6 +255,7 @@ class VoiceDuplexSession:
             return {
                 "available": avail,
                 "active": False,
+                "standby": False,
                 "backend": wake_word_service.backend.backend_name if avail else "fallback_text",
                 "activePhrases": [],
             }
@@ -271,6 +272,7 @@ class VoiceDuplexSession:
             return {
                 "available": avail,
                 "active": False,
+                "standby": False,
                 "backend": "fallback_text",
                 "activePhrases": [],
             }
@@ -280,6 +282,7 @@ class VoiceDuplexSession:
         return {
             "available": True,
             "active": True,
+            "standby": self._audio_mode == "wake_standby",
             "backend": wake_word_service.backend.backend_name,
             "activePhrases": list(stream.active_phrases),
         }
@@ -322,6 +325,10 @@ class VoiceDuplexSession:
                         "ts": detection.timestamp,
                     }
                 )
+            return
+
+        # Ignore stray binary frames arriving in "idle" (e.g. in-flight standby frames right after wake.triggered)
+        if self._audio_mode != "utterance":
             return
 
         if self._voice_busy_token is None:
@@ -374,6 +381,7 @@ class VoiceDuplexSession:
             wake_info = {
                 "available": avail,
                 "active": bool(self.wake_word_enabled and self._wake_stream is not None),
+                "standby": self._audio_mode == "wake_standby",
                 "backend": (
                     wake_word_service.backend.backend_name
                     if (avail and self._wake_stream is not None)
@@ -540,6 +548,7 @@ class VoiceDuplexSession:
         self._cancel_speculative()
         self._cancel_turn_check()
         await self._cancel_generation()
+        self._audio_mode = "idle"
 
         seq = msg.get("turnSeq")
         turn_seq = int(seq) if isinstance(seq, int) and seq > 0 else self._turn_seq
@@ -670,6 +679,7 @@ class VoiceDuplexSession:
         self._cancel_speculative()
         self._cancel_turn_check()
         await self._cancel_generation()
+        self._audio_mode = "idle"
         self._release_voice_busy()
 
         seq = msg.get("turnSeq")

@@ -459,6 +459,7 @@ class TestVoiceDuplexWebSocket(unittest.TestCase):
                 cfg_ack = ws.receive_json()
                 self.assertEqual(cfg_ack["type"], "session.configured")
                 self.assertTrue(cfg_ack["wakeWord"]["active"])
+                self.assertFalse(cfg_ack["wakeWord"]["standby"])
                 self.assertEqual(cfg_ack["wakeWord"]["backend"], "sherpa_kws")
 
                 ws.send_json({"type": "wake.standby", "active": True})
@@ -477,6 +478,12 @@ class TestVoiceDuplexWebSocket(unittest.TestCase):
                 self.assertEqual(trig["rawPhrase"], "amadeus")
                 self.assertEqual(trig["backend"], "sherpa_kws")
                 self.assertEqual(trig["windowSec"], 15)
+                self.assertFalse(world_state_buffer.is_voice_busy())
+
+                # Stray in-flight binary frame arriving in "idle" right after wake.triggered must NOT acquire voice_busy
+                ws.send_bytes(pcm_frame)
+                ws.send_json({"type": "ping"})
+                self.assertEqual(ws.receive_json()["type"], "pong")
                 self.assertFalse(world_state_buffer.is_voice_busy())
 
                 # Subsequent vad.speech transitions cleanly to utterance mode and acquires voice_busy

@@ -10,6 +10,7 @@ Design invariants:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass, field
 import gc
 import importlib.util
@@ -36,15 +37,46 @@ SAMPLE_RATE = 16000
 DEFAULT_WAKE_PHRASES = ("amadeus", "kurisu")
 
 # Normal vs SMTC media-playing anti-false-positive calibration
-NORMAL_KEYWORDS_SCORE = 1.5
-NORMAL_KEYWORDS_THRESHOLD = 0.25
+# Tuned empirically against real Zipformer GigaSpeech INT8 weights (EN + PT-BR, 0 FP on 21 control clips)
+NORMAL_KEYWORDS_SCORE = 2.0
+NORMAL_KEYWORDS_THRESHOLD = 0.20
 NORMAL_COOLDOWN_SEC = 1.5
 NORMAL_MIN_RMS = 0.004
 
-MEDIA_KEYWORDS_SCORE = 1.15
-MEDIA_KEYWORDS_THRESHOLD = 0.42
+MEDIA_KEYWORDS_SCORE = 1.5
+MEDIA_KEYWORDS_THRESHOLD = 0.35
 MEDIA_COOLDOWN_SEC = 2.5
 MEDIA_MIN_RMS = 0.012
+
+# Zipformer emits detections ~200-450ms after speech ends (lookahead + trailing blank),
+# so RMS gating must inspect recent peak energy over a rolling window rather than the trailing silence frame.
+RMS_WINDOW_SAMPLES = SAMPLE_RATE  # 1.0 s @ 16 kHz
+KWS_MAX_ACTIVE_PATHS = 8
+
+# Empirically validated English GigaSpeech BPE phonetic aliases for PT-BR / EN / JA pronunciation of default personas.
+_PHONETIC_VARIANTS: Dict[str, Tuple[str, ...]] = {
+    "AMADEUS": (
+        "amades",
+        "amadis",
+        "amadias",
+        "amadose",
+        "amadeos",
+        "amado so",
+        "am adose",
+        "a madis",
+    ),
+    "KURISU": (
+        "carissu",
+        "carisu",
+        "curisu",
+        "carrisou",
+        "kuriso",
+        "curiso",
+        "kudisu",
+        "good isol",
+        "could he zoo",
+    ),
+}
 
 _SPECIAL_TOKENS = frozenset({"<blk>", "<sos/eos>", "<unk>", "<s>", "</s>", "<pad>"})
 _LATIN_KEEP_RE = re.compile(r"[^A-Z0-9'\s]+")
@@ -67,6 +99,8 @@ class WakeStreamSession:
     generation: int
     stream: Any
     last_triggered_at: float = 0.0
+    rms_window: deque[Tuple[int, float]] = field(default_factory=deque)
+    rms_window_samples: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -167,6 +201,7 @@ def build_keywords_file_content(
     lines: List[str] = []
     active_phrases: List[str] = []
     seen_norm: set[str] = set()
+    seen_seq: set[Tuple[str, str]] = set()
 
     for raw in phrases:
         clean_raw = (raw or "").strip()
@@ -183,7 +218,16 @@ def build_keywords_file_content(
         active_phrases.append(clean_raw)
         # Attach explicit per-keyword boost, trigger threshold, and canonical label
         label = norm.replace("@", "").strip()
-        lines.append(f"{' '.join(tokens)} :{boost_score:.2f} #{trigger_threshold:.2f} @{label}")
+        candidates = (clean_raw, *_PHONETIC_VARIANTS.get(norm, ()))
+        for variant in candidates:
+            v_tokens = tokens if variant == clean_raw else tokenize_phrase_to_bpe(variant, vocab_scores, valid_tokens)
+            if not v_tokens:
+                continue
+            seq = " ".join(v_tokens)
+            if (seq, label) in seen_seq:
+                continue
+            seen_seq.add((seq, label))
+            lines.append(f"{seq} :{boost_score:.2f} #{trigger_threshold:.2f} @{label}")
 
     return ("\n".join(lines) + "\n" if lines else ""), active_phrases
 
@@ -365,7 +409,7 @@ class SherpaKeywordSpotterBackend(WakeWordBackend):
             num_threads=int(budget.intra_op_threads),
             sample_rate=SAMPLE_RATE,
             feature_dim=80,
-            max_active_paths=4,
+            max_active_paths=KWS_MAX_ACTIVE_PATHS,
             keywords_score=boost,
             keywords_threshold=threshold,
             num_trailing_blanks=1,
@@ -438,9 +482,20 @@ class SherpaKeywordSpotterBackend(WakeWordBackend):
                     session.active_phrases = active_phrases
                     session.media_calibrated = bool(media_playing)
                     session.generation = generation
+                    session.rms_window.clear()
+                    session.rms_window_samples = 0
 
                 spotter = self._spotter
                 stream = session.stream
+
+            session.rms_window.append((int(samples.size), rms))
+            session.rms_window_samples += int(samples.size)
+            while (
+                len(session.rms_window) > 1
+                and (session.rms_window_samples - session.rms_window[0][0]) >= RMS_WINDOW_SAMPLES
+            ):
+                dropped_n, _ = session.rms_window.popleft()
+                session.rms_window_samples -= dropped_n
 
             stream.accept_waveform(SAMPLE_RATE, samples)
             detected_label = ""
@@ -455,13 +510,17 @@ class SherpaKeywordSpotterBackend(WakeWordBackend):
             if not detected_label:
                 return None
 
+            recent_peak_rms = max((r for _, r in session.rms_window), default=rms)
+            session.rms_window.clear()
+            session.rms_window_samples = 0
+
             now = time.monotonic()
             # Reject quiet speaker bleed under SMTC media playback or rapid re-triggers
-            if rms < min_rms:
+            if recent_peak_rms < min_rms:
                 logger.debug(
-                    "[WakeWord] Suppressed low-RMS candidate %r (rms=%.4f < %.4f, media=%s)",
+                    "[WakeWord] Suppressed low-RMS candidate %r (peak_rms=%.4f < %.4f, media=%s)",
                     detected_label,
-                    rms,
+                    recent_peak_rms,
                     min_rms,
                     media_playing,
                 )

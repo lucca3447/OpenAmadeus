@@ -149,7 +149,11 @@ export class MicCaptureController {
   }
 
   private isLocalKwsStandbyNow(): boolean {
-    return this.isWakeWordGatedNow() && Boolean(this.duplexBridge?.isLocalKwsActive?.());
+    return (
+      this.silero !== null &&
+      this.isWakeWordGatedNow() &&
+      Boolean(this.duplexBridge?.isLocalKwsActive?.())
+    );
   }
 
   /** Called when server-side sherpa-onnx KeywordSpotter triggers `wake.triggered` on /api/voice/ws. */
@@ -171,13 +175,15 @@ export class MicCaptureController {
 
     // If user is already mid-utterance ("Amadeus, what time is it?"), immediately promote buffered
     // pre-roll + onset PCM to a live WS utterance turn with zero frame loss.
-    if ((this.voiceStartTime > 0 || this.hasVocalActivity) && this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
+    if (this.voiceStartTime > 0 || this.hasVocalActivity) {
       this.hasVocalActivity = true;
       this.lastVoiceTime = Date.now();
-      this.duplexTurnSeq += 1;
-      const seedChunks = this.pcmBuffer.promoteAndSnapshotSpeechChunks();
-      const seeded = this.duplexBridge.onVadSpeech(this.duplexTurnSeq, seedChunks);
-      this.duplexTurnActiveSeq = seeded ? this.duplexTurnSeq : 0;
+      if (this.shouldUseLocalStt() && this.duplexBridge?.isActive()) {
+        this.duplexTurnSeq += 1;
+        const seedChunks = this.pcmBuffer.promoteAndSnapshotSpeechChunks();
+        const seeded = this.duplexBridge.onVadSpeech(this.duplexTurnSeq, seedChunks);
+        this.duplexTurnActiveSeq = seeded ? this.duplexTurnSeq : 0;
+      }
     }
   }
 
@@ -246,8 +252,14 @@ export class MicCaptureController {
       this.minSpeechMs = Math.max(100, Math.min(1200, Math.round(config.minSpeechMs)));
     }
     if (config.wakeWordEnabled !== undefined) {
-      this.wakeWordEnabled = Boolean(config.wakeWordEnabled);
-      if (!this.wakeWordEnabled) this.wakeWindowUntil = 0;
+      const nextWake = Boolean(config.wakeWordEnabled);
+      this.wakeWordEnabled = nextWake;
+      if (!nextWake) {
+        this.wakeWindowUntil = 0;
+        this.duplexBridge?.setWakeStandby?.(false);
+      } else if (this.isListening && this.silero !== null && this.isWakeWordGatedNow()) {
+        this.duplexBridge?.setWakeStandby?.(true);
+      }
     }
     if (config.wakeWordPhrases !== undefined) {
       this.wakeWordPhrases = parseWakeWordPhrases(config.wakeWordPhrases);
@@ -1171,6 +1183,9 @@ export class MicCaptureController {
             try {
               this.mediaRecorder.stop();
             } catch {}
+          }
+          if (this.isWakeWordGatedNow()) {
+            this.duplexBridge?.setWakeStandby?.(true);
           }
         } else {
           vad.destroy();

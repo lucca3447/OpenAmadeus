@@ -205,7 +205,7 @@ async function run(): Promise<void> {
   assert.equal(parityClient.isTurnSeeded(10), false);
   parityClient.disconnect();
 
-  // Wake Word standby & wake.triggered protocol + post-wake pre-roll/onset parity
+  // Wake Word standby & wake.triggered protocol + session.configured/reconnect auto-resync
   const wakeSockets: MockWebSocket[] = [];
   const wakeClient = new VoiceDuplexClient('http://127.0.0.1:8000', () => {
     const s = new MockWebSocket();
@@ -221,18 +221,29 @@ async function run(): Promise<void> {
   wsock.emitOpen();
   assert.equal(wakeClient.isLocalKwsActive(), false);
 
+  // Calling setWakeStandby(true) before session.configured arrives remembers desire and auto-sends on config
+  assert.equal(wakeClient.setWakeStandby(true), false);
   wsock.emitJson({
     type: 'session.configured',
     ok: true,
-    wakeWord: { available: true, active: true, backend: 'sherpa_kws', activePhrases: ['amadeus', 'kurisu'] },
+    wakeWord: { available: true, active: true, standby: false, backend: 'sherpa_kws', activePhrases: ['amadeus', 'kurisu'] },
   });
   assert.equal(wakeClient.isLocalKwsActive(), true);
+  assert.equal(JSON.parse(wsock.sent[0] as string).type, 'wake.standby');
+  assert.equal(JSON.parse(wsock.sent[0] as string).active, true);
+
+  // Server re-config reporting standby=false forces automatic re-assertion of wake.standby: true
+  wsock.emitJson({
+    type: 'session.configured',
+    ok: true,
+    wakeWord: { available: true, active: true, standby: false, backend: 'sherpa_kws', activePhrases: ['amadeus', 'kurisu'] },
+  });
+  assert.equal(JSON.parse(wsock.sent[1] as string).type, 'wake.standby');
+  assert.equal(JSON.parse(wsock.sent[1] as string).active, true);
 
   const standbyPcm = new Int16Array(512).fill(1200);
   assert.equal(wakeClient.sendWakeStandbyFrame(standbyPcm), true);
-  assert.equal(JSON.parse(wsock.sent[0] as string).type, 'wake.standby');
-  assert.equal(JSON.parse(wsock.sent[0] as string).active, true);
-  assert.ok(wsock.sent[1] instanceof Uint8Array);
+  assert.ok(wsock.sent[2] instanceof Uint8Array);
 
   wsock.emitJson({
     type: 'wake.triggered',

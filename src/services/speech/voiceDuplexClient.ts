@@ -155,6 +155,7 @@ export class VoiceDuplexClient {
     activePhrases: [],
   };
   private wakeStandbyActive = false;
+  private wantWakeStandby = false;
 
   constructor(
     backendHttpUrl = 'http://127.0.0.1:8000',
@@ -201,6 +202,7 @@ export class VoiceDuplexClient {
   }
 
   setWakeStandby(active: boolean): boolean {
+    this.wantWakeStandby = active;
     if (!this.isConnected()) {
       this.wakeStandbyActive = false;
       return false;
@@ -286,6 +288,7 @@ export class VoiceDuplexClient {
     this.ws = null;
     this.seededTurnSeq = 0;
     this.wakeStandbyActive = false;
+    this.wantWakeStandby = false;
     this.wakeStatus = { available: false, active: false, backend: 'fallback_text', activePhrases: [] };
     this.failPendingOperations('Voice WebSocket closed');
     if (sock) {
@@ -315,6 +318,7 @@ export class VoiceDuplexClient {
     }
     this.seededTurnSeq = 0;
     this.wakeStandbyActive = false;
+    this.wantWakeStandby = false;
     this.cancelPendingTurnCheck();
     if (!this.sendJson({ type: 'vad.speech', turnSeq })) {
       return false;
@@ -461,6 +465,7 @@ export class VoiceDuplexClient {
     this.latestTurnSeq = Math.max(this.latestTurnSeq, seq) + 1;
     this.seededTurnSeq = 0;
     this.wakeStandbyActive = false;
+    this.wantWakeStandby = false;
     this.cancelPendingTurnCheck();
     this.clearPendingCommit(false);
     return this.sendJson({
@@ -479,6 +484,7 @@ export class VoiceDuplexClient {
     this.latestTurnSeq = Math.max(this.latestTurnSeq, seq) + 1;
     this.seededTurnSeq = 0;
     this.wakeStandbyActive = false;
+    this.wantWakeStandby = false;
     this.cancelPendingTurnCheck();
     this.clearPendingCommit(false);
     return this.sendJson({ type: 'turn.cancel', turnSeq: seq });
@@ -519,8 +525,14 @@ export class VoiceDuplexClient {
           backend: typeof ww.backend === 'string' ? ww.backend : 'fallback_text',
           activePhrases: Array.isArray(ww.activePhrases) ? ww.activePhrases.map(String) : [],
         };
-        if (!this.wakeStatus.active) {
+        if (typeof ww.standby === 'boolean') {
+          this.wakeStandbyActive = ww.standby;
+        } else if (!this.wakeStatus.active) {
           this.wakeStandbyActive = false;
+        }
+        // Re-assert desired wake standby immediately after initial config or WS reconnect
+        if (this.wantWakeStandby && this.isLocalKwsActive() && !this.wakeStandbyActive) {
+          this.setWakeStandby(true);
         }
       }
       return;
@@ -533,6 +545,7 @@ export class VoiceDuplexClient {
 
     if (mtype === 'wake.triggered') {
       this.wakeStandbyActive = false;
+      this.wantWakeStandby = false;
       this.onWakeTriggeredCb?.({
         keyword: String(msg.keyword || ''),
         rawPhrase: String(msg.rawPhrase || msg.keyword || ''),
