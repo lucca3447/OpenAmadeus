@@ -10,8 +10,13 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.core.config import (
     BELIEF_HALF_LIFE_DAYS,
+    FLASHBULB_INTENSITY_THRESHOLD,
+    FLASHBULB_STABILITY_MULT,
+    FLASHBULB_STRENGTH_MULT,
     FTS_STANDALONE_BM25_MAX,
     MEMORY_MAX_DISTANCE,
+    PPR_DAMPING,
+    PPR_ITERATIONS,
     RRF_K,
 )
 from app.db.embeddings import serialize_f32
@@ -214,18 +219,76 @@ def _count_cjk_hits(terms: List[str], haystack: str) -> int:
     return sum(1 for t in terms if t in haystack)
 
 
+def _compute_actr_activation(
+    confidence: Optional[float],
+    valid_from: Optional[float],
+    access_count: Optional[int],
+    now: float,
+    emotional_intensity: Optional[float] = 0.0,
+) -> float:
+    """ACT-R base-level activation + Ebbinghaus retention + Flashbulb (>0.8) modulation."""
+    conf = max(0.0, min(1.0, float(confidence if confidence is not None else 0.85)))
+    intensity = max(0.0, min(1.0, float(emotional_intensity or 0.0)))
+    n = max(1, int(access_count or 0) + 1)
+    d = 0.5
+    age_days = max(0.0, (float(now) - float(valid_from or now)) / 86400.0)
+    t_floor = max(1.0 / 24.0, age_days)
+
+    # B_i = ln(n / (1 - d)) - d * ln(T)
+    base_level = math.log(n / (1.0 - d)) - d * math.log(t_floor)
+    actr_sig = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, base_level))))
+
+    base_stability = max(1.0, float(BELIEF_HALF_LIFE_DAYS)) * (1.0 + 0.35 * math.log(n))
+    if intensity > FLASHBULB_INTENSITY_THRESHOLD:
+        stability = base_stability * FLASHBULB_STABILITY_MULT
+        strength_mult = FLASHBULB_STRENGTH_MULT
+    else:
+        stability = base_stability
+        strength_mult = 1.0
+
+    retention = math.exp(-age_days / max(1e-6, stability))
+    return conf * strength_mult * actr_sig * (0.35 + 0.65 * retention)
+
+
 def _compute_actr_boost(
     confidence: Optional[float],
     valid_from: Optional[float],
     access_count: Optional[int],
     now: float,
+    emotional_intensity: Optional[float] = 0.0,
 ) -> float:
-    """Bounded ACT-R activation tie-breaker blending belief confidence, recency, and reinforcement."""
-    conf = max(0.0, min(1.0, float(confidence if confidence is not None else 0.85)))
-    age_days = max(0.0, (now - float(valid_from or now)) / 86400.0)
-    decay = 0.5 + 0.5 * (2.0 ** (-age_days / max(1.0, BELIEF_HALF_LIFE_DAYS)))
-    rehearsal = 1.0 + 0.15 * math.log1p(max(0, int(access_count or 0)))
-    return 0.004 * conf * decay * rehearsal
+    """Bounded ACT-R + Ebbinghaus + Flashbulb tie-breaker (never pierces OOD gates)."""
+    activation = _compute_actr_activation(confidence, valid_from, access_count, now, emotional_intensity)
+    return min(0.012, 0.004 * activation)
+
+
+def _attach_contract_fields(
+    item: Dict[str, Any],
+    *,
+    ppr_score: float,
+    actr_activation: float,
+) -> Dict[str, Any]:
+    mem_type = str(item.get("memoryType") or item.get("memory_type") or "semantic")
+    closure = str(item.get("closureState") or item.get("closure_state") or "open")
+    intensity = round(float(item.get("emotionalIntensity", item.get("emotional_intensity", 0.0)) or 0.0), 4)
+    valid_from = item.get("validFrom", item.get("valid_from"))
+    valid_to = item.get("validTo", item.get("valid_until"))
+
+    item["memoryType"] = mem_type
+    item["closureState"] = closure
+    item["emotionalIntensity"] = intensity
+    item["validFrom"] = valid_from
+    item["validTo"] = valid_to
+    item["validUntil"] = valid_to
+
+    item["memory_type"] = mem_type
+    item["closure_state"] = closure
+    item["emotional_intensity"] = intensity
+    item["valid_from"] = valid_from
+    item["valid_until"] = valid_to
+    item["ppr_score"] = round(float(ppr_score), 6)
+    item["actr_activation"] = round(float(actr_activation), 4)
+    return item
 
 
 class HybridSearchMixin:
@@ -261,7 +324,10 @@ class HybridSearchMixin:
                 )
                 SELECT knn.memory_id, knn.distance,
                        m.title, m.category, m.content, m.emotional_weight, m.source,
-                       m.confidence, m.valid_from, m.valid_to, m.access_count
+                       m.confidence, m.valid_from, m.valid_to, m.access_count,
+                       COALESCE(m.memory_type, 'semantic') AS memory_type,
+                       COALESCE(m.closure_state, 'open') AS closure_state,
+                       COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity
                 FROM knn
                 JOIN memories m ON m.id = knn.memory_id
                 WHERE m.valid_to IS NULL
@@ -279,7 +345,10 @@ class HybridSearchMixin:
                 )
                 SELECT knn.memory_id, knn.distance,
                        m.title, m.category, m.content, m.emotional_weight, m.source,
-                       m.confidence, m.valid_from, m.valid_to, m.access_count
+                       m.confidence, m.valid_from, m.valid_to, m.access_count,
+                       COALESCE(m.memory_type, 'semantic') AS memory_type,
+                       COALESCE(m.closure_state, 'open') AS closure_state,
+                       COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity
                 FROM knn
                 JOIN memories m ON m.id = knn.memory_id
                 WHERE m.valid_to IS NULL
@@ -309,7 +378,11 @@ class HybridSearchMixin:
                 "source": r["source"] or "canonical",
                 "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
                 "validFrom": r["valid_from"],
+                "validTo": r["valid_to"],
                 "accessCount": int(r["access_count"] or 0),
+                "memoryType": str(r["memory_type"] or "semantic"),
+                "closureState": str(r["closure_state"] or "open"),
+                "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
                 "distance": dist_sq,
             })
         return matched
@@ -330,7 +403,11 @@ class HybridSearchMixin:
         fetch_limit = max(int(limit) * 3, 6)
         sql = f"""
             SELECT m.id, m.category, m.title, m.content, m.emotional_weight, m.source,
-                   m.confidence, m.valid_from, m.access_count, COALESCE(m.keywords, '') AS keywords,
+                   m.confidence, m.valid_from, m.valid_to, m.access_count,
+                   COALESCE(m.memory_type, 'semantic') AS memory_type,
+                   COALESCE(m.closure_state, 'open') AS closure_state,
+                   COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                   COALESCE(m.keywords, '') AS keywords,
                    bm25(memories_fts, 0.0, 0.0, 3.0, 1.0, 2.5) AS bm25_score
             FROM memories_fts
             JOIN memories m ON m.id = memories_fts.memory_id
@@ -365,7 +442,11 @@ class HybridSearchMixin:
                 "source": r["source"] or "canonical",
                 "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
                 "validFrom": r["valid_from"],
+                "validTo": r["valid_to"],
                 "accessCount": int(r["access_count"] or 0),
+                "memoryType": str(r["memory_type"] or "semantic"),
+                "closureState": str(r["closure_state"] or "open"),
+                "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
                 "bm25": bm25_val,
                 "distinctHits": distinct_hits,
                 "titleKwHits": title_kw_hits,
@@ -392,7 +473,11 @@ class HybridSearchMixin:
         fetch_limit = max(int(limit) * 3, 6)
         sql = f"""
             SELECT m.id, m.category, m.title, m.content, m.emotional_weight, m.source,
-                   m.confidence, m.valid_from, m.access_count, COALESCE(m.keywords, '') AS keywords,
+                   m.confidence, m.valid_from, m.valid_to, m.access_count,
+                   COALESCE(m.memory_type, 'semantic') AS memory_type,
+                   COALESCE(m.closure_state, 'open') AS closure_state,
+                   COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                   COALESCE(m.keywords, '') AS keywords,
                    bm25(memories_fts_trigram, 0.0, 0.0, 3.0, 1.0, 2.5) AS bm25_score
             FROM memories_fts_trigram
             JOIN memories m ON m.id = memories_fts_trigram.memory_id
@@ -427,7 +512,11 @@ class HybridSearchMixin:
                 "source": r["source"] or "canonical",
                 "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
                 "validFrom": r["valid_from"],
+                "validTo": r["valid_to"],
                 "accessCount": int(r["access_count"] or 0),
+                "memoryType": str(r["memory_type"] or "semantic"),
+                "closureState": str(r["closure_state"] or "open"),
+                "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
                 "bm25": bm25_val,
                 "distinctHits": distinct_hits,
                 "titleKwHits": title_kw_hits,
@@ -466,7 +555,11 @@ class HybridSearchMixin:
 
         sql = f"""
             SELECT m.id, m.category, m.title, m.content, m.emotional_weight, m.source,
-                   m.confidence, m.valid_from, m.access_count, COALESCE(m.keywords, '') AS keywords
+                   m.confidence, m.valid_from, m.valid_to, m.access_count,
+                   COALESCE(m.memory_type, 'semantic') AS memory_type,
+                   COALESCE(m.closure_state, 'open') AS closure_state,
+                   COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                   COALESCE(m.keywords, '') AS keywords
             FROM memories m
             WHERE m.valid_to IS NULL AND {src_clause}{persona_clause}
               AND ({' OR '.join(like_clauses)})
@@ -500,7 +593,11 @@ class HybridSearchMixin:
                     "source": r["source"] or "canonical",
                     "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
                     "validFrom": r["valid_from"],
+                    "validTo": r["valid_to"],
                     "accessCount": int(r["access_count"] or 0),
+                    "memoryType": str(r["memory_type"] or "semantic"),
+                    "closureState": str(r["closure_state"] or "open"),
+                    "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
                     "bm25": -1.5 * rank_score,
                     "distinctHits": distinct_hits,
                     "titleKwHits": title_kw_hits,
@@ -601,13 +698,15 @@ class HybridSearchMixin:
             conf = float(base.get("confidence", meta.get("confidence", 0.85)))
             v_from = base.get("validFrom", meta.get("valid_from"))
             acc = int(base.get("accessCount", meta.get("access_count", 0)))
+            intensity = float(base.get("emotionalIntensity", meta.get("emotional_intensity", 0.0)) or 0.0)
 
             rrf = 0.0
             if v_entry is not None:
                 rrf += 1.0 / (RRF_K + v_entry[0])
             if f_entry is not None:
                 rrf += 1.0 / (RRF_K + f_entry[0])
-            rrf += _compute_actr_boost(conf, v_from, acc, now)
+            actr_act = _compute_actr_activation(conf, v_from, acc, now, intensity)
+            rrf += min(0.012, 0.004 * actr_act)
             if affect_state is not None:
                 rrf += compute_mood_congruence_boost(affect_state, base.get("emotionalWeight"))
 
@@ -623,6 +722,7 @@ class HybridSearchMixin:
             base["accessCount"] = acc
             base["rrfScore"] = round(rrf, 6)
             base["retrievalSource"] = ret_src
+            _attach_contract_fields(base, ppr_score=0.0, actr_activation=actr_act)
             base.pop("bm25", None)
             base.pop("distinctHits", None)
             base.pop("titleKwHits", None)
@@ -649,7 +749,11 @@ class HybridSearchMixin:
                 rows = conn.execute(
                     """
                     SELECT id, category, title, content, emotional_weight, source, created_at,
-                           confidence, valid_from, valid_to, superseded_by, access_count, COALESCE(keywords, '') AS keywords
+                           confidence, valid_from, valid_to, superseded_by, access_count,
+                           COALESCE(memory_type, 'semantic') AS memory_type,
+                           COALESCE(closure_state, 'open') AS closure_state,
+                           COALESCE(emotional_intensity, 0.0) AS emotional_intensity,
+                           COALESCE(keywords, '') AS keywords
                     FROM memories
                     WHERE persona_id = ? AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
                     """,
@@ -659,7 +763,11 @@ class HybridSearchMixin:
                 rows = conn.execute(
                     """
                     SELECT id, category, title, content, emotional_weight, source, created_at,
-                           confidence, valid_from, valid_to, superseded_by, access_count, COALESCE(keywords, '') AS keywords
+                           confidence, valid_from, valid_to, superseded_by, access_count,
+                           COALESCE(memory_type, 'semantic') AS memory_type,
+                           COALESCE(closure_state, 'open') AS closure_state,
+                           COALESCE(emotional_intensity, 0.0) AS emotional_intensity,
+                           COALESCE(keywords, '') AS keywords
                     FROM memories
                     WHERE valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
                     """,
@@ -682,7 +790,9 @@ class HybridSearchMixin:
             if has_terms and (tk_hits + c_hits) == 0:
                 continue
             conf = float(r["confidence"] if r["confidence"] is not None else 0.85)
-            score = (tk_hits * 2.0) + c_hits + _compute_actr_boost(conf, r["valid_from"], r["access_count"], as_of)
+            intensity = float(r["emotional_intensity"] or 0.0)
+            actr_act = _compute_actr_activation(conf, r["valid_from"], r["access_count"], as_of, intensity)
+            score = (tk_hits * 2.0) + c_hits + min(0.012, 0.004 * actr_act)
             item = {
                 "id": r["id"],
                 "title": title,
@@ -695,9 +805,13 @@ class HybridSearchMixin:
                 "validFrom": r["valid_from"],
                 "validTo": r["valid_to"],
                 "supersededBy": r["superseded_by"],
+                "memoryType": str(r["memory_type"] or "semantic"),
+                "closureState": str(r["closure_state"] or "open"),
+                "emotionalIntensity": intensity,
                 "rrfScore": round(score, 6),
                 "retrievalSource": "bitemporal_as_of",
             }
+            _attach_contract_fields(item, ppr_score=0.0, actr_activation=actr_act)
             if (r["source"] or "") == "learned":
                 learned_cand.append(item)
             else:
@@ -783,8 +897,98 @@ class HybridSearchMixin:
                 self._cjk_short_search_group(cjk_short, is_learned=True, limit=max_learned, persona_id=eff_pid) if cjk_short else [],
             )
 
-        kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_lex, max_kurisu, {}, now, affect_state=affect_state)
-        learned_fused = self._fuse_hybrid_group(learned_vec, learned_lex, max_learned, {}, now, affect_state=affect_state)
+            kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_lex, max_kurisu, {}, now, affect_state=affect_state)
+            learned_fused = self._fuse_hybrid_group(learned_vec, learned_lex, max_learned, {}, now, affect_state=affect_state)
+
+            # OOD gate: PPR runs only when at least 1 valid vector/FTS seed passed gating.
+            if not kurisu_fused and not learned_fused:
+                return []
+
+            graph_index = getattr(self, "_memory_graph", None)
+            if graph_index is not None:
+                seed_items = [*kurisu_fused, *learned_fused]
+                seed_weights = {
+                    str(m["id"]): max(1e-6, float(m.get("rrfScore") or 0.0))
+                    for m in seed_items
+                }
+                ppr_top_k = max(12, (max(0, int(max_kurisu)) + max(0, int(max_learned))) * 3)
+                ppr_scores = graph_index.personalized_pagerank(
+                    self._conn,
+                    seed_weights,
+                    persona_id=eff_pid,
+                    damping=PPR_DAMPING,
+                    iterations=PPR_ITERATIONS,
+                    top_k=ppr_top_k,
+                )
+                if ppr_scores:
+                    existing_ids = set(seed_weights.keys())
+                    for item in seed_items:
+                        ppr_sc = float(ppr_scores.get(str(item["id"]), 0.0))
+                        if ppr_sc > 0.0:
+                            item["rrfScore"] = round(float(item.get("rrfScore") or 0.0) + 0.015 * ppr_sc, 6)
+                            item["ppr_score"] = round(ppr_sc, 6)
+
+                    new_ids = [
+                        mid for mid, sc in ppr_scores.items()
+                        if mid not in existing_ids and sc > 1e-6
+                    ]
+                    if new_ids:
+                        placeholders = ",".join("?" for _ in new_ids)
+                        persona_clause = " AND persona_id = ?" if eff_pid else ""
+                        params: Tuple[Any, ...] = (*new_ids, eff_pid) if eff_pid else tuple(new_ids)
+                        with self._conn() as conn:
+                            conn.row_factory = sqlite3.Row
+                            rows = conn.execute(
+                                f"""
+                                SELECT id, category, title, content, emotional_weight, source,
+                                       confidence, valid_from, valid_to, access_count,
+                                       COALESCE(memory_type, 'semantic') AS memory_type,
+                                       COALESCE(closure_state, 'open') AS closure_state,
+                                       COALESCE(emotional_intensity, 0.0) AS emotional_intensity
+                                FROM memories
+                                WHERE id IN ({placeholders}) AND valid_to IS NULL{persona_clause}
+                                """,
+                                params,
+                            ).fetchall()
+                        for r in rows:
+                            mid = str(r["id"])
+                            ppr_sc = float(ppr_scores.get(mid, 0.0))
+                            conf = float(r["confidence"] if r["confidence"] is not None else 0.85)
+                            v_from = r["valid_from"]
+                            acc = int(r["access_count"] or 0)
+                            intensity = float(r["emotional_intensity"] or 0.0)
+                            actr_act = _compute_actr_activation(conf, v_from, acc, now, intensity)
+                            rrf = 0.015 * ppr_sc + min(0.012, 0.004 * actr_act)
+                            if affect_state is not None:
+                                rrf += compute_mood_congruence_boost(affect_state, r["emotional_weight"])
+                            cand: Dict[str, Any] = {
+                                "id": mid,
+                                "title": r["title"] or "",
+                                "category": r["category"] or "biography",
+                                "content": r["content"] or "",
+                                "emotionalWeight": r["emotional_weight"] or "Factual",
+                                "source": r["source"] or "canonical",
+                                "confidence": round(conf, 4),
+                                "validFrom": v_from,
+                                "validTo": r["valid_to"],
+                                "accessCount": acc,
+                                "memoryType": str(r["memory_type"] or "semantic"),
+                                "closureState": str(r["closure_state"] or "open"),
+                                "emotionalIntensity": intensity,
+                                "distance": round(max(0.25, 1.0 - ppr_sc), 4),
+                                "rrfScore": round(rrf, 6),
+                                "retrievalSource": "ppr_graph",
+                            }
+                            _attach_contract_fields(cand, ppr_score=ppr_sc, actr_activation=actr_act)
+                            if (r["source"] or "") == "learned":
+                                learned_fused.append(cand)
+                            else:
+                                kurisu_fused.append(cand)
+
+                    kurisu_fused.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
+                    learned_fused.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
+                    kurisu_fused = kurisu_fused[: max(0, int(max_kurisu))]
+                    learned_fused = learned_fused[: max(0, int(max_learned))]
 
         combined = kurisu_fused + learned_fused
         combined.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))

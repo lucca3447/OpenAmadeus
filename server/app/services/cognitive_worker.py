@@ -16,6 +16,7 @@ from app.core.config import (
     SHARED_CORE_MEMORY_KEYS,
     get_cognitive_idle_sec,
 )
+from app.db.hybrid_search import _extract_cjk_terms, _extract_fts_terms
 from app.db.memory_store import memory_store
 from app.schemas.cognitive import SleepTimeConsolidation
 from app.services.affect_engine import apply_consolidation_rapport
@@ -27,6 +28,14 @@ from app.services.persona_service import load_persona, resolve_persona_id
 logger = logging.getLogger(__name__)
 
 _MIN_FACT_CONFIDENCE = 0.65
+
+
+def _extract_title_entity_tokens(title: str) -> Set[str]:
+    tokens = {t for t in _extract_fts_terms(title) if len(t) >= 4}
+    tri, short = _extract_cjk_terms(title)
+    tokens.update(tri)
+    tokens.update(short)
+    return tokens
 
 _CONSOLIDATION_SYSTEM_PROMPT = (
     "You are the offline cognitive memory consolidator and personal diary writer for OpenAmadeus. "
@@ -434,18 +443,21 @@ class CognitiveWorker:
                     self._store.apply_core_memory_patch(patch_dict)
                 if persona_patch_dict and hasattr(self._store, "apply_persona_memory_patch"):
                     self._store.apply_persona_memory_patch(session_persona_id, persona_patch_dict)
-                expired_count = 0
+                expired_ids: List[str] = []
                 if requested_expiry_ids and hasattr(self._store, "expire_learned_memories"):
-                    expired_ids = self._store.expire_learned_memories(
-                        session_persona_id,
-                        requested_expiry_ids,
-                        max_expirations=MAX_CONTRADICTIONS_PER_CYCLE,
+                    expired_ids = list(
+                        self._store.expire_learned_memories(
+                            session_persona_id,
+                            requested_expiry_ids,
+                            max_expirations=MAX_CONTRADICTIONS_PER_CYCLE,
+                        )
                     )
-                    expired_count = len(expired_ids)
+                expired_count = len(expired_ids)
                 saved = 0
+                saved_records: List[Dict[str, Any]] = []
                 for fact in facts_to_save:
                     try:
-                        self._store.add_memory(
+                        rec = self._store.add_memory(
                             category=fact.category,
                             title=fact.title,
                             content=fact.content,
@@ -453,10 +465,82 @@ class CognitiveWorker:
                             source="learned",
                             confidence=fact.confidence,
                             persona_id=session_persona_id,
+                            memory_type=getattr(fact, "memory_type", None),
+                            closure_state=getattr(fact, "closure_state", None),
+                            emotional_intensity=getattr(fact, "emotional_intensity", None),
                         )
                         saved += 1
+                        if isinstance(rec, dict) and rec.get("id"):
+                            saved_records.append(rec)
                     except ValueError as exc:
                         print(f"[Amadeus Cognitive] Skipped invalid fact in {session_id}: {exc}")
+
+                if hasattr(self._store, "add_memory_edge") and saved_records:
+                    def _safe_edge(src_id: str, dst_id: str, rel_type: str, weight: float) -> None:
+                        if not src_id or not dst_id or src_id == dst_id:
+                            return
+                        try:
+                            self._store.add_memory_edge(src_id, dst_id, rel_type, weight=weight)
+                        except ValueError:
+                            pass
+
+                    # 1. temporal_next across consecutive facts distilled from the same session
+                    for idx in range(len(saved_records) - 1):
+                        _safe_edge(
+                            str(saved_records[idx]["id"]),
+                            str(saved_records[idx + 1]["id"]),
+                            "temporal_next",
+                            0.85,
+                        )
+
+                    # 2. same_entity within session facts & against active learned beliefs sharing category + entity token
+                    saved_tokens = [
+                        (
+                            str(rec["id"]),
+                            str(rec.get("category") or "").strip().lower(),
+                            _extract_title_entity_tokens(str(rec.get("title") or "")),
+                        )
+                        for rec in saved_records
+                    ]
+                    for i in range(len(saved_tokens)):
+                        id_i, cat_i, tok_i = saved_tokens[i]
+                        if not tok_i:
+                            continue
+                        for j in range(i + 1, len(saved_tokens)):
+                            id_j, cat_j, tok_j = saved_tokens[j]
+                            if id_i != id_j and cat_i == cat_j and (tok_i & tok_j):
+                                _safe_edge(id_i, id_j, "same_entity", 0.9)
+                                _safe_edge(id_j, id_i, "same_entity", 0.9)
+
+                    expired_set = set(expired_ids)
+                    prior_beliefs_by_id = {str(b["id"]): b for b in active_learned if b.get("id")}
+                    for id_i, cat_i, tok_i in saved_tokens:
+                        if not tok_i:
+                            continue
+                        for prev in active_learned:
+                            prev_id = str(prev.get("id") or "")
+                            if not prev_id or prev_id == id_i or prev_id in expired_set:
+                                continue
+                            prev_cat = str(prev.get("category") or "").strip().lower()
+                            if prev_cat != cat_i:
+                                continue
+                            if tok_i & _extract_title_entity_tokens(str(prev.get("title") or "")):
+                                _safe_edge(id_i, prev_id, "same_entity", 0.9)
+                                _safe_edge(prev_id, id_i, "same_entity", 0.9)
+
+                    # 3. contradicts from newly consolidated facts to expired beliefs in this cycle
+                    for exp_id in expired_ids:
+                        exp_meta = prior_beliefs_by_id.get(exp_id) or {}
+                        exp_cat = str(exp_meta.get("category") or "").strip().lower()
+                        matching = [
+                            str(rec["id"])
+                            for rec in saved_records
+                            if str(rec.get("category") or "").strip().lower() == exp_cat
+                        ]
+                        target_srcs = matching or [str(saved_records[0]["id"])]
+                        for src_id in target_srcs:
+                            _safe_edge(src_id, exp_id, "contradicts", 1.0)
+
                 self._store.mark_session_consolidated(
                     session_id,
                     latest_msg_id,

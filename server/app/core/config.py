@@ -90,6 +90,21 @@ EMBEDDING_DIM: int = 384
 DEFAULT_EMBEDDING_MODEL_ID: str = "all-minilm-l6-v2"
 MULTILINGUAL_E5_MODEL_ID: str = "multilingual-e5-small-int8"
 FTS_TRIGRAM_SCHEMA_VERSION: str = "1"
+MEMORY_GRAPH_SCHEMA_VERSION: str = "2"
+VALID_MEMORY_TYPES: Tuple[str, ...] = ("semantic", "episodic", "procedural", "opinion")
+VALID_CLOSURE_STATES: Tuple[str, ...] = ("open", "closed", "sensitive_ask_first")
+VALID_EDGE_REL_TYPES: Tuple[str, ...] = (
+    "supports",
+    "contradicts",
+    "caused_by",
+    "same_entity",
+    "temporal_next",
+)
+PPR_DAMPING: float = 0.85
+PPR_ITERATIONS: int = 15
+FLASHBULB_INTENSITY_THRESHOLD: float = 0.8
+FLASHBULB_STRENGTH_MULT: float = 2.0
+FLASHBULB_STABILITY_MULT: float = 5.0
 
 # Vector Retrieval Distance Thresholds (L2 squared parity with sqlite-vec dist**2; lower = closer)
 MEMORY_MAX_DISTANCE: float = 1.00

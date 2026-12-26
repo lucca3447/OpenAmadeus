@@ -143,6 +143,8 @@ export interface LLMFallbackSettings {
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom' | 'mcp_external';
+export type MemoryType = 'semantic' | 'episodic' | 'procedural' | 'opinion';
+export type MemoryClosureState = 'open' | 'closed' | 'sensitive_ask_first';
 
 export interface MemoryItem {
   id: string;
@@ -157,9 +159,13 @@ export interface MemoryItem {
   confidence?: number;
   validFrom?: number;
   validTo?: number | null;
+  validUntil?: number | null;
   supersededBy?: string | null;
   accessCount?: number;
   lastAccessedAt?: number | null;
+  memoryType?: MemoryType;
+  closureState?: MemoryClosureState;
+  emotionalIntensity?: number;
 }
 
 export interface AffectState {

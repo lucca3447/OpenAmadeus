@@ -3,13 +3,15 @@
 import math
 import re
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from app.core.config import (
     CORE_MEMORY_BLOCK_KEYS,
     CORE_MEMORY_MAX_BLOCK_CHARS,
     MAX_CONTRADICTIONS_PER_CYCLE,
     PERSONA_MEMORY_BLOCK_KEYS,
+    VALID_CLOSURE_STATES,
+    VALID_MEMORY_TYPES,
 )
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -112,13 +114,27 @@ class PersonaMemoryPatch(BaseModel):
 class ExtractedFact(BaseModel):
     """Individual durable fact distilled from a conversation session."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     title: str = Field(..., min_length=1, max_length=80)
     content: str = Field(..., min_length=1, max_length=280)
     category: Literal["user", "research", "relationship", "anecdote", "biography"] = "user"
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
     emotional_weight: str = Field(default="Factual", max_length=80)
+    memory_type: Optional[Literal["semantic", "episodic", "procedural", "opinion"]] = Field(
+        default=None,
+        validation_alias=AliasChoices("memory_type", "memoryType"),
+    )
+    closure_state: Literal["open", "closed", "sensitive_ask_first"] = Field(
+        default="open",
+        validation_alias=AliasChoices("closure_state", "closureState"),
+    )
+    emotional_intensity: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        validation_alias=AliasChoices("emotional_intensity", "emotionalIntensity"),
+    )
 
     @field_validator("title", mode="before")
     @classmethod
@@ -145,6 +161,34 @@ class ExtractedFact(BaseModel):
         num = float(value)
         if not math.isfinite(num):
             raise ValueError("confidence must be finite")
+        return max(0.0, min(1.0, num))
+
+    @field_validator("memory_type", mode="before")
+    @classmethod
+    def _normalize_memory_type(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        clean = _clean_text(value, 32).lower()
+        return clean if clean in VALID_MEMORY_TYPES else None
+
+    @field_validator("closure_state", mode="before")
+    @classmethod
+    def _normalize_closure_state(cls, value: Any) -> str:
+        if value is None:
+            return "open"
+        clean = _clean_text(value, 32).lower()
+        return clean if clean in VALID_CLOSURE_STATES else "open"
+
+    @field_validator("emotional_intensity", mode="before")
+    @classmethod
+    def _clamp_emotional_intensity(cls, value: Any) -> float:
+        if value is None:
+            return 0.0
+        if isinstance(value, bool):
+            raise ValueError("emotional_intensity must be numeric")
+        num = float(value)
+        if not math.isfinite(num):
+            raise ValueError("emotional_intensity must be finite")
         return max(0.0, min(1.0, num))
 
 

@@ -8,7 +8,13 @@ from typing import Any, Dict, List, Optional
 
 import sqlite_vec
 
-from app.core.config import DEFAULT_PERSONA_ID, EMBEDDING_DIM
+from app.core.config import (
+    DEFAULT_PERSONA_ID,
+    EMBEDDING_DIM,
+    MEMORY_GRAPH_SCHEMA_VERSION,
+)
+
+MEMORY_GRAPH_REVISION_KEY = "memory_graph_revision"
 
 
 def load_sqlite_vec(conn: sqlite3.Connection) -> None:
@@ -100,11 +106,15 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             superseded_by TEXT,
             access_count INTEGER DEFAULT 0,
             last_accessed_at REAL,
-            keywords TEXT DEFAULT ''
+            keywords TEXT DEFAULT '',
+            memory_type TEXT NOT NULL DEFAULT 'semantic',
+            closure_state TEXT NOT NULL DEFAULT 'open',
+            emotional_intensity REAL NOT NULL DEFAULT 0.0
         )
     """)
     cursor.execute("PRAGMA table_info(memories)")
     mem_cols = {row[1] for row in cursor.fetchall()}
+    added_memory_type_col = "memory_type" not in mem_cols
     for col_name, col_ddl in (
         ("confidence", "REAL DEFAULT 0.85"),
         ("valid_from", "REAL"),
@@ -114,9 +124,36 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         ("last_accessed_at", "REAL"),
         ("keywords", "TEXT DEFAULT ''"),
         ("persona_id", "TEXT NOT NULL DEFAULT 'amadeus_kurisu'"),
+        ("memory_type", "TEXT NOT NULL DEFAULT 'semantic'"),
+        ("closure_state", "TEXT NOT NULL DEFAULT 'open'"),
+        ("emotional_intensity", "REAL NOT NULL DEFAULT 0.0"),
     ):
         if col_name not in mem_cols:
             cursor.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_ddl}")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS schema_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        )
+    """)
+    prev_graph_ver = get_schema_meta(conn, "memory_graph_schema_version")
+    if added_memory_type_col or prev_graph_ver is None:
+        cursor.execute(
+            """
+            UPDATE memories
+            SET memory_type = CASE
+                    WHEN LOWER(TRIM(COALESCE(category, ''))) = 'anecdote' THEN 'episodic'
+                    WHEN LOWER(TRIM(COALESCE(category, ''))) = 'relationship' THEN 'opinion'
+                    ELSE 'semantic'
+                END,
+                closure_state = COALESCE(NULLIF(TRIM(closure_state), ''), 'open'),
+                emotional_intensity = COALESCE(emotional_intensity, 0.0)
+            WHERE memory_type IS NULL
+               OR TRIM(memory_type) = ''
+               OR memory_type = 'semantic'
+            """
+        )
     cursor.execute(
         """
         UPDATE memories
@@ -124,16 +161,43 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             confidence = COALESCE(confidence, 0.85),
             access_count = COALESCE(access_count, 0),
             keywords = COALESCE(keywords, ''),
+            memory_type = CASE
+                WHEN memory_type IS NULL OR TRIM(memory_type) = '' THEN 'semantic'
+                ELSE memory_type
+            END,
+            closure_state = CASE
+                WHEN closure_state IS NULL OR TRIM(closure_state) = '' THEN 'open'
+                ELSE closure_state
+            END,
+            emotional_intensity = COALESCE(emotional_intensity, 0.0),
             persona_id = CASE
                 WHEN persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu' THEN 'amadeus_kurisu'
                 ELSE persona_id
             END
         WHERE valid_from IS NULL OR confidence IS NULL OR access_count IS NULL OR keywords IS NULL
+           OR memory_type IS NULL OR TRIM(memory_type) = ''
+           OR closure_state IS NULL OR TRIM(closure_state) = ''
+           OR emotional_intensity IS NULL
            OR persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu'
         """
     )
     cursor.execute(
         "UPDATE sessions SET persona_id = 'amadeus_kurisu' WHERE persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu'"
+    )
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS memory_edges (
+            src_id TEXT NOT NULL,
+            dst_id TEXT NOT NULL,
+            rel_type TEXT NOT NULL,
+            weight REAL NOT NULL DEFAULT 1.0,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (src_id, dst_id, rel_type)
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_memory_edges_src ON memory_edges(src_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_memory_edges_dst ON memory_edges(dst_id)")
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_type_closure ON memories(persona_id, memory_type, closure_state, valid_to)"
     )
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(source, valid_to)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_persona_active ON memories(persona_id, source, valid_to)")
@@ -208,13 +272,6 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_external_events_unconsumed ON external_events(consumed_at, created_at)"
     )
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS schema_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at REAL NOT NULL
-        )
-    """)
-    cursor.execute("""
         CREATE TABLE IF NOT EXISTS exemplars (
             id TEXT PRIMARY KEY,
             persona_id TEXT NOT NULL,
@@ -257,6 +314,11 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
     trigram_count = int(cursor.execute("SELECT COUNT(*) FROM memories_fts_trigram").fetchone()[0])
     if fts_count != active_count or trigram_count != active_count:
         rebuild_fts(conn)
+    set_schema_meta(conn, "memory_graph_schema_version", MEMORY_GRAPH_SCHEMA_VERSION)
+    cursor.execute(
+        "INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES (?, '0', ?)",
+        (MEMORY_GRAPH_REVISION_KEY, time.time()),
+    )
     conn.commit()
 
 
@@ -276,6 +338,40 @@ def set_schema_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
         """,
         (str(key), str(value), time.time()),
     )
+
+
+def bump_memory_graph_revision(conn: sqlite3.Connection) -> int:
+    """Atomically increments schema_meta['memory_graph_revision'] inside the caller's transaction."""
+    now = time.time()
+    conn.execute(
+        """
+        INSERT INTO schema_meta (key, value, updated_at)
+        VALUES (?, '1', ?)
+        ON CONFLICT(key) DO UPDATE SET
+            value = CAST(COALESCE(CAST(schema_meta.value AS INTEGER), 0) + 1 AS TEXT),
+            updated_at = excluded.updated_at
+        """,
+        (MEMORY_GRAPH_REVISION_KEY, now),
+    )
+    row = conn.execute(
+        "SELECT value FROM schema_meta WHERE key = ?",
+        (MEMORY_GRAPH_REVISION_KEY,),
+    ).fetchone()
+    return int(row[0]) if row and row[0] is not None else 1
+
+
+def delete_memory_edges(conn: sqlite3.Connection, ids: List[str]) -> None:
+    """Deletes any memory_edges referencing any of the given memory IDs (chunked for SQLite param limits)."""
+    if not ids:
+        return
+    chunk_size = 400
+    for i in range(0, len(ids), chunk_size):
+        chunk = ids[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        conn.execute(
+            f"DELETE FROM memory_edges WHERE src_id IN ({placeholders}) OR dst_id IN ({placeholders})",
+            (*chunk, *chunk),
+        )
 
 
 def upsert_memory_vec(
