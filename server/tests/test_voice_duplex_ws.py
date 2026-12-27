@@ -56,6 +56,21 @@ class TestVoiceDuplexWebSocket(unittest.TestCase):
                     pass
             self.assertEqual(ctx2.exception.code, 1008)
 
+        # Explicit CORS_ORIGINS must not silently re-allow default ports (5173/8000)
+        import os
+        with patch.dict(os.environ, {"CORS_ORIGINS": "http://127.0.0.1:5174"}, clear=False):
+            self.assertTrue(voice_duplex._is_origin_allowed("http://127.0.0.1:5174"))
+            self.assertFalse(voice_duplex._is_origin_allowed("http://localhost:5173"))
+            self.assertFalse(voice_duplex._is_origin_allowed("http://127.0.0.1:8000"))
+
+        # Wake word phrases parser enforces bounded count and phrase length
+        from app.services.wake_word_service import MAX_WAKE_PHRASE_CHARS, MAX_WAKE_PHRASES, parse_wake_phrases
+
+        huge_phrases = ", ".join(f"phrase{i}_" + ("x" * 100) for i in range(30))
+        parsed = parse_wake_phrases(huge_phrases)
+        self.assertLessEqual(len(parsed), MAX_WAKE_PHRASES)
+        self.assertTrue(all(len(p) <= MAX_WAKE_PHRASE_CHARS for p in parsed))
+
     def test_rejects_oversized_binary_and_text_frames(self) -> None:
         with patch.object(voice_duplex, "_is_loopback_host", return_value=True):
             with self.client.websocket_connect("/api/voice/ws") as ws:

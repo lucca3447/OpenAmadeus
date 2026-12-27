@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 DEFAULT_WAKE_PHRASES = ("amadeus", "kurisu")
+MAX_WAKE_PHRASES = 10
+MAX_WAKE_PHRASE_CHARS = 64
 
 # Normal vs SMTC media-playing anti-false-positive calibration
 # Tuned empirically against real Zipformer GigaSpeech INT8 weights (EN + PT-BR, 0 FP on 21 control clips)
@@ -236,13 +238,13 @@ def parse_wake_phrases(raw_phrases: Optional[str | Sequence[str]], *, persona_id
     """Parses user-configured wake phrases and falls back to active persona name + canonical defaults."""
     items: List[str] = []
     if isinstance(raw_phrases, str):
-        for chunk in re.split(r"[,;\n]+", raw_phrases):
-            c = chunk.strip()
+        for chunk in re.split(r"[,;\n]+", raw_phrases[:512]):
+            c = chunk.strip()[:MAX_WAKE_PHRASE_CHARS]
             if len(c) >= 2:
                 items.append(c)
     elif raw_phrases:
-        for chunk in raw_phrases:
-            c = str(chunk or "").strip()
+        for chunk in list(raw_phrases)[: MAX_WAKE_PHRASES * 2]:
+            c = str(chunk or "").strip()[:MAX_WAKE_PHRASE_CHARS]
             if len(c) >= 2:
                 items.append(c)
 
@@ -266,6 +268,8 @@ def parse_wake_phrases(raw_phrases: Optional[str | Sequence[str]], *, persona_id
         if low not in seen_low:
             seen_low.add(low)
             deduped.append(it)
+            if len(deduped) >= MAX_WAKE_PHRASES:
+                break
     return tuple(deduped)
 
 

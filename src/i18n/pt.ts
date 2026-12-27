@@ -736,7 +736,7 @@ export const PT_UI_TEXT = {
         },
         kws_zipformer_en_int8: {
           title: 'Wake Word KWS Zipformer 3.3M INT8 (CPU)',
-          desc: 'Detecção local de palavras de ativação via sherpa-onnx (Apache-2.0, release oficial k2-fsa, SHA-256 verificado, 1 thread CPU).',
+          desc: 'Detecção local de palavras de ativação via sherpa-onnx (código Apache-2.0, pesos treinados em GigaSpeech XL — uso pessoal/pesquisa, release oficial k2-fsa, SHA-256 verificado, 1 thread CPU).',
         },
         duplex_turn_nano: {
           title: 'DuplexTurn Nano EoU INT8 (CPU)',

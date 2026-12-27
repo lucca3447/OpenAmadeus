@@ -206,6 +206,21 @@ class TestModelHubAndEngines(unittest.TestCase):
             self.assertFalse(dest_bad.exists())
             self.assertFalse(part_bad.exists())
 
+            # 5. Oversized download stream exceeding max_bytes fails closed and deletes .part
+            dest_big = Path(tmp) / "lipsync_2d" / "big.onnx"
+            part_big = dest_big.with_suffix(dest_big.suffix + ".part")
+            with patch.object(model_hub.httpx, "Client", side_effect=_mock_client_good):
+                with self.assertRaises(ValueError) as cap_ctx:
+                    model_hub.download_file_atomic(
+                        "https://huggingface.co/Lumonopolis/lipsync-2d/resolve/main/onnx/big.onnx",
+                        dest_big,
+                        expected_sha256=good_sha,
+                        max_bytes=8,
+                    )
+            self.assertIn("cap", str(cap_ctx.exception).lower())
+            self.assertFalse(dest_big.exists())
+            self.assertFalse(part_big.exists())
+
     def test_kokoro_trilingual_routing_and_wav_encoding_offline(self):
         self.assertEqual(KokoroTTSManager.resolve_voice_and_lang("pt-BR"), ("pf_dora", "pt-br"))
         self.assertEqual(KokoroTTSManager.resolve_voice_and_lang("en-US"), ("af_heart", "en-us"))
@@ -953,7 +968,7 @@ class TestModelHubAndEngines(unittest.TestCase):
             events.append("unload")
             return True
 
-        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None):
+        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None, max_bytes=None):
             events.append(f"download:{dest.name}")
             return dest
 
@@ -1011,7 +1026,7 @@ class TestModelHubAndEngines(unittest.TestCase):
             events.append("unload")
             return True
 
-        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None):
+        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None, max_bytes=None):
             events.append(f"download:{dest.name}")
             return dest
 
@@ -1227,6 +1242,17 @@ class TestModelHubAndEngines(unittest.TestCase):
                 self.assertTrue(out["removed"])
                 self.assertFalse((wdir / "duplex_turn").exists())
                 self.assertFalse(model_hub.is_duplex_turn_nano_installed())
+
+                # Repair unloads active DuplexTurn Nano handle before overwriting on Windows
+                events = []
+                fake_usage = MagicMock(free=20 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+                with patch.object(config, "get_weights_dir", return_value=wdir), \
+                     patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                     patch.object(smart_turn_detector, "unload", side_effect=lambda: (events.append("unload"), True)[1]), \
+                     patch.object(model_hub, "download_file_atomic", side_effect=lambda u, d, **kw: (events.append(f"dl:{d.name}"), d)[1]):
+                    job_rep = model_hub.HubJob(job_id="j_dt_rep", item_id=item.id)
+                    model_hub._run_install_job(job_rep, item, repair=True)
+                self.assertEqual(events, ["unload", "dl:duplexturn_nano_eou_int8.onnx"])
 
 
 if __name__ == "__main__":

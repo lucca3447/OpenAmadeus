@@ -474,13 +474,12 @@ class QwenTTSManager:
                 creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
 
             from app.core import config as app_config
+            from app.services.model_hub import sanitize_subprocess_env
 
             log_file = str(app_config.DATA_DIR / "qwen_worker.log")
             os.makedirs(os.path.dirname(log_file), exist_ok=True)
 
-            env = os.environ.copy()
-            for secret_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY"):
-                env.pop(secret_key, None)
+            env = sanitize_subprocess_env(os.environ)
             # Prevent host/sidecar Python paths from leaking into the isolated GPU venv
             env.pop("PYTHONPATH", None)
             env.pop("PYTHONHOME", None)

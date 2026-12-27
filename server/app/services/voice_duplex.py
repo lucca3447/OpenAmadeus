@@ -43,6 +43,7 @@ WS_MAX_CONCURRENT_SESSIONS = 4
 WS_MAX_TEXT_FRAME_BYTES = 64 * 1024
 WS_MAX_BINARY_FRAME_BYTES = 32 * 1024
 WS_MAX_TURN_AUDIO_BYTES = 16000 * 2 * 30  # 30s @ 16 kHz PCM16LE mono (960,000 bytes)
+WS_MAX_WAKE_PHRASES_CHARS = 256
 
 # Speculative RAG gating (Option B: Moonshine EN only)
 SPECULATIVE_MIN_AUDIO_BYTES = 16000 * 2 * 1  # >= 1.0 s of speech
@@ -59,11 +60,10 @@ _active_sessions_count = 0
 
 
 def _get_allowed_origins() -> set[str]:
-    raw = os.environ.get("CORS_ORIGINS", DEFAULT_ALLOWED_ORIGINS)
-    origins = {o.strip().rstrip("/") for o in raw.split(",") if o.strip()}
-    for default_o in DEFAULT_ALLOWED_ORIGINS.split(","):
-        origins.add(default_o.strip().rstrip("/"))
-    return origins
+    """Honors explicit CORS_ORIGINS strictly (matching main.py), falling back to defaults only when unset."""
+    raw = (os.environ.get("CORS_ORIGINS") or "").strip()
+    source = raw if raw else DEFAULT_ALLOWED_ORIGINS
+    return {o.strip().rstrip("/") for o in source.split(",") if o.strip()}
 
 
 def _is_loopback_host(host: Optional[str]) -> bool:
@@ -364,7 +364,7 @@ class VoiceDuplexSession:
                 self.wake_word_enabled = next_ww
                 wake_changed = True
         if msg.get("wakeWordPhrases") is not None:
-            next_phrases = str(msg.get("wakeWordPhrases") or "").strip()
+            next_phrases = str(msg.get("wakeWordPhrases") or "").strip()[:WS_MAX_WAKE_PHRASES_CHARS]
             if next_phrases != self.wake_word_phrases:
                 self.wake_word_phrases = next_phrases
                 wake_changed = True

@@ -16,24 +16,30 @@ OpenAmadeus Companion is licensed under **AGPL-3.0-or-later**. All bundled runti
 
 | Component | License (SPDX) | Role |
 | :--- | :--- | :--- |
-| `RapidOCR` (`3.x`) + `PP-OCRv5` ONNX | `Apache-2.0` | Optional CPU OCR fallback (reuses `onnxruntime`; excludes `RapidOCRLite`) |
-| `OpenCV` (`opencv-python-headless`) + `YuNet` (`face_detection_yunet_2023mar.onnx`) | `Apache-2.0` / `MIT` | Optional local-first face detection gate (230 KB ONNX) |
-| `MediaPipe` (`FaceLandmarker`, `face_landmarker.task`) | `Apache-2.0` | Optional local-first ARKit-52 symbolic gaze/posture telemetry |
+| `RapidOCR` (`3.x`) + `SWHL/RapidOCR` ONNX (`PP-OCRv4` det/rec + `PP-OCRv1` cls) | `Apache-2.0` | Optional CPU OCR fallback (commit-pinned & SHA-256 verified via Model Hub; reuses `onnxruntime`; excludes `RapidOCRLite`) |
+| `OpenCV` (`opencv-python-headless`) + `YuNet` (`opencv/face_detection_yunet`, `face_detection_yunet_2023mar.onnx`) | `Apache-2.0` / `MIT` | Optional local-first face detection gate (230 KB ONNX, commit-pinned & SHA-256 verified) |
+| `MediaPipe` (`FaceLandmarker`, `face_landmarker.task`) | `Apache-2.0` | Optional local-first ARKit-52 symbolic gaze/posture telemetry (SHA-256 verified) |
 
-## Audio, Avatar & Document Runtime Components
+## Audio, Memory, Avatar & Document Runtime Components
 
 | Component | License (SPDX) | Role |
 | :--- | :--- | :--- |
-| `callable-lipsync` (vendored JS + ONNX) | `Apache-2.0` | CPU/WASM real-time ARKit-52 speech-to-face lip-sync |
-| `Depth-Anything-V2 Small` (ONNX INT8) | `Apache-2.0` | On-demand CPU depth map generation for 2.5D sprites |
-| `Kokoro-ONNX` & `espeakng-loader` | `Apache-2.0` / `GPL-3.0-or-later` | Local CPU trilingual TTS |
-| `faster-whisper` (`CTranslate2`) | `MIT` | Local CPU speech-to-text (JA/ZH primary & universal fallback) |
+| `Silero VAD` (`@ricky0123/vad-web`, `silero_vad_v5.onnx`) | `MIT` | Client-side neural voice activity detection (WASM/ONNX) |
+| `@met4citizen/headaudio` & `wlipsync` | `MIT` | Client-side real-time lip-sync drivers |
+| `lipsync-2d` (`Lumonopolis/lipsync-2d`, `lipsync_student_streaming_fp16.onnx`) | `Apache-2.0` | Opt-in causal 50 Hz 2D lip-sync ONNX model (commit-pinned & SHA-256 verified via Model Hub) |
+| `callable-lipsync` (vendored JS + ONNX, `callabledev/callable-lipsync`) | `Apache-2.0` | CPU/WASM real-time ARKit-52 speech-to-face lip-sync (commit-pinned & SHA-256 verified) |
+| `Depth-Anything-V2 Small` (`onnx-community/depth-anything-v2-small`, ONNX INT8) | `Apache-2.0` | On-demand CPU depth map generation for 2.5D sprites (commit-pinned & SHA-256 verified) |
+| `Kokoro-ONNX` (`thewh1teagle/kokoro-onnx`) & `espeakng-loader` | `Apache-2.0` / `GPL-3.0-or-later` | Local CPU trilingual TTS (SHA-256 verified via Model Hub) |
+| `faster-whisper` (`CTranslate2`) + `Systran/faster-whisper-small` | `MIT` | Local CPU speech-to-text (JA/ZH primary & universal fallback, commit-pinned & SHA-256 verified via Model Hub) |
 | `sherpa-onnx` (`sherpa-onnx-core`) | `Apache-2.0` | Unified local CPU ONNX runtime for Parakeet TDT, Moonshine EN, KeywordSpotter & Pocket TTS |
-| `NVIDIA NeMo Parakeet TDT 0.6B v3` (`sherpa-onnx` INT8) | `CC-BY-4.0` | Opt-in local CPU speech-to-text for PT/EN (Model Hub, SHA-256 verified) |
-| `Useful Sensors Moonshine Base EN` (`sherpa-onnx` INT8) | `MIT` | Opt-in low-latency local CPU speech-to-text for EN (Model Hub, SHA-256 verified) |
-| `k2-fsa sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` | `Apache-2.0` | Opt-in local CPU wake-word keyword spotting (official `k2-fsa/sherpa-onnx` release, SHA-256 verified). Note: weights were trained on GigaSpeech XL and are downloaded on demand by the user — never redistributed in OpenAmadeus binaries (ref. `k2-fsa/sherpa-onnx#3802`). |
+| `NVIDIA NeMo Parakeet TDT 0.6B v3` (`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) | `CC-BY-4.0` ([license](https://creativecommons.org/licenses/by/4.0/)) | Opt-in local CPU STT for PT/EN (Model Hub, commit-pinned & SHA-256 verified). Attribution: NVIDIA NeMo (`nvidia/parakeet-tdt-0.6b-v3`); modified/quantized to INT8 ONNX by `k2-fsa/sherpa-onnx`. Never redistributed in OpenAmadeus binaries. |
+| `Useful Sensors Moonshine Base EN` (`csukuangfj/sherpa-onnx-moonshine-base-en-int8`) | `MIT` | Opt-in low-latency local CPU speech-to-text for EN (Model Hub, commit-pinned & SHA-256 verified) |
+| `k2-fsa sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` | `Apache-2.0` (code) / GigaSpeech XL data notice | Opt-in local CPU wake-word keyword spotting (official `k2-fsa/sherpa-onnx` release, SHA-256 verified). Note: weights were trained on GigaSpeech XL (academic/non-commercial corpus terms) and are downloaded on demand by the user — never redistributed in OpenAmadeus binaries (ref. `k2-fsa/sherpa-onnx#3802`). |
 | `DuplexTurn Nano` (`neilonix88/DuplexTurn`, `duplexturn_nano_eou_int8.onnx`) | `Apache-2.0` | Opt-in local CPU semantic end-of-utterance turn detector (14 languages, INT8 ONNX, commit-pinned & SHA-256 verified via Model Hub) |
-| `Kyutai Pocket TTS` (`csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26`) | `CC-BY-4.0` (weights) / `MIT` & `Apache-2.0` (code) | Opt-in local CPU English TTS via `sherpa-onnx` (Model Hub, commit-pinned & SHA-256 verified) |
-| `kyutai-labs/delayed-streams-modeling` (`test_wavs/bria.wav`) | `Apache-2.0` | Bundled default English voice reference sample for Pocket TTS (`default_voice_bria.wav`, downloaded on demand with SHA-256) |
+| `Smart Turn v3` (`pipecat-ai/smart-turn-v3`, legacy local-only fallback) | `BSD-2-Clause` | Legacy offline semantic turn detector support when pre-installed locally (auto-download disabled) |
+| `Kyutai Pocket TTS` (`csukuangfj2/sherpa-onnx-pocket-tts-int8-2026-01-26`) | `CC-BY-4.0` ([license](https://creativecommons.org/licenses/by/4.0/), weights) / `MIT` & `Apache-2.0` (code) | Opt-in local CPU English TTS via `sherpa-onnx` (Model Hub, commit-pinned & SHA-256 verified). Attribution: Kyutai Labs (`kyutai/pocket-tts`); modified/quantized to INT8 ONNX by `k2-fsa/sherpa-onnx`. Never redistributed in OpenAmadeus binaries; custom voice references require explicit owner consent (ADR-02). |
+| `kyutai-labs/delayed-streams-modeling` (`test_wavs/bria.wav`) | `Apache-2.0` | Default English voice reference sample for Pocket TTS (`default_voice_bria.wav`, downloaded on demand with SHA-256) |
+| `intfloat/multilingual-e5-small` (`Xenova/multilingual-e5-small`, ONNX INT8) | `MIT` | Opt-in multilingual PT/EN/JA/ZH CPU memory embeddings (commit-pinned & SHA-256 verified via Model Hub) |
+| `sentence-transformers/all-MiniLM-L6-v2` (Chroma ONNX export) | `Apache-2.0` | Offline fallback CPU memory embeddings (SHA-256 verified archive & weights) |
 | `Kreuzberg` | `MIT` | Multi-format CPU document ingestion |
 | `sqlite-vec` | `MIT` / `Apache-2.0` | Local SQLite vector search |

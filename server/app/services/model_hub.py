@@ -50,8 +50,20 @@ from app.services.system_probe import (
 logger = logging.getLogger(__name__)
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
-_SECRET_ENV_KEYS = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "YOUTUBE_API_KEY")
+_SECRET_ENV_KEYS = (
+    "GROQ_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MISTRAL_API_KEY",
+    "OPENAI_COMPAT_API_KEY",
+    "YOUTUBE_API_KEY",
+    "HF_TOKEN",
+)
+_SECRET_ENV_KEY_RE = re.compile(r"(?:_API_KEYS?|_SECRET|_TOKEN|PASSWORD|PASSWD)$", re.IGNORECASE)
 _MAX_RETAINED_JOBS = 24
+_KWS_ZIPFORMER_EN_MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
+_DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB hard fallback cap for direct Model Hub files
 
 QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 LIPSYNC_2D_ITEM_ID = "lipsync_2d"
@@ -87,6 +99,9 @@ _WHISPER_SMALL_COMMIT = "536b0662742c02347bc0e980a01041f333bce120"
 _WHISPER_SMALL_HF_BASE = f"https://huggingface.co/Systran/faster-whisper-small/resolve/{_WHISPER_SMALL_COMMIT}"
 _RAPIDOCR_COMMIT = "1cfba2e90fc938db55889873735088de210cc173"
 _RAPIDOCR_HF_BASE = f"https://huggingface.co/SWHL/RapidOCR/resolve/{_RAPIDOCR_COMMIT}"
+_LIPSYNC_2D_COMMIT = "ab2160dd6fbb0886c6adee1d1fae6ef0d524ca8f"
+_DEPTH_ANYTHING_COMMIT = "4472b7362082ad9968fee890ca0f1e5aca36b93d"
+_YUNET_COMMIT = "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _KWS_ZIPFORMER_EN_ARCHIVE_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/"
@@ -419,7 +434,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         requires_gpu=False,
         files=(
             HubDownloadFile(
-                url="https://huggingface.co/Lumonopolis/lipsync-2d/resolve/main/onnx/lipsync_student_streaming_fp16.onnx",
+                url=f"https://huggingface.co/Lumonopolis/lipsync-2d/resolve/{_LIPSYNC_2D_COMMIT}/onnx/lipsync_student_streaming_fp16.onnx",
                 rel_dest="lipsync_2d/lipsync_student_streaming_fp16.onnx",
                 sha256="75335eb2742a322f89c31a4c7e3a12b18b53b288bd31a9afdb3909c08d01ed28",
             ),
@@ -434,7 +449,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         requires_gpu=False,
         files=(
             HubDownloadFile(
-                url="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
+                url=f"https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/{_DEPTH_ANYTHING_COMMIT}/onnx/model_quantized.onnx",
                 rel_dest="depth_anything_v2_small/model_quantized.onnx",
                 sha256="fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d",
             ),
@@ -592,7 +607,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         no_deps_pip_packages=("mediapipe",),
         files=(
             HubDownloadFile(
-                url="https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+                url=f"https://huggingface.co/opencv/face_detection_yunet/resolve/{_YUNET_COMMIT}/face_detection_yunet_2023mar.onnx",
                 rel_dest="camera_local_telemetry/face_detection_yunet_2023mar.onnx",
                 sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
             ),
@@ -711,11 +726,25 @@ def _invalidate_runtime_import_caches() -> None:
     invalidate_probe_cache()
 
 
-def _sanitized_subprocess_env() -> Dict[str, str]:
-    env = os.environ.copy()
-    for key in _SECRET_ENV_KEYS:
-        env.pop(key, None)
+def sanitize_subprocess_env(
+    base_env: Optional[Dict[str, str]] = None,
+    *,
+    keep_hf_token: bool = False,
+) -> Dict[str, str]:
+    """Strips API keys, secrets, tokens, and passwords before spawning pip/uv/worker subprocesses."""
+    src = base_env if base_env is not None else os.environ
+    env = dict(src)
+    for key in list(env.keys()):
+        upper = key.upper()
+        if keep_hf_token and upper == "HF_TOKEN":
+            continue
+        if upper in _SECRET_ENV_KEYS or _SECRET_ENV_KEY_RE.search(upper):
+            env.pop(key, None)
     return env
+
+
+def _sanitized_subprocess_env(*, keep_hf_token: bool = False) -> Dict[str, str]:
+    return sanitize_subprocess_env(keep_hf_token=keep_hf_token)
 
 
 def _is_allowed_hub_host(host: str) -> bool:
@@ -1188,17 +1217,22 @@ def download_file_atomic(
     cancel_event: Optional[threading.Event] = None,
     progress_cb: Optional[Callable[[int, int], None]] = None,
     expected_sha256: Optional[str] = None,
+    max_bytes: Optional[int] = None,
 ) -> Path:
-    """Downloads a file via streaming HTTP to <dest>.part with Range resume, fail-closed SHA-256 check, and atomic rename."""
+    """Downloads a file via streaming HTTP to <dest>.part with Range resume, byte cap, fail-closed SHA-256 check, and atomic rename."""
     validate_weight_filename_safe(dest_path.name)
     if not _SHA256_HEX_RE.fullmatch((expected_sha256 or "").strip().lower()):
         raise ValueError(f"Pinned 64-char SHA-256 hash is required for {dest_path.name} (fail-closed policy).")
+    byte_limit = int(max_bytes) if (max_bytes is not None and max_bytes > 0) else _DEFAULT_MAX_DOWNLOAD_BYTES
     effective_url, mirror_host = _resolve_hf_mirror_url(url, expected_sha256=expected_sha256)
     safe_url = validate_hub_download_url(effective_url, extra_allowed_host=mirror_host)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
     existing_bytes = part_path.stat().st_size if part_path.is_file() else 0
+    if existing_bytes > byte_limit:
+        part_path.unlink(missing_ok=True)
+        existing_bytes = 0
     headers: Dict[str, str] = {}
     if existing_bytes > 0:
         headers["Range"] = f"bytes={existing_bytes}-"
@@ -1232,6 +1266,11 @@ def download_file_atomic(
             downloaded = existing_bytes if mode == "ab" else 0
             content_len = int(res.headers.get("content-length") or 0)
             total = (downloaded + content_len) if content_len > 0 else 0
+            if total > byte_limit:
+                part_path.unlink(missing_ok=True)
+                raise ValueError(
+                    f"Download for {dest_path.name} exceeds safety byte cap ({total} > {byte_limit} bytes)."
+                )
 
             with open(part_path, mode) as f:
                 for chunk in res.iter_bytes(chunk_size=128 * 1024):
@@ -1239,8 +1278,14 @@ def download_file_atomic(
                         raise InterruptedError("Download cancelled.")
                     if not chunk:
                         continue
-                    f.write(chunk)
                     downloaded += len(chunk)
+                    if downloaded > byte_limit:
+                        f.close()
+                        part_path.unlink(missing_ok=True)
+                        raise ValueError(
+                            f"Download stream for {dest_path.name} exceeded safety byte cap ({byte_limit} bytes)."
+                        )
+                    f.write(chunk)
                     if progress_cb:
                         progress_cb(downloaded, total)
 
@@ -1494,6 +1539,10 @@ def _download_kws_archive_atomic(
             with client.stream("GET", safe_url) as res:
                 res.raise_for_status()
                 total = int(res.headers.get("content-length") or 0)
+                if total > _KWS_ZIPFORMER_EN_MAX_DOWNLOAD_BYTES:
+                    raise ValueError(
+                        f"KWS archive exceeds safety download cap ({total} > {_KWS_ZIPFORMER_EN_MAX_DOWNLOAD_BYTES} bytes)."
+                    )
                 downloaded = 0
                 with open(tmp_path, "wb") as f:
                     for chunk in res.iter_bytes(chunk_size=128 * 1024):
@@ -1501,8 +1550,12 @@ def _download_kws_archive_atomic(
                             raise InterruptedError("Download cancelled.")
                         if not chunk:
                             continue
-                        f.write(chunk)
                         downloaded += len(chunk)
+                        if downloaded > _KWS_ZIPFORMER_EN_MAX_DOWNLOAD_BYTES:
+                            raise ValueError(
+                                f"KWS archive download stream exceeded safety cap ({_KWS_ZIPFORMER_EN_MAX_DOWNLOAD_BYTES} bytes)."
+                            )
+                        f.write(chunk)
                         if progress_cb:
                             progress_cb(downloaded, total)
         return extract_kws_archive_safe(tmp_path, dest_dir)
@@ -1930,9 +1983,17 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = Fals
                             pass
 
             qwen_revision = DEFAULT_QWEN_MODEL_COMMIT if model_id == DEFAULT_QWEN_MODEL_ID else ""
+            dl_env = _sanitized_subprocess_env(keep_hf_token=True)
+            dl_env.pop("PYTHONPATH", None)
+            dl_env.pop("PYTHONHOME", None)
+            dl_env["PYTHONNOUSERSITE"] = "1"
+            dl_env["PYTHONUTF8"] = "1"
+            dl_env["HF_HOME"] = str(weights_dir / ".hf_cache")
+            dl_env.pop("HF_HUB_OFFLINE", None)
+            dl_env.pop("TRANSFORMERS_OFFLINE", None)
             rc, tail = _run_cancellable_subprocess(
                 [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir), qwen_revision],
-                env=env,
+                env=dl_env,
                 cancel_event=job.cancel_event,
                 on_line=_on_dl_line,
             )
@@ -2082,6 +2143,8 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
         PARAKEET_TDT_V3_ITEM_ID,
         MOONSHINE_BASE_EN_ITEM_ID,
         KWS_ZIPFORMER_EN_ITEM_ID,
+        DUPLEX_TURN_NANO_ITEM_ID,
+        DEPTH_ANYTHING_ITEM_ID,
         POCKET_TTS_EN_ITEM_ID,
         "kokoro_onnx",
     ):
@@ -2139,12 +2202,14 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
                         job.eta_s = max(1, int((tot_b - done_b) / rate))
                 job.updated_at = time.monotonic()
 
+            pack_max_bytes = max(64 * 1024 * 1024, int(item.size_mb) * 2 * 1024 * 1024)
             download_file_atomic(
                 fspec.url,
                 dest,
                 cancel_event=job.cancel_event,
                 progress_cb=_dl_cb,
                 expected_sha256=fspec.sha256,
+                max_bytes=pack_max_bytes,
             )
 
     if installed_runtime_pkgs or item.tier == "vision":

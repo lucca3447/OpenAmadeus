@@ -63,10 +63,34 @@ class TestSupplyChainAndVramV085(unittest.TestCase):
             for fspec in item.files:
                 validate_weight_filename_safe(fspec.rel_dest)
                 validate_hub_download_url(fspec.url)
+                self.assertNotIn(
+                    "/resolve/main/",
+                    fspec.url,
+                    f"Floating /resolve/main/ URL must be commit-pinned: {item_id}:{fspec.url}",
+                )
                 self.assertTrue(
                     bool(fspec.sha256 and len(fspec.sha256.strip()) == 64),
                     f"Missing pinned 64-char SHA-256 on {item_id}:{fspec.rel_dest}",
                 )
+
+        # Subprocess env sanitizer strips all LLM/API/token secrets across every provider
+        from app.services.model_hub import sanitize_subprocess_env
+
+        sanitized = sanitize_subprocess_env(
+            {
+                "PATH": "/usr/bin",
+                "GROQ_API_KEY": "gsk_1",
+                "GEMINI_API_KEYS": "AIza1,AIza2",
+                "DEEPSEEK_API_KEY": "sk-ds",
+                "MISTRAL_API_KEY": "ms-1",
+                "OPENAI_COMPAT_API_KEY": "sk-compat",
+                "HF_TOKEN": "hf_secret",
+                "CUSTOM_WEBHOOK_SECRET": "sec",
+            }
+        )
+        self.assertEqual(sanitized, {"PATH": "/usr/bin"})
+        kept_hf = sanitize_subprocess_env({"PATH": "/usr/bin", "HF_TOKEN": "hf_secret", "DEEPSEEK_API_KEY": "sk-ds"}, keep_hf_token=True)
+        self.assertEqual(kept_hf, {"PATH": "/usr/bin", "HF_TOKEN": "hf_secret"})
 
         # Every file-backed CPU pack (incl. kokoro_onnx, whisper_local, rapidocr_ppocrv5) must have pinned files
         for item_id in ("kokoro_onnx", "whisper_local", RAPIDOCR_PPOCRV5_ITEM_ID, CAMERA_LOCAL_TELEMETRY_ITEM_ID):
