@@ -495,7 +495,7 @@ All workflow actions are pinned to full **40-character commit SHAs**:
 3. Run `npm run typecheck`, `npm run test:frontend`, and `python -m unittest discover -s server/tests -p "test_*.py"` before opening a PR.
 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
 
-For full guidelines, security reporting, and community standards, see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+For full guidelines, security reporting, privacy, code signing, and community standards, see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md), [CODE_SIGNING.md](CODE_SIGNING.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ### Credits & Third-Party References
 
