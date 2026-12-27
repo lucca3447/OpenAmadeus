@@ -164,6 +164,12 @@ for (const reasonKey of [
 }
 assert.ok('mirrorLabel' in PT_UI_TEXT.settingsModal.modelHub);
 assert.ok('mirrorEnvInvalidBadge' in PT_UI_TEXT.settingsModal.modelHub);
+const ptMemoryModalKeys = Object.keys(PT_UI_TEXT.memoryModal).sort();
+assert.deepEqual(ptMemoryModalKeys, Object.keys(EN_UI_TEXT.memoryModal).sort());
+assert.deepEqual(ptMemoryModalKeys, Object.keys(JA_UI_TEXT.memoryModal).sort());
+const ptExportFmtKeys = Object.keys(PT_UI_TEXT.memoryModal.exportFormats).sort();
+assert.deepEqual(ptExportFmtKeys, Object.keys(EN_UI_TEXT.memoryModal.exportFormats).sort());
+assert.deepEqual(ptExportFmtKeys, Object.keys(JA_UI_TEXT.memoryModal.exportFormats).sort());
 const ptVisionKeys = Object.keys(PT_UI_TEXT.vision).sort();
 assert.deepEqual(ptVisionKeys, Object.keys(EN_UI_TEXT.vision).sort());
 assert.deepEqual(ptVisionKeys, Object.keys(JA_UI_TEXT.vision).sort());

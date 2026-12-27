@@ -1,11 +1,12 @@
 import asyncio
-from typing import Annotated, Optional
-from fastapi import APIRouter, Body, HTTPException, Query
+from typing import Annotated, Literal, Optional
+from fastapi import APIRouter, Body, HTTPException, Query, Response
 from app.core.config import CORE_MEMORY_BLOCK_KEYS, DEFAULT_PERSONA_ID, PERSONA_MEMORY_BLOCK_KEYS
 from app.db.memory_store import memory_store
 from app.schemas.cognitive import CoreMemoryPatch, PersonaMemoryPatch
 from app.schemas.memory import AddMemoryRequest
 from app.services.cognitive_worker import cognitive_worker
+from app.services.memory_export import build_memory_export
 from app.services.persona_service import resolve_persona_id
 
 router = APIRouter()
@@ -94,6 +95,45 @@ def get_memories(
         include_history=include_history,
         as_of=as_of,
         persona_id=persona_id,
+    )
+
+
+@router.get("/memories/export")
+def export_memories(
+    format: Annotated[Literal["markdown", "obsidian", "anki", "json"], Query()] = "markdown",
+    include_history: Annotated[bool, Query()] = False,
+    as_of: Annotated[Optional[float], Query()] = None,
+    persona_id: Annotated[Optional[str], Query()] = None,
+) -> Response:
+    eff_persona = resolve_persona_id(persona_id) if persona_id is not None else None
+    memories = memory_store.get_all_memories(
+        include_history=include_history,
+        as_of=as_of,
+        persona_id=eff_persona,
+    )
+    edges = (
+        memory_store.get_edges_for_memory_ids(
+            [str(m.get("id") or "") for m in memories],
+            persona_id=eff_persona,
+        )
+        if format == "obsidian"
+        else ()
+    )
+    payload, media_type, filename = build_memory_export(
+        memories,
+        edges,
+        fmt=format,
+        persona_id=eff_persona,
+        include_history=include_history,
+        as_of=as_of,
+    )
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

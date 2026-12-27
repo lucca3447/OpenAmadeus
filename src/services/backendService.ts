@@ -62,6 +62,8 @@ export const BACKEND_URL =
 
 export type BackendConnectionState = 'starting' | 'online' | 'offline';
 
+export type MemoryExportFormat = 'json' | 'markdown' | 'obsidian' | 'anki';
+
 export interface BackendHealth {
   status: string;
   system: string;
@@ -1479,6 +1481,33 @@ export class BackendService {
     if (!res.ok) throw new Error('Falha ao buscar memórias do servidor');
     const data: unknown = await res.json();
     return this.normalizeMemoryItems(Array.isArray(data) ? data : []);
+  }
+
+  /**
+   * Exports bitemporal memories as MEMORY.md, Obsidian .zip vault, Anki .tsv, or JSON
+   */
+  static async exportMemories(opts: {
+    format: MemoryExportFormat;
+    includeHistory?: boolean;
+    asOf?: number;
+    personaId?: string;
+  }): Promise<{ blob: Blob; filename: string }> {
+    const params = new URLSearchParams();
+    params.set('format', opts.format);
+    if (opts.includeHistory) params.set('include_history', 'true');
+    if (opts.asOf != null) params.set('as_of', String(opts.asOf));
+    if (opts.personaId) params.set('persona_id', opts.personaId);
+    const res = await fetch(`${BACKEND_URL}/api/memories/export?${params.toString()}`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Memory export failed (HTTP ${res.status})`);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/i);
+    const fallbackExt =
+      opts.format === 'markdown' ? 'md' : opts.format === 'obsidian' ? 'zip' : opts.format === 'anki' ? 'tsv' : 'json';
+    const filename = match?.[1] || `openamadeus_memories.${fallbackExt}`;
+    return { blob: await res.blob(), filename };
   }
 
   /**

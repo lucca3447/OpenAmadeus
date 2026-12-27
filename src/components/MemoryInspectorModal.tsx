@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
 import { CoreMemorySnapshot, MemoryItem, PersonaProfile } from '../types/amadeus';
-import { BackendService, type BackendHealth } from '../services/backendService';
+import { BackendService, type BackendHealth, type MemoryExportFormat } from '../services/backendService';
 import { getUiText } from '../i18n';
 import {
   Brain,
@@ -71,6 +71,10 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
   const [historyChains, setHistoryChains] = useState<Record<string, MemoryItem[]>>({});
   const [loadingChainId, setLoadingChainId] = useState<string | null>(null);
   const [confirmClearLearned, setConfirmClearLearned] = useState(false);
+  const [showExportPanel, setShowExportPanel] = useState(false);
+  const [exportFormat, setExportFormat] = useState<MemoryExportFormat>('markdown');
+  const [exportIncludeHistory, setExportIncludeHistory] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [inspectorNotice, setInspectorNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   // Form states
@@ -360,15 +364,45 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     onMemoryAdded?.();
   };
 
-  const handleExportJSON = () => {
-    const json = JSON.stringify(persona.memories, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `openamadeus_cortex_${Date.now()}.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleRunExport = async () => {
+    setInspectorNotice(null);
+    if (!backendAvailable) {
+      if (exportFormat === 'json') {
+        const json = JSON.stringify(persona.memories, null, 2);
+        triggerBlobDownload(new Blob([json], { type: 'application/json' }), `openamadeus_cortex_${Date.now()}.json`);
+        return;
+      }
+      setInspectorNotice({ kind: 'error', text: t.backendOfflineNotice });
+      return;
+    }
+
+    setExporting(true);
+    try {
+      const { blob, filename } = await BackendService.exportMemories({
+        format: exportFormat,
+        includeHistory: exportFormat === 'anki' ? false : exportIncludeHistory,
+        personaId: persona.id,
+      });
+      triggerBlobDownload(blob, filename);
+      if (mountedRef.current) {
+        setShowExportPanel(false);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setInspectorNotice({ kind: 'error', text: t.exportError });
+      }
+    } finally {
+      if (mountedRef.current) setExporting(false);
+    }
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -588,14 +622,79 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleExportJSON}
+                  aria-expanded={showExportPanel}
+                  onClick={() => setShowExportPanel((prev) => !prev)}
                   title={t.exportTitle}
-                  className="px-2.5 py-1.5 bg-black/75 border border-amber-900/50 hover:border-orange-400 text-zinc-300 hover:text-amber-200 text-[10px] font-mono flex items-center justify-center gap-1 transition-colors"
+                  className={`px-2.5 py-1.5 border text-[10px] font-mono flex items-center justify-center gap-1 transition-colors ${
+                    showExportPanel
+                      ? 'bg-orange-500/20 border-orange-400 text-amber-100'
+                      : 'bg-black/75 border-amber-900/50 hover:border-orange-400 text-zinc-300 hover:text-amber-200'
+                  }`}
                 >
                   <Download className="w-3 h-3 text-orange-400" />
                   <span>{t.exportBtn}</span>
                 </button>
               </div>
+
+              {showExportPanel && (
+                <div className="p-2.5 bg-black/85 border border-amber-800/60 space-y-2 text-[10px] font-mono">
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { id: 'markdown', label: t.exportFormats.markdown },
+                        { id: 'obsidian', label: t.exportFormats.obsidian },
+                        { id: 'anki', label: t.exportFormats.anki },
+                        { id: 'json', label: t.exportFormats.json },
+                      ] as ReadonlyArray<{ id: MemoryExportFormat; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={exportFormat === opt.id}
+                        onClick={() => setExportFormat(opt.id)}
+                        className={`px-1.5 py-1 border text-center transition-colors ${
+                          exportFormat === opt.id
+                            ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+                            : 'border-amber-900/40 bg-zinc-950/80 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <label
+                    className={`flex items-start gap-1.5 font-sans text-[10px] select-none ${
+                      exportFormat === 'anki' ? 'opacity-50 cursor-not-allowed text-zinc-500' : 'text-zinc-300 cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={exportFormat === 'anki' ? false : exportIncludeHistory}
+                      disabled={exportFormat === 'anki'}
+                      onChange={(e) => setExportIncludeHistory(e.target.checked)}
+                      className="mt-0.5 accent-orange-500"
+                    />
+                    <span>{t.exportIncludeHistoryLabel}</span>
+                  </label>
+
+                  {exportFormat === 'anki' && (
+                    <p className="text-[10px] font-sans text-zinc-400 leading-snug">
+                      {t.exportAnkiNote}
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={exporting || (!backendAvailable && exportFormat !== 'json')}
+                    onClick={() => void handleRunExport()}
+                    className="w-full px-2 py-1.5 bg-orange-600/25 hover:bg-orange-600/40 border border-orange-400/70 text-amber-100 font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Download className="w-3 h-3 text-orange-300" />
+                    <span>{exporting ? t.exportingBtn : t.exportDownloadBtn}</span>
+                  </button>
+                </div>
+              )}
 
               {learnedCount > 0 && !confirmClearLearned && (
                 <button
