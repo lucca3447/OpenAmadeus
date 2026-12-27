@@ -149,10 +149,21 @@ for (const nestedKey of ['vramProfiles', 'vramProfileDescs', 'vramTierLabels', '
   assert.deepEqual(ptK, Object.keys(EN_UI_TEXT.settingsModal.cortexSec[nestedKey]).sort());
   assert.deepEqual(ptK, Object.keys(JA_UI_TEXT.settingsModal.cortexSec[nestedKey]).sort());
 }
-for (const tierKey of ['tier_6gb', 'tier_8gb', 'tier_12gb', 'tier_16gb'] as const) {
+for (const tierKey of ['tier_6gb', 'tier_8gb', 'tier_12gb', 'tier_16gb', 'e0', 'e1_a', 'e1_b', 'e1_c', 'e1_d'] as const) {
   assert.ok(tierKey in PT_UI_TEXT.settingsModal.cortexSec.vramProfiles);
   assert.ok(tierKey in PT_UI_TEXT.settingsModal.cortexSec.vramProfileDescs);
 }
+for (const reasonKey of [
+  'envelope_e0_cpu_only',
+  'subprofile_e1_a_talker_priority',
+  'subprofile_e1_b_voice_priority',
+  'subprofile_e1_c_vlm_priority',
+  'subprofile_e1_d_game_safe',
+] as const) {
+  assert.ok(reasonKey in PT_UI_TEXT.settingsModal.cortexSec.vramReasons);
+}
+assert.ok('mirrorLabel' in PT_UI_TEXT.settingsModal.modelHub);
+assert.ok('mirrorEnvInvalidBadge' in PT_UI_TEXT.settingsModal.modelHub);
 const ptVisionKeys = Object.keys(PT_UI_TEXT.vision).sort();
 assert.deepEqual(ptVisionKeys, Object.keys(EN_UI_TEXT.vision).sort());
 assert.deepEqual(ptVisionKeys, Object.keys(JA_UI_TEXT.vision).sort());

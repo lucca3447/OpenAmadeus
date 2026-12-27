@@ -266,6 +266,13 @@ class ModelHubMonitor {
     await this.refreshCatalog(true, { refreshVision: true });
   }
 
+  async updateMirror(hfEndpoint: string | null): Promise<ModelHubCatalogSnapshot> {
+    const data = await BackendService.updateModelHubMirror(hfEndpoint);
+    this.setState({ catalog: data });
+    this.syncCatalogSideEffects(data, false);
+    return data;
+  }
+
   clearError(): void {
     if (this.state.errorMsg !== null) {
       this.setState({ errorMsg: null });

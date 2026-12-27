@@ -1254,6 +1254,68 @@ class TestModelHubAndEngines(unittest.TestCase):
                     model_hub._run_install_job(job_rep, item, repair=True)
                 self.assertEqual(events, ["unload", "dl:duplexturn_nano_eou_int8.onnx"])
 
+    def test_hf_endpoint_three_layer_validation_and_mirror_api(self):
+        import os
+
+        url = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
+        sha = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg_path = tmp_path / "storage_config.json"
+            clean_env = {k: v for k, v in os.environ.items() if k != "HF_ENDPOINT"}
+            with patch.object(config, "DATA_DIR", tmp_path), \
+                 patch.object(config, "STORAGE_CONFIG_PATH", cfg_path), \
+                 patch.dict(os.environ, clean_env, clear=True):
+                client = TestClient(server_main.app)
+
+                # Default catalog exposes official source + sha256_enforced=True
+                cat0 = client.get("/api/voice/hub/catalog").json()
+                self.assertIsNone(cat0["hf_endpoint"])
+                self.assertEqual(cat0["hf_endpoint_source"], "default")
+                self.assertTrue(cat0["sha256_enforced"])
+
+                # Layer 1 (write): reject HTTP, loopback SSRF, and query strings
+                for bad in ("http://hf-mirror.com", "https://127.0.0.1:8443", "https://hf-mirror.com?a=1"):
+                    res_bad = client.put("/api/voice/hub/mirror", json={"hfEndpoint": bad})
+                    self.assertEqual(res_bad.status_code, 400)
+
+                # Valid HTTPS mirror persists to storage_config.json and updates catalog
+                res_ok = client.put("/api/voice/hub/mirror", json={"hfEndpoint": "https://hf-mirror.com/"})
+                self.assertEqual(res_ok.status_code, 200)
+                cat1 = res_ok.json()
+                self.assertEqual(cat1["hf_endpoint"], "https://hf-mirror.com")
+                self.assertEqual(cat1["hf_endpoint_source"], "config")
+
+                # Layer 3 (download): persisted mirror rewrites HF URLs and still requires SHA-256
+                rewritten, mirror_host = model_hub._resolve_hf_mirror_url(url, expected_sha256=sha)
+                self.assertTrue(rewritten.startswith("https://hf-mirror.com/"))
+                self.assertEqual(mirror_host, "hf-mirror.com")
+                with self.assertRaises(ValueError):
+                    model_hub._resolve_hf_mirror_url(url, expected_sha256=None)
+
+                # Env precedence: valid env wins over config; invalid env surfaces as env_invalid
+                with patch.dict(os.environ, {"HF_ENDPOINT": "https://mirror.example.org"}, clear=False):
+                    ep, src = config.get_hf_endpoint_info()
+                    self.assertEqual(ep, "https://mirror.example.org")
+                    self.assertEqual(src, "env")
+                with patch.dict(os.environ, {"HF_ENDPOINT": "http://insecure.example.org"}, clear=False):
+                    ep_inv, src_inv = config.get_hf_endpoint_info()
+                    self.assertIsNone(ep_inv)
+                    self.assertEqual(src_inv, "env_invalid")
+
+                # Layer 2 (read): tampered storage_config.json on disk fails closed to official default
+                cfg_path.write_text(json.dumps({"hf_endpoint": "http://127.0.0.1:9000"}), encoding="utf-8")
+                ep_tampered, src_tampered = config.get_hf_endpoint_info()
+                self.assertIsNone(ep_tampered)
+                self.assertEqual(src_tampered, "default")
+
+                # Clearing mirror resets to official default
+                res_clear = client.put("/api/voice/hub/mirror", json={"hfEndpoint": None})
+                self.assertEqual(res_clear.status_code, 200)
+                self.assertIsNone(res_clear.json()["hf_endpoint"])
+                self.assertEqual(res_clear.json()["hf_endpoint_source"], "default")
+
 
 if __name__ == "__main__":
     unittest.main()

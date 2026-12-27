@@ -3,8 +3,10 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 from dotenv import load_dotenv
+
+from app.core.ssrf import validate_ssrf_url
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,70 @@ def set_weights_dir(new_dir: Path) -> Path:
     STORAGE_CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     WEIGHTS_DIR = resolved
     return resolved
+
+
+def validate_hf_mirror_endpoint(raw_url: Optional[str]) -> str:
+    """Validates an optional Hugging Face mirror URL (fail-closed HTTPS + SSRF, no query/fragment)."""
+    if not isinstance(raw_url, str):
+        raise ValueError("HF_ENDPOINT mirror must be a valid https:// URL.")
+    cleaned = raw_url.strip().rstrip("/")
+    if not cleaned:
+        raise ValueError("HF_ENDPOINT mirror URL cannot be empty.")
+    if not cleaned.lower().startswith("https://"):
+        raise ValueError("HF_ENDPOINT mirror must use https://.")
+    if "?" in cleaned or "#" in cleaned:
+        raise ValueError("HF_ENDPOINT mirror cannot include query parameters or fragments.")
+    ok, safe_mirror = validate_ssrf_url(
+        cleaned,
+        allow_http_local=False,
+        allow_local_bridge=False,
+    )
+    if not ok:
+        raise ValueError(f"HF_ENDPOINT blocked by SSRF policy: {safe_mirror}")
+    return safe_mirror.rstrip("/")
+
+
+def get_hf_endpoint_info() -> Tuple[Optional[str], str]:
+    """Resolves HF mirror with fail-closed validation on read: env HF_ENDPOINT > storage_config.json > default."""
+    env_raw = (os.environ.get("HF_ENDPOINT") or "").strip()
+    if env_raw:
+        try:
+            return validate_hf_mirror_endpoint(env_raw), "env"
+        except ValueError as exc:
+            logger.warning("Ignoring invalid HF_ENDPOINT environment variable (%s).", exc)
+            return None, "env_invalid"
+
+    cfg_raw = _read_storage_config().get("hf_endpoint")
+    if isinstance(cfg_raw, str) and cfg_raw.strip():
+        try:
+            return validate_hf_mirror_endpoint(cfg_raw), "config"
+        except ValueError as exc:
+            logger.warning("Ignoring unsafe hf_endpoint in storage_config.json (%s).", exc)
+            return None, "default"
+    return None, "default"
+
+
+def get_hf_endpoint() -> Optional[str]:
+    """Returns the active validated HTTPS Hugging Face mirror endpoint, or None for official huggingface.co."""
+    endpoint, _ = get_hf_endpoint_info()
+    return endpoint
+
+
+def set_hf_endpoint(raw_url: Optional[str]) -> Optional[str]:
+    """Validates and persists hf_endpoint in storage_config.json (or clears it when empty/None)."""
+    cfg = _read_storage_config()
+    if raw_url is None or (isinstance(raw_url, str) and not raw_url.strip()):
+        cfg.pop("hf_endpoint", None)
+        if STORAGE_CONFIG_PATH.is_file() or cfg:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            STORAGE_CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        return None
+
+    normalized = validate_hf_mirror_endpoint(raw_url)
+    cfg["hf_endpoint"] = normalized
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    STORAGE_CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    return normalized
 
 
 WEIGHTS_DIR = get_weights_dir()

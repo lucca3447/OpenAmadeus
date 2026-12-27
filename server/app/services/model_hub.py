@@ -771,19 +771,16 @@ def _resolve_hf_mirror_url(url: str, *, expected_sha256: Optional[str]) -> Tuple
     """Rewrites huggingface.co URLs to optional HF_ENDPOINT mirror ONLY with HTTPS + SSRF + mandatory SHA-256."""
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower().rstrip(".")
-    mirror_raw = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
+    env_mirror = (os.environ.get("HF_ENDPOINT") or "").strip()
+    mirror_raw = env_mirror if env_mirror else (config.get_hf_endpoint() or "")
     if not mirror_raw or host not in ("huggingface.co", "hf.co"):
         return url, None
 
     if not (expected_sha256 or "").strip():
         raise ValueError("HF_ENDPOINT mirror requires a pinned SHA-256 hash (fail-closed ADR-08 policy).")
-    if not mirror_raw.lower().startswith("https://"):
-        raise ValueError("HF_ENDPOINT mirror must use https://.")
-    ok, safe_mirror = validate_ssrf_url(mirror_raw, allow_http_local=False, allow_local_bridge=False)
-    if not ok:
-        raise ValueError(f"HF_ENDPOINT blocked by SSRF policy: {safe_mirror}")
+    safe_mirror = config.validate_hf_mirror_endpoint(mirror_raw)
     mirror_host = (urlparse(safe_mirror).hostname or "").lower().rstrip(".")
-    rewritten = f"{safe_mirror.rstrip('/')}{parsed.path}"
+    rewritten = f"{safe_mirror}{parsed.path}"
     if parsed.query:
         rewritten = f"{rewritten}?{parsed.query}"
     return rewritten, mirror_host
@@ -1178,12 +1175,17 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
                 }
         items.append(entry)
 
+    hf_endpoint, hf_endpoint_source = config.get_hf_endpoint_info()
+
     return {
         "items": items,
         "recommended_voice_tier": recommended_tier,
         "weights_dir": weights_disk,
         "gpu": gpu,
         "uv_available": bool(probe.get("uv_available")),
+        "hf_endpoint": hf_endpoint,
+        "hf_endpoint_source": hf_endpoint_source,
+        "sha256_enforced": True,
     }
 
 
@@ -2012,6 +2014,8 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = Fals
             dl_env["HF_HOME"] = str(weights_dir / ".hf_cache")
             dl_env.pop("HF_HUB_OFFLINE", None)
             dl_env.pop("TRANSFORMERS_OFFLINE", None)
+            # ADR-08: Qwen HF Hub download relies on remote LFS metadata (not locally pinned SHA-256), so disallow custom mirrors here.
+            dl_env.pop("HF_ENDPOINT", None)
             rc, tail = _run_cancellable_subprocess(
                 [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir), qwen_revision],
                 env=dl_env,

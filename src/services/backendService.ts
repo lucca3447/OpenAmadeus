@@ -549,6 +549,9 @@ export interface ModelHubCatalogSnapshot {
   weights_dir: SetupDiskInfo;
   gpu?: ModelHubGpuInfo;
   uv_available: boolean;
+  hf_endpoint?: string | null;
+  hf_endpoint_source?: 'env' | 'env_invalid' | 'config' | 'default' | string;
+  sha256_enforced?: boolean;
 }
 
 export interface ModelHubJobEvent {
@@ -2226,6 +2229,19 @@ export class BackendService {
       // ignore
     }
     return null;
+  }
+
+  static async updateModelHubMirror(hfEndpoint: string | null): Promise<ModelHubCatalogSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/voice/hub/mirror`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+      body: JSON.stringify({ hfEndpoint }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Mirror update failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as ModelHubCatalogSnapshot;
   }
 
   static async installModelHubItem(itemId: string): Promise<{ job_id: string; item_id: string }> {

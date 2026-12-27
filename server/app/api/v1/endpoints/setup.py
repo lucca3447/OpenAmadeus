@@ -206,6 +206,16 @@ def _restore_backup_zip_bytes(
                     if raw_wdir is not None:
                         safe_wdir = _validate_weights_dir(str(raw_wdir))
                         parsed = {**parsed, "weights_dir": str(safe_wdir)}
+                    if "hf_endpoint" in parsed:
+                        raw_hf = parsed.get("hf_endpoint")
+                        if isinstance(raw_hf, str) and raw_hf.strip():
+                            try:
+                                parsed = {**parsed, "hf_endpoint": config.validate_hf_mirror_endpoint(raw_hf)}
+                            except ValueError:
+                                logger.warning("Skipped unsafe hf_endpoint in restored storage_config.json.")
+                                parsed = {k: v for k, v in parsed.items() if k != "hf_endpoint"}
+                        else:
+                            parsed = {k: v for k, v in parsed.items() if k != "hf_endpoint"}
                     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
                     config.STORAGE_CONFIG_PATH.write_text(
                         json.dumps(parsed, indent=2, ensure_ascii=False),
