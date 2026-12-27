@@ -35,12 +35,11 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion built around
 
 ## Upcoming Releases
 
-### v0.9.x — Voice, Performance & Memory
-- Faster, smoother end-to-end voice interactions and improved turn handling.
-- Expanded offline CPU speech options.
-- Better multilingual memory recall and response routing.
+### v0.9.5 — Polish, Evaluation & Hardware Validation
+- End-to-end latency and naturalness tuning across duplex voice, wake-word, and memory recall.
+- Additional GPU/CPU envelope validation and Model Hub reliability improvements.
 
-### v0.10.x — 3D Avatar, Languages & Integrations
+### v0.10.0 — 3D Avatar, Languages & Integrations
 - Finalizing the 3D VRM stage out of early preview.
 - Additional languages and smoother desktop updates.
 - Expanded companion integrations and remote pairing.

@@ -19,7 +19,7 @@
 - `src/services/`: Backend HTTP/SSE (`backendService`), audio/VAD (`speechService`, `speech/`, `speechDsp`, `vadGate`), parsers (`frontendParsers`), model catalog/key test (`llmCatalog`), session cache (`sessionCache`).
 - `src/i18n*`: Trilingual UI strings (`pt`, `en`, `ja`).
 - `server/app/api/v1/endpoints/`: FastAPI routes (`chat`, `voice`, `memory`, `tools`, `health`, `persona`).
-- `server/app/db/`: SQLite+FTS5+ChromaDB store (`memory_store`, `cognitive_store`, `approval_store`, `temporal_backend`).
+- `server/app/db/`: SQLite+FTS5+`sqlite-vec` store (`memory_store`, `cognitive_store`, `approval_store`, `temporal_backend`, `embeddings`, `memory_graph`).
 - `server/app/services/llm/`: Orchestration (`orchestrator`, `prompts`, `providers`, `streaming`, `sentence_stream`, `background`).
 - `server/app/services/mcp/`: Fail-closed MCP client/runner (`mcp_client`, `tool_runner`, `approval_copy`).
 - `server/app/services/`: Voice cascade (`voice_service`, `qwen_tts/`, `rvc/`, `kokoro_tts/`), `affect_engine`, `cognitive_worker`, `turn_detector`, `filler_service`, `metrics`.
