@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import zipfile
 from pathlib import Path
@@ -143,19 +144,27 @@ def _restore_backup_zip_bytes(
 
     with zf, tempfile.TemporaryDirectory(prefix="amadeus_restore_") as tmp_dir:
         tmp_root = Path(tmp_dir).resolve()
+        max_uncompressed = MAX_BACKUP_RESTORE_BYTES * 2
         total_uncompressed = 0
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            total_uncompressed += info.file_size
-            if total_uncompressed > MAX_BACKUP_RESTORE_BYTES * 2:
-                raise HTTPException(status_code=413, detail="Uncompressed backup exceeds safety limit.")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode in (stat.S_IFLNK, stat.S_IFIFO, stat.S_IFCHR, stat.S_IFBLK, stat.S_IFSOCK):
+                raise HTTPException(status_code=400, detail="Archive contains unsafe symlink/special entry (blocked).")
             dest = (tmp_root / info.filename).resolve()
             if not dest.is_relative_to(tmp_root):
                 raise HTTPException(status_code=400, detail="Archive contains unsafe path (zip-slip blocked).")
             dest.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info, "r") as src_f, open(dest, "wb") as dst_f:
-                shutil.copyfileobj(src_f, dst_f)
+                while True:
+                    chunk = src_f.read(65536)
+                    if not chunk:
+                        break
+                    total_uncompressed += len(chunk)
+                    if total_uncompressed > max_uncompressed:
+                        raise HTTPException(status_code=413, detail="Uncompressed backup exceeds safety limit.")
+                    dst_f.write(chunk)
 
         extracted_db = tmp_root / "amadeus.db"
         if not extracted_db.is_file():
@@ -193,9 +202,18 @@ def _restore_backup_zip_bytes(
             try:
                 parsed = json.loads(extracted_cfg.read_text(encoding="utf-8"))
                 if isinstance(parsed, dict):
+                    raw_wdir = parsed.get("weights_dir")
+                    if raw_wdir is not None:
+                        safe_wdir = _validate_weights_dir(str(raw_wdir))
+                        parsed = {**parsed, "weights_dir": str(safe_wdir)}
                     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(extracted_cfg, config.STORAGE_CONFIG_PATH)
+                    config.STORAGE_CONFIG_PATH.write_text(
+                        json.dumps(parsed, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
                     restored.append("storage_config.json")
+            except HTTPException:
+                logger.warning("Skipped unsafe weights_dir in restored storage_config.json.")
             except Exception:
                 logger.debug("Skipping malformed storage_config.json in backup archive.")
 
