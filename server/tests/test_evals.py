@@ -27,14 +27,23 @@ class TestAutomatedEvals(unittest.TestCase):
         self.assertTrue(report["all_passed"], msg=f"Offline eval failed: {report['suites']}")
 
         suites = report["suites"]
-        for name in (
+        expected_suites = (
             "rag_retrieval",
             "lorebook",
             "dialogue_hygiene",
             "persona_hard_fails",
             "mcp_safety",
             "cognitive_consolidation",
-        ):
+            "vision_safety",
+            "visual_naturalness",
+            "v085_perception_and_vram",
+            "memguard_typed_isolation",
+            "reconsider_etiquette_gate",
+            "alma_zifamem_hygiene",
+            "zone3_antidrift_kv_safety",
+        )
+        self.assertEqual(len(suites), len(expected_suites))
+        for name in expected_suites:
             self.assertIn(name, suites)
             self.assertTrue(suites[name]["pass"], msg=f"Suite {name} failed: {suites[name]}")
 

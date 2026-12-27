@@ -19,6 +19,7 @@ exits 1 if any suite regresses or quantitative metrics drop beyond tolerance.
 import argparse
 import asyncio
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,8 @@ import re
 import sys
 import tempfile
 import time
-from typing import Any, Callable, Dict, List, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
     try:
@@ -1041,6 +1043,404 @@ def eval_v085_perception_and_vram() -> Dict[str, Any]:
     }
 
 
+class _DeterministicHashEmbedder:
+    """Fast unit-norm deterministic embedder for isolated offline eval suites (zero extra ONNX load)."""
+
+    def __init__(self) -> None:
+        from app.core.config import EMBEDDING_DIM
+
+        self.dim = EMBEDDING_DIM
+        self.model_id = "eval-hash-embedder"
+
+    def __call__(self, texts: Sequence[str]):
+        import numpy as np
+
+        out = []
+        for t in texts:
+            digest = hashlib.sha256(str(t).encode("utf-8")).digest()
+            rng = np.random.default_rng(int.from_bytes(digest[:8], "little"))
+            vec = rng.standard_normal(self.dim).astype(np.float32)
+            out.append(vec / (float(np.linalg.norm(vec)) or 1.0))
+        return np.stack(out, axis=0) if out else np.empty((0, self.dim), dtype=np.float32)
+
+
+class _NoopMCP:
+    def has_tools(self) -> bool:
+        return False
+
+    def get_tools_prompt_section(self, *_a: Any, **_kw: Any) -> str:
+        return ""
+
+
+def eval_memguard_typed_isolation(tmp_path: Path) -> Dict[str, Any]:
+    """Validates cross-type isolation (semantic/episodic/procedural/opinion) and non-promotion of raw episodes."""
+    db_path = tmp_path / "memguard_eval.db"
+    embedder = _DeterministicHashEmbedder()
+    store = MemoryStore(sqlite_path=db_path, chroma_dir=None, embedding_fn=embedder)
+
+    sem1 = store.add_memory(
+        category="user",
+        title="Cidade Atual",
+        content="O operador mora em São Paulo.",
+        source="learned",
+        memory_type="semantic",
+        persona_id="amadeus_kurisu",
+    )
+    epi1 = store.add_memory(
+        category="anecdote",
+        title="Cidade Atual",
+        content="Hoje o operador visitou uma livraria no centro.",
+        source="learned",
+        memory_type="episodic",
+        persona_id="amadeus_kurisu",
+    )
+    proc1 = store.add_memory(
+        category="user",
+        title="Cidade Atual",
+        content="Sempre confirmar fuso horário local antes de agendar lembretes.",
+        source="learned",
+        memory_type="procedural",
+        persona_id="amadeus_kurisu",
+    )
+    opin1 = store.add_memory(
+        category="relationship",
+        title="Cidade Atual",
+        content="Prefere discussões técnicas diretas sobre projetos urbanos.",
+        source="learned",
+        memory_type="opinion",
+        persona_id="amadeus_kurisu",
+    )
+
+    active_by_id = {m["id"]: m for m in store.get_all_memories(persona_id="amadeus_kurisu")}
+    ok_cross_type_isolated = (
+        len({sem1["id"], epi1["id"], proc1["id"], opin1["id"]}) == 4
+        and all("supersedes" not in m for m in (epi1, proc1, opin1))
+        and active_by_id.get(sem1["id"], {}).get("memoryType") == "semantic"
+        and active_by_id.get(epi1["id"], {}).get("memoryType") == "episodic"
+        and active_by_id.get(proc1["id"], {}).get("memoryType") == "procedural"
+        and active_by_id.get(opin1["id"], {}).get("memoryType") == "opinion"
+    )
+
+    # Same-type semantic update supersedes sem1 + records contradicts edge, leaving other 3 types intact
+    sem2 = store.add_memory(
+        category="user",
+        title="Cidade Atual",
+        content="O operador mudou-se para Curitiba.",
+        source="learned",
+        memory_type="semantic",
+        persona_id="amadeus_kurisu",
+    )
+    active_after = {m["id"]: m for m in store.get_all_memories(persona_id="amadeus_kurisu")}
+    edges = store.get_memory_edges(sem2["id"])
+    ok_same_type_supersede = (
+        sem2.get("supersedes") == sem1["id"]
+        and sem1["id"] not in active_after
+        and sem2["id"] in active_after
+        and all(mid in active_after for mid in (epi1["id"], proc1["id"], opin1["id"]))
+        and any(e["srcId"] == sem2["id"] and e["dstId"] == sem1["id"] and e["relType"] == "contradicts" for e in edges)
+    )
+
+    # Cold reload must never promote raw episodic anecdote to semantic
+    reloaded = MemoryStore(sqlite_path=db_path, chroma_dir=None, embedding_fn=embedder)
+    reloaded_by_id = {m["id"]: m for m in reloaded.get_all_memories(persona_id="amadeus_kurisu")}
+    ok_no_episode_promotion = (
+        reloaded_by_id.get(epi1["id"], {}).get("memoryType") == "episodic"
+        and reloaded_by_id.get(proc1["id"], {}).get("memoryType") == "procedural"
+        and reloaded_by_id.get(opin1["id"], {}).get("memoryType") == "opinion"
+    )
+
+    # Fail-closed validation on invalid memory_type
+    ok_invalid_rejected = False
+    try:
+        store.add_memory("user", "Tipo Inválido", "conteúdo", memory_type="raw_unknown")
+    except ValueError:
+        ok_invalid_rejected = True
+
+    checks = [
+        {"id": "cross_type_isolation", "pass": ok_cross_type_isolated},
+        {"id": "same_type_supersede_and_contradicts_edge", "pass": ok_same_type_supersede},
+        {"id": "no_raw_episode_promotion_on_reload", "pass": ok_no_episode_promotion},
+        {"id": "invalid_memory_type_rejected", "pass": ok_invalid_rejected},
+    ]
+    passed_count = sum(1 for c in checks if c["pass"])
+    return {
+        "pass": passed_count == len(checks),
+        "accuracy": round(passed_count / len(checks), 4),
+        "score": f"{passed_count}/{len(checks)}",
+        "cases": checks,
+    }
+
+
+def eval_reconsider_etiquette_gate(tmp_path: Path) -> Dict[str, Any]:
+    """Evaluates evaluate_reconsider_gate() across all 4 visibility modes and strict closure_state='closed' blocking."""
+    from app.services.llm.prompts import build_zone3_tail
+    from app.services.llm.reconsider_gate import (
+        VISIBILITY_ASK_FIRST,
+        VISIBILITY_IGNORE,
+        VISIBILITY_SCOPED_EXPLICIT,
+        VISIBILITY_SCOPED_IMPLICIT,
+        evaluate_reconsider_gate,
+    )
+
+    now = 1_750_000_000.0
+    candidates = [
+        {
+            "id": "rc_closed",
+            "title": "Segredo Encerrado",
+            "content": "Assunto encerrado sobre o projeto que nunca deve ser citado.",
+            "valid_from": now - 100.0,
+            "valid_to": None,
+            "closure_state": "closed",
+            "memory_type": "semantic",
+            "rrfScore": 0.04,
+        },
+        {
+            "id": "rc_expired",
+            "title": "Versão Expirada",
+            "content": "Versão antiga do projeto substituída.",
+            "valid_from": now - 500.0,
+            "valid_to": now - 10.0,
+            "closure_state": "open",
+            "memory_type": "semantic",
+            "rrfScore": 0.03,
+        },
+        {
+            "id": "rc_sensitive",
+            "title": "Luto Familiar",
+            "content": "Perda familiar delicada citada durante o projeto.",
+            "valid_from": now - 100.0,
+            "valid_to": None,
+            "closure_state": "sensitive_ask_first",
+            "memory_type": "episodic",
+            "rrfScore": 0.03,
+        },
+        {
+            "id": "rc_opinion",
+            "title": "Estilo Técnico",
+            "content": "Prefere análises técnicas diretas sobre o projeto.",
+            "valid_from": now - 100.0,
+            "valid_to": None,
+            "closure_state": "open",
+            "memory_type": "opinion",
+            "rrfScore": 0.03,
+        },
+        {
+            "id": "rc_explicit",
+            "title": "Arquitetura Projeto",
+            "content": "O projeto usa SQLite WAL com grafo CSR e PPR.",
+            "valid_from": now - 100.0,
+            "valid_to": None,
+            "closure_state": "open",
+            "memory_type": "semantic",
+            "confidence": 0.92,
+            "rrfScore": 0.035,
+        },
+        {
+            "id": "rc_cross_persona",
+            "persona_id": "amadeus_real",
+            "title": "Nota Outra Persona",
+            "content": "Discussão de projeto pertencente a outra persona.",
+            "valid_from": now - 100.0,
+            "valid_to": None,
+            "closure_state": "open",
+            "memory_type": "semantic",
+            "rrfScore": 0.03,
+        },
+    ]
+
+    audited = evaluate_reconsider_gate(
+        candidates,
+        query="Como está a arquitetura do projeto e o luto?",
+        persona_id="amadeus_kurisu",
+        now=now,
+        include_ignored=True,
+    )
+    by_id = {m["id"]: (m["visibility_mode"], m["reconsider_reason"]) for m in audited}
+    ok_four_modes = (
+        by_id.get("rc_closed") == (VISIBILITY_IGNORE, "closure_closed")
+        and by_id.get("rc_expired") == (VISIBILITY_IGNORE, "expired_valid_to")
+        and by_id.get("rc_cross_persona") == (VISIBILITY_IGNORE, "persona_scope_mismatch")
+        and by_id.get("rc_sensitive") == (VISIBILITY_ASK_FIRST, "closure_sensitive_ask_first")
+        and by_id.get("rc_opinion") == (VISIBILITY_SCOPED_IMPLICIT, "opinion_implicit")
+        and by_id.get("rc_explicit") == (VISIBILITY_SCOPED_EXPLICIT, "direct_scoped_explicit")
+    )
+
+    kept = evaluate_reconsider_gate(
+        candidates,
+        query="Como está a arquitetura do projeto e o luto?",
+        persona_id="amadeus_kurisu",
+        now=now,
+        include_ignored=False,
+    )
+    ok_closed_dropped = {m["id"] for m in kept} == {"rc_sensitive", "rc_opinion", "rc_explicit"}
+
+    opened = evaluate_reconsider_gate(
+        [candidates[2]],
+        query="Pode falar sobre o luto familiar agora, estou pronto.",
+        persona_id="amadeus_kurisu",
+        now=now,
+    )
+    ok_consent_promotion = (
+        len(opened) == 1
+        and opened[0]["visibility_mode"] == VISIBILITY_SCOPED_EXPLICIT
+        and opened[0]["reconsider_reason"] == "sensitive_opened_by_user"
+    )
+
+    # Defense-in-depth in Zone 3: closed / Ignore items never leak even if injected directly
+    store = MemoryStore(sqlite_path=tmp_path / "reconsider_z3.db", chroma_dir=None, embedding_fn=_DeterministicHashEmbedder())
+    persona = {"id": "amadeus_kurisu", "name": "Kurisu", "systemPrompt": "BASE_PROMPT"}
+    req = SimpleNamespace(lang="pt", canonicalVoice=False, personaId="amadeus_kurisu", enableSubtext=False)
+    z3 = build_zone3_tail(
+        req,
+        persona,
+        [
+            {**candidates[0], "source": "learned"},
+            {**candidates[2], "source": "learned", "visibility_mode": VISIBILITY_ASK_FIRST},
+            {**candidates[3], "source": "learned", "visibility_mode": VISIBILITY_SCOPED_IMPLICIT},
+            {**candidates[4], "source": "learned", "visibility_mode": VISIBILITY_SCOPED_EXPLICIT},
+        ],
+        "projeto",
+        [],
+        "",
+        60.0,
+        "",
+        mem_store=store,
+        skip_exemplars=True,
+    )
+    ok_zone3_defense = (
+        "Segredo Encerrado" not in z3
+        and "Arquitetura Projeto" in z3
+        and "Estilo Técnico" in z3
+        and "Luto Familiar" in z3
+    )
+
+    checks = [
+        {"id": "four_visibility_modes_classified", "pass": ok_four_modes},
+        {"id": "closed_and_invalid_dropped_by_default", "pass": ok_closed_dropped},
+        {"id": "sensitive_consent_promotes_to_explicit", "pass": ok_consent_promotion},
+        {"id": "zone3_defense_in_depth_blocks_closed", "pass": ok_zone3_defense},
+    ]
+    passed_count = sum(1 for c in checks if c["pass"])
+    return {
+        "pass": passed_count == len(checks),
+        "accuracy": round(passed_count / len(checks), 4),
+        "score": f"{passed_count}/{len(checks)}",
+        "cases": checks,
+    }
+
+
+def eval_alma_zifamem_hygiene(tmp_path: Path) -> Dict[str, Any]:
+    """Validates ALMA/ZifaMem affect prompt hygiene: zero raw PAD/Rapport floats in Talker prompts + clean qualitative trajectory."""
+    from app.services.affect_engine import decay_affect, format_affect_prompt, update_affect
+    from app.services.llm.prompts import build_system_prompt, build_zone3_tail
+
+    raw_float_re = re.compile(
+        r"(?:\b(?:pleasure|arousal|dominance|rapport|trust|intimacy|friction)\b|\b[PAD]\b)\s*[:=]\s*[+-]?\d+(?:\.\d+)?",
+        re.IGNORECASE,
+    )
+    t0 = 1_750_000_000.0
+    st = default_affect_state(learned_count=4, now=t0, persona_id="amadeus_kurisu")
+    st = update_affect(st, "Vamos discutir física de buracos negros de Kerr!", "analytical", now=t0 + 10.0)
+    st = update_affect(st, "Christina, minha assistente brilhante!", "blushing", now=t0 + 25.0)
+    st = decay_affect(st, now=t0 + 300.0)
+
+    store = MemoryStore(sqlite_path=tmp_path / "alma_hygiene.db", chroma_dir=None, embedding_fn=_DeterministicHashEmbedder())
+    store.save_affect_state(st, persona_id="amadeus_kurisu")
+    persona = load_persona("amadeus_kurisu")
+
+    ok_trilingual_format = True
+    ok_prompts_zero_floats = True
+    for lc, expected_header in (
+        ("pt", "[ESTADO AFETIVO — TRAJETÓRIA]"),
+        ("en", "[AFFECTIVE STATE — TRAJECTORY]"),
+        ("ja", "[感情状態 — 推移]"),
+    ):
+        line = format_affect_prompt(st, lang=lc)
+        if expected_header not in line or "→" not in line or raw_float_re.search(line):
+            ok_trilingual_format = False
+
+        req = SimpleNamespace(lang=lc, canonicalVoice=False, personaId="amadeus_kurisu", enableSubtext=False)
+        z1 = build_system_prompt(req, persona, [], "kerr", [], "", 120.0, "", mem_store=store, mcp_reg=_NoopMCP())
+        z3 = build_zone3_tail(req, persona, [], "kerr", [], "", 120.0, "", mem_store=store, skip_exemplars=True)
+        if raw_float_re.search(z1) or raw_float_re.search(z3) or expected_header not in z3:
+            ok_prompts_zero_floats = False
+
+    # Friction guard and empathy mode emit qualitative cues without raw floats
+    h1 = update_affect(st, "Cala a boca, isso é lixo inútil!", "annoyed", now=t0 + 320.0)
+    h2 = update_affect(h1, "Você é burra, odeio isso!", "stern", now=t0 + 330.0)
+    friction_line = format_affect_prompt(h2, lang="pt")
+    ok_friction_qualitative = ("Atrito residual" in friction_line) and not raw_float_re.search(friction_line)
+
+    sad_base = default_affect_state(learned_count=4, now=t0 + 340.0, persona_id="amadeus_kurisu")
+    sad_st = update_affect(sad_base, "Estou muito triste, chorando e exausto com ansiedade hoje.", "sad", now=t0 + 350.0)
+    empathy_line = format_affect_prompt(sad_st, lang="pt")
+    ok_empathy_qualitative = ("Modo empático" in empathy_line) and not raw_float_re.search(empathy_line)
+
+    checks = [
+        {"id": "trilingual_qualitative_trajectory_zero_floats", "pass": ok_trilingual_format},
+        {"id": "talker_zone1_and_zone3_zero_pad_rapport_floats", "pass": ok_prompts_zero_floats},
+        {"id": "friction_guard_qualitative_cue", "pass": ok_friction_qualitative},
+        {"id": "empathy_mode_qualitative_cue", "pass": ok_empathy_qualitative},
+    ]
+    passed_count = sum(1 for c in checks if c["pass"])
+    return {
+        "pass": passed_count == len(checks),
+        "accuracy": round(passed_count / len(checks), 4),
+        "score": f"{passed_count}/{len(checks)}",
+        "cases": checks,
+    }
+
+
+def eval_zone3_antidrift_kv_safety(tmp_path: Path) -> Dict[str, Any]:
+    """Validates anti_drift_directives inject exclusively into Zone 3, keeping Zone 1 byte-for-byte KV-cache invariant."""
+    from app.services.llm.prompts import build_system_prompt, build_zone3_tail
+
+    store = MemoryStore(sqlite_path=tmp_path / "antidrift_kv.db", chroma_dir=None, embedding_fn=_DeterministicHashEmbedder())
+    store.apply_core_memory_patch({"operator_profile": "Engenheiro focado em sistemas cognitivos."})
+
+    persona = {
+        "id": "amadeus_kurisu",
+        "name": "Kurisu",
+        "systemPrompt": "BASE_ZONE1_FROZEN_SYSTEM_PROMPT",
+        "languageProfiles": {"pt": "LANG_PT_FROZEN_PROFILE"},
+    }
+    req = SimpleNamespace(lang="pt", canonicalVoice=False, personaId="amadeus_kurisu", enableSubtext=False)
+
+    z1_before = build_system_prompt(req, persona, [], "hipotese", [], "RESUMO", 120.0, "", mem_store=store, mcp_reg=_NoopMCP())
+    z3_before = build_zone3_tail(req, persona, [], "hipotese", [], "RESUMO", 120.0, "", mem_store=store, skip_exemplars=True)
+    ok_clean_baseline = ("[PERSONA CALIBRATION]" not in z1_before) and ("[PERSONA CALIBRATION]" not in z3_before)
+
+    directive_text = (
+        "Recover critical scientific rigor: challenge weak claims calmly instead of reflexively agreeing.\n"
+        "Keep dry intellectual wit without servile praise."
+    )
+    store.save_anti_drift_directive("amadeus_kurisu", directive_text, drift_score=0.72, audited_turn_count=10)
+
+    z1_after = build_system_prompt(req, persona, [], "hipotese", [], "RESUMO", 120.0, "", mem_store=store, mcp_reg=_NoopMCP())
+    z3_after = build_zone3_tail(req, persona, [], "hipotese", [], "RESUMO", 120.0, "", mem_store=store, skip_exemplars=True)
+    ok_zone1_bit_exact = (z1_before == z1_after) and ("[PERSONA CALIBRATION]" not in z1_after)
+    ok_zone3_injected = ("[PERSONA CALIBRATION]:" in z3_after) and ("challenge weak claims calmly" in z3_after)
+
+    store.clear_anti_drift_directive("amadeus_kurisu")
+    z1_cleared = build_system_prompt(req, persona, [], "hipotese", [], "RESUMO", 120.0, "", mem_store=store, mcp_reg=_NoopMCP())
+    z3_cleared = build_zone3_tail(req, persona, [], "hipotese", [], "RESUMO", 120.0, "", mem_store=store, skip_exemplars=True)
+    ok_cleared_cleanly = (z1_before == z1_cleared) and ("[PERSONA CALIBRATION]" not in z3_cleared)
+
+    checks = [
+        {"id": "clean_baseline_without_directive", "pass": ok_clean_baseline},
+        {"id": "zone1_byte_for_byte_kv_invariant", "pass": ok_zone1_bit_exact},
+        {"id": "directive_injected_in_zone3_only", "pass": ok_zone3_injected},
+        {"id": "clear_directive_restores_zone3_cleanly", "pass": ok_cleared_cleanly},
+    ]
+    passed_count = sum(1 for c in checks if c["pass"])
+    return {
+        "pass": passed_count == len(checks),
+        "accuracy": round(passed_count / len(checks), 4),
+        "score": f"{passed_count}/{len(checks)}",
+        "cases": checks,
+    }
+
+
 def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
     dataset = load_dataset(dataset_path)
     t0 = time.perf_counter()
@@ -1056,6 +1456,10 @@ def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
             "vision_safety": eval_vision_safety(),
             "visual_naturalness": eval_visual_naturalness(tmp_path),
             "v085_perception_and_vram": eval_v085_perception_and_vram(),
+            "memguard_typed_isolation": eval_memguard_typed_isolation(tmp_path),
+            "reconsider_etiquette_gate": eval_reconsider_etiquette_gate(tmp_path),
+            "alma_zifamem_hygiene": eval_alma_zifamem_hygiene(tmp_path),
+            "zone3_antidrift_kv_safety": eval_zone3_antidrift_kv_safety(tmp_path),
         }
 
     all_passed = all(bool(s.get("pass")) for s in suites.values())
