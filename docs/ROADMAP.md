@@ -35,10 +35,16 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion built around
 
 ## Upcoming Releases
 
-### v0.9.5 — Stable 3D VRM Stage, Languages & Hardware Validation
-- Finalizing the 3D VRM stage out of early preview (dual VRM 0.0/1.0 support, 6-layer 0-VRAM procedural motion, and optional local neural motion).
-- End-to-end latency, evaluation, and hardware envelope validation across duplex voice, wake-word, and memory recall.
-- Simplified Chinese (`zh-CN`) beta support, bitemporal memory export presets, and smoother desktop distribution & updates.
+### v0.9.1 — Validation, `zh-CN` Beta, Bitemporal Export & Distribution
+- End-to-end latency, evaluation, and hardware envelope validation across duplex voice, KV-cache reuse, and typed memory/affect recall, along with dependency and supply-chain lockfile hygiene.
+- Simplified Chinese (`zh-CN`) beta support (UI, prompts, and README) and UI controls for `HF_ENDPOINT` mirrors.
+- Bitemporal `MEMORY.md` export and knowledge presets (Obsidian and Anki).
+- Smoother desktop distribution and updates (`electron-updater`, hardened Winget publishing, and code-signing and privacy documentation).
+
+### v0.9.5 — Stable 3D VRM Stage
+- Finalizing the 3D VRM stage out of early preview (dual VRM 0.0/1.0 lifecycle, 6-layer 0-VRAM procedural motion, and facial/audio-sync arbitration).
+- Optional local neural motion (`OpenANI-1` opt-in) with updated 6–8 GB VRAM co-residence profiles.
+- Polished Avatar Studio VRM tooling, BYOM avatar guide, and 3D hardware stability validation.
 
 ### v0.10.0 — Proactivity, Isolated Extensions & Integrations
 - Context-aware proactivity and prospective memory triggers.
