@@ -21,6 +21,7 @@ import re
 import tempfile
 import threading
 from typing import Any, Dict, List, Optional, Tuple
+import wave
 
 import numpy as np
 
@@ -77,19 +78,54 @@ def _atomic_write_bytes(dest_path: Path, payload: bytes) -> None:
         raise
 
 
-def _load_wav_mono_float32(wav_path: Path) -> Tuple[np.ndarray, int]:
-    import soundfile as sf
+def _decode_wav_mono_float32(src: Path | bytes) -> Tuple[np.ndarray, int]:
+    """Decodes WAV to mono float32; prefers soundfile when installed and falls back to stdlib wave (zero libsndfile dep in CI/minimal CPU)."""
+    try:
+        import soundfile as sf
 
+        reader = str(src) if isinstance(src, Path) else io.BytesIO(src)
+        samples, sr = sf.read(reader, dtype="float32")
+        arr = np.asarray(samples, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr[:, 0]
+        return arr, int(sr)
+    except (ImportError, OSError):
+        pass
+
+    wave_src = str(src) if isinstance(src, Path) else io.BytesIO(src)
+    with wave.open(wave_src, "rb") as wf:
+        channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sr = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+
+    if sampwidth == 1:
+        arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif sampwidth == 2:
+        arr = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif sampwidth == 3:
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        signed = (b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8) | (b[:, 2].astype(np.int32) << 16))
+        signed = np.where(signed & 0x800000, signed - 0x1000000, signed)
+        arr = signed.astype(np.float32) / 8388608.0
+    elif sampwidth == 4:
+        arr = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError(f"Unsupported WAV sample width: {sampwidth} bytes")
+
+    if channels > 1:
+        arr = arr.reshape(-1, channels)[:, 0]
+    return arr, int(sr)
+
+
+def _load_wav_mono_float32(wav_path: Path) -> Tuple[np.ndarray, int]:
     mtime_ns = wav_path.stat().st_mtime_ns
     cache_key = str(wav_path.resolve())
     cached = _ref_cache.get(cache_key)
     if cached is not None and cached[0] == mtime_ns:
         return cached[1], cached[2]
 
-    samples, sr = sf.read(str(wav_path), dtype="float32")
-    arr = np.asarray(samples, dtype=np.float32)
-    if arr.ndim > 1:
-        arr = arr[:, 0]
+    arr, sr = _decode_wav_mono_float32(wav_path)
     if arr.size == 0 or int(sr) <= 0:
         raise ValueError(f"Reference WAV is empty or invalid: {wav_path.name}")
     max_samples = int(MAX_REF_AUDIO_SECONDS * int(sr))
@@ -162,16 +198,11 @@ class PocketTTSManager:
         if not wav_bytes.startswith(b"RIFF") or b"WAVE" not in wav_bytes[:16]:
             raise ValueError("Reference voice must be a valid PCM WAV (.wav) file.")
 
-        import soundfile as sf
-
         try:
-            samples, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32")
+            arr, sr = _decode_wav_mono_float32(wav_bytes)
         except Exception as exc:
             raise ValueError(f"Could not decode reference WAV: {exc}") from exc
 
-        arr = np.asarray(samples, dtype=np.float32)
-        if arr.ndim > 1:
-            arr = arr[:, 0]
         duration_s = float(arr.size) / float(sr or 1)
         if duration_s < MIN_REF_AUDIO_SECONDS:
             raise ValueError(f"Reference WAV is too short ({duration_s:.2f}s; minimum {MIN_REF_AUDIO_SECONDS}s).")

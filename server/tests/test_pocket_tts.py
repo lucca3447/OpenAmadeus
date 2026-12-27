@@ -214,6 +214,20 @@ class TestPocketTtsAndMutualExclusion(unittest.TestCase):
                 self.assertTrue(r_del.json()["removed"])
                 self.assertEqual(r_del.json()["pocket_ref_voices"], [])
 
+    def test_wav_decoding_works_without_soundfile_stdlib_fallback(self) -> None:
+        wav_bytes = _make_wav_bytes(1.0, sr=24000)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(config, "DATA_DIR", Path(tmp)), \
+                 patch.dict(sys.modules, {"soundfile": None}):
+                ref_id = PocketTTSManager.save_custom_reference("ci_fallback.wav", wav_bytes)
+                self.assertEqual(ref_id, "ci_fallback")
+                ref_path = PocketTTSManager.resolve_reference_wav_path("ci_fallback")
+                assert ref_path is not None
+                arr, sr = pocket_manager._load_wav_mono_float32(ref_path)
+                self.assertEqual(sr, 24000)
+                self.assertEqual(arr.dtype, np.float32)
+                self.assertEqual(arr.size, 24000)
+
 
 if __name__ == "__main__":
     unittest.main()

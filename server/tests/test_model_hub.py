@@ -1127,7 +1127,7 @@ class TestModelHubAndEngines(unittest.TestCase):
             f"{prefix}/enc.int8.onnx": (b"ENC_DATA", "encoder.int8.onnx"),
             f"{prefix}/dec.int8.onnx": (b"DEC_DATA", "decoder.int8.onnx"),
             f"{prefix}/joi.int8.onnx": (b"JOI_DATA", "joiner.int8.onnx"),
-            f"{prefix}/tokens.txt": (b"<blk> 0\n\u2581A 3\n", "tokens.txt"),
+            f"{prefix}/tokens.txt": ("<blk> 0\n\u2581A 3\n".encode("utf-8"), "tokens.txt"),
         }
         allowlist = {
             member_name: (target, hashlib.sha256(content).hexdigest())
