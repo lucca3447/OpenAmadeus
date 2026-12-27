@@ -35,19 +35,19 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion built around
 
 ## Upcoming Releases
 
-### v0.9.5 — Polish, Evaluation & Hardware Validation
-- End-to-end latency and naturalness tuning across duplex voice, wake-word, and memory recall.
-- Additional GPU/CPU envelope validation and Model Hub reliability improvements.
+### v0.9.5 — Stable 3D VRM Stage, Languages & Hardware Validation
+- Finalizing the 3D VRM stage out of early preview (dual VRM 0.0/1.0 support, 6-layer 0-VRAM procedural motion, and optional local neural motion).
+- End-to-end latency, evaluation, and hardware envelope validation across duplex voice, wake-word, and memory recall.
+- Simplified Chinese (`zh-CN`) beta support, bitemporal memory export presets, and smoother desktop distribution & updates.
 
-### v0.10.0 — 3D Avatar, Languages & Integrations
-- Finalizing the 3D VRM stage out of early preview.
-- Additional languages and smoother desktop updates.
-- Expanded companion integrations and remote pairing.
+### v0.10.0 — Proactivity, Isolated Extensions & Integrations
+- Context-aware proactivity and prospective memory triggers.
+- Opt-in isolated local extension runner for heavier GPU/BYOM speech, affect, and avatar modules outside the lightweight core.
+- Stateless MCP updates, LAN/WAN companion pairing, Telegram integration, and stable `zh-CN` support.
 
 ### v1.0.0 — Stable Release
-- Reliability, privacy, and licensing audit across supported hardware setups.
+- Reliability, long-horizon evaluation, privacy, and licensing audit across supported hardware setups.
 - Polished documentation and release signing.
 
 ### Post-v1.0
-- Linux and macOS desktop builds.
-- Optional community extensions kept outside the lightweight core.
+- Linux and macOS desktop builds, optional WebGPU rendering, and remote/high-VRAM multimodal connectors.
