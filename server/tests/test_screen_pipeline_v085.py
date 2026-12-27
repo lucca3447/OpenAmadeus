@@ -139,9 +139,21 @@ class TestScreenPipelineV085(unittest.IsolatedAsyncioTestCase):
 
     def test_05_rapidocrlite_openrail_weights_blocked(self) -> None:
         from pathlib import Path
+        from app.services.vision.ocr_service import OcrService
 
         with self.assertRaises(ValueError):
             _validate_ocr_weight_path(Path("weights/rapidocrlite_v5.onnx"))
+
+        # RapidOCR must fail closed (never trigger ad-hoc external download) if local verified weights are absent
+        svc = OcrService()
+        try:
+            with patch("app.services.vision.ocr_service._has_module", return_value=True), \
+                 patch("app.services.model_hub.get_rapidocr_model_paths", return_value=None):
+                res = svc._run_rapidocr_sync(np.zeros((16, 16, 3), dtype=np.uint8))
+                self.assertFalse(res.ok)
+                self.assertEqual(res.error, "rapidocr_unavailable")
+        finally:
+            svc.shutdown()
 
 
 if __name__ == "__main__":

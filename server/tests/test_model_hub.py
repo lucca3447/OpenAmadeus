@@ -109,17 +109,27 @@ class TestModelHubAndEngines(unittest.TestCase):
                 return real_client(*args, **kwargs)
 
             progress = []
+            expected_full_sha = hashlib.sha256(b"ABCDEFGH").hexdigest()
             with patch.object(model_hub.httpx, "Client", side_effect=_mock_client):
                 out = model_hub.download_file_atomic(
                     "https://huggingface.co/test/repo/resolve/main/sample.bin",
                     dest,
                     progress_cb=lambda d, t: progress.append((d, t)),
+                    expected_sha256=expected_full_sha,
                 )
             self.assertEqual(out, dest)
             self.assertEqual(seen_ranges, ["bytes=4-"])
             self.assertEqual(dest.read_bytes(), b"ABCDEFGH")
             self.assertFalse(part.exists())
             self.assertTrue(progress and progress[-1] == (8, 8))
+
+            # 1b. Missing SHA-256 fails closed before network access
+            with self.assertRaises(ValueError):
+                model_hub.download_file_atomic(
+                    "https://huggingface.co/test/repo/resolve/main/nohash.bin",
+                    Path(tmp) / "kokoro_onnx" / "nohash.bin",
+                    expected_sha256=None,
+                )
 
             # 2. Cooperative cancellation stops cleanly
             dest2 = Path(tmp) / "kokoro_onnx" / "cancel.bin"
@@ -139,6 +149,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "https://huggingface.co/test/repo/resolve/main/cancel.bin",
                         dest2,
                         cancel_event=cancel_ev,
+                        expected_sha256=hashlib.sha256(b"0123456789").hexdigest(),
                     )
             self.assertFalse(dest2.exists())
 
@@ -157,6 +168,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                     model_hub.download_file_atomic(
                         "https://github.com/org/repo/releases/download/v1/redir.bin",
                         dest3,
+                        expected_sha256="a" * 64,
                     )
             self.assertFalse(dest3.exists())
 
@@ -909,10 +921,27 @@ class TestModelHubAndEngines(unittest.TestCase):
             with patch.object(config, "get_weights_dir", return_value=Path(tmp)):
                 with patch.object(model_hub, "_missing_pip_packages", return_value=("rapidocr",)):
                     with patch.object(model_hub, "_install_packages") as mock_pip:
-                        with patch.object(importlib, "invalidate_caches") as mock_inv:
-                            model_hub._run_install_job(job, item)
-                            mock_pip.assert_called_once()
-                            self.assertGreaterEqual(mock_inv.call_count, 1)
+                        with patch.object(model_hub, "download_file_atomic", side_effect=lambda u, d, **kw: d) as mock_dl:
+                            with patch.object(importlib, "invalidate_caches") as mock_inv:
+                                model_hub._run_install_job(job, item)
+                                mock_pip.assert_called_once()
+                                self.assertEqual(mock_dl.call_count, len(item.files))
+                                self.assertGreaterEqual(mock_inv.call_count, 1)
+
+        # Verify _install_packages enforces --only-binary :all: and pinned version spec
+        captured_cmds = []
+
+        def _fake_run(cmd, **_kwargs):
+            captured_cmds.append(cmd)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch.object(model_hub, "find_uv_executable", return_value="uv"), \
+             patch.object(model_hub.subprocess, "run", side_effect=_fake_run):
+            model_hub._install_packages("python", ("rapidocr",))
+        self.assertEqual(len(captured_cmds), 1)
+        self.assertIn("--only-binary", captured_cmds[0])
+        self.assertIn(":all:", captured_cmds[0])
+        self.assertIn(model_hub._PINNED_OPTIN_PACKAGES["rapidocr"], captured_cmds[0])
 
     def test_multilingual_e5_repair_unloads_embedder_before_replacing_files(self):
         from app.db.memory_store import memory_store

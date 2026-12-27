@@ -265,6 +265,89 @@ class TestMultilingualE5AndMigration(unittest.TestCase):
             self.assertIsNone(emb._session)
             self.assertFalse(emb._ready)
 
+    def test_minilm_archive_extract_is_fail_closed_for_sha256_tarslip_symlink_and_bomb(self):
+        import io
+        import tarfile
+        from app.db.embeddings import _extract_minilm_archive_safe
+
+        model_bytes = b"MINILM_ONNX_PAYLOAD"
+        tok_bytes = b'{"version":"1.0"}'
+        expected_files = {
+            "model.onnx": hashlib.sha256(model_bytes).hexdigest(),
+            "tokenizer.json": hashlib.sha256(tok_bytes).hexdigest(),
+        }
+
+        def _make_tgz(path: Path, extra_members=()):
+            with tarfile.open(path, "w:gz") as tf:
+                for name, data in (("onnx/model.onnx", model_bytes), ("onnx/tokenizer.json", tok_bytes)):
+                    ti = tarfile.TarInfo(name=name)
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+                for ti, bio in extra_members:
+                    tf.addfile(ti, bio)
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            good_tgz = root / "good.tar.gz"
+            good_sha = _make_tgz(good_tgz)
+
+            # 1. Wrong archive SHA-256 fails BEFORE opening tarfile
+            with self.assertRaises(RuntimeError):
+                _extract_minilm_archive_safe(
+                    good_tgz,
+                    root / "out_bad_sha",
+                    expected_archive_sha256="0" * 64,
+                    expected_file_hashes=expected_files,
+                )
+
+            # 2. Tar-slip (../) blocked
+            slip_tgz = root / "slip.tar.gz"
+            ti_slip = tarfile.TarInfo(name="../escape.txt")
+            ti_slip.size = 4
+            slip_sha = _make_tgz(slip_tgz, extra_members=[(ti_slip, io.BytesIO(b"evil"))])
+            with self.assertRaises(ValueError):
+                _extract_minilm_archive_safe(
+                    slip_tgz,
+                    root / "out_slip",
+                    expected_archive_sha256=slip_sha,
+                    expected_file_hashes=expected_files,
+                )
+
+            # 3. Symlink member blocked
+            sym_tgz = root / "sym.tar.gz"
+            ti_sym = tarfile.TarInfo(name="onnx/link.onnx")
+            ti_sym.type = tarfile.SYMTYPE
+            ti_sym.linkname = "/etc/passwd"
+            sym_sha = _make_tgz(sym_tgz, extra_members=[(ti_sym, None)])
+            with self.assertRaises(ValueError):
+                _extract_minilm_archive_safe(
+                    sym_tgz,
+                    root / "out_sym",
+                    expected_archive_sha256=sym_sha,
+                    expected_file_hashes=expected_files,
+                )
+
+            # 4. Tar-bomb / oversized uncompressed payload blocked
+            with self.assertRaises(ValueError):
+                _extract_minilm_archive_safe(
+                    good_tgz,
+                    root / "out_bomb",
+                    expected_archive_sha256=good_sha,
+                    expected_file_hashes=expected_files,
+                    max_extracted_bytes=10,
+                )
+
+            # 5. Valid archive extracts atomically
+            out_ok = _extract_minilm_archive_safe(
+                good_tgz,
+                root / "out_ok",
+                expected_archive_sha256=good_sha,
+                expected_file_hashes=expected_files,
+            )
+            self.assertEqual((out_ok / "model.onnx").read_bytes(), model_bytes)
+            self.assertEqual((out_ok / "tokenizer.json").read_bytes(), tok_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

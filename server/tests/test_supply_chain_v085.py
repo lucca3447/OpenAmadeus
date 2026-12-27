@@ -62,8 +62,15 @@ class TestSupplyChainAndVramV085(unittest.TestCase):
         for item_id, item in MODEL_HUB_CATALOG.items():
             for fspec in item.files:
                 validate_weight_filename_safe(fspec.rel_dest)
-                if item_id in (CAMERA_LOCAL_TELEMETRY_ITEM_ID,):
-                    self.assertTrue(bool(fspec.sha256 and len(fspec.sha256) == 64))
+                validate_hub_download_url(fspec.url)
+                self.assertTrue(
+                    bool(fspec.sha256 and len(fspec.sha256.strip()) == 64),
+                    f"Missing pinned 64-char SHA-256 on {item_id}:{fspec.rel_dest}",
+                )
+
+        # Every file-backed CPU pack (incl. kokoro_onnx, whisper_local, rapidocr_ppocrv5) must have pinned files
+        for item_id in ("kokoro_onnx", "whisper_local", RAPIDOCR_PPOCRV5_ITEM_ID, CAMERA_LOCAL_TELEMETRY_ITEM_ID):
+            self.assertGreater(len(MODEL_HUB_CATALOG[item_id].files), 0, f"{item_id} missing pinned HubDownloadFile entries")
 
         self.assertIn(RAPIDOCR_PPOCRV5_ITEM_ID, MODEL_HUB_CATALOG)
         self.assertEqual(MODEL_HUB_CATALOG[RAPIDOCR_PPOCRV5_ITEM_ID].tier, "vision")

@@ -132,9 +132,15 @@ class SmartTurnTests(unittest.TestCase):
             self.assertTrue(pred_padded.complete)
 
     def test_download_weights_sync_falls_back_across_candidates(self) -> None:
+        import hashlib
+
+        payload = b"O" * 1_100_000
+        payload_sha = hashlib.sha256(payload).hexdigest()
+
         class _Resp:
-            def __init__(self, data: bytes) -> None:
+            def __init__(self, data: bytes, url: str) -> None:
                 self._data = data
+                self._url = url
 
             def __enter__(self):
                 return self
@@ -142,7 +148,10 @@ class SmartTurnTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-            def read(self) -> bytes:
+            def geturl(self) -> str:
+                return self._url
+
+            def read(self, _limit: int = -1) -> bytes:
                 return self._data
 
         seen_urls: list[str] = []
@@ -152,13 +161,20 @@ class SmartTurnTests(unittest.TestCase):
             seen_urls.append(url)
             if "v3.2-cpu" in url:
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
-            return _Resp(b"O" * 1_100_000)
+            return _Resp(payload, url)
+
+        # Singleton must never auto-download unpinned legacy weights in background
+        self.assertFalse(smart_turn_detector.allow_background_download)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             target = Path(tmpdir) / "smart_turn" / "smart-turn-v3.2-cpu.onnx"
             detector = SmartTurnDetector(model_path=target, allow_background_download=False)
+            # Without pinned SHA-256 -> fail-closed
+            self.assertFalse(detector.download_weights_sync(timeout=5.0))
+            self.assertFalse(target.exists())
+
             with patch("urllib.request.urlopen", side_effect=fake_urlopen):
-                ok = detector.download_weights_sync(timeout=5.0)
+                ok = detector.download_weights_sync(timeout=5.0, expected_sha256=payload_sha)
             self.assertTrue(ok)
             self.assertTrue(target.exists())
             self.assertEqual(target.stat().st_size, 1_100_000)
@@ -183,7 +199,7 @@ class SmartTurnTests(unittest.TestCase):
             with patch("app.services.turn_detector.MAX_ONNX_BYTES", 1024), patch(
                 "app.services.turn_detector.MIN_ONNX_BYTES", 16
             ), patch("urllib.request.urlopen", return_value=_BoundedResp()):
-                ok = detector.download_weights_sync(timeout=5.0)
+                ok = detector.download_weights_sync(timeout=5.0, expected_sha256="a" * 64)
             self.assertFalse(ok)
             self.assertFalse(target.exists())
 

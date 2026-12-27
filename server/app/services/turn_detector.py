@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -284,8 +286,19 @@ class SmartTurnDetector:
             self._failed_paths.clear()
             return was_loaded
 
-    def download_weights_sync(self, timeout: float = 25.0) -> bool:
-        """Synchronously tries SMART_TURN_CANDIDATES and writes valid ONNX weights atomically."""
+    def download_weights_sync(
+        self,
+        timeout: float = 25.0,
+        expected_sha256: Optional[str] = None,
+    ) -> bool:
+        """Synchronously downloads legacy Smart Turn v3 ONNX weights with fail-closed SSRF + SHA-256 checks."""
+        expected = (expected_sha256 or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            logger.warning("Smart Turn ad-hoc download blocked: pinned 64-char SHA-256 is required (fail-closed).")
+            return False
+
+        from app.services.model_hub import validate_hub_download_url
+
         with self._download_lock:
             if self.model_path.exists():
                 return True
@@ -297,9 +310,13 @@ class SmartTurnDetector:
             for filename in SMART_TURN_CANDIDATES:
                 url = f"https://huggingface.co/{SMART_TURN_REPO}/resolve/main/{filename}"
                 try:
-                    logger.info("Downloading Smart Turn v3 ONNX weights from %s", url)
-                    req = urllib.request.Request(url, headers={"User-Agent": "OpenAmadeus/0.4.0"})
+                    safe_url = validate_hub_download_url(url)
+                    logger.info("Downloading Smart Turn v3 ONNX weights from %s", safe_url)
+                    req = urllib.request.Request(safe_url, headers={"User-Agent": "OpenAmadeus/0.9.0"})
                     with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        final_url = getattr(resp, "geturl", lambda: safe_url)()
+                        if final_url:
+                            validate_hub_download_url(final_url)
                         try:
                             payload = resp.read(MAX_ONNX_BYTES + 1)
                         except TypeError:
@@ -307,6 +324,15 @@ class SmartTurnDetector:
                     if len(payload) <= MIN_ONNX_BYTES or len(payload) > MAX_ONNX_BYTES:
                         logger.warning(
                             "Smart Turn candidate %s invalid size (%d bytes)", filename, len(payload)
+                        )
+                        continue
+                    actual_sha = hashlib.sha256(payload).hexdigest().lower()
+                    if actual_sha != expected:
+                        logger.warning(
+                            "Smart Turn candidate %s SHA-256 mismatch (expected %s..., got %s...)",
+                            filename,
+                            expected[:12],
+                            actual_sha[:12],
                         )
                         continue
                     tmp_path.write_bytes(payload)
@@ -530,6 +556,5 @@ class SmartTurnDetector:
         )
 
 
-smart_turn_detector = SmartTurnDetector(
-    allow_background_download=os.getenv("AMADEUS_OFFLINE", "0") != "1"
-)
+# Never silently download unpinned legacy weights in the background; DuplexTurn Nano is installed via Model Hub.
+smart_turn_detector = SmartTurnDetector(allow_background_download=False)

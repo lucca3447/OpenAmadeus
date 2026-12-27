@@ -11,14 +11,14 @@ import gc
 import hashlib
 import logging
 import os
-import shutil
 import tarfile
 import tempfile
 import threading
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import urljoin, urlparse
 
+import httpx
 import numpy as np
 
 from app.core.config import (
@@ -28,6 +28,7 @@ from app.core.config import (
     get_weights_search_roots,
 )
 from app.core.execution_policy import WorkloadClass, build_ort_session_config
+from app.core.ssrf import validate_ssrf_url
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,10 @@ EMBEDDING_DIM = 384
 MAX_SEQ_LEN = 256
 E5_MAX_SEQ_LEN = 512
 MODEL_ARCHIVE_URL = "https://chroma-onnx-models.s3.amazonaws.com/all-MiniLM-L6-v2/onnx.tar.gz"
+MODEL_ARCHIVE_SHA256 = "913d7300ceae3b2dbc2c50d1de4baacab4be7b9380491c27fab7418616a16ec3"
+MODEL_ARCHIVE_ALLOWED_HOSTS = frozenset({"chroma-onnx-models.s3.amazonaws.com"})
+MAX_ARCHIVE_DOWNLOAD_BYTES = 120 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 150 * 1024 * 1024
 
 # Verified SHA-256 digests for the canonical all-MiniLM-L6-v2 ONNX export
 EXPECTED_FILE_SHA256: Dict[str, str] = {
@@ -106,44 +111,156 @@ def _legacy_chroma_cache_dir() -> Path:
     return Path.home() / ".cache" / "chroma" / "onnx_models" / "all-MiniLM-L6-v2" / "onnx"
 
 
+def _validate_archive_url(url: str) -> str:
+    ok, safe_url = validate_ssrf_url(url, allow_http_local=False, allow_local_bridge=False)
+    if not ok:
+        raise ValueError(f"Embedding archive URL blocked by SSRF policy: {safe_url}")
+    host = (urlparse(safe_url).hostname or "").lower().rstrip(".")
+    if host not in MODEL_ARCHIVE_ALLOWED_HOSTS:
+        raise ValueError(f"Embedding archive host '{host}' is not in the allowlist.")
+    return safe_url
+
+
+def _validate_tar_member_safe(member: tarfile.TarInfo) -> None:
+    raw_name = member.name or ""
+    norm = raw_name.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if norm.startswith("/") or (parts and ":" in parts[0]) or ".." in parts:
+        raise ValueError(f"Unsafe tar member path blocked (tar-slip): {raw_name!r}")
+    if member.issym() or member.islnk():
+        raise ValueError(f"Archive link member blocked (symlink/hardlink): {raw_name!r}")
+    if not member.isdir() and not member.isfile():
+        raise ValueError(f"Special archive member blocked: {raw_name!r}")
+
+
+def _atomic_write_bytes(dest_path: Path, payload: bytes) -> None:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest_path.stem}_", suffix=".tmp", dir=str(dest_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+        os.replace(tmp_path, dest_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _extract_minilm_archive_safe(
+    archive_path: Path,
+    target_dir: Path,
+    *,
+    expected_archive_sha256: str = MODEL_ARCHIVE_SHA256,
+    expected_file_hashes: Optional[Dict[str, str]] = None,
+    max_extracted_bytes: int = MAX_EXTRACTED_BYTES,
+) -> Path:
+    """Fail-closed SHA-256 verification before tarfile.open(), bounded allowlist extraction, and atomic writes."""
+    exp_arch = (expected_archive_sha256 or "").strip().lower()
+    if len(exp_arch) != 64:
+        raise ValueError("Embedding archive extraction requires a pinned 64-char SHA-256 hash.")
+
+    actual_arch = _sha256_file(archive_path).lower()
+    if actual_arch != exp_arch:
+        raise RuntimeError(
+            f"Downloaded all-MiniLM-L6-v2 archive failed SHA-256 verification "
+            f"(expected {exp_arch[:12]}..., got {actual_arch[:12]}...)."
+        )
+
+    eff_hashes = expected_file_hashes if expected_file_hashes is not None else EXPECTED_FILE_SHA256
+    allow_members: Dict[str, str] = {}
+    for fname in eff_hashes:
+        allow_members[fname] = fname
+        allow_members[f"onnx/{fname}"] = fname
+
+    extracted_payloads: Dict[str, bytes] = {}
+    total_extracted = 0
+
+    with tarfile.open(archive_path, "r:gz") as tf:
+        for member in tf.getmembers():
+            _validate_tar_member_safe(member)
+            norm = member.name.replace("\\", "/").lstrip("./")
+            target_name = allow_members.get(norm)
+            if target_name is None:
+                continue
+            if not member.isfile():
+                raise ValueError(f"Expected regular file for allowlisted archive entry: {member.name!r}")
+            if member.size < 0 or total_extracted + member.size > max_extracted_bytes:
+                raise ValueError(f"Archive extraction exceeds max uncompressed limit ({max_extracted_bytes} bytes).")
+
+            src_f = tf.extractfile(member)
+            if src_f is None:
+                raise ValueError(f"Could not read archive member: {member.name!r}")
+            buf = bytearray()
+            with src_f:
+                while True:
+                    chunk = src_f.read(64 * 1024)
+                    if not chunk:
+                        break
+                    total_extracted += len(chunk)
+                    if total_extracted > max_extracted_bytes:
+                        raise ValueError(
+                            f"Archive extraction stream exceeded max uncompressed limit ({max_extracted_bytes} bytes)."
+                        )
+                    buf.extend(chunk)
+            payload = bytes(buf)
+            expected_hex = eff_hashes[target_name].strip().lower()
+            actual_hex = hashlib.sha256(payload).hexdigest().lower()
+            if actual_hex != expected_hex:
+                raise RuntimeError(
+                    f"Extracted {target_name} failed SHA-256 verification "
+                    f"(expected {expected_hex[:12]}..., got {actual_hex[:12]}...)."
+                )
+            extracted_payloads[target_name] = payload
+
+    missing = [fname for fname in eff_hashes if fname not in extracted_payloads]
+    if missing:
+        raise RuntimeError(f"Downloaded all-MiniLM-L6-v2 archive missing required files: {missing}")
+
+    target_resolved = target_dir.resolve()
+    target_resolved.mkdir(parents=True, exist_ok=True)
+    for fname, payload in extracted_payloads.items():
+        dest = (target_resolved / fname).resolve()
+        if not dest.is_relative_to(target_resolved):
+            raise ValueError(f"Unsafe extraction destination blocked: {fname!r}")
+        _atomic_write_bytes(dest, payload)
+
+    return target_dir
+
+
 def _download_model_to(target_dir: Path) -> Path:
-    """Downloads and atomically extracts all-MiniLM-L6-v2 ONNX assets with SHA-256 verification."""
+    """Downloads and atomically extracts all-MiniLM-L6-v2 ONNX assets with fail-closed SSRF + SHA-256 checks."""
+    safe_url = _validate_archive_url(MODEL_ARCHIVE_URL)
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     logger.info("Downloading all-MiniLM-L6-v2 ONNX embedding model into %s...", target_dir)
 
+    def _validate_redirect(response: httpx.Response) -> None:
+        if response.is_redirect:
+            location = response.headers.get("location")
+            if location:
+                _validate_archive_url(urljoin(str(response.url), location))
+
     with tempfile.TemporaryDirectory(prefix="amadeus_onnx_dl_", dir=str(target_dir.parent)) as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        archive_path = tmp_root / "onnx.tar.gz"
-        with urllib.request.urlopen(MODEL_ARCHIVE_URL, timeout=60) as resp, open(archive_path, "wb") as out_f:
-            shutil.copyfileobj(resp, out_f)
+        archive_path = Path(tmp_dir) / "onnx.tar.gz"
+        downloaded = 0
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=httpx.Timeout(60.0, connect=15.0),
+            event_hooks={"response": [_validate_redirect]},
+        ) as client:
+            with client.stream("GET", safe_url) as resp:
+                resp.raise_for_status()
+                with open(archive_path, "wb") as out_f:
+                    for chunk in resp.iter_bytes(chunk_size=128 * 1024):
+                        if not chunk:
+                            continue
+                        downloaded += len(chunk)
+                        if downloaded > MAX_ARCHIVE_DOWNLOAD_BYTES:
+                            raise ValueError(
+                                f"Embedding archive download exceeded safety limit ({MAX_ARCHIVE_DOWNLOAD_BYTES} bytes)."
+                            )
+                        out_f.write(chunk)
 
-        extract_root = tmp_root / "extracted"
-        extract_root.mkdir(parents=True, exist_ok=True)
-        resolved_root = extract_root.resolve()
-
-        with tarfile.open(archive_path, "r:gz") as tf:
-            for member in tf.getmembers():
-                if not member.isfile():
-                    continue
-                dest = (extract_root / member.name).resolve()
-                if not dest.is_relative_to(resolved_root):
-                    raise ValueError(f"Unsafe tar member path blocked: {member.name}")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                src_f = tf.extractfile(member)
-                if src_f is None:
-                    continue
-                with src_f, open(dest, "wb") as dst_f:
-                    shutil.copyfileobj(src_f, dst_f)
-
-        candidate = extract_root / "onnx" if (extract_root / "onnx").is_dir() else extract_root
-        if not _validate_model_dir(candidate, verify_sha256=True):
-            raise RuntimeError("Downloaded all-MiniLM-L6-v2 ONNX archive failed SHA-256 verification.")
-
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for fname in EXPECTED_FILE_SHA256:
-            shutil.copy2(candidate / fname, target_dir / fname)
-
-    return target_dir
+        return _extract_minilm_archive_safe(archive_path, target_dir)
 
 
 def resolve_embedding_model_dir(*, allow_download: bool = True) -> Path:

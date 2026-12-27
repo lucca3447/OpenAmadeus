@@ -83,6 +83,11 @@ _DUPLEX_TURN_NANO_COMMIT = "9083f0c1e10cd5409970276155f318883be490cc"
 _DUPLEX_TURN_NANO_HF_BASE = (
     f"https://huggingface.co/neilonix88/DuplexTurn/resolve/{_DUPLEX_TURN_NANO_COMMIT}"
 )
+_WHISPER_SMALL_COMMIT = "536b0662742c02347bc0e980a01041f333bce120"
+_WHISPER_SMALL_HF_BASE = f"https://huggingface.co/Systran/faster-whisper-small/resolve/{_WHISPER_SMALL_COMMIT}"
+_RAPIDOCR_COMMIT = "1cfba2e90fc938db55889873735088de210cc173"
+_RAPIDOCR_HF_BASE = f"https://huggingface.co/SWHL/RapidOCR/resolve/{_RAPIDOCR_COMMIT}"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _KWS_ZIPFORMER_EN_ARCHIVE_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/"
     "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
@@ -123,6 +128,7 @@ _CALLABLE_LIPSYNC_RAW_BASE = (
 )
 _SAFE_ASSET_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DEFAULT_QWEN_MODEL_ID = "lucca3447/Makise_Kurisu_Qwen3_TTS_PTBR_added"
+DEFAULT_QWEN_MODEL_COMMIT = "cbeb449291d54f2b6b7cf90836e33869449baa5e"
 QWEN_MIN_FREE_MB = 10240
 QWEN_REPAIR_MIN_FREE_MB = 6144
 QWEN_MIN_VRAM_MB = 4000
@@ -211,10 +217,12 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             HubDownloadFile(
                 url="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
                 rel_dest="kokoro_onnx/kokoro-v1.0.onnx",
+                sha256="7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
             ),
             HubDownloadFile(
                 url="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
                 rel_dest="kokoro_onnx/voices-v1.0.bin",
+                sha256="bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
             ),
         ),
         core_pip_packages=("kokoro-onnx", "espeakng-loader"),
@@ -379,7 +387,28 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         languages=("pt", "en", "ja", "zh"),
         weight_subdir="faster_whisper",
         core_pip_packages=("faster-whisper",),
-        whisper_model_size="small",
+        files=(
+            HubDownloadFile(
+                url=f"{_WHISPER_SMALL_HF_BASE}/config.json",
+                rel_dest="faster_whisper/small/config.json",
+                sha256="b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
+            ),
+            HubDownloadFile(
+                url=f"{_WHISPER_SMALL_HF_BASE}/model.bin",
+                rel_dest="faster_whisper/small/model.bin",
+                sha256="3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
+            ),
+            HubDownloadFile(
+                url=f"{_WHISPER_SMALL_HF_BASE}/tokenizer.json",
+                rel_dest="faster_whisper/small/tokenizer.json",
+                sha256="fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+            ),
+            HubDownloadFile(
+                url=f"{_WHISPER_SMALL_HF_BASE}/vocabulary.txt",
+                rel_dest="faster_whisper/small/vocabulary.txt",
+                sha256="34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+            ),
+        ),
     ),
     LIPSYNC_2D_ITEM_ID: HubCatalogItem(
         id=LIPSYNC_2D_ITEM_ID,
@@ -529,11 +558,28 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
     RAPIDOCR_PPOCRV5_ITEM_ID: HubCatalogItem(
         id=RAPIDOCR_PPOCRV5_ITEM_ID,
         tier="vision",
-        size_mb=75,
+        size_mb=20,
         languages=("pt", "en", "ja", "zh"),
         weight_subdir="rapidocr_ppocrv5",
         requires_gpu=False,
         core_pip_packages=("rapidocr",),
+        files=(
+            HubDownloadFile(
+                url=f"{_RAPIDOCR_HF_BASE}/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx",
+                rel_dest="rapidocr_ppocrv5/ch_PP-OCRv4_det_infer.onnx",
+                sha256="d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
+            ),
+            HubDownloadFile(
+                url=f"{_RAPIDOCR_HF_BASE}/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx",
+                rel_dest="rapidocr_ppocrv5/ch_PP-OCRv4_rec_infer.onnx",
+                sha256="48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
+            ),
+            HubDownloadFile(
+                url=f"{_RAPIDOCR_HF_BASE}/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+                rel_dest="rapidocr_ppocrv5/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+                sha256="e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+            ),
+        ),
     ),
     CAMERA_LOCAL_TELEMETRY_ITEM_ID: HubCatalogItem(
         id=CAMERA_LOCAL_TELEMETRY_ITEM_ID,
@@ -940,6 +986,19 @@ def get_duplex_turn_nano_model_path() -> Optional[Path]:
     return resolve_hub_item_file(DUPLEX_TURN_NANO_ITEM_ID, 0)
 
 
+def get_rapidocr_model_paths() -> Optional[Tuple[Path, Path, Path]]:
+    """Resolves verified local (det, rec, cls) ONNX weights for RapidOCR (never triggers ad-hoc downloads)."""
+    item = MODEL_HUB_CATALOG.get(RAPIDOCR_PPOCRV5_ITEM_ID)
+    if not item or len(item.files) < 3:
+        return None
+    det = resolve_hub_item_file(RAPIDOCR_PPOCRV5_ITEM_ID, 0)
+    rec = resolve_hub_item_file(RAPIDOCR_PPOCRV5_ITEM_ID, 1)
+    cls = resolve_hub_item_file(RAPIDOCR_PPOCRV5_ITEM_ID, 2)
+    if det is None or rec is None or cls is None:
+        return None
+    return det, rec, cls
+
+
 def is_duplex_turn_nano_installed() -> bool:
     return get_duplex_turn_nano_model_path() is not None
 
@@ -1012,7 +1071,7 @@ def is_item_installed(item_id: str) -> bool:
     if item_id == CALLABLE_LIPSYNC_ITEM_ID:
         return is_callable_lipsync_installed()
     if item_id == RAPIDOCR_PPOCRV5_ITEM_ID:
-        return importlib.util.find_spec("rapidocr") is not None
+        return importlib.util.find_spec("rapidocr") is not None and get_rapidocr_model_paths() is not None
     if item_id == CAMERA_LOCAL_TELEMETRY_ITEM_ID:
         item = MODEL_HUB_CATALOG.get(CAMERA_LOCAL_TELEMETRY_ITEM_ID)
         if not item:
@@ -1112,8 +1171,9 @@ def _sha256_file(path: Path) -> str:
 
 def _verify_part_sha256(part_path: Path, expected_sha256: Optional[str], label: str) -> None:
     expected = (expected_sha256 or "").strip().lower()
-    if not expected:
-        return
+    if not _SHA256_HEX_RE.fullmatch(expected):
+        part_path.unlink(missing_ok=True)
+        raise ValueError(f"Pinned 64-char SHA-256 hash is required for {label} (fail-closed policy).")
     actual = _sha256_file(part_path)
     if actual != expected:
         part_path.unlink(missing_ok=True)
@@ -1129,8 +1189,10 @@ def download_file_atomic(
     progress_cb: Optional[Callable[[int, int], None]] = None,
     expected_sha256: Optional[str] = None,
 ) -> Path:
-    """Downloads a file via streaming HTTP to <dest>.part with Range resume, SHA-256 check, and atomic rename."""
+    """Downloads a file via streaming HTTP to <dest>.part with Range resume, fail-closed SHA-256 check, and atomic rename."""
     validate_weight_filename_safe(dest_path.name)
+    if not _SHA256_HEX_RE.fullmatch((expected_sha256 or "").strip().lower()):
+        raise ValueError(f"Pinned 64-char SHA-256 hash is required for {dest_path.name} (fail-closed policy).")
     effective_url, mirror_host = _resolve_hf_mirror_url(url, expected_sha256=expected_sha256)
     safe_url = validate_hub_download_url(effective_url, extra_allowed_host=mirror_host)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1462,11 +1524,25 @@ _PKG_IMPORT_MAP: Dict[str, str] = {
 }
 
 
+# Exact pinned versions for runtime opt-in pip packs (installed with --only-binary :all: to block sdist setup.py).
+# shortcut: opt-in vision wheels are pinned by exact version + binary-only; move to --require-hashes lockfile once multi-arch wheel hashes are generated in CI.
+_PINNED_OPTIN_PACKAGES: Dict[str, str] = {
+    "rapidocr": "rapidocr==3.10.1",
+    "opencv-python-headless": "opencv-python-headless==5.1.0.95",
+    "absl-py": "absl-py==2.5.1",
+    "flatbuffers": "flatbuffers==26.12.11",
+    "certifi": "certifi==2026.11.20",
+    "matplotlib": "matplotlib==3.11.2",
+    "mediapipe": "mediapipe==1.5.0",
+}
+
+
 def _missing_pip_packages(packages: Tuple[str, ...]) -> Tuple[str, ...]:
     """Returns only packages not yet importable in the active runtime (avoids pip writes when pre-bundled)."""
     missing: List[str] = []
     for pkg in packages:
-        mod_name = _PKG_IMPORT_MAP.get(pkg, pkg.replace("-", "_"))
+        base_pkg = re.split(r"[=<>!~]", pkg, maxsplit=1)[0].strip().lower()
+        mod_name = _PKG_IMPORT_MAP.get(base_pkg, base_pkg.replace("-", "_"))
         if importlib.util.find_spec(mod_name) is None:
             missing.append(pkg)
     return tuple(missing)
@@ -1475,47 +1551,21 @@ def _missing_pip_packages(packages: Tuple[str, ...]) -> Tuple[str, ...]:
 def _install_packages(python_exe: str, packages: Tuple[str, ...], *, no_deps: bool = False) -> None:
     if not packages:
         return
+    resolved_specs = tuple(_PINNED_OPTIN_PACKAGES.get(p.strip().lower(), p) for p in packages)
     uv_bin = find_uv_executable()
     env = _sanitized_subprocess_env()
-    extra_flags = ["--no-deps"] if no_deps else []
+    extra_flags = ["--only-binary", ":all:"]
+    if no_deps:
+        extra_flags.append("--no-deps")
     if uv_bin:
-        cmd = [uv_bin, "pip", "install", "--python", python_exe, *extra_flags, *packages]
+        cmd = [uv_bin, "pip", "install", "--python", python_exe, *extra_flags, *resolved_specs]
     else:
-        cmd = [python_exe, "-m", "pip", "install", *extra_flags, *packages]
+        cmd = [python_exe, "-m", "pip", "install", *extra_flags, *resolved_specs]
 
     res = subprocess.run(cmd, capture_output=True, text=True, env=env, creationflags=_CREATE_NO_WINDOW)
     if res.returncode != 0:
         err_tail = (res.stderr or res.stdout or "").strip()[-400:]
-        raise RuntimeError(f"Failed to install dependencies ({', '.join(packages)}): {err_tail}")
-
-
-def _download_whisper_atomic(
-    model_size: str,
-    out_dir: Path,
-    cancel_event: Optional[threading.Event] = None,
-) -> Path:
-    if cancel_event and cancel_event.is_set():
-        raise InterruptedError("Download cancelled.")
-    from faster_whisper import download_model
-
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
-    part_dir = out_dir.with_name(out_dir.name + ".part")
-    if part_dir.exists():
-        shutil.rmtree(part_dir, ignore_errors=True)
-    part_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        download_model(model_size, output_dir=str(part_dir))
-        if cancel_event and cancel_event.is_set():
-            raise InterruptedError("Download cancelled.")
-        if out_dir.exists():
-            LocalSTTService.unload()
-            shutil.rmtree(out_dir)
-        os.replace(str(part_dir), str(out_dir))
-        return out_dir
-    except Exception:
-        shutil.rmtree(part_dir, ignore_errors=True)
-        raise
+        raise RuntimeError(f"Failed to install dependencies ({', '.join(resolved_specs)}): {err_tail}")
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> None:
@@ -1656,25 +1706,58 @@ def _check_qwen_disk_space(data_dir: Path, weights_dir: Path, min_total_mb: int)
 
 
 _QWEN_DOWNLOAD_SCRIPT = """
-import os, sys
+import hashlib, os, pathlib, sys
 from huggingface_hub import HfApi, hf_hub_download
+
+ALLOWED_EXTS = {".safetensors", ".json", ".txt", ".vocab", ".model", ".wav"}
+BLOCKED_EXTS = {".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"}
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(256 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
 
 repo_id = sys.argv[1]
 dest_dir = sys.argv[2]
+revision = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
 os.makedirs(dest_dir, exist_ok=True)
+dest_root = pathlib.Path(dest_dir).resolve()
 api = HfApi()
-info = api.model_info(repo_id=repo_id, files_metadata=True)
+info = api.model_info(repo_id=repo_id, revision=revision, files_metadata=True)
 files = []
 for sibling in info.siblings or []:
     name = getattr(sibling, "rfilename", "") or ""
     if not name or name.startswith("training_") or name.startswith("eval/") or name.endswith(".md"):
         continue
+    norm = name.replace("\\\\", "/")
+    if norm.startswith("/") or ".." in norm.split("/"):
+        raise ValueError(f"Unsafe HF filename blocked: {name!r}")
+    ext = pathlib.Path(norm.lower()).suffix
+    if ext in BLOCKED_EXTS or (ext and ext not in ALLOWED_EXTS):
+        continue
+    lfs = getattr(sibling, "lfs", None)
+    lfs_sha = ""
+    if isinstance(lfs, dict):
+        lfs_sha = str(lfs.get("sha256") or "").strip().lower()
+    elif lfs is not None:
+        lfs_sha = str(getattr(lfs, "sha256", "") or "").strip().lower()
     size = int(getattr(sibling, "size", 0) or 0)
-    files.append((name, size))
-total_bytes = sum(s for _, s in files)
+    files.append((name, size, lfs_sha))
+total_bytes = sum(s for _, s, _ in files)
 done_bytes = 0
-for name, size in files:
-    hf_hub_download(repo_id=repo_id, filename=name, local_dir=dest_dir)
+for name, size, lfs_sha in files:
+    out_path = pathlib.Path(
+        hf_hub_download(repo_id=repo_id, filename=name, revision=revision, local_dir=dest_dir)
+    ).resolve()
+    if not out_path.is_relative_to(dest_root):
+        raise ValueError(f"Downloaded path escaped dest_dir: {out_path}")
+    if lfs_sha:
+        actual_sha = sha256_file(out_path)
+        if actual_sha != lfs_sha:
+            out_path.unlink(missing_ok=True)
+            raise ValueError(f"SHA-256 mismatch for {name}: expected {lfs_sha[:12]}..., got {actual_sha[:12]}...")
     done_bytes += size
     print(f"PROGRESS:{done_bytes}:{total_bytes}:{name}", flush=True)
 print("DOWNLOAD_OK", flush=True)
@@ -1794,8 +1877,10 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = Fals
                 "install",
                 "--python",
                 str(venv_py),
+                "--only-binary",
+                ":all:",
                 "--index-strategy",
-                "unsafe-best-match",
+                "first-index",
                 "--no-cache",
                 "-r",
                 str(req_path),
@@ -1844,8 +1929,9 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = Fals
                         except ValueError:
                             pass
 
+            qwen_revision = DEFAULT_QWEN_MODEL_COMMIT if model_id == DEFAULT_QWEN_MODEL_ID else ""
             rc, tail = _run_cancellable_subprocess(
-                [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir)],
+                [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir), qwen_revision],
                 env=env,
                 cancel_event=job.cancel_event,
                 on_line=_on_dl_line,
@@ -1989,19 +2075,6 @@ def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) ->
 
     if installed_runtime_pkgs:
         _invalidate_runtime_import_caches()
-
-    if item.whisper_model_size:
-        job.stage = "downloading"
-        job.percent = 40
-        job.message = f"faster-whisper ({item.whisper_model_size})"
-        job.updated_at = time.monotonic()
-        out_dir = (wdir / item.weight_subdir / item.whisper_model_size).resolve()
-        if not out_dir.is_relative_to(wdir):
-            raise ValueError("Download destination outside WEIGHTS_DIR blocked.")
-        _download_whisper_atomic(item.whisper_model_size, out_dir, cancel_event=job.cancel_event)
-        job.downloaded_mb = float(item.size_mb)
-        job.percent = 100
-        job.updated_at = time.monotonic()
 
     if repair and item.id in (
         MULTILINGUAL_E5_ITEM_ID,
