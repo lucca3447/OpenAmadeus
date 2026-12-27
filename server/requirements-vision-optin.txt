@@ -1,0 +1,12 @@
+# Opt-in local CPU vision packs installed on demand by Model Hub (never bundled in base desktop sidecar).
+# Enforced with --only-binary :all: to block sdist setup.py execution and surfaced to Trivy / Dependabot.
+# Note: mediapipe is installed with --no-deps by model_hub.py (avoids opencv-contrib-python & flatbuffers<26 clash with requirements-desktop.txt).
+--only-binary :all:
+
+rapidocr==3.10.1
+opencv-python-headless==5.1.0.95
+absl-py==2.5.1
+flatbuffers==26.12.11
+certifi==2026.11.20
+matplotlib==3.11.2
+mediapipe==1.5.0

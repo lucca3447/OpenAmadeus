@@ -1577,17 +1577,28 @@ _PKG_IMPORT_MAP: Dict[str, str] = {
 }
 
 
+def get_vision_optin_requirements_path() -> Path:
+    return config.SERVER_DIR / "requirements-vision-optin.txt"
+
+
+def _load_pinned_optin_packages(manifest_path: Optional[Path] = None) -> Dict[str, str]:
+    """Loads exact opt-in vision package pins from server/requirements-vision-optin.txt (single source of truth for Trivy/Dependabot)."""
+    path = manifest_path or get_vision_optin_requirements_path()
+    pins: Dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        if "==" not in line:
+            raise ValueError(f"Unpinned entry in {path.name}: {line!r}")
+        pkg_name = line.split("==", 1)[0].strip().lower()
+        pins[pkg_name] = line
+    return pins
+
+
 # Exact pinned versions for runtime opt-in pip packs (installed with --only-binary :all: to block sdist setup.py).
 # shortcut: opt-in vision wheels are pinned by exact version + binary-only; move to --require-hashes lockfile once multi-arch wheel hashes are generated in CI.
-_PINNED_OPTIN_PACKAGES: Dict[str, str] = {
-    "rapidocr": "rapidocr==3.10.1",
-    "opencv-python-headless": "opencv-python-headless==5.1.0.95",
-    "absl-py": "absl-py==2.5.1",
-    "flatbuffers": "flatbuffers==26.12.11",
-    "certifi": "certifi==2026.11.20",
-    "matplotlib": "matplotlib==3.11.2",
-    "mediapipe": "mediapipe==1.5.0",
-}
+_PINNED_OPTIN_PACKAGES: Dict[str, str] = _load_pinned_optin_packages()
 
 
 def _missing_pip_packages(packages: Tuple[str, ...]) -> Tuple[str, ...]:
@@ -1758,12 +1769,26 @@ def _check_qwen_disk_space(data_dir: Path, weights_dir: Path, min_total_mb: int)
             )
 
 
-_QWEN_DOWNLOAD_SCRIPT = """
+_QWEN_DOWNLOAD_SCRIPT = f"""
 import hashlib, os, pathlib, sys
 from huggingface_hub import HfApi, hf_hub_download
 
-ALLOWED_EXTS = {".safetensors", ".json", ".txt", ".vocab", ".model", ".wav"}
-BLOCKED_EXTS = {".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"}
+ALLOWED_EXTS = {sorted(ALLOWED_WEIGHT_EXTENSIONS | {".model"})!r}
+BLOCKED_EXTS = {sorted(BLOCKED_PICKLE_EXTENSIONS)!r}
+BLOCKED_TOKENS = {tuple(BLOCKED_SUPPLY_CHAIN_TOKENS)!r}
+
+def validate_weight_filename_safe(dest_or_name):
+    norm = str(dest_or_name or "").strip().replace("\\\\", "/")
+    if norm.startswith("/") or ".." in norm.split("/"):
+        raise ValueError(f"Unsafe HF filename blocked: {{dest_or_name!r}}")
+    low = norm.lower()
+    for tok in BLOCKED_TOKENS:
+        if tok in low:
+            raise ValueError(f"Blocked non-OSI / restricted artifact '{{dest_or_name}}' (matched '{{tok}}').")
+    ext = pathlib.Path(low).suffix
+    if ext in BLOCKED_EXTS or (ext and ext not in ALLOWED_EXTS):
+        return False
+    return True
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -1782,13 +1807,9 @@ info = api.model_info(repo_id=repo_id, revision=revision, files_metadata=True)
 files = []
 for sibling in info.siblings or []:
     name = getattr(sibling, "rfilename", "") or ""
-    if not name or name.startswith("training_") or name.startswith("eval/") or name.endswith(".md"):
+    if not name or name.startswith("training_") or name.startswith("eval/") or name.endswith(".md") or name == ".gitattributes":
         continue
-    norm = name.replace("\\\\", "/")
-    if norm.startswith("/") or ".." in norm.split("/"):
-        raise ValueError(f"Unsafe HF filename blocked: {name!r}")
-    ext = pathlib.Path(norm.lower()).suffix
-    if ext in BLOCKED_EXTS or (ext and ext not in ALLOWED_EXTS):
+    if not validate_weight_filename_safe(name):
         continue
     lfs = getattr(sibling, "lfs", None)
     lfs_sha = ""
@@ -1805,14 +1826,14 @@ for name, size, lfs_sha in files:
         hf_hub_download(repo_id=repo_id, filename=name, revision=revision, local_dir=dest_dir)
     ).resolve()
     if not out_path.is_relative_to(dest_root):
-        raise ValueError(f"Downloaded path escaped dest_dir: {out_path}")
+        raise ValueError(f"Downloaded path escaped dest_dir: {{out_path}}")
     if lfs_sha:
         actual_sha = sha256_file(out_path)
         if actual_sha != lfs_sha:
             out_path.unlink(missing_ok=True)
-            raise ValueError(f"SHA-256 mismatch for {name}: expected {lfs_sha[:12]}..., got {actual_sha[:12]}...")
+            raise ValueError(f"SHA-256 mismatch for {{name}}: expected {{lfs_sha[:12]}}..., got {{actual_sha[:12]}}...")
     done_bytes += size
-    print(f"PROGRESS:{done_bytes}:{total_bytes}:{name}", flush=True)
+    print(f"PROGRESS:{{done_bytes}}:{{total_bytes}}:{{name}}", flush=True)
 print("DOWNLOAD_OK", flush=True)
 """.strip()
 
@@ -1911,7 +1932,7 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = Fals
         # Phase 3: Install PyTorch CUDA + Qwen3 dependencies
         job.stage = "installing_cuda_runtime"
         job.percent = 20
-        job.message = "PyTorch CUDA 12.4 + faster-qwen3-tts"
+        job.message = "PyTorch CUDA 12.8 + faster-qwen3-tts"
         job.updated_at = time.monotonic()
 
         pkg_steps = {"count": 0}
