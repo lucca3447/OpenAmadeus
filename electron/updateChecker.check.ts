@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {
+  buildReleaseFallbackUrl,
   checkForUpdates,
+  createInitialUpdateState,
   isNewerVersion,
   isSafeReleaseUrl,
+  isSignatureVerificationError,
   parseSemver,
 } from './updateChecker.ts';
 
@@ -90,5 +93,19 @@ const notFoundRes = await checkForUpdates({
   fetchImpl: (async () => new Response('Not Found', { status: 404 })) as typeof fetch,
 });
 assert.equal(notFoundRes.available, false);
+
+// 6. Fallback URL builder, initial state & pre-SignPath signature error detection
+const tagUrl = buildReleaseFallbackUrl('0.9.1');
+assert.equal(tagUrl, 'https://github.com/lucca3447/OpenAmadeus/releases/tag/v0.9.1');
+assert.equal(isSafeReleaseUrl(tagUrl), true);
+assert.equal(buildReleaseFallbackUrl('not-semver'), 'https://github.com/lucca3447/OpenAmadeus/releases/latest');
+
+const initState = createInitialUpdateState('0.9.0', true);
+assert.equal(initState.status, 'idle');
+assert.equal(initState.canAutoInstall, true);
+
+assert.equal(isSignatureVerificationError(new Error('New version is not signed by the application owner')), true);
+assert.equal(isSignatureVerificationError(new Error('ERR_UPDATER_INVALID_SIGNATURE')), true);
+assert.equal(isSignatureVerificationError(new Error('net::ERR_INTERNET_DISCONNECTED')), false);
 
 console.log('updateChecker.check.ts: OK');

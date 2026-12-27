@@ -12,6 +12,57 @@ export interface DesktopUpdateInfo {
   publishedAt: string | null;
 }
 
+export type DesktopUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up_to_date'
+  | 'downloading'
+  | 'downloaded'
+  | 'fallback_manual'
+  | 'error';
+
+export interface DesktopUpdateState extends DesktopUpdateInfo {
+  status: DesktopUpdateStatus;
+  downloadPercent: number | null;
+  canAutoInstall: boolean;
+  message: string | null;
+}
+
+export function createInitialUpdateState(currentVersion: string, canAutoInstall: boolean): DesktopUpdateState {
+  return {
+    available: false,
+    currentVersion,
+    latestVersion: null,
+    releaseUrl: null,
+    releaseName: null,
+    publishedAt: null,
+    status: 'idle',
+    downloadPercent: null,
+    canAutoInstall,
+    message: null,
+  };
+}
+
+export function buildReleaseFallbackUrl(version?: string | null): string {
+  const clean = (version || '').trim().replace(/^v/i, '');
+  if (clean && parseSemver(clean)) {
+    return `https://${ALLOWED_RELEASE_HOST}${ALLOWED_RELEASE_PATH_PREFIX}/tag/v${clean}`;
+  }
+  return `https://${ALLOWED_RELEASE_HOST}${ALLOWED_RELEASE_PATH_PREFIX}/latest`;
+}
+
+/**
+ * Detects Windows Authenticode / electron-updater signature verification errors
+ * so pre-SignPath builds degrade cleanly to the verified GitHub Release page.
+ */
+export function isSignatureVerificationError(err: unknown): boolean {
+  const raw = err instanceof Error ? `${err.name} ${err.message}` : String(err ?? '');
+  return /(?:not\s+signed|signature|publisher|winverifytrust|verifyupdatecodesignature|err_updater_invalid_signature|code\s*sign)/i.test(
+    raw,
+  );
+}
+
 export interface UpdateCheckOptions {
   currentVersion: string;
   timeoutMs?: number;

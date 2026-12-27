@@ -25,7 +25,16 @@ import {
 import { SidecarManager, type SidecarStatus } from './sidecarManager';
 import { startProductionStaticServer, type StaticServerHandle } from './staticServer';
 import { createTrayIconPngBuffer } from './trayIcon';
-import { checkForUpdates, isSafeReleaseUrl, type DesktopUpdateInfo } from './updateChecker';
+import {
+  buildReleaseFallbackUrl,
+  checkForUpdates,
+  createInitialUpdateState,
+  isNewerVersion,
+  isSafeReleaseUrl,
+  isSignatureVerificationError,
+  type DesktopUpdateInfo,
+  type DesktopUpdateState,
+} from './updateChecker';
 
 const DEV_URL = (process.env.AMADEUS_DEV_URL || '').trim().replace(/\/+$/, '');
 const IS_DEV = Boolean(DEV_URL);
@@ -85,9 +94,159 @@ let companionDragState: {
   bounds: Rectangle;
 } | null = null;
 
-// Lightweight update notifier state
+// Desktop update state (opt-in electron-updater with GitHub Releases fallback)
 let latestUpdateInfo: DesktopUpdateInfo | null = null;
+let latestUpdateState: DesktopUpdateState = createInitialUpdateState('0.0.0', false);
 let updateCheckTimer: NodeJS.Timeout | null = null;
+let autoUpdaterInstance: (typeof import('electron-updater'))['autoUpdater'] | null = null;
+let autoUpdaterWired = false;
+
+function broadcastUpdateState(patch: Partial<DesktopUpdateState>): DesktopUpdateState {
+  latestUpdateState = { ...latestUpdateState, ...patch };
+  if (latestUpdateState.available && latestUpdateState.latestVersion) {
+    latestUpdateInfo = {
+      available: true,
+      currentVersion: latestUpdateState.currentVersion,
+      latestVersion: latestUpdateState.latestVersion,
+      releaseUrl: latestUpdateState.releaseUrl,
+      releaseName: latestUpdateState.releaseName,
+      publishedAt: latestUpdateState.publishedAt,
+    };
+  }
+  safeSend(mainWindow, 'amadeus:update-state', latestUpdateState);
+  return latestUpdateState;
+}
+
+function ensureAutoUpdater(currentVersion: string): (typeof import('electron-updater'))['autoUpdater'] | null {
+  if (!app.isPackaged) return null;
+  if (autoUpdaterWired) return autoUpdaterInstance;
+  autoUpdaterWired = true;
+  try {
+    // Lazy-load so dev/unpackaged runs stay lightweight and never require app-update.yml
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.allowDowngrade = false;
+
+    autoUpdater.on('checking-for-update', () => {
+      broadcastUpdateState({ status: 'checking', downloadPercent: null, message: null });
+    });
+
+    autoUpdater.on('update-available', (info) => {
+      const cleanVer = String(info?.version || '').trim().replace(/^v/i, '');
+      if (!cleanVer || !isNewerVersion(cleanVer, currentVersion)) {
+        broadcastUpdateState({ available: false, status: 'up_to_date', downloadPercent: null, message: null });
+        return;
+      }
+      const fallbackUrl = buildReleaseFallbackUrl(cleanVer);
+      const next = broadcastUpdateState({
+        available: true,
+        latestVersion: cleanVer,
+        releaseUrl: fallbackUrl,
+        releaseName: typeof info?.releaseName === 'string' && info.releaseName.trim() ? info.releaseName.trim() : `v${cleanVer}`,
+        publishedAt: typeof info?.releaseDate === 'string' ? info.releaseDate : null,
+        status: 'available',
+        downloadPercent: null,
+        canAutoInstall: true,
+        message: null,
+      });
+      logger?.info('electron', `New OpenAmadeus release available via updater: v${cleanVer}`);
+      if (latestUpdateInfo) safeSend(mainWindow, 'amadeus:update-available', latestUpdateInfo);
+      void next;
+    });
+
+    autoUpdater.on('update-not-available', () => {
+      broadcastUpdateState({ available: false, status: 'up_to_date', downloadPercent: null, message: null });
+    });
+
+    autoUpdater.on('download-progress', (progress) => {
+      const pct = Number.isFinite(progress?.percent) ? Math.max(0, Math.min(100, Math.round(progress.percent))) : 0;
+      broadcastUpdateState({ status: 'downloading', downloadPercent: pct, message: null });
+    });
+
+    autoUpdater.on('update-downloaded', (info) => {
+      const cleanVer = String(info?.version || latestUpdateState.latestVersion || '').trim().replace(/^v/i, '') || null;
+      logger?.info('electron', `OpenAmadeus update downloaded and ready to install: v${cleanVer || 'unknown'}`);
+      broadcastUpdateState({
+        available: true,
+        latestVersion: cleanVer,
+        status: 'downloaded',
+        downloadPercent: 100,
+        message: null,
+      });
+    });
+
+    autoUpdater.on('error', (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isSignatureVerificationError(err)) {
+        const fallbackUrl = latestUpdateState.releaseUrl || buildReleaseFallbackUrl(latestUpdateState.latestVersion);
+        logger?.warn('electron', `Updater signature check unavailable; degrading to GitHub Release fallback: ${msg}`);
+        broadcastUpdateState({
+          status: 'fallback_manual',
+          releaseUrl: isSafeReleaseUrl(fallbackUrl) ? fallbackUrl : buildReleaseFallbackUrl(null),
+          downloadPercent: null,
+          canAutoInstall: false,
+          message: 'Installer code signature not yet active — download from GitHub Releases and verify SHA256SUMS.txt.',
+        });
+      } else {
+        logger?.warn('electron', `Auto-updater error: ${msg}`);
+        broadcastUpdateState({
+          status: 'error',
+          downloadPercent: null,
+          message: msg.slice(0, 220),
+        });
+      }
+    });
+
+    autoUpdaterInstance = autoUpdater;
+    return autoUpdater;
+  } catch (err) {
+    logger?.warn('electron', `electron-updater unavailable, using GitHub Releases fallback: ${String(err)}`);
+    autoUpdaterInstance = null;
+    return null;
+  }
+}
+
+async function runUpdateCheck(currentVersion: string, manual: boolean): Promise<DesktopUpdateState> {
+  latestUpdateState = { ...latestUpdateState, currentVersion };
+  broadcastUpdateState({ status: 'checking', downloadPercent: null, message: null });
+
+  const updater = ensureAutoUpdater(currentVersion);
+  if (updater) {
+    try {
+      await updater.checkForUpdates();
+      if (latestUpdateState.status !== 'checking') {
+        return latestUpdateState;
+      }
+    } catch (err) {
+      logger?.warn('electron', `electron-updater check failed, falling back to GitHub Releases API: ${String(err)}`);
+    }
+  }
+
+  const info = await checkForUpdates({ currentVersion });
+  latestUpdateInfo = info;
+  if (info.available && info.latestVersion) {
+    logger?.info('electron', `New OpenAmadeus release available: v${info.latestVersion} (${info.releaseUrl})`);
+    safeSend(mainWindow, 'amadeus:update-available', info);
+    return broadcastUpdateState({
+      ...info,
+      status: app.isPackaged && Boolean(updater) ? 'available' : 'fallback_manual',
+      downloadPercent: null,
+      canAutoInstall: app.isPackaged && Boolean(updater),
+      message: app.isPackaged && Boolean(updater) ? null : (manual ? 'Manual download available via GitHub Releases.' : null),
+    });
+  }
+
+  return broadcastUpdateState({
+    ...info,
+    status: 'up_to_date',
+    downloadPercent: null,
+    canAutoInstall: app.isPackaged && Boolean(updater),
+    message: null,
+  });
+}
 
 function parseEnvPort(name: string, fallback: number): number {
   const raw = (process.env[name] || '').trim();
@@ -800,6 +959,50 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('amadeus:get-update-info', () => latestUpdateInfo);
+  ipcMain.handle('amadeus:get-update-state', () => latestUpdateState);
+  ipcMain.handle('amadeus:check-for-updates', async () => {
+    const appVersion = app.getVersion() || '0.0.0';
+    return runUpdateCheck(appVersion, true);
+  });
+  ipcMain.handle('amadeus:download-update', async () => {
+    const appVersion = app.getVersion() || '0.0.0';
+    const updater = ensureAutoUpdater(appVersion);
+    if (!updater || !latestUpdateState.canAutoInstall) {
+      const fallbackUrl = latestUpdateState.releaseUrl || buildReleaseFallbackUrl(latestUpdateState.latestVersion);
+      return broadcastUpdateState({
+        status: 'fallback_manual',
+        releaseUrl: isSafeReleaseUrl(fallbackUrl) ? fallbackUrl : buildReleaseFallbackUrl(null),
+        canAutoInstall: false,
+        message: 'Automatic download unavailable in this build — open GitHub Releases to download and verify SHA256SUMS.txt.',
+      });
+    }
+    try {
+      broadcastUpdateState({ status: 'downloading', downloadPercent: 0, message: null });
+      await updater.downloadUpdate();
+      return latestUpdateState;
+    } catch (err) {
+      const fallbackUrl = latestUpdateState.releaseUrl || buildReleaseFallbackUrl(latestUpdateState.latestVersion);
+      const isSig = isSignatureVerificationError(err);
+      logger?.warn('electron', `Update download failed (sig=${isSig}): ${String(err)}`);
+      return broadcastUpdateState({
+        status: isSig ? 'fallback_manual' : 'error',
+        releaseUrl: isSafeReleaseUrl(fallbackUrl) ? fallbackUrl : buildReleaseFallbackUrl(null),
+        downloadPercent: null,
+        canAutoInstall: isSig ? false : latestUpdateState.canAutoInstall,
+        message: isSig
+          ? 'Installer code signature not yet active — download from GitHub Releases and verify SHA256SUMS.txt.'
+          : String(err instanceof Error ? err.message : err).slice(0, 220),
+      });
+    }
+  });
+  ipcMain.handle('amadeus:install-update', () => {
+    if (!autoUpdaterInstance || latestUpdateState.status !== 'downloaded') {
+      return false;
+    }
+    logger?.info('electron', 'User triggered quitAndInstall for downloaded update.');
+    autoUpdaterInstance.quitAndInstall(false, true);
+    return true;
+  });
   ipcMain.handle('amadeus:open-release-url', async (_event, rawUrl: string) => {
     if (!isSafeReleaseUrl(rawUrl)) {
       logger?.warn('electron', `Blocked unsafe release URL: ${String(rawUrl)}`);
@@ -947,17 +1150,12 @@ if (!gotLock) {
     // Launch sidecar in parallel with window render so UI opens immediately without blocking
     void sidecar.start();
 
-    // Non-blocking GitHub Releases update check (silent fallback when offline)
+    // Non-blocking update check (opt-in download; silent fallback when offline or unsigned)
+    latestUpdateState = createInitialUpdateState(appVersion, app.isPackaged);
     if (process.env.AMADEUS_DISABLE_UPDATE_CHECK !== '1') {
       updateCheckTimer = setTimeout(() => {
         updateCheckTimer = null;
-        void checkForUpdates({ currentVersion: appVersion }).then((info) => {
-          latestUpdateInfo = info;
-          if (info.available && info.latestVersion) {
-            logger?.info('electron', `New OpenAmadeus release available: v${info.latestVersion} (${info.releaseUrl})`);
-            safeSend(mainWindow, 'amadeus:update-available', info);
-          }
-        });
+        void runUpdateCheck(appVersion, false);
       }, 4_000);
     }
   }).catch((err) => {

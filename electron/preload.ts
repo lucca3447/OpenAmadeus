@@ -107,10 +107,16 @@ contextBridge.exposeInMainWorld('amadeusDesktop', {
     ipcRenderer.send('amadeus:companion-drag-end');
   },
 
-  // Lightweight GitHub Releases update notifier
+  // Desktop updater (opt-in electron-updater + GitHub Releases fallback)
   getUpdateInfo: () => ipcRenderer.invoke('amadeus:get-update-info'),
   onUpdateAvailable: (listener: (info: unknown) => void): (() => void) =>
     subscribeChannel('amadeus:update-available', listener),
+  getUpdateState: () => ipcRenderer.invoke('amadeus:get-update-state'),
+  onUpdateState: (listener: (state: unknown) => void): (() => void) =>
+    subscribeChannel('amadeus:update-state', listener),
+  checkForUpdatesNow: () => ipcRenderer.invoke('amadeus:check-for-updates'),
+  downloadUpdate: () => ipcRenderer.invoke('amadeus:download-update'),
+  installUpdate: (): Promise<boolean> => ipcRenderer.invoke('amadeus:install-update'),
   openReleaseUrl: (url: string): Promise<boolean> =>
     ipcRenderer.invoke('amadeus:open-release-url', url),
 });

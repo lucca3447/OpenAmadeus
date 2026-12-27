@@ -114,6 +114,23 @@ export interface DesktopUpdateInfo {
   publishedAt: string | null;
 }
 
+export type DesktopUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up_to_date'
+  | 'downloading'
+  | 'downloaded'
+  | 'fallback_manual'
+  | 'error';
+
+export interface DesktopUpdateState extends DesktopUpdateInfo {
+  status: DesktopUpdateStatus;
+  downloadPercent: number | null;
+  canAutoInstall: boolean;
+  message: string | null;
+}
+
 export interface AmadeusDesktopBridge {
   readonly isDesktop: true;
   readonly platform: string;
@@ -154,9 +171,14 @@ export interface AmadeusDesktopBridge {
   moveCompanionDrag?(): void;
   endCompanionDrag?(): void;
 
-  // Lightweight GitHub Releases update notifier
+  // Desktop updater (opt-in electron-updater + GitHub Releases fallback)
   getUpdateInfo(): Promise<DesktopUpdateInfo | null>;
   onUpdateAvailable(listener: (info: DesktopUpdateInfo) => void): () => void;
+  getUpdateState?(): Promise<DesktopUpdateState | null>;
+  onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void;
+  checkForUpdatesNow?(): Promise<DesktopUpdateState | null>;
+  downloadUpdate?(): Promise<DesktopUpdateState | null>;
+  installUpdate?(): Promise<boolean>;
   openReleaseUrl(url: string): Promise<boolean>;
 }
 

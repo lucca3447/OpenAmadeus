@@ -40,6 +40,7 @@ import {
   type DoctorLocaleStrings,
 } from '../../services/systemDoctor';
 import { getUiText } from '../../i18n';
+import type { DesktopUpdateState } from '../../types/desktop';
 import { DesktopLogViewer } from './DesktopLogViewer';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
@@ -130,6 +131,47 @@ export const SystemTab: React.FC<SystemTabProps> = ({
       active = false;
     };
   }, [diagHealth?.status]);
+
+  const desktopBridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+  const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
+
+  useEffect(() => {
+    if (!desktopBridge?.getUpdateState || !desktopBridge?.onUpdateState) return;
+    let active = true;
+    const unsub = desktopBridge.onUpdateState((next) => {
+      if (active && next) setUpdateState(next);
+    });
+    void desktopBridge.getUpdateState().then((initial) => {
+      if (active && initial) setUpdateState(initial);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [desktopBridge]);
+
+  const handleCheckDesktopUpdates = async () => {
+    if (!desktopBridge?.checkForUpdatesNow) return;
+    const next = await desktopBridge.checkForUpdatesNow();
+    if (next) setUpdateState(next);
+  };
+
+  const handleDownloadDesktopUpdate = async () => {
+    if (!desktopBridge?.downloadUpdate) return;
+    const next = await desktopBridge.downloadUpdate();
+    if (next) setUpdateState(next);
+  };
+
+  const handleInstallDesktopUpdate = () => {
+    if (!desktopBridge?.installUpdate) return;
+    void desktopBridge.installUpdate();
+  };
+
+  const handleOpenUpdateRelease = () => {
+    const url = updateState?.releaseUrl;
+    if (!url || !desktopBridge?.openReleaseUrl) return;
+    void desktopBridge.openReleaseUrl(url);
+  };
 
   const handleUpdateMcpServer = async (patch: { enabled?: boolean; allow_speak_alert?: boolean }) => {
     setMcpSrvSaving(true);
@@ -1060,6 +1102,123 @@ export const SystemTab: React.FC<SystemTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Desktop Updates (Electron Desktop only; opt-in download with GitHub Release fallback) */}
+      {desktopBridge?.checkForUpdatesNow && (
+        <div className="border border-amber-900/45 bg-black/65 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Download className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <h3 className="engraved-serif text-xs font-bold text-amber-100">
+                {t.systemSec.desktopUpdatesHeading}
+              </h3>
+              <span className="px-1.5 py-0.5 border border-amber-900/50 bg-zinc-950 text-[10px] font-mono text-zinc-300">
+                v{updateState?.currentVersion || desktopBridge.appVersion || '0.0.0'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={updateState?.status === 'checking' || updateState?.status === 'downloading'}
+                onClick={() => void handleCheckDesktopUpdates()}
+                className="px-2.5 py-1 border border-amber-900/60 bg-black/80 hover:border-orange-400 text-[10px] font-mono text-amber-100 disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
+              >
+                {updateState?.status === 'checking' && <Loader2 className="w-3 h-3 animate-spin text-orange-400" />}
+                <span>
+                  {updateState?.status === 'checking'
+                    ? t.systemSec.desktopUpdatesChecking
+                    : t.systemSec.desktopUpdatesCheckBtn}
+                </span>
+              </button>
+
+              {updateState?.status === 'available' && updateState.canAutoInstall && (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadDesktopUpdate()}
+                  className="px-2.5 py-1 border border-orange-500/70 bg-orange-500/20 hover:bg-orange-500/30 text-[10px] font-mono font-bold text-amber-100 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3 h-3 text-orange-300" />
+                  <span>{t.systemSec.desktopUpdatesDownloadBtn}</span>
+                </button>
+              )}
+
+              {updateState?.status === 'downloaded' && (
+                <button
+                  type="button"
+                  onClick={handleInstallDesktopUpdate}
+                  className="px-2.5 py-1 border border-emerald-500/70 bg-emerald-600/25 hover:bg-emerald-600/35 text-[10px] font-mono font-bold text-emerald-100 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <CheckCircle2 className="w-3 h-3 text-emerald-300" />
+                  <span>{t.systemSec.desktopUpdatesInstallBtn}</span>
+                </button>
+              )}
+
+              {updateState?.releaseUrl && (updateState.available || updateState.status === 'fallback_manual') && (
+                <button
+                  type="button"
+                  onClick={handleOpenUpdateRelease}
+                  className="px-2.5 py-1 border border-zinc-700 bg-zinc-900/90 hover:border-orange-400/70 text-[10px] font-mono text-zinc-200 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <ExternalLink className="w-3 h-3 text-orange-400" />
+                  <span>{t.systemSec.desktopUpdatesOpenReleaseBtn}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <p className="text-[11px] text-zinc-400 font-sans">{t.systemSec.desktopUpdatesDesc}</p>
+
+          {updateState && updateState.status !== 'idle' && (
+            <div className="p-2 border border-amber-900/35 bg-zinc-950/75 text-[10px] font-mono space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {updateState.status === 'up_to_date' && (
+                  <span className="text-emerald-300 inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" />
+                    {t.systemSec.desktopUpdatesUpToDate}
+                  </span>
+                )}
+                {(updateState.status === 'available' || updateState.status === 'fallback_manual') &&
+                  updateState.latestVersion && (
+                    <span className="text-amber-200 font-bold">
+                      {t.systemSec.desktopUpdatesAvailable.replace('{version}', updateState.latestVersion)}
+                    </span>
+                  )}
+                {updateState.status === 'downloading' && (
+                  <span className="text-sky-300 inline-flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    {t.systemSec.desktopUpdatesDownloading.replace(
+                      '{percent}',
+                      String(updateState.downloadPercent ?? 0),
+                    )}
+                  </span>
+                )}
+                {updateState.status === 'error' && (
+                  <span className="text-rose-300 inline-flex items-center gap-1">
+                    <AlertTriangle className="w-3 h-3" />
+                    {updateState.message || 'Update check failed'}
+                  </span>
+                )}
+              </div>
+
+              {updateState.status === 'downloading' && (
+                <div className="w-full h-1.5 bg-zinc-900 border border-zinc-800 overflow-hidden">
+                  <div
+                    className="h-full bg-orange-400 transition-all"
+                    style={{ width: `${Math.max(0, Math.min(100, updateState.downloadPercent ?? 0))}%` }}
+                  />
+                </div>
+              )}
+
+              {updateState.status === 'fallback_manual' && (
+                <p className="text-amber-300/90 font-sans text-[11px]">
+                  {updateState.message || t.systemSec.desktopUpdatesFallbackHint}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Live Desktop Logs Stream (visible only inside Electron shell) */}
       <DesktopLogViewer t={t} />

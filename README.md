@@ -482,7 +482,8 @@ All workflow actions are pinned to full **40-character commit SHAs**:
 
 - **[`.github/workflows/ci.yml`](.github/workflows/ci.yml):** `frontend` (Node 22 `typecheck`, `test:frontend`, `build`), `backend` (Python 3.12 `unittest` suite), and `docker` image build.
 - **[`.github/workflows/trivy.yml`](.github/workflows/trivy.yml):** Weekly and PR/push Trivy vulnerability & secret scan (`HIGH,CRITICAL`, uploads SARIF to GitHub Security).
-- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** Tag-triggered Windows NSIS installer build with Trivy gate, `SHA256SUMS.txt`, and **GitHub Build Provenance Attestation**.
+- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** Tag-triggered Windows NSIS installer build with Trivy gate, `SHA256SUMS.txt`, `latest.yml`/`.blockmap`, and **GitHub Build Provenance Attestation**.
+- **[`.github/workflows/winget.yml`](.github/workflows/winget.yml):** Published-release WinGet manifest automation (`vedantmgoyal9/winget-releaser`, SHA-40 pinned).
 
 ---
 

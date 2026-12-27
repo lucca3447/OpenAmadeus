@@ -91,3 +91,9 @@ nsis:
   installerIcon: build-resources/icon.ico
   uninstallerIcon: build-resources/icon.ico
   installerHeaderIcon: build-resources/icon.ico
+
+publish:
+  - provider: github
+    owner: lucca3447
+    repo: OpenAmadeus
+    releaseType: draft
