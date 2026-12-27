@@ -495,4 +495,63 @@ for (let frameIdx = 0; frameIdx < 600; frameIdx++) {
   assert.ok(lastNormX < 0, `Expected gaze to follow negative x target, got ${lastNormX}`);
 }
 
+// 7. Voice-duplex 60 FPS visual backchannels: nod (complete=false) & anticipate (120-180ms pre-articulation)
+{
+  const baseEngine = new AvatarBehaviorEngine({ seed: 2026090 });
+  const bcEngine = new AvatarBehaviorEngine({ seed: 2026090 });
+
+  let maxNodPitchDelta = 0;
+  for (let i = 0; i < 30; i++) {
+    const baseFrame = baseEngine.step(
+      { emotion: 'neutral', isSpeaking: false, isListening: true, isProcessing: false },
+      1 / 60,
+    );
+    const bcFrame = bcEngine.step(
+      {
+        emotion: 'neutral',
+        isSpeaking: false,
+        isListening: true,
+        isProcessing: false,
+        backchannel: { action: 'nod', nonce: 1, intensity: 0.85, durationMs: 420 },
+      },
+      1 / 60,
+    );
+    maxNodPitchDelta = Math.max(maxNodPitchDelta, bcFrame.head.pitchDeg - baseFrame.head.pitchDeg);
+  }
+  assert.ok(maxNodPitchDelta > 2.0, `Expected positive pitch nod deflection, got ${maxNodPitchDelta}`);
+
+  // Anticipate (clamped 120-180ms) opens jaw lightly before speech starts, then decays cleanly
+  let maxAnticipateJaw = 0;
+  let sawAnticipateActive = false;
+  for (let i = 0; i < 15; i++) {
+    const f = bcEngine.step(
+      {
+        emotion: 'neutral',
+        isSpeaking: false,
+        isListening: false,
+        isProcessing: true,
+        backchannel: { action: 'anticipate', nonce: 2, intensity: 0.9, durationMs: 150 },
+      },
+      1 / 60,
+    );
+    if (f.posture.backchannelAction === 'anticipate') sawAnticipateActive = true;
+    maxAnticipateJaw = Math.max(maxAnticipateJaw, f.blendshapes.jawOpen);
+  }
+  assert.ok(sawAnticipateActive, 'Expected anticipate backchannel to be active');
+  assert.ok(maxAnticipateJaw > 0.03, `Expected light pre-articulation jawOpen, got ${maxAnticipateJaw}`);
+
+  // After ~180ms + decay, anticipate completes automatically
+  const afterFrame = bcEngine.step(
+    {
+      emotion: 'neutral',
+      isSpeaking: false,
+      isListening: false,
+      isProcessing: true,
+      backchannel: { action: 'anticipate', nonce: 2, intensity: 0.9, durationMs: 150 },
+    },
+    1 / 60,
+  );
+  assert.equal(afterFrame.posture.backchannelAction, null);
+}
+
 console.log('avatarBehaviorEngine.check.ts OK');

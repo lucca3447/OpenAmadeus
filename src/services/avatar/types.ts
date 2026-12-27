@@ -134,6 +134,17 @@ export type TouchZone = 'head' | 'hair' | 'face' | 'cheek' | 'shoulder' | 'body'
 
 export type TouchRapportTier = 'guarded' | 'tsundere' | 'warm';
 
+export type BackchannelAction = 'nod' | 'anticipate';
+
+export interface BackchannelSignal {
+  action: BackchannelAction;
+  nonce: number;
+  /** Optional intensity in [0, 1], default 0.75. */
+  intensity?: number;
+  /** Optional duration in ms (nod clamped 260..650ms; anticipate clamped 120..180ms). */
+  durationMs?: number;
+}
+
 export type NichijouIdleAction =
   | 'subtle_sigh'
   | 'head_tilt_curious'
@@ -183,6 +194,8 @@ export interface BehaviorInput {
   pointerY?: number;
   /** Optional 1-2 Hz Canal B symbolic gaze target (read from mutable ref inside rAF, zero React state churn). */
   gazeTarget?: ExternalGazeTarget | null;
+  /** Optional voice-duplex visual backchannel cue (read from mutable ref inside rAF, zero React state churn). */
+  backchannel?: BackchannelSignal | null;
   /** Optional pre-sampled SpeechToFaceFrame from SpeechAudioEngine / SpeechToFaceRegistry. */
   speechFrame?: SpeechToFaceFrame | null;
   memoryPulse?: number;
@@ -220,6 +233,7 @@ export interface BehaviorPostureState {
   hairSway: number;
   suggestedPose: CharacterPose;
   idleAction: NichijouIdleAction | null;
+  backchannelAction?: BackchannelAction | null;
 }
 
 /** Deterministic 60 FPS output frame consumed imperatively by any renderer inside requestAnimationFrame. */

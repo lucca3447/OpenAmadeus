@@ -1,4 +1,4 @@
-import type { AudioTurnMetrics, MouthState } from '../../types/amadeus';
+import type { AudioTurnMetrics, CameraFraming, CharacterPose, Emotion, MouthState } from '../../types/amadeus';
 
 export type SpeechCallback = (text: string) => void;
 export type SpeechStateCallback = (isListening: boolean) => void;
@@ -16,6 +16,14 @@ declare global {
 export interface PcmTimeline {
   next: number;
   primed: boolean;
+}
+
+export interface EmotionClockEvent {
+  emotion: Emotion;
+  pose?: CharacterPose;
+  camera?: CameraFraming;
+  /** Offset in ms relative to the acoustic start of this sentence on AudioContext. */
+  offsetMs: number;
 }
 
 export interface SentenceLedgerMeta {
@@ -46,9 +54,11 @@ export interface SpeakOptions {
   pitch?: number;
   volume?: number;
   lang?: string;
-  engine?: 'qwen3' | 'kokoro' | 'edge_rvc';
+  engine?: 'qwen3' | 'pocket' | 'kokoro' | 'edge_rvc';
   qwenMode?: 'remote' | 'local' | 'auto';
   qwenRemoteUrl?: string;
+  pocketRefVoice?: string;
+  pocketVoiceConsent?: boolean;
   emotion?: string;
   instruct?: string;
   stream?: boolean;
@@ -66,6 +76,8 @@ export interface SpeakOptions {
   onError?: (errMessage: string) => void;
   onMetrics?: (metrics: AudioTurnMetrics) => void;
   onAudioWindow?: (startSec: number, endSec: number, completed?: boolean) => void;
+  emotionEvents?: EmotionClockEvent[];
+  onEmotionEvent?: (ev: EmotionClockEvent) => void;
 }
 
 export interface MicConfig {
@@ -75,6 +87,7 @@ export interface MicConfig {
   sttKeyMode?: 'unified' | 'separate';
   separateGroqSttKey?: string;
   preferLocalStt?: boolean;
+  localSttEngine?: 'auto' | 'parakeet' | 'moonshine' | 'whisper';
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   smartTurnEnabled?: boolean;

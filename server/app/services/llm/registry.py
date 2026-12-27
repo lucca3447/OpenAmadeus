@@ -462,6 +462,9 @@ class ConnectionHealthRegistry:
 connection_health = ConnectionHealthRegistry()
 
 
+_UNSET: Any = object()
+
+
 class RuntimeConnectionRegistry:
     """In-memory snapshot of SSRF-validated UI LLM connections for background tasks (never persisted to disk)."""
 
@@ -469,13 +472,20 @@ class RuntimeConnectionRegistry:
         self._lock = threading.Lock()
         self._targets: List[ProviderTarget] = []
         self._working_models: Dict[str, str] = {}
+        self._cognitive_connection_id: Optional[str] = None
 
     def clear(self) -> None:
         with self._lock:
             self._targets = []
             self._working_models.clear()
+            self._cognitive_connection_id = None
 
-    def remember(self, targets: Sequence[ProviderTarget]) -> None:
+    def remember(
+        self,
+        targets: Sequence[ProviderTarget],
+        *,
+        cognitive_connection_id: Any = _UNSET,
+    ) -> None:
         deduped: List[ProviderTarget] = []
         seen: set[Tuple[str, str, str]] = set()
         for t in targets or ():
@@ -488,6 +498,12 @@ class RuntimeConnectionRegistry:
             return
         with self._lock:
             self._targets = deduped
+            if cognitive_connection_id is not _UNSET:
+                self._cognitive_connection_id = (str(cognitive_connection_id or "")).strip() or None
+
+    def get_cognitive_connection_id(self) -> Optional[str]:
+        with self._lock:
+            return self._cognitive_connection_id
 
     def record_working_model(self, target: ProviderTarget, model: str) -> None:
         clean = (model or "").strip()
@@ -511,6 +527,7 @@ class RuntimeConnectionRegistry:
         with self._lock:
             targets = list(self._targets)
             models = dict(self._working_models)
+            cog_id = self._cognitive_connection_id
         return [
             {
                 "id": t.connection_id or t.cooldown_key,
@@ -522,6 +539,7 @@ class RuntimeConnectionRegistry:
                 "isLocal": t.is_local,
                 "hasKey": bool(t.api_key),
                 "enabled": True,
+                "isCognitiveSlot": bool(cog_id and t.connection_id == cog_id),
             }
             for t in targets
         ]
@@ -1002,7 +1020,8 @@ async def resolve_connection_targets(
 
     # Remember full validated UI/legacy targets (before strict-mode truncation) for background compute
     if remember_runtime and targets and (used_explicit_registry or used_legacy_payload):
-        runtime_connections.remember(targets)
+        cognitive_conn_id = (getattr(req, "cognitiveConnectionId", None) or "").strip() or None
+        runtime_connections.remember(targets, cognitive_connection_id=cognitive_conn_id)
 
     # Strict mode locks to the primary endpoint/codec while still permitting same-endpoint key rotation
     if not allow_fallback and targets:

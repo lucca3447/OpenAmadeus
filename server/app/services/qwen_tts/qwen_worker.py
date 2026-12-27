@@ -346,13 +346,21 @@ def _resolve_model_source() -> str:
             print(f"[Qwen3 Worker] Found local model override: {local_dir}")
             return local_dir
 
-    try:
-        from huggingface_hub import snapshot_download
-        cached = snapshot_download(model_id, ignore_patterns=["training_*", "eval/*"])
-        print(f"[Qwen3 Worker] Synced model snapshot from HF Hub: {cached}")
-        return cached
-    except Exception as e:
-        print(f"[Qwen3 Worker] Online HF sync skipped ({e}), falling back to local cache...")
+    offline_or_desktop = any(
+        (os.environ.get(k) or "").strip().lower() in ("1", "true", "yes")
+        for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "AMADEUS_OFFLINE", "AMADEUS_DESKTOP")
+    )
+    if not offline_or_desktop:
+        try:
+            from huggingface_hub import snapshot_download
+            cached = snapshot_download(
+                model_id,
+                ignore_patterns=["training_*", "eval/*", "*.pkl", "*.pickle", "*.pt", "*.pth", "*.ckpt"],
+            )
+            print(f"[Qwen3 Worker] Synced model snapshot from HF Hub: {cached}")
+            return cached
+        except Exception as e:
+            print(f"[Qwen3 Worker] Online HF sync skipped ({e}), falling back to local cache...")
 
     try:
         from huggingface_hub import snapshot_download

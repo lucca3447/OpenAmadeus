@@ -58,6 +58,63 @@ def _normalize_tool_call(raw: Any, fallback_idx: int) -> ToolCallRequest:
     return ToolCallRequest(id=f"call_{fallback_idx}", name="", parse_error="Invalid tool call payload.")
 
 
+def _resolve_inspect_visual_resolution(arguments: Dict[str, Any]) -> str:
+    """Matches inspect_tool.handle_inspect_visual_now default ('high') and valid enum ('medium'|'high')."""
+    raw = str((arguments or {}).get("resolution") or "high").strip().lower()
+    return raw if raw in ("medium", "high") else "high"
+
+
+def build_running_tool_status_events(
+    tool_calls: List[Any],
+    registry: MCPRegistry = mcp_registry,
+    *,
+    allow_auto_open_media: bool = False,
+) -> List[Dict[str, Any]]:
+    """Builds pre-execution `running` status events with explicit filler eligibility metadata."""
+    events: List[Dict[str, Any]] = []
+    for idx, raw_tc in enumerate(tool_calls):
+        tc = _normalize_tool_call(raw_tc, idx)
+        if tc.parse_error:
+            continue
+        spec = registry.get_tool(tc.name)
+        if spec is None or spec.risk_level == "blocked":
+            continue
+        valid, _val_err = registry.validate_arguments(spec, tc.arguments)
+        if not valid:
+            continue
+        is_allowlisted_media_open = False
+        if registry.is_verified_web_media_open(spec):
+            url_ok, _url_reason = validate_allowed_media_url(tc.arguments.get("url"))
+            if not url_ok:
+                continue
+            is_allowlisted_media_open = bool(allow_auto_open_media)
+        can_auto_exec = spec.risk_level == "read_only" or is_allowlisted_media_open
+        if not can_auto_exec:
+            continue
+
+        resolution: Optional[str] = None
+        filler_reason: Optional[str] = None
+        if spec.full_name == "inspect_visual_now":
+            resolution = _resolve_inspect_visual_resolution(tc.arguments)
+            if resolution == "high":
+                filler_reason = "inspect_visual_high"
+        elif spec.server_id != "amadeus_builtin":
+            filler_reason = "mcp_tool"
+
+        ev = ToolExecutionEvent(
+            tool_name=spec.full_name,
+            server_id=spec.server_id,
+            mcp_name=spec.mcp_name,
+            risk_level=spec.risk_level,
+            status="running",
+        ).model_dump()
+        if resolution is not None:
+            ev["resolution"] = resolution
+        ev["filler_reason"] = filler_reason
+        events.append(ev)
+    return events
+
+
 async def execute_tool_batch(
     tool_calls: List[Any],
     session_id: Optional[str],

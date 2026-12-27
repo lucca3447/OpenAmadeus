@@ -1,4 +1,5 @@
 import asyncio
+import re
 import sys
 import tempfile
 import time
@@ -14,11 +15,16 @@ sys.path.insert(0, str(SERVER_DIR))
 from app.db.memory_store import MemoryStore
 from app.schemas.cognitive import CoreMemoryPatch, ExtractedFact, SleepTimeConsolidation
 from app.services.affect_engine import (
+    ACUTE_HALF_LIFE_HOURS,
+    ACUTE_SURFACE_WEIGHT,
     BASELINE_AROUSAL,
     BASELINE_DOMINANCE,
     BASELINE_PLEASURE,
     EMOTION_PAD_VECTORS,
     MOOD_CONGRUENCE_MAX_BOOST,
+    MOOD_HALF_LIFE_HOURS,
+    MOOD_INERTIA_ALPHA,
+    MOOD_SURFACE_WEIGHT,
     compute_mood_congruence_boost,
     decay_affect,
     default_affect_state,
@@ -53,21 +59,35 @@ class TestAffectAndSlice5(unittest.TestCase):
             self.assertLessEqual(d, 1.0, emo)
 
         t0 = 1_700_000_000.0
+        # Kurisu OCEAN baseline ~ (-0.16, +0.22, +0.33)
+        self.assertAlmostEqual(BASELINE_PLEASURE, -0.16, delta=0.01)
+        self.assertAlmostEqual(BASELINE_AROUSAL, 0.22, delta=0.01)
+        self.assertAlmostEqual(BASELINE_DOMINANCE, 0.33, delta=0.01)
+        self.assertAlmostEqual(ACUTE_HALF_LIFE_HOURS, 0.25, places=4)
+        self.assertAlmostEqual(MOOD_HALF_LIFE_HOURS, 6.0, places=4)
+        self.assertAlmostEqual(MOOD_INERTIA_ALPHA, 0.28, places=4)
+
         state = {
             "personaId": "kurisu",
             "pleasure": 0.90,
             "arousal": 0.75,
             "dominance": -0.50,
+            "acutePad": {"pleasure": 0.90, "arousal": 0.75, "dominance": -0.50},
+            "moodPad": {"pleasure": 0.90, "arousal": 0.75, "dominance": -0.50},
             "rapport": 0.60,
+            "trust": 0.65,
+            "intimacy": 0.55,
+            "friction": 0.0,
             "lastEmotion": "flustered",
             "tsundereActive": True,
             "updatedAt": t0,
         }
-        # Half-life is 2h: halfway back to baseline after 2h, rapport preserved
-        half = decay_affect(state, now=t0 + 7200.0)
+        # Mood half-life is 6 h: halfway back to OCEAN baseline after 6 h, rapport preserved
+        half = decay_affect(state, now=t0 + 21600.0)
+        self.assertAlmostEqual(half["moodPad"]["pleasure"], (0.90 + BASELINE_PLEASURE) / 2.0, places=3)
+        self.assertAlmostEqual(half["moodPad"]["arousal"], (0.75 + BASELINE_AROUSAL) / 2.0, places=3)
+        self.assertAlmostEqual(half["moodPad"]["dominance"], (-0.50 + BASELINE_DOMINANCE) / 2.0, places=3)
         self.assertAlmostEqual(half["pleasure"], (0.90 + BASELINE_PLEASURE) / 2.0, places=3)
-        self.assertAlmostEqual(half["arousal"], (0.75 + BASELINE_AROUSAL) / 2.0, places=3)
-        self.assertAlmostEqual(half["dominance"], (-0.50 + BASELINE_DOMINANCE) / 2.0, places=3)
         self.assertAlmostEqual(half["rapport"], 0.60, places=4)
 
         # After 12 days hiatus, rapport gently dips above floor 0.10
@@ -76,24 +96,28 @@ class TestAffectAndSlice5(unittest.TestCase):
         self.assertGreaterEqual(long_gap["rapport"], 0.10)
 
         # Chaining decay_affect -> update_affect at the same timestamp must NOT decay twice
-        self.assertEqual(half["updatedAt"], t0 + 7200.0)
-        chained = update_affect(half, "", "neutral", is_system_event=True, now=t0 + 7200.0)
-        direct = update_affect(state, "", "neutral", is_system_event=True, now=t0 + 7200.0)
+        self.assertEqual(half["updatedAt"], t0 + 21600.0)
+        chained = update_affect(half, "", "neutral", is_system_event=True, now=t0 + 21600.0)
+        direct = update_affect(state, "", "neutral", is_system_event=True, now=t0 + 21600.0)
         self.assertAlmostEqual(chained["pleasure"], direct["pleasure"], places=4)
-        self.assertAlmostEqual(chained["pleasure"], half["pleasure"] * 0.55 + EMOTION_PAD_VECTORS["neutral"][0] * 0.45, places=3)
+        exp_acute_p = half["acutePad"]["pleasure"] * 0.55 + EMOTION_PAD_VECTORS["neutral"][0] * 0.45
+        exp_mood_p = half["moodPad"]["pleasure"] * (1.0 - MOOD_INERTIA_ALPHA) + exp_acute_p * MOOD_INERTIA_ALPHA
+        exp_eff_p = ACUTE_SURFACE_WEIGHT * exp_acute_p + MOOD_SURFACE_WEIGHT * exp_mood_p
+        self.assertAlmostEqual(chained["pleasure"], exp_eff_p, places=3)
 
     def test_02_inertia_and_tsundere_paradox_activation(self):
         t0 = time.time()
         state = default_affect_state(learned_count=8, now=t0)  # rapport starts at 0.45
         self.assertGreaterEqual(state["rapport"], 0.45)
 
-        # Warm compliments + blushing push P high, A high, D low -> Tsundere Paradox active
+        # Warm compliments + blushing push P high, A high, D low -> affective ambivalence active
         s1 = update_affect(state, "Você é muito linda e incrível, Kurisu! Obrigado!", "blushing", now=t0 + 10.0)
         s2 = update_affect(s1, "Sério, você é fofa demais e gosto de você!", "flustered", now=t0 + 25.0)
         self.assertTrue(s2["tsundereActive"])
         self.assertIn(s2["dominantEmotion"], ("tsundere", "blushing", "flustered"))
         self.assertGreater(s2["rapport"], state["rapport"])
 
+        raw_pad_re = re.compile(r"[PAD]\s*=\s*[+-]?\d+\.\d+")
         for lang, marker in (
             ("pt", "Contenção afetiva sutil"),
             ("en", "Subtle self-consciousness"),
@@ -102,6 +126,8 @@ class TestAffectAndSlice5(unittest.TestCase):
             line = format_affect_prompt(s2, lang=lang)
             self.assertIn(marker, line)
             self.assertNotIn("Tsundere Paradox", line)
+            self.assertIsNone(raw_pad_re.search(line), f"Raw PAD float leaked into Talker prompt: {line}")
+            self.assertNotIn("Rapport=", line)
 
         # Verify real-world affective terminology (no roleplay jargon)
         stages = [
@@ -278,8 +304,9 @@ class TestAffectAndSlice5(unittest.TestCase):
                 mem_store=self.store,
             )
             self.assertIn("[CORE MEMORY", prompt)
-            self.assertNotIn("[ESTADO AFETIVO — PAD + RAPPORT]", prompt)
-            self.assertIn("[ESTADO AFETIVO — PAD + RAPPORT]", zone3)
+            self.assertNotIn("[ESTADO AFETIVO — TRAJETÓRIA]", prompt)
+            self.assertIn("[ESTADO AFETIVO — TRAJETÓRIA]", zone3)
+            self.assertIsNone(re.search(r"[PAD]\s*=\s*[+-]?\d+\.\d+", zone3))
 
 
 if __name__ == "__main__":

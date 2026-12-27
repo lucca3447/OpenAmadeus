@@ -625,6 +625,29 @@ export const App: React.FC = () => {
     };
   }, [handleRetryBackend]);
 
+  const handleDocumentExtractStart = useCallback(() => {
+    if (!voiceSettings.enabled || !voiceSettings.microFillersEnabled) return () => {};
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const speakOpts = buildSpeakOptions();
+    const variant = Math.floor(Math.random() * 3);
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      SpeechService.fetchCachedFiller(speakOpts, variant, ctrl.signal, 'document_extract')
+        .then((res) => {
+          if (!res || cancelled) return;
+          const sp = SpeechService.createSentenceSpeaker(speakOpts);
+          sp.enqueueCachedResponse(res);
+        })
+        .catch(() => {});
+    }, 650);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [buildSpeakOptions, voiceSettings.enabled, voiceSettings.microFillersEnabled]);
+
   const vision = useVision({
     callState,
     apiKey,
@@ -635,6 +658,7 @@ export const App: React.FC = () => {
       isLegalModalOpen ||
       isOnboardingOpen ||
       Boolean(previewAttachment),
+    onDocumentExtractStart: handleDocumentExtractStart,
   });
 
   // Keep VisionStatus synced when Model Hub vision packs finish downloading with SettingsModal closed
@@ -749,7 +773,7 @@ export const App: React.FC = () => {
     };
   }, [isBackendOnline]);
 
-  const { handleSendMessage, triggerCallGreeting } = useChatTurn({
+  const { handleSendMessage, triggerCallGreeting, buildVoiceDuplexChatRequest } = useChatTurn({
     sessionId,
     personaId: activePersonaId,
     sessionIdRef,
@@ -829,10 +853,15 @@ export const App: React.FC = () => {
     micError,
     setMicError,
     handleToggleMic,
+    backchannelRef,
   } = useVoiceInput({
     callState,
     voiceSettings,
     convLang,
+    sessionId,
+    personaId: activePersonaId,
+    canonicalVoice: langOpts.canonicalVoice,
+    mediaPlaying: desktopSensors.media?.status === 'playing',
     apiKey,
     isBackendOnline: Boolean(backendHealth),
     isProcessing,
@@ -840,6 +869,7 @@ export const App: React.FC = () => {
     micUnsupportedMsg: t.appNotices.micUnsupported,
     onAcceptCall: handleAcceptCall,
     onTranscript: handleSendMessage,
+    buildVoiceDuplexChatRequest,
     setCurrentEmotion,
   });
 
@@ -1373,6 +1403,7 @@ export const App: React.FC = () => {
                 isToolRunning={isToolRunning}
                 isVisionChecking={isVisionChecking}
                 cameraGazeRef={vision.cameraGazeRef}
+                backchannelRef={backchannelRef}
                 memoryPulse={memoryPulse}
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}

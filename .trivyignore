@@ -1,0 +1,11 @@
+# Temporary Trivy vulnerability exceptions with mandatory expiration dates.
+#
+# transformers==5.15.1 in server/requirements-qwen-gpu.txt (opt-in local NVIDIA GPU Qwen3-TTS worker;
+# absent from the base CPU desktop sidecar):
+# - Fixed in transformers>=5.25.0, but transformers>=5.17 breaks faster-qwen3-tts==0.5.4 / qwen-tts-hf
+#   with `AttributeError: 'MimiConfig' object has no attribute 'rope_theta'`.
+# - Vulnerable code path (`transformers serve` CLI endpoints `/load_model` & `/v1/audio/transcriptions`)
+#   is never invoked by OpenAmadeus (`qwen_worker.py` runs its own FastAPI app directly).
+# - Re-evaluate once faster-qwen3-tts / qwen-tts-hf supports transformers>=5.25.0.
+CVE-2026-145808 exp:2027-03-01
+GHSA-p9cj-vqc4-6qf6 exp:2027-03-01

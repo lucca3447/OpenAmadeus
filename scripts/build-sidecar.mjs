@@ -169,7 +169,7 @@ function verifyStagedRuntime(pythonExe) {
     'import importlib.metadata, mcp; from mcp.server.mcpserver import MCPServer',
     "_mcp_ver = tuple(int(p) for p in importlib.metadata.version('mcp').split('.')[:3] if p.isdigit())",
     "assert _mcp_ver >= (2, 3, 0), f'mcp>=2.3.0 required (CVE-2026-59951), got {_mcp_ver}'",
-    'import kokoro_onnx, espeakng_loader, faster_whisper, ctranslate2, av, soundfile',
+    'import kokoro_onnx, espeakng_loader, faster_whisper, ctranslate2, av, soundfile, sherpa_onnx',
     `sys.path.insert(0, ${JSON.stringify(serverDir)})`,
     'import main',
     "print('SIDECAR_SELF_CHECK_OK', sys.version.split()[0], 'sqlite', sqlite3.sqlite_version, 'sqlite-vec', vec_ver, 'app', main.app.version)",

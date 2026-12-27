@@ -230,6 +230,24 @@ class TestBackupRestoreAndEndpoints(unittest.TestCase):
                     setup_ep._restore_backup_zip_bytes(bad_slip.getvalue(), store=None)
                 self.assertEqual(ctx.exception.status_code, 400)
 
+                # Symlink inside ZIP must be blocked
+                bad_sym = io.BytesIO()
+                with zipfile.ZipFile(bad_sym, "w") as zf:
+                    zi = zipfile.ZipInfo("link.txt")
+                    zi.external_attr = (0o120777 << 16)
+                    zf.writestr(zi, b"/etc/passwd")
+                with self.assertRaises(HTTPException) as sym_ctx:
+                    setup_ep._restore_backup_zip_bytes(bad_sym.getvalue(), store=None)
+                self.assertEqual(sym_ctx.exception.status_code, 400)
+
+                # Unsafe weights_dir inside storage_config.json is skipped without overwriting config
+                unsafe_cfg_zip = io.BytesIO()
+                with zipfile.ZipFile(unsafe_cfg_zip, "w") as zf:
+                    zf.write(legacy_db_path, arcname="amadeus.db")
+                    zf.writestr("storage_config.json", json.dumps({"weights_dir": "../evil"}))
+                unsafe_out = setup_ep._restore_backup_zip_bytes(unsafe_cfg_zip.getvalue(), store=store)
+                self.assertNotIn("storage_config.json", unsafe_out["restored"])
+
                 # Corrupted SQLite magic must be blocked
                 bad_magic = io.BytesIO()
                 with zipfile.ZipFile(bad_magic, "w") as zf:

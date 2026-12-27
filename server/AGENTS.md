@@ -1,7 +1,7 @@
 # Backend Rules (`server/`)
 
 - Runtime: FastAPI (`main.py`), Python 3.12+, native venv is primary:
-  - `server/.venv` (core FastAPI, ChromaDB, Edge/Kokoro, tests; legacy `server/rvc_env` still auto-detected).
+  - `server/.venv` (core FastAPI, `sqlite-vec`, Edge/Kokoro/`sherpa-onnx`, tests; legacy `server/rvc_env` still auto-detected).
   - `server/.venv-qwen` (optional local Qwen3-TTS GPU worker with `transformers==5.15.1`; override via `QWEN_PYTHON`).
   - `server/.venv-rvc` (optional isolated RVC worker; override via `RVC_PYTHON`).
 - Test runner & isolation:
@@ -9,7 +9,7 @@
   - Run targeted tests **without `-v`** to keep output compact:
     - From `server/`: `.\.venv\Scripts\python.exe -m unittest tests.<module>` (or active venv `python -m unittest tests.<module>`; legacy `.\rvc_env\Scripts\python.exe`)
     - From repo root: `python -m unittest discover -s server/tests -p "test_<name>.py"`
-  - Always isolate SQLite/ChromaDB/files with temporary `AMADEUS_DATA_DIR`; never write to `server/data/` during tests.
+  - Always isolate SQLite/`sqlite-vec`/files with temporary `AMADEUS_DATA_DIR`; never write to `server/data/` during tests.
   - `tests/test_rvc_hubert.py` covers optional `torch`/`transformers` paths and skips cleanly when absent.
   - Optional static check (when `ruff` is installed): `ruff check app tests` from `server/`.
 - Security & architecture invariants (never weaken):

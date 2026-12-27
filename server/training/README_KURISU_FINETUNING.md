@@ -28,11 +28,11 @@ Este pacote contém tudo o que é necessário para treinar, executar e injetar a
 
 ### Método 2: Ollama Local (Sem necessidade de treinar)
 1. Instale o [Ollama](https://ollama.com).
-2. Na pasta `server/kurisu_finetuning_pack`, execute:
+2. Na pasta `server/training`, execute:
    ```bash
    ollama create amadeus-kurisu -f Modelfile
    ollama run amadeus-kurisu
    ```
 
 ### Método 3: Dynamic Few-Shot RAG no Amadeus (Automático no App!)
-O servidor Amadeus (`server/main.py` + `server/memory_store.py`) já indexa automaticamente os exemplos deste dataset no ChromaDB. Cada mensagem enviada pelo usuário resgata dinamicamente os diálogos mais relevantes do dataset e os injeta no prompt do LLM, fazendo com que qualquer modelo gratuito (Gemma 4, LFM, Gemini) responda com o mesmo estilo e autenticidade de um modelo com fine-tuning!
+O servidor Amadeus (`server/main.py` + `server/app/db/memory_store.py`) já indexa automaticamente os exemplares em `server/training/` no banco único `amadeus.db` (`sqlite-vec`). Cada mensagem enviada pelo usuário resgata dinamicamente os diálogos mais relevantes e os injeta no prompt do LLM, fazendo com que qualquer modelo gratuito (Gemma 4, LFM, Gemini) responda com o mesmo estilo e autenticidade de um modelo com fine-tuning!

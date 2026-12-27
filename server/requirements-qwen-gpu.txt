@@ -1,5 +1,7 @@
 # Optional NVIDIA GPU runtime for OpenAmadeus Qwen3-TTS local worker (Windows x64 / CPython 3.12)
---extra-index-url https://download.pytorch.org/whl/cu128
+# PyTorch official wheel index is primary; PyPI is secondary under uv --index-strategy first-index (avoids unsafe-best-match).
+--index-url https://download.pytorch.org/whl/cu128
+--extra-index-url https://pypi.org/simple
 
 # PyTorch CUDA 12.8
 torch==2.10.0+cu128
@@ -8,7 +10,7 @@ torchaudio==2.10.0+cu128
 # Qwen3-TTS CUDA Graphs streaming runtime + optional LoRA adapter support
 # Pin prevents AttributeError: 'MimiConfig' object has no attribute 'rope_theta'
 transformers==5.15.1
-faster-qwen3-tts
+faster-qwen3-tts==0.5.4
 peft>=0.14.0
 accelerate>=1.0.0
 safetensors>=0.4.5

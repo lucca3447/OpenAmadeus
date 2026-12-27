@@ -15,6 +15,7 @@ from app.core.config import (
     LLM_STREAM_FIRST_TOKEN_TIMEOUT_SEC,
     MCP_MAX_TOOL_STEPS,
 )
+from app.db.hybrid_search import PrefetchedRagBundle
 from app.db.memory_store import memory_store
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.persona_service import resolve_persona_id
@@ -67,6 +68,7 @@ from app.services.mcp.tool_runner import (
     append_gemini_tool_exchange,
     append_openai_tool_exchange,
     build_approval_prompt_reply,
+    build_running_tool_status_events,
     execute_tool_batch,
     extract_leaked_text_tool_calls,
     strip_leaked_text_tool_calls,
@@ -78,6 +80,40 @@ logger = logging.getLogger(__name__)
 
 def _ts() -> str:
     return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
+def _build_emotion_events(
+    cur_meta: Dict[str, Any],
+    pending_shifts: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Build sentence-relative emotion clock events.
+
+    Contract: `audioClockMs` and every `emotionEvents[i].offsetMs` are always offsets in
+    milliseconds relative to the acoustic start of that sentence on the client `AudioContext`
+    (never an absolute turn timestamp or wall-clock time).
+    """
+    raw_items: List[Dict[str, Any]] = []
+    if pending_shifts:
+        for shift in pending_shifts:
+            if isinstance(shift, dict):
+                raw_items.append(shift)
+    if not raw_items:
+        raw_items.append(cur_meta)
+
+    events: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items):
+        raw_offset = item.get("offsetMs")
+        if isinstance(raw_offset, (int, float)) and raw_offset >= 0:
+            offset_ms = int(raw_offset)
+        else:
+            offset_ms = 0 if idx == 0 else idx * 350
+        events.append({
+            "emotion": str(item.get("emotion") or cur_meta.get("emotion") or "neutral"),
+            "pose": str(item.get("pose") or cur_meta.get("pose") or "default"),
+            "camera": str(item.get("camera") or cur_meta.get("camera") or "closeup"),
+            "offsetMs": offset_ms,
+        })
+    return events
 
 
 class StreamOrchestratorMixin:
@@ -92,7 +128,12 @@ class StreamOrchestratorMixin:
         pose, camera = infer_pose_and_camera(directive, emotion, user_message=user_ctx)
         return {"event": "meta", "emotion": emotion, "pose": pose, "camera": camera}
 
-    async def stream_chat(self, req: ChatRequest):
+    async def stream_chat(
+        self,
+        req: ChatRequest,
+        *,
+        prefetched_rag: Optional[PrefetchedRagBundle] = None,
+    ):
         """
         Async generator of events: meta -> sentence* -> done (or error after speech started).
         Offline / autonomous system events reuse handle_chat and emit a single sentence.
@@ -114,10 +155,33 @@ class StreamOrchestratorMixin:
         ):
             res = await self.handle_chat(req)
             if not res.error and not res.noComment:
+                fallback_turn_id = f"turn_{uuid.uuid4().hex[:12]}"
+                fallback_meta = {
+                    "emotion": res.emotion or "neutral",
+                    "pose": res.pose or "default",
+                    "camera": res.camera or "closeup",
+                }
+                fallback_events = _build_emotion_events(fallback_meta)
                 if res.thinking:
                     yield {"event": "thinking", "text": res.thinking}
-                yield {"event": "meta", "emotion": res.emotion, "pose": res.pose, "camera": res.camera}
-                sent_ev: Dict[str, Any] = {"event": "sentence", "text": res.response, "index": 0}
+                yield {
+                    "event": "meta",
+                    **fallback_meta,
+                    "turnId": fallback_turn_id,
+                    "sentenceIdx": -1,
+                    "audioClockMs": 0,
+                    "emotionEvents": fallback_events,
+                }
+                sent_ev: Dict[str, Any] = {
+                    "event": "sentence",
+                    "text": res.response,
+                    "index": 0,
+                    **fallback_meta,
+                    "turnId": fallback_turn_id,
+                    "sentenceIdx": 0,
+                    "audioClockMs": 0,
+                    "emotionEvents": fallback_events,
+                }
                 if res.ttsResponse:
                     sent_ev["ttsText"] = res.ttsResponse
                 yield sent_ev
@@ -133,8 +197,34 @@ class StreamOrchestratorMixin:
         if not active_targets and not is_local_vision:
             res = await self.handle_chat(req)
             if not res.error and not res.noComment:
-                yield {"event": "meta", "emotion": res.emotion, "pose": res.pose, "camera": res.camera}
-                yield {"event": "sentence", "text": res.response, "index": 0}
+                fallback_turn_id = f"turn_{uuid.uuid4().hex[:12]}"
+                fallback_meta = {
+                    "emotion": res.emotion or "neutral",
+                    "pose": res.pose or "default",
+                    "camera": res.camera or "closeup",
+                }
+                fallback_events = _build_emotion_events(fallback_meta)
+                yield {
+                    "event": "meta",
+                    **fallback_meta,
+                    "turnId": fallback_turn_id,
+                    "sentenceIdx": -1,
+                    "audioClockMs": 0,
+                    "emotionEvents": fallback_events,
+                }
+                sent_ev = {
+                    "event": "sentence",
+                    "text": res.response,
+                    "index": 0,
+                    **fallback_meta,
+                    "turnId": fallback_turn_id,
+                    "sentenceIdx": 0,
+                    "audioClockMs": 0,
+                    "emotionEvents": fallback_events,
+                }
+                if res.ttsResponse:
+                    sent_ev["ttsText"] = res.ttsResponse
+                yield sent_ev
             yield {"event": "done", "response": res.model_dump()}
             return
 
@@ -147,6 +237,7 @@ class StreamOrchestratorMixin:
             char_budget=vroute["char_budget"],
             redact_secrets=vroute["redact_secrets"],
             perception=perception,
+            prefetched_rag=prefetched_rag,
         )
         (
             _persona, session_id, history_turns, _context_summary, _sys, is_system_event,
@@ -180,6 +271,7 @@ class StreamOrchestratorMixin:
         first_emotion = "neutral"
         cur_meta: Dict[str, str] = {"emotion": "neutral", "pose": "default", "camera": "closeup"}
         shifted_this_sentence = False
+        pending_shifts: List[Dict[str, Any]] = []
         pending_ja_queue: List[str] = []
         meta_sent = False
         completed = False
@@ -231,6 +323,7 @@ class StreamOrchestratorMixin:
             first_emotion = "neutral"
             cur_meta = {"emotion": "neutral", "pose": "default", "camera": "closeup"}
             shifted_this_sentence = False
+            pending_shifts.clear()
             pending_ja_queue.clear()
             meta_sent = False
             llm_ttft_ms = None
@@ -252,9 +345,16 @@ class StreamOrchestratorMixin:
                     if not meta_sent:
                         first_emotion = meta["emotion"]
                         meta_sent = True
-                        out.append(meta)
+                        out.append({
+                            **meta,
+                            "turnId": turn_id,
+                            "sentenceIdx": -1,
+                            "audioClockMs": 0,
+                            "emotionEvents": _build_emotion_events(cur_meta),
+                        })
                     else:
                         shifted_this_sentence = True
+                        pending_shifts.append(dict(cur_meta))
                 elif kind == "ja":
                     if val.strip():
                         logger.debug('[%s] [StreamChat] tag=ja | "%s"', _ts(), val.strip())
@@ -263,15 +363,34 @@ class StreamOrchestratorMixin:
                     if not meta_sent:
                         pose, camera = infer_pose_and_camera("", "neutral", user_message=user_ctx)
                         cur_meta = {"emotion": "neutral", "pose": pose, "camera": camera}
-                        out.append({"event": "meta", **cur_meta})
+                        out.append({
+                            "event": "meta",
+                            **cur_meta,
+                            "turnId": turn_id,
+                            "sentenceIdx": -1,
+                            "audioClockMs": 0,
+                            "emotionEvents": _build_emotion_events(cur_meta),
+                        })
                         meta_sent = True
                     elif spoken and not shifted_this_sentence:
                         cur_meta = infer_sentence_shift(val, len(spoken), cur_meta["emotion"], cur_meta["pose"], cur_meta["camera"])
                     shifted_this_sentence = False
+                    sentence_emotion_events = _build_emotion_events(cur_meta, pending_shifts)
+                    pending_shifts.clear()
                     spoken.append(val)
                     if llm_first_sentence_ms is None:
                         llm_first_sentence_ms = (time.perf_counter() - t_start) * 1000.0
-                    sent_payload: Dict[str, Any] = {"event": "sentence", "text": val, "index": len(spoken) - 1, **cur_meta}
+                    sent_idx = len(spoken) - 1
+                    sent_payload: Dict[str, Any] = {
+                        "event": "sentence",
+                        "text": val,
+                        "index": sent_idx,
+                        **cur_meta,
+                        "turnId": turn_id,
+                        "sentenceIdx": sent_idx,
+                        "audioClockMs": 0,
+                        "emotionEvents": sentence_emotion_events,
+                    }
                     if pending_ja_queue:
                         sent_payload["ttsText"] = " ".join(pending_ja_queue)
                         pending_ja_queue.clear()
@@ -294,7 +413,18 @@ class StreamOrchestratorMixin:
             tts_tail = " ".join(pending_ja_queue)
             pending_ja_queue.clear()
             ja_tags_count += 1
-            return [{"event": "sentence", "text": "", "ttsText": tts_tail, "index": len(spoken), **cur_meta}]
+            tail_idx = len(spoken)
+            return [{
+                "event": "sentence",
+                "text": "",
+                "ttsText": tts_tail,
+                "index": tail_idx,
+                **cur_meta,
+                "turnId": turn_id,
+                "sentenceIdx": tail_idx,
+                "audioClockMs": 0,
+                "emotionEvents": _build_emotion_events(cur_meta),
+            }]
 
         def _record_stream(status: str) -> Dict[str, Any]:
             nonlocal recorded_metric
@@ -317,6 +447,7 @@ class StreamOrchestratorMixin:
                 "recalled_count": len(recalled_ids),
                 "canonical_ja_tags": ja_tags_count,
                 "lang": req_lang,
+                "rag_speculative_provided": prefetched_rag is not None,
             })
 
         visual_ctx_token = set_turn_visual_context(
@@ -567,13 +698,20 @@ class StreamOrchestratorMixin:
                                     break
 
                                 clean_step_raw = strip_leaked_text_tool_calls(step_raw)
+                                allow_auto_media = bool(getattr(req, "allowAutoOpenMedia", False))
+                                for running_ev in build_running_tool_status_events(
+                                    step_tool_calls,
+                                    registry=mcp_registry,
+                                    allow_auto_open_media=allow_auto_media,
+                                ):
+                                    yield {"event": "tool_status", **running_ev}
                                 llm_results, batch_events, batch_approvals = await execute_tool_batch(
                                     step_tool_calls,
                                     session_id,
                                     registry=mcp_registry,
                                     store=memory_store,
                                     metrics=metrics_registry,
-                                    allow_auto_open_media=bool(getattr(req, "allowAutoOpenMedia", False)),
+                                    allow_auto_open_media=allow_auto_media,
                                 )
                                 tool_events.extend(batch_events)
                                 for ev in batch_events:

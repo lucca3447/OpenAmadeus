@@ -18,11 +18,12 @@ _pipeline_instance = None
 _pipeline_lock = threading.Lock()
 _kokoro_import_error: Optional[str] = None
 
-# Trilingual default voice + espeak-ng language code for Kokoro ONNX v1.0
+# Multilingual default voice + espeak-ng language code for Kokoro ONNX v1.0
 KOKORO_LANG_MAP: dict[str, Tuple[str, str]] = {
     "pt": ("pf_dora", "pt-br"),
     "en": ("af_heart", "en-us"),
     "ja": ("jf_alpha", "ja"),
+    "zh": ("zf_xiaobei", "cmn"),
 }
 
 
@@ -128,6 +129,12 @@ class KokoroTTSManager:
             model_p, voices_p = _find_onnx_files()
             if not (model_p and voices_p):
                 return None
+            # RAM mutual exclusion: always unload Pocket TTS before allocating Kokoro ONNX weights
+            try:
+                from app.services.pocket_tts.pocket_manager import PocketTTSManager
+                PocketTTSManager.unload()
+            except Exception:
+                pass
             try:
                 from kokoro_onnx import Kokoro
                 try:
@@ -152,6 +159,11 @@ class KokoroTTSManager:
         with _pipeline_lock:
             if _pipeline_instance is not None:
                 return _pipeline_instance
+            try:
+                from app.services.pocket_tts.pocket_manager import PocketTTSManager
+                PocketTTSManager.unload()
+            except Exception:
+                pass
             try:
                 from kokoro import KPipeline
                 logger.info("[Kokoro Manager] Initializing legacy KPipeline (lang_code='p')...")

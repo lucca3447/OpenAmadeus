@@ -2,6 +2,7 @@ import { BackendService, BACKEND_URL } from '../backendService';
 import type { AudioTurnMetrics } from '../../types/amadeus';
 import { formatEdgePitchHz, formatEdgeRatePercent, normalizeForSpeech } from '../speechDsp';
 import type { SpeechAudioEngine } from './audioEngine';
+import { scheduleEmotionClockEvents } from './audioClockSync';
 import type { PcmTimeline, SpeakOptions } from './types';
 import { cancelWebSpeech, speakWebSpeech } from './webSpeechFallback';
 
@@ -65,7 +66,7 @@ export class SpeechPlaybackController {
     if (seq !== this.speakSeq) return;
     const useNeural = options.useNeural !== false && Boolean(health);
 
-    if (useNeural || options.engine === 'qwen3' || options.engine === 'kokoro') {
+    if (useNeural || options.engine === 'qwen3' || options.engine === 'kokoro' || options.engine === 'pocket') {
       try {
         await this.speakNeural(cleanText, options);
         return;
@@ -140,7 +141,10 @@ export class SpeechPlaybackController {
           rvcIndexRate: options.rvcIndexRate ?? 0.75,
           rvcProtect: options.rvcProtect ?? 0.33,
           allowTtsFallback: options.allowTtsFallback !== false,
-          allowedTtsFallbacks: options.allowedTtsFallbacks || ['qwen_local', 'kokoro', 'edge_rvc'],
+          allowedTtsFallbacks: options.allowedTtsFallbacks || ['qwen_local', 'pocket', 'kokoro', 'edge_rvc'],
+          ...(options.pocketRefVoice && options.pocketVoiceConsent
+            ? { pocketRefVoice: options.pocketRefVoice, pocketVoiceConsent: true }
+            : {}),
           ...(vramVoiceCfg.vramProfile ? { vramProfile: vramVoiceCfg.vramProfile } : {}),
           ...(typeof vramVoiceCfg.autoOffloadLocalTts === 'boolean'
             ? { autoOffloadLocalTts: vramVoiceCfg.autoOffloadLocalTts }
@@ -230,6 +234,7 @@ export class SpeechPlaybackController {
     }
 
     return new Promise((resolve, reject) => {
+      let cancelEmotionClock: (() => void) | null = null;
       const onAbort = () => {
         detachHandlers();
         URL.revokeObjectURL(audioUrl);
@@ -238,6 +243,8 @@ export class SpeechPlaybackController {
       };
 
       const detachHandlers = () => {
+        cancelEmotionClock?.();
+        cancelEmotionClock = null;
         audio.onplay = null;
         audio.onended = null;
         audio.onerror = null;
@@ -264,6 +271,13 @@ export class SpeechPlaybackController {
         });
         this.engine.startLipSyncMonitoring();
         options.onStart?.();
+        cancelEmotionClock = scheduleEmotionClockEvents({
+          events: options.emotionEvents,
+          sentenceStartSec: playOriginSec,
+          audioNowSec: ctx.currentTime,
+          signal,
+          onEvent: options.onEmotionEvent,
+        });
       };
 
       audio.onended = () => {
@@ -449,6 +463,13 @@ export class SpeechPlaybackController {
           this.engine.startLipSyncMonitoring();
           const sentenceStartSec = nextStartTime;
           options.onAudioWindow?.(sentenceStartSec, sentenceStartSec + audioBuffer.duration, false);
+          scheduleEmotionClockEvents({
+            events: options.emotionEvents,
+            sentenceStartSec,
+            audioNowSec: now,
+            signal,
+            onEvent: options.onEmotionEvent,
+          });
           if (timeline) {
             // Reveal (subtitle/state) when this sentence is actually audible, not when it is scheduled
             const audibleInMs = Math.max(0, (nextStartTime - now) * 1000);
@@ -509,7 +530,8 @@ export class SpeechPlaybackController {
   async fetchCachedFiller(
     options: SpeakOptions,
     variant = 0,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    reason: 'mcp_tool' | 'document_extract' | 'inspect_visual_high' = 'mcp_tool'
   ): Promise<Response | null> {
     const engine = options.engine || 'qwen3';
     const qwenMode = options.qwenMode || 'remote';
@@ -527,6 +549,7 @@ export class SpeechPlaybackController {
       voice,
       lang,
       variant: String(variant),
+      reason,
     });
 
     const timeoutCtrl = new AbortController();

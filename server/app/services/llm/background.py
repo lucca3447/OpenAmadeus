@@ -391,18 +391,28 @@ def _build_bg_targets() -> List[Tuple[ProviderTarget, List[str]]]:
     if pref == "off":
         return []
 
-    ui_targets = [t for t in runtime_connections.get_targets() if _matches_bg_pref(t, pref)]
+    all_ui_targets = runtime_connections.get_targets()
+    cog_id = (
+        runtime_connections.get_cognitive_connection_id()
+        or (os.environ.get("AMADEUS_BG_CONNECTION_ID") or "").strip()
+        or None
+    )
+    pinned_cognitive: List[ProviderTarget] = [
+        t for t in all_ui_targets if cog_id and t.connection_id == cog_id
+    ]
+
+    ui_targets = [t for t in all_ui_targets if _matches_bg_pref(t, pref)]
     ui_cloud = [t for t in ui_targets if not t.is_local]
     ui_local = [t for t in ui_targets if t.is_local]
     env_targets = _build_env_bg_targets(pref, has_cloud_already=bool(ui_cloud))
 
-    # Cloud-first in auto mode: UI cloud -> .env cloud -> UI local failover -> .env local (if offline)
+    # Dedicated cognitive slot takes priority when explicitly configured; remaining chain serves as fallback.
     env_cloud = [t for t in env_targets if not t.is_local]
     env_local = [t for t in env_targets if t.is_local]
     if pref == "local":
-        ordered = ui_local + env_local
+        ordered = pinned_cognitive + ui_local + env_local
     else:
-        ordered = ui_cloud + env_cloud + ui_local + env_local
+        ordered = pinned_cognitive + ui_cloud + env_cloud + ui_local + env_local
 
     deduped: List[ProviderTarget] = []
     seen: Set[Tuple[str, str, str]] = set()

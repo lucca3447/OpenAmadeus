@@ -1,6 +1,7 @@
 from collections import OrderedDict
 import hashlib
 import logging
+import math
 import os
 import re
 import json
@@ -13,18 +14,32 @@ from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.config import (
+    DEFAULT_EMBEDDING_MODEL_ID,
     DEFAULT_PERSONA_ID,
+    EXEMPLAR_MAX_DISTANCE,
+    EXEMPLAR_MAX_DISTANCE_BY_MODEL,
+    FTS_TRIGRAM_SCHEMA_VERSION,
+    MAX_CONTRADICTIONS_PER_CYCLE,
+    MEMORY_MAX_DISTANCE,
+    MEMORY_MAX_DISTANCE_BY_MODEL,
     SQLITE_PATH,
     CHROMA_DIR,
-    MEMORY_MAX_DISTANCE,
-    EXEMPLAR_MAX_DISTANCE,
     UPSERT_MAX_DISTANCE,
+    UPSERT_MAX_DISTANCE_BY_MODEL,
+    VALID_CLOSURE_STATES,
+    VALID_EDGE_REL_TYPES,
+    VALID_MEMORY_TYPES,
 )
 from app.services.persona_service import resolve_persona_id
 from app.db.approval_store import ToolApprovalMixin
 from app.db.chroma_migration import migrate_legacy_chroma_to_sqlite_vec
 from app.db.cognitive_store import CognitiveStateMixin
-from app.db.embeddings import ONNXMiniLM_L6_V2, serialize_f32
+from app.db.embeddings import (
+    ONNXMiniLM_L6_V2,
+    build_default_embedder,
+    get_embedder_model_id,
+    serialize_f32,
+)
 from app.db.hybrid_search import (
     HybridSearchMixin,
     _compute_actr_boost,
@@ -32,14 +47,20 @@ from app.db.hybrid_search import (
     _extract_fts_terms,
     _strip_accents,
 )
+from app.db.memory_graph import MemoryGraphIndex
 from app.db.schema import (
+    backup_sqlite_database,
+    bump_memory_graph_revision,
     delete_exemplar_ids,
     delete_fts_ids,
+    delete_memory_edges,
     delete_memory_vecs,
+    get_schema_meta,
     get_sqlite_vec_version,
     init_sqlite_schema,
     load_sqlite_vec,
     rebuild_fts,
+    set_schema_meta,
     sync_fts_row,
     upsert_exemplar_row_and_vec,
     upsert_memory_vec,
@@ -55,6 +76,57 @@ def _sanitize_field(value: Optional[str], max_len: int) -> str:
     return clean[:max_len]
 
 
+def _infer_memory_type(category: str) -> str:
+    cat = (category or "").strip().lower()
+    if cat == "anecdote":
+        return "episodic"
+    if cat == "relationship":
+        return "opinion"
+    return "semantic"
+
+
+def _normalize_memory_type(memory_type: Optional[str], category: str) -> str:
+    if memory_type is None or not str(memory_type).strip():
+        return _infer_memory_type(category)
+    clean = str(memory_type).strip().lower()
+    if clean not in VALID_MEMORY_TYPES:
+        raise ValueError(
+            f"Invalid memory_type '{memory_type}'. Allowed: {', '.join(VALID_MEMORY_TYPES)}."
+        )
+    return clean
+
+
+def _normalize_closure_state(closure_state: Optional[str], *, default: str = "open") -> str:
+    if closure_state is None or not str(closure_state).strip():
+        return default
+    clean = str(closure_state).strip().lower()
+    if clean not in VALID_CLOSURE_STATES:
+        raise ValueError(
+            f"Invalid closure_state '{closure_state}'. Allowed: {', '.join(VALID_CLOSURE_STATES)}."
+        )
+    return clean
+
+
+def _normalize_emotional_intensity(emotional_intensity: Optional[float], *, default: float = 0.0) -> float:
+    if emotional_intensity is None:
+        return default
+    if isinstance(emotional_intensity, bool):
+        raise ValueError("emotional_intensity must be numeric.")
+    val = float(emotional_intensity)
+    if not math.isfinite(val):
+        raise ValueError("emotional_intensity must be finite.")
+    return max(0.0, min(1.0, val))
+
+
+def _normalize_edge_rel_type(rel_type: str) -> str:
+    clean = str(rel_type or "").strip().lower()
+    if clean not in VALID_EDGE_REL_TYPES:
+        raise ValueError(
+            f"Invalid rel_type '{rel_type}'. Allowed: {', '.join(VALID_EDGE_REL_TYPES)}."
+        )
+    return clean
+
+
 # Backwards-compatible alias for tests/callers importing _PersistentDefaultEF
 _PersistentDefaultEF = ONNXMiniLM_L6_V2
 
@@ -68,7 +140,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
     ):
         self.sqlite_path = Path(sqlite_path)
         self.chroma_dir = Path(chroma_dir) if chroma_dir is not None else None
-        self.embedding_fn = embedding_fn if embedding_fn is not None else ONNXMiniLM_L6_V2()
+        self.embedding_fn = embedding_fn if embedding_fn is not None else build_default_embedder()
         self._canonical_keywords: Dict[str, List[str]] = {}
         self._local = threading.local()
         self._embed_lock = threading.Lock()
@@ -78,16 +150,68 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self._persona_memory_cache: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._affect_lock = threading.Lock()
         self._affect_cache: Dict[str, Dict[str, Any]] = {}
+        self._memory_graph = MemoryGraphIndex()
         self._write_lock = threading.Lock()
         self._init_sqlite()
+
+    @property
+    def memory_graph(self) -> MemoryGraphIndex:
+        return self._memory_graph
+
+    def get_embedding_model_id(self) -> str:
+        return get_embedder_model_id(self.embedding_fn)
+
+    def get_memory_max_distance(self) -> float:
+        return float(MEMORY_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), MEMORY_MAX_DISTANCE))
+
+    def get_exemplar_max_distance(self) -> float:
+        return float(EXEMPLAR_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), EXEMPLAR_MAX_DISTANCE))
+
+    def get_upsert_max_distance(self) -> float:
+        return float(UPSERT_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), UPSERT_MAX_DISTANCE))
+
+    def unload_embedder(self) -> bool:
+        """Releases any open ONNX session held by the active embedder (safe for Windows file deletion)."""
+        with self._embed_lock:
+            self._embed_cache.clear()
+        unload_fn = getattr(self.embedding_fn, "unload", None)
+        if callable(unload_fn):
+            return bool(unload_fn())
+        return False
+
+    def switch_embedder(self, new_embedder: Any, *, create_backup: bool = True) -> Dict[str, Any]:
+        """Swaps the active embedder and atomically migrates vector indexes if model_id changed."""
+        previous_embedder = self.embedding_fn
+        self.unload_embedder()
+        self.embedding_fn = new_embedder
+        try:
+            return self.sync_embedding_schema_if_needed(create_backup=create_backup)
+        except Exception:
+            self.unload_embedder()
+            self.embedding_fn = previous_embedder
+            with self._embed_lock:
+                self._embed_cache.clear()
+            raise
 
     def _embed_texts(self, texts: Sequence[str]) -> List[List[float]]:
         if not texts or self.embedding_fn is None:
             return []
-        raw = self.embedding_fn(list(texts))
+        passages_fn = getattr(type(self.embedding_fn), "embed_passages", None)
+        raw = passages_fn(self.embedding_fn, list(texts)) if callable(passages_fn) else self.embedding_fn(list(texts))
         if raw is None or len(raw) == 0:
             return []
         return [v.tolist() if hasattr(v, "tolist") else list(v) for v in raw]
+
+    def _embed_passage(self, text: str) -> Optional[List[float]]:
+        """Computes a single passage embedding (with asymmetric 'passage: ' prefix for E5)."""
+        key = (text or "").strip()
+        if not key or self.embedding_fn is None:
+            return None
+        try:
+            vecs = self._embed_texts([key])
+            return vecs[0] if vecs else None
+        except Exception:
+            return None
 
     def _embed_query(self, query: str) -> Optional[List[float]]:
         """Computes the query embedding once and reuses it across memory + exemplar queries."""
@@ -100,7 +224,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 self._embed_cache.move_to_end(key)
                 return cached
         try:
-            raw = self.embedding_fn([key])
+            query_fn = getattr(type(self.embedding_fn), "embed_query", None)
+            raw = query_fn(self.embedding_fn, key) if callable(query_fn) else self.embedding_fn([key])
             if raw is None or len(raw) == 0:
                 return None
             vec = raw[0]
@@ -244,6 +369,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
             with self._embed_lock:
                 self._embed_cache.clear()
+            self._memory_graph.clear()
             self._init_sqlite(legacy_chroma_override=legacy_chroma)
 
         return {"restored": ["amadeus.db"], "restart_required": False}
@@ -386,7 +512,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         self,
         query: str,
         n_results: int = 2,
-        max_distance: float = EXEMPLAR_MAX_DISTANCE,
+        max_distance: Optional[float] = None,
         lang: Optional[str] = None,
         persona_id: Optional[str] = None,
         intent: Optional[str] = None,
@@ -401,6 +527,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         if count == 0:
             return []
 
+        eff_max_dist = float(max_distance) if max_distance is not None else self.get_exemplar_max_distance()
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
         eff_lang = lang.strip().lower()[:2] if lang else None
         fetch_limit = min(max(n_results * 3, 6), count)
@@ -408,7 +535,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
         def _collect(
             rows: List[Dict[str, Any]],
-            dist_limit: float = max_distance,
+            dist_limit: float = eff_max_dist,
             lang_bonus: float = 0.0,
         ) -> List[Tuple[float, Dict[str, str]]]:
             out: List[Tuple[float, Dict[str, str]]] = []
@@ -445,7 +572,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         with self.connection_scope():
             try:
                 candidates.extend(
-                    _collect(self._run_exemplar_query(query, query_vec, fetch_limit, filters), max_distance, lang_bonus=0.25)
+                    _collect(self._run_exemplar_query(query, query_vec, fetch_limit, filters), eff_max_dist, lang_bonus=0.25)
                 )
             except Exception:
                 pass
@@ -458,20 +585,20 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     same_base: Dict[str, Any] = {"persona_id": eff_pid, "lang": eff_lang}
                     if require_ja:
                         same_base["has_ja"] = True
-                    same_intent_limit = max(max_distance, 1.95 if require_ja else 1.85)
-                    same_general_limit = max(max_distance, 1.95 if require_ja else 1.70)
+                    same_intent_limit = max(eff_max_dist, 1.95 if require_ja else 1.85)
+                    same_general_limit = max(eff_max_dist, 1.95 if require_ja else 1.70)
                     if intent:
                         backfill_queries.append(({**same_base, "intent": intent}, same_intent_limit, 0.25))
                     backfill_queries.append((same_base, same_general_limit, 0.25))
                     # Only fall back to English VN cadence when require_ja=False (prevents PT->EN leakage on canonicalVoice)
                     if not require_ja and eff_lang != "en":
                         if intent:
-                            backfill_queries.append(({"persona_id": eff_pid, "lang": "en", "intent": intent}, max(max_distance, 1.95), 0.0))
-                        backfill_queries.append(({"persona_id": eff_pid, "lang": "en"}, max(max_distance, 1.85), 0.0))
+                            backfill_queries.append(({"persona_id": eff_pid, "lang": "en", "intent": intent}, max(eff_max_dist, 1.95), 0.0))
+                        backfill_queries.append(({"persona_id": eff_pid, "lang": "en"}, max(eff_max_dist, 1.85), 0.0))
                 elif require_ja:
                     if intent:
-                        backfill_queries.append(({"persona_id": eff_pid, "has_ja": True, "intent": intent}, max(max_distance, 1.95), 0.0))
-                    backfill_queries.append(({"persona_id": eff_pid, "has_ja": True}, max(max_distance, 1.95), 0.0))
+                        backfill_queries.append(({"persona_id": eff_pid, "has_ja": True, "intent": intent}, max(eff_max_dist, 1.95), 0.0))
+                    backfill_queries.append(({"persona_id": eff_pid, "has_ja": True}, max(eff_max_dist, 1.95), 0.0))
 
                 for fb_filters, fb_limit, fb_bonus in backfill_queries:
                     if len(candidates) >= n_results:
@@ -487,7 +614,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             elif not candidates and not eff_pid:
                 try:
                     candidates.extend(
-                        _collect(self._run_exemplar_query(query, query_vec, fetch_limit, {}), max_distance, lang_bonus=0.0)
+                        _collect(self._run_exemplar_query(query, query_vec, fetch_limit, {}), eff_max_dist, lang_bonus=0.0)
                     )
                 except Exception:
                     pass
@@ -534,8 +661,142 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         row["source"] or "canonical",
                         serialize_f32(vec),
                     )
+                set_schema_meta(conn, "embedding_model_id", self.get_embedding_model_id())
+                set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
                 conn.commit()
             return len(rows)
+
+    def sync_embedding_schema_if_needed(self, *, create_backup: bool = True) -> Dict[str, Any]:
+        """Atomically re-embeds memories + exemplars when active embedding_model_id diverges from schema_meta.
+
+        Computes all embeddings outside the write transaction and creates an online SQLite backup
+        before mutating vec0 tables so crashes or offline boots never corrupt existing indexes.
+        """
+        current_model = self.get_embedding_model_id()
+        with self._conn() as conn:
+            stored_model = get_schema_meta(conn, "embedding_model_id")
+            stored_tri_ver = get_schema_meta(conn, "fts_trigram_version")
+            vec_count = int(conn.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0])
+            ex_vec_count = int(conn.execute("SELECT COUNT(*) FROM exemplars_vec").fetchone()[0])
+
+        has_existing_vecs = (vec_count + ex_vec_count) > 0
+        effective_stored = stored_model or (DEFAULT_EMBEDDING_MODEL_ID if has_existing_vecs else None)
+
+        if effective_stored is None:
+            with self._write_lock:
+                with self._conn() as conn:
+                    set_schema_meta(conn, "embedding_model_id", current_model)
+                    set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
+                    conn.commit()
+            return {
+                "migrated": False,
+                "from_model": None,
+                "to_model": current_model,
+                "memories_reindexed": 0,
+                "exemplars_reindexed": 0,
+                "backup_path": None,
+            }
+
+        if effective_stored == current_model:
+            if stored_model != current_model or stored_tri_ver != FTS_TRIGRAM_SCHEMA_VERSION:
+                with self._write_lock:
+                    with self._conn() as conn:
+                        if stored_tri_ver != FTS_TRIGRAM_SCHEMA_VERSION:
+                            self._rebuild_fts(conn)
+                        set_schema_meta(conn, "embedding_model_id", current_model)
+                        set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
+                        conn.commit()
+            return {
+                "migrated": False,
+                "from_model": effective_stored,
+                "to_model": current_model,
+                "memories_reindexed": 0,
+                "exemplars_reindexed": 0,
+                "backup_path": None,
+            }
+
+        backup_path_str: Optional[str] = None
+        if create_backup and str(self.sqlite_path) != ":memory:" and self.sqlite_path.exists():
+            safe_old = re.sub(r"[^A-Za-z0-9._-]+", "_", effective_stored).strip("_") or "legacy"
+            bak_path = self.sqlite_path.with_name(f"{self.sqlite_path.name}.pre-{safe_old}.bak")
+            backup_sqlite_database(self.sqlite_path, bak_path)
+            backup_path_str = str(bak_path)
+
+        with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            mem_rows = conn.execute(
+                "SELECT id, title, content, source, COALESCE(keywords, '') AS keywords, "
+                "COALESCE(persona_id, 'amadeus_kurisu') AS persona_id "
+                "FROM memories WHERE valid_to IS NULL"
+            ).fetchall()
+            ex_rows = conn.execute(
+                "SELECT id, persona_id, source_tag, lang, intent, has_ja, dataset_hash, user_text, assistant_text "
+                "FROM exemplars"
+            ).fetchall()
+
+        mem_docs: List[str] = []
+        for row in mem_rows:
+            doc_text = f"{row['title']}: {row['content']}"
+            kw_list = self._canonical_keywords.get(row["id"], [])
+            keywords = " ".join(kw_list) if kw_list else (row["keywords"] or "").strip()
+            mem_docs.append(f"{doc_text} (keywords: {keywords})" if keywords else doc_text)
+        ex_docs = [str(r["user_text"] or "") for r in ex_rows]
+
+        # Compute all embeddings outside SQLite write lock to avoid blocking concurrent reads
+        mem_vecs = self._embed_texts(mem_docs) if mem_docs else []
+        ex_vecs = self._embed_texts(ex_docs) if ex_docs else []
+
+        with self._write_lock:
+            with self._conn() as conn:
+                self._rebuild_fts(conn)
+                conn.execute("DELETE FROM memories_vec")
+                for row, vec in zip(mem_rows, mem_vecs):
+                    upsert_memory_vec(
+                        conn,
+                        row["id"],
+                        resolve_persona_id(row["persona_id"]),
+                        row["source"] or "canonical",
+                        serialize_f32(vec),
+                    )
+                conn.execute("DELETE FROM exemplars_vec")
+                for row, vec in zip(ex_rows, ex_vecs):
+                    upsert_exemplar_row_and_vec(
+                        conn,
+                        {
+                            "id": row["id"],
+                            "persona_id": row["persona_id"],
+                            "source_tag": row["source_tag"],
+                            "lang": row["lang"],
+                            "intent": row["intent"],
+                            "has_ja": bool(row["has_ja"]),
+                            "dataset_hash": row["dataset_hash"],
+                            "user": row["user_text"],
+                            "assistant": row["assistant_text"],
+                        },
+                        serialize_f32(vec),
+                    )
+                set_schema_meta(conn, "embedding_model_id", current_model)
+                set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
+                conn.commit()
+
+        with self._embed_lock:
+            self._embed_cache.clear()
+
+        logger.info(
+            "[Amadeus Core] Migrated vector index %s -> %s (%d memories, %d exemplars).",
+            effective_stored,
+            current_model,
+            len(mem_rows),
+            len(ex_rows),
+        )
+        return {
+            "migrated": True,
+            "from_model": effective_stored,
+            "to_model": current_model,
+            "memories_reindexed": len(mem_rows),
+            "exemplars_reindexed": len(ex_rows),
+            "backup_path": backup_path_str,
+        }
 
     def seed_canonical_memories(
         self,
@@ -559,6 +820,19 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 mem_id = mem["id"]
                 emo_weight = mem.get("emotionalWeight", "Factual")
                 kw_str = " ".join(mem.get("triggerKeywords") or [])
+                mem_cat = mem.get("category", "biography")
+                mem_type = _normalize_memory_type(
+                    mem.get("memoryType") if "memoryType" in mem else mem.get("memory_type"),
+                    mem_cat,
+                )
+                mem_closure = _normalize_closure_state(
+                    mem.get("closureState") if "closureState" in mem else mem.get("closure_state"),
+                    default="open",
+                )
+                mem_intensity = _normalize_emotional_intensity(
+                    mem.get("emotionalIntensity") if "emotionalIntensity" in mem else mem.get("emotional_intensity"),
+                    default=0.0,
+                )
                 cursor.execute(
                     "SELECT title, content, emotional_weight, COALESCE(keywords, ''), COALESCE(persona_id, 'amadeus_kurisu') "
                     "FROM memories WHERE id = ?",
@@ -568,11 +842,11 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 if not row:
                     cursor.execute(
                         "INSERT INTO memories "
-                        "(id, category, title, content, emotional_weight, source, created_at, confidence, valid_from, valid_to, access_count, keywords, persona_id) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)",
+                        "(id, category, title, content, emotional_weight, source, created_at, confidence, valid_from, valid_to, access_count, keywords, persona_id, memory_type, closure_state, emotional_intensity) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?)",
                         (
                             mem_id,
-                            mem.get("category", "biography"),
+                            mem_cat,
                             mem["title"],
                             mem["content"],
                             emo_weight,
@@ -582,6 +856,9 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                             now,
                             kw_str,
                             pid,
+                            mem_type,
+                            mem_closure,
+                            mem_intensity,
                         ),
                     )
                     self._sync_fts_row(conn, mem_id, mem.get("source", "canonical"), mem["title"], mem["content"], kw_str)
@@ -593,9 +870,13 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     )
                     self._sync_fts_row(conn, mem_id, mem.get("source", "canonical"), mem["title"], mem["content"], kw_str)
                     changed_memories.append(mem)
+            if changed_memories:
+                bump_memory_graph_revision(conn)
             conn.commit()
             sqlite_count = int(cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL").fetchone()[0])
             vec_count = int(cursor.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0])
+        if changed_memories:
+            self._memory_graph.mark_dirty(pid)
 
         if changed_memories and (vec_count + len(changed_memories) == sqlite_count or vec_count == sqlite_count):
             documents = [
@@ -636,15 +917,23 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             conn.row_factory = sqlite3.Row
             if eff_pid:
                 rows = conn.execute(
-                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from "
-                    "FROM memories WHERE source = 'learned' AND valid_to IS NULL AND persona_id = ? "
+                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from, "
+                    "COALESCE(memory_type, 'semantic') AS memory_type, "
+                    "COALESCE(closure_state, 'open') AS closure_state, "
+                    "COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
+                    "FROM memories WHERE source = 'learned' AND valid_to IS NULL "
+                    "AND COALESCE(closure_state, 'open') != 'closed' AND persona_id = ? "
                     "ORDER BY COALESCE(last_accessed_at, created_at) DESC LIMIT ?",
                     (eff_pid, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from "
+                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from, "
+                    "COALESCE(memory_type, 'semantic') AS memory_type, "
+                    "COALESCE(closure_state, 'open') AS closure_state, "
+                    "COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
                     "FROM memories WHERE source = 'learned' AND valid_to IS NULL "
+                    "AND COALESCE(closure_state, 'open') != 'closed' "
                     "ORDER BY COALESCE(last_accessed_at, created_at) DESC LIMIT ?",
                     (limit,),
                 ).fetchall()
@@ -657,6 +946,12 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 "source": "learned",
                 "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
                 "validFrom": r["valid_from"],
+                "memoryType": str(r["memory_type"] or "semantic"),
+                "memory_type": str(r["memory_type"] or "semantic"),
+                "closureState": str(r["closure_state"] or "open"),
+                "closure_state": str(r["closure_state"] or "open"),
+                "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
+                "emotional_intensity": float(r["emotional_intensity"] or 0.0),
             }
             for r in rows
             if r["title"] and r["content"]
@@ -681,6 +976,9 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
     def _memory_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
         row_keys = row.keys()
         pid = row["persona_id"] if "persona_id" in row_keys else DEFAULT_PERSONA_ID
+        mem_type = (row["memory_type"] if "memory_type" in row_keys else None) or "semantic"
+        closure = (row["closure_state"] if "closure_state" in row_keys else None) or "open"
+        intensity = float(row["emotional_intensity"] or 0.0) if "emotional_intensity" in row_keys else 0.0
         return {
             "id": row["id"],
             "personaId": resolve_persona_id(pid),
@@ -693,9 +991,13 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             "confidence": float(row["confidence"] if row["confidence"] is not None else 0.85),
             "validFrom": row["valid_from"] if row["valid_from"] is not None else row["created_at"],
             "validTo": row["valid_to"],
+            "validUntil": row["valid_to"],
             "supersededBy": row["superseded_by"],
             "accessCount": int(row["access_count"] or 0),
             "lastAccessedAt": row["last_accessed_at"],
+            "memoryType": str(mem_type),
+            "closureState": str(closure),
+            "emotionalIntensity": round(intensity, 4),
         }
 
     def add_memory(
@@ -708,10 +1010,14 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         confidence: float = 0.85,
         keywords: str = "",
         persona_id: Optional[str] = None,
+        memory_type: Optional[str] = None,
+        closure_state: Optional[str] = None,
+        emotional_intensity: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
-        Persists a persona-scoped memory or non-destructively supersedes a colliding learned belief
-        in SQLite (bitemporal chain + FTS5) and ChromaDB. Reuses a single embedding call.
+        Persists a persona-scoped typed memory or non-destructively supersedes a colliding learned belief
+        of the SAME memory_type (MemGuard) in SQLite (bitemporal chain + FTS5 + sqlite-vec + memory_edges).
+        Reuses a single embedding call and atomically bumps memory_graph_revision.
         """
         pid = resolve_persona_id(persona_id)
         clean_category = _sanitize_field(category, 40) or "user"
@@ -721,13 +1027,18 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         clean_source = _sanitize_field(source, 40) or "learned"
         clean_conf = max(0.0, min(1.0, float(confidence if confidence is not None else 0.85)))
         clean_keywords = _sanitize_field(keywords, 240)
+        clean_memory_type = _normalize_memory_type(memory_type, clean_category)
+        explicit_closure = closure_state is not None and bool(str(closure_state).strip())
+        clean_closure = _normalize_closure_state(closure_state, default="open")
+        explicit_intensity = emotional_intensity is not None
+        clean_intensity = _normalize_emotional_intensity(emotional_intensity, default=0.0)
 
         if not clean_title or not clean_content:
             raise ValueError("Memory title and content must not be empty.")
 
         now = time.time()
         doc_text = f"{clean_title}: {clean_content}"
-        doc_vec = self._embed_query(doc_text)
+        doc_vec = self._embed_passage(doc_text)
         colliding: Optional[sqlite3.Row] = None
         superseded_id: Optional[str] = None
         reinforced = False
@@ -739,38 +1050,53 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 semantic_cand_id: Optional[str] = None
                 if clean_source == "learned" and doc_vec is not None:
                     try:
-                        vec_row = cursor.execute(
+                        # MemGuard: inspect top-4 vector neighbors so a closer memory of another memory_type
+                        # cannot mask or collide with a same-type belief.
+                        vec_rows = cursor.execute(
                             """
                             WITH knn AS (
                                 SELECT memory_id, distance
                                 FROM memories_vec
                                 WHERE embedding MATCH ?
-                                  AND k = 1
+                                  AND k = 4
                                   AND is_learned = 1
                                   AND persona_id = ?
                             )
                             SELECT knn.memory_id, knn.distance
                             FROM knn
+                            JOIN memories m ON m.id = knn.memory_id
+                            WHERE m.valid_to IS NULL
+                              AND COALESCE(m.memory_type, 'semantic') = ?
+                            ORDER BY knn.distance ASC
+                            LIMIT 1
                             """,
-                            (serialize_f32(doc_vec), pid),
-                        ).fetchone()
-                        if vec_row is not None and (float(vec_row["distance"]) ** 2) <= UPSERT_MAX_DISTANCE:
-                            semantic_cand_id = str(vec_row["memory_id"])
+                            (serialize_f32(doc_vec), pid, clean_memory_type),
+                        ).fetchall()
+                        if vec_rows:
+                            vec_row = vec_rows[0]
+                            if (float(vec_row["distance"]) ** 2) <= self.get_upsert_max_distance():
+                                semantic_cand_id = str(vec_row["memory_id"])
                     except sqlite3.Error:
                         semantic_cand_id = None
 
                 if clean_source == "learned":
                     cursor.execute(
-                        "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
-                        "FROM memories WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL AND LOWER(TRIM(title)) = ? LIMIT 1",
-                        (pid, clean_title.lower()),
+                        "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, "
+                        "COALESCE(keywords, '') AS keywords, COALESCE(memory_type, 'semantic') AS memory_type, "
+                        "COALESCE(closure_state, 'open') AS closure_state, COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
+                        "FROM memories WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL "
+                        "AND LOWER(TRIM(title)) = ? AND COALESCE(memory_type, 'semantic') = ? LIMIT 1",
+                        (pid, clean_title.lower(), clean_memory_type),
                     )
                     colliding = cursor.fetchone()
                     if colliding is None and semantic_cand_id:
                         colliding = cursor.execute(
-                            "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, COALESCE(keywords, '') AS keywords "
-                            "FROM memories WHERE id = ? AND persona_id = ? AND valid_to IS NULL LIMIT 1",
-                            (semantic_cand_id, pid),
+                            "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, "
+                            "COALESCE(keywords, '') AS keywords, COALESCE(memory_type, 'semantic') AS memory_type, "
+                            "COALESCE(closure_state, 'open') AS closure_state, COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
+                            "FROM memories WHERE id = ? AND persona_id = ? AND valid_to IS NULL "
+                            "AND COALESCE(memory_type, 'semantic') = ? LIMIT 1",
+                            (semantic_cand_id, pid, clean_memory_type),
                         ).fetchone()
 
                 if colliding is not None:
@@ -783,14 +1109,24 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         new_conf = max(float(colliding["confidence"] or 0.0), clean_conf)
                         new_acc = int(colliding["access_count"] or 0) + 1
                         merged_kw = clean_keywords or colliding["keywords"] or ""
+                        final_closure = clean_closure if explicit_closure else str(colliding["closure_state"] or "open")
+                        final_intensity = (
+                            clean_intensity
+                            if explicit_intensity
+                            else float(colliding["emotional_intensity"] or 0.0)
+                        )
                         cursor.execute(
                             """
                             UPDATE memories
                             SET category = ?, title = ?, content = ?, emotional_weight = ?, confidence = ?,
-                                access_count = ?, last_accessed_at = ?, keywords = ?
+                                access_count = ?, last_accessed_at = ?, keywords = ?,
+                                closure_state = ?, emotional_intensity = ?
                             WHERE id = ?
                             """,
-                            (clean_category, clean_title, clean_content, clean_emotion, new_conf, new_acc, now, merged_kw, mem_id),
+                            (
+                                clean_category, clean_title, clean_content, clean_emotion, new_conf,
+                                new_acc, now, merged_kw, final_closure, final_intensity, mem_id,
+                            ),
                         )
                         self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, merged_kw)
                         valid_from_out = old_valid_from
@@ -801,6 +1137,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         # Non-destructive bitemporal close of previous version; keep monotonic timestamps in tight loops
                         now = max(now, old_valid_from + 1e-4)
                         mem_id = f"mem_{clean_source}_{int(now)}_{os.urandom(3).hex()}"
+                        final_closure = clean_closure
+                        final_intensity = clean_intensity
                         cursor.execute(
                             "UPDATE memories SET valid_to = ?, superseded_by = ? WHERE id = ?",
                             (now, mem_id, old_id),
@@ -812,13 +1150,25 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                             INSERT INTO memories (
                                 id, category, title, content, emotional_weight, source,
                                 created_at, confidence, valid_from, valid_to, superseded_by,
-                                access_count, last_accessed_at, keywords, persona_id
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)
+                                access_count, last_accessed_at, keywords, persona_id,
+                                memory_type, closure_state, emotional_intensity
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 mem_id, clean_category, clean_title, clean_content, clean_emotion,
                                 clean_source, now, clean_conf, now, now, clean_keywords, pid,
+                                clean_memory_type, final_closure, final_intensity,
                             ),
+                        )
+                        cursor.execute(
+                            """
+                            INSERT INTO memory_edges (src_id, dst_id, rel_type, weight, created_at)
+                            VALUES (?, ?, 'contradicts', 1.0, ?)
+                            ON CONFLICT(src_id, dst_id, rel_type) DO UPDATE SET
+                                weight = excluded.weight,
+                                created_at = excluded.created_at
+                            """,
+                            (mem_id, old_id, now),
                         )
                         self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
                         superseded_id = old_id
@@ -827,17 +1177,21 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         final_acc = 0
                 else:
                     mem_id = f"mem_{clean_source}_{int(now)}_{os.urandom(3).hex()}"
+                    final_closure = clean_closure
+                    final_intensity = clean_intensity
                     cursor.execute(
                         """
                         INSERT INTO memories (
                             id, category, title, content, emotional_weight, source,
                             created_at, confidence, valid_from, valid_to, superseded_by,
-                            access_count, last_accessed_at, keywords, persona_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)
+                            access_count, last_accessed_at, keywords, persona_id,
+                            memory_type, closure_state, emotional_intensity
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             mem_id, clean_category, clean_title, clean_content, clean_emotion,
                             clean_source, now, clean_conf, now, now, clean_keywords, pid,
+                            clean_memory_type, final_closure, final_intensity,
                         ),
                     )
                     self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
@@ -847,7 +1201,9 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
 
                 if doc_vec is not None:
                     upsert_memory_vec(conn, mem_id, pid, clean_source, serialize_f32(doc_vec))
+                bump_memory_graph_revision(conn)
                 conn.commit()
+        self._memory_graph.mark_dirty(pid)
 
         out: Dict[str, Any] = {
             "id": mem_id,
@@ -861,8 +1217,12 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             "confidence": round(final_conf, 4),
             "validFrom": valid_from_out,
             "validTo": None,
+            "validUntil": None,
             "supersededBy": None,
             "accessCount": final_acc,
+            "memoryType": clean_memory_type,
+            "closureState": final_closure,
+            "emotionalIntensity": round(final_intensity, 4),
         }
         if superseded_id:
             out["supersedes"] = superseded_id
@@ -870,8 +1230,93 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             out["reinforced"] = True
         return out
 
+    def add_memory_edge(
+        self,
+        src_id: str,
+        dst_id: str,
+        rel_type: str,
+        weight: float = 1.0,
+    ) -> Dict[str, Any]:
+        """Creates or updates a typed directed edge in memory_edges and atomically bumps graph revision."""
+        clean_src = str(src_id or "").strip()
+        clean_dst = str(dst_id or "").strip()
+        if not clean_src or not clean_dst:
+            raise ValueError("src_id and dst_id must be non-empty.")
+        if clean_src == clean_dst:
+            raise ValueError("Self-loop edges are not allowed.")
+        clean_rel = _normalize_edge_rel_type(rel_type)
+        if isinstance(weight, bool):
+            raise ValueError("weight must be numeric.")
+        clean_weight = float(weight)
+        if not math.isfinite(clean_weight) or clean_weight <= 0.0:
+            raise ValueError("weight must be a finite positive number.")
+        clean_weight = min(10.0, clean_weight)
+
+        now = time.time()
+        affected_personas: List[str] = []
+        with self._write_lock:
+            with self._conn() as conn:
+                rows = conn.execute(
+                    "SELECT id, COALESCE(persona_id, 'amadeus_kurisu') FROM memories WHERE id IN (?, ?)",
+                    (clean_src, clean_dst),
+                ).fetchall()
+                found_ids = {str(r[0]) for r in rows}
+                if clean_src not in found_ids or clean_dst not in found_ids:
+                    raise ValueError("Both src_id and dst_id must reference existing memories.")
+                affected_personas = list({resolve_persona_id(str(r[1])) for r in rows})
+                conn.execute(
+                    """
+                    INSERT INTO memory_edges (src_id, dst_id, rel_type, weight, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(src_id, dst_id, rel_type) DO UPDATE SET
+                        weight = excluded.weight,
+                        created_at = excluded.created_at
+                    """,
+                    (clean_src, clean_dst, clean_rel, clean_weight, now),
+                )
+                bump_memory_graph_revision(conn)
+                conn.commit()
+        for pid in affected_personas:
+            self._memory_graph.mark_dirty(pid)
+        return {
+            "srcId": clean_src,
+            "dstId": clean_dst,
+            "relType": clean_rel,
+            "weight": round(clean_weight, 4),
+            "createdAt": now,
+        }
+
+    def get_memory_edges(self, memory_id: str) -> List[Dict[str, Any]]:
+        """Returns all incoming and outgoing memory_edges for a memory ID."""
+        clean_id = str(memory_id or "").strip()
+        if not clean_id:
+            return []
+        with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT src_id, dst_id, rel_type, weight, created_at
+                FROM memory_edges
+                WHERE src_id = ? OR dst_id = ?
+                ORDER BY created_at DESC
+                """,
+                (clean_id, clean_id),
+            ).fetchall()
+        return [
+            {
+                "srcId": str(r["src_id"]),
+                "dstId": str(r["dst_id"]),
+                "relType": str(r["rel_type"]),
+                "weight": round(float(r["weight"] or 1.0), 4),
+                "createdAt": float(r["created_at"] or 0.0),
+                "direction": "outgoing" if str(r["src_id"]) == clean_id else "incoming",
+            }
+            for r in rows
+        ]
+
     def clear_learned_memories(self, persona_id: Optional[str] = None) -> int:
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
+        all_ids: List[str] = []
         with self._write_lock:
             with self._conn() as conn:
                 cursor = conn.cursor()
@@ -886,8 +1331,10 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     all_ids = [r[0] for r in cursor.fetchall()]
                     if all_ids:
                         cursor.execute("DELETE FROM memories WHERE source = 'learned' AND persona_id = ?", (eff_pid,))
+                        delete_memory_edges(conn, all_ids)
                         self._delete_fts_ids(conn, all_ids)
                         delete_memory_vecs(conn, all_ids)
+                        bump_memory_graph_revision(conn)
                         conn.commit()
                 else:
                     active_count = int(
@@ -899,9 +1346,13 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     all_ids = [r[0] for r in cursor.fetchall()]
                     if all_ids:
                         cursor.execute("DELETE FROM memories WHERE source = 'learned'")
+                        delete_memory_edges(conn, all_ids)
                         self._delete_fts_ids(conn, all_ids)
                         delete_memory_vecs(conn, all_ids)
+                        bump_memory_graph_revision(conn)
                         conn.commit()
+        if all_ids:
+            self._memory_graph.mark_dirty(eff_pid)
         return active_count
 
     def delete_memory(self, memory_id: str) -> bool:
@@ -909,10 +1360,75 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             with self._conn() as conn:
                 cursor = conn.cursor()
                 cursor.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+                delete_memory_edges(conn, [memory_id])
                 self._delete_fts_ids(conn, [memory_id])
                 delete_memory_vecs(conn, [memory_id])
+                bump_memory_graph_revision(conn)
                 conn.commit()
+        self._memory_graph.mark_dirty()
         return True
+
+    def expire_learned_memories(
+        self,
+        persona_id: Optional[str],
+        memory_ids: Sequence[str],
+        *,
+        max_expirations: int = MAX_CONTRADICTIONS_PER_CYCLE,
+    ) -> List[str]:
+        """Non-destructively expires contradicted learned beliefs (strictly blocks canonical memories).
+
+        Sets `valid_to = now`, removes expired IDs from FTS5 (`unicode61` + `trigram`) and
+        `memories_vec`, and atomically increments memory_graph_revision while keeping historical
+        rows intact for point-in-time (`as_of`) queries.
+        """
+        cap = max(0, min(int(max_expirations), MAX_CONTRADICTIONS_PER_CYCLE))
+        if cap == 0 or not memory_ids:
+            return []
+
+        pid = resolve_persona_id(persona_id)
+        candidates: List[str] = []
+        seen: set[str] = set()
+        for raw_id in memory_ids:
+            mid = str(raw_id or "").strip()
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            candidates.append(mid)
+        if not candidates:
+            return []
+
+        now = time.time()
+        expired: List[str] = []
+        with self._write_lock:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                for mid in candidates:
+                    if len(expired) >= cap:
+                        break
+                    # Trust boundary: only active 'learned' memories belonging to this persona may expire.
+                    row = conn.execute(
+                        "SELECT id, valid_from FROM memories "
+                        "WHERE id = ? AND persona_id = ? AND source = 'learned' AND valid_to IS NULL LIMIT 1",
+                        (mid, pid),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    valid_from = float(row["valid_from"] or now)
+                    eff_valid_to = max(now, valid_from + 1e-4)
+                    conn.execute(
+                        "UPDATE memories SET valid_to = ? "
+                        "WHERE id = ? AND persona_id = ? AND source = 'learned' AND valid_to IS NULL",
+                        (eff_valid_to, mid, pid),
+                    )
+                    expired.append(mid)
+                if expired:
+                    self._delete_fts_ids(conn, expired)
+                    delete_memory_vecs(conn, expired)
+                    bump_memory_graph_revision(conn)
+                conn.commit()
+        if expired:
+            self._memory_graph.mark_dirty(pid)
+        return expired
 
     def get_counts(self) -> tuple[int, int]:
         with self._conn() as conn:

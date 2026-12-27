@@ -29,6 +29,7 @@ import { getBcp47Lang, getUiText, normalizeAppLang } from '../i18n';
 
 export const DEFAULT_TTS_FALLBACKS: TtsFallbackEngine[] = [
   'qwen_local',
+  'pocket',
   'kokoro',
   'edge_rvc',
   'web_speech',
@@ -56,6 +57,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   engine: 'qwen3',
   qwenMode: 'remote',
   qwenRemoteUrl: '',
+  pocketRefVoice: '',
+  pocketVoiceConsent: false,
   stream: false,
   useNeural: true,
   neuralVoice: 'pt-BR-FranciscaNeural',
@@ -65,12 +68,14 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   micDeviceId: '',
   sttKeyMode: 'unified',
   separateGroqSttKey: '',
+  localSttEngine: 'auto',
   allowSttWebSpeechFallback: true,
   vadSensitivity: 1.0,
   allowTtsFallback: true,
   allowedTtsFallbacks: DEFAULT_TTS_FALLBACKS,
   prosodyFromAffect: false,
   smartTurnEnabled: true,
+  voiceDuplexEnabled: true,
   microFillersEnabled: false,
   speakerphoneMode: false,
   minSpeechMs: 350,
@@ -234,6 +239,7 @@ export function usePersistedSettings({
   const serverLlmProvider: AIProvider = backendHealth?.activeLlmProvider || 'offline';
   const hasLlmKey = enabledConnections.length > 0 || serverLlmProvider !== 'offline';
   const selectedConnectionId = llmSettings.selectedConnectionId || null;
+  const cognitiveConnectionId = llmSettings.cognitiveConnectionId || null;
 
   // Stable signature of enabled connections to avoid redundant catalog fetches on health-only updates
   const connectionsSig = enabledConnections
@@ -249,12 +255,14 @@ export function usePersistedSettings({
         autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
         autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
       },
-      selectedConnectionId
+      selectedConnectionId,
+      cognitiveConnectionId
     );
   }, [
     connectionsSig,
     connections.length,
     selectedConnectionId,
+    cognitiveConnectionId,
     llmSettings.vramProfile,
     llmSettings.autoOffloadLocalTts,
     llmSettings.autoOffloadLocalVision,
@@ -547,6 +555,8 @@ export function usePersistedSettings({
         engine: voiceSettings.engine || 'qwen3',
         qwenMode: voiceSettings.qwenMode || 'remote',
         qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? undefined : (voiceSettings.qwenRemoteUrl || undefined),
+        pocketRefVoice: voiceSettings.pocketVoiceConsent ? (voiceSettings.pocketRefVoice || undefined) : undefined,
+        pocketVoiceConsent: Boolean(voiceSettings.pocketVoiceConsent),
         emotion,
         stream: voiceSettings.engine === 'qwen3' ? Boolean(voiceSettings.stream) : false,
         useNeural: voiceSettings.useNeural !== false,

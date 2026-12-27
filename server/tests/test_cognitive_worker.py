@@ -542,7 +542,7 @@ class TestPromptOrderingAndEndpoints(unittest.TestCase):
         self.assertLess(pt_z3.index("MEMÓRIAS E REFERÊNCIAS RESGATADAS"), pt_z3.index("RESUMO DO CONTEXTO ANTERIOR"))
         self.assertLess(pt_z3.index("RESUMO DO CONTEXTO ANTERIOR"), pt_z3.index("[TELEMETRIA DA CHAMADA]"))
         self.assertIn("Tier ", pt_z3)
-        self.assertIn("[ESTADO AFETIVO — PAD + RAPPORT]", pt_z3)
+        self.assertIn("[ESTADO AFETIVO — TRAJETÓRIA]", pt_z3)
 
         self.assertLess(en_prompt.index("BASE_SYSTEM_PROMPT"), en_prompt.index("EN_LANG_PROFILE"))
         self.assertLess(en_prompt.index("EN_LANG_PROFILE"), en_prompt.index("[LANGUAGE ANCHOR]"))

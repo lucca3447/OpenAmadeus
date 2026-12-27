@@ -76,6 +76,7 @@ interface UseVisionParams {
   anyModalOpen: boolean;
   frameSource?: FrameSource;
   onQuickSendSnapshot?: () => void;
+  onDocumentExtractStart?: () => () => void;
 }
 
 export function resolveEffectiveVisionCloudProvider(
@@ -101,6 +102,7 @@ export function useVision({
   anyModalOpen,
   frameSource = webFrameSource,
   onQuickSendSnapshot,
+  onDocumentExtractStart,
 }: UseVisionParams) {
   const [visionSettings, setVisionSettings] = useState<VisionSettings>(() => loadVisionSettings());
   const [screenActive, setScreenActive] = useState(false);
@@ -475,7 +477,14 @@ export function useVision({
               preset: snap.qualityPreset,
               redactSecrets: snap.redactSecrets && !isLocal,
               source: 'file',
-              extractDocument: (docFile, redact) => BackendService.extractDocument(docFile, redact),
+              extractDocument: async (docFile, redact) => {
+                const cancelFiller = onDocumentExtractStart?.();
+                try {
+                  return await BackendService.extractDocument(docFile, redact);
+                } finally {
+                  cancelFiller?.();
+                }
+              },
             });
             if (image) {
               setPendingImages((prev) => [...prev.slice(-(MAX_PENDING_IMAGES - 1)), image]);

@@ -1,5 +1,7 @@
 import { parseSseJsonBlock, splitSseBlocks } from './frontendParsers.ts';
 import { OFFLINE_MODEL_ID, type AIResult } from './llmCatalog';
+import { normalizeEmotionClockEvents } from './speech/audioClockSync';
+import type { EmotionClockEvent } from './speech/types';
 import type {
   VisionImagePayload,
   VisionProactiveStyle,
@@ -214,6 +216,28 @@ export interface VramCoexistencePlan {
   kv_cache_quant: string;
 }
 
+export interface VramEnvelopeSubprofile {
+  id: string;
+  envelope: string;
+  vram_ceiling_mb: number;
+  desktop_reserve_mb: number;
+  anti_sysmem_margin_mb: number;
+  neural_vram_budget_mb: number;
+  expected_free_margin_mb: number;
+  ram_budget_mb: number;
+  active_stack: string[];
+}
+
+export interface LlamacppGuardSnapshot {
+  model: string;
+  isQwen35: boolean;
+  cudaGraphOptEnv: string | null;
+  blockedEnvVars: string[];
+  flags: string[];
+  warnings: string[];
+  kvReprocessCount: number;
+}
+
 export interface VramPolicySnapshot {
   profile_requested: string;
   effective_profile: string;
@@ -239,6 +263,13 @@ export interface VramPolicySnapshot {
   continuous_perception_vram_mb?: number;
   coexistence_plan?: VramCoexistencePlan | null;
   kv_cache_flags?: string[];
+  envelope?: 'E0' | 'E1' | 'E2' | 'E3' | string;
+  active_subprofile?: 'E0' | 'E1-A' | 'E1-B' | 'E1-C' | 'E1-D' | 'E2' | 'E3' | string;
+  available_subprofiles?: Record<string, VramEnvelopeSubprofile>;
+  desktop_reserve_mb?: number;
+  anti_sysmem_margin_mb?: number;
+  llamacpp_flags?: string[];
+  llamacpp_warnings?: string[];
 }
 
 export interface LlmStatusSnapshot {
@@ -269,6 +300,7 @@ export interface LlmStatusSnapshot {
     envModel: string | null;
   };
   cooldowns: { models: Record<string, number>; providers: Record<string, number> };
+  llamacppGuard?: LlamacppGuardSnapshot;
   vram: VramPolicySnapshot;
 }
 
@@ -480,15 +512,21 @@ export interface ModelHubDriftDetails {
 export interface ModelHubItem {
   id:
     | 'kokoro_onnx'
+    | 'pocket_tts_en_int8'
     | 'qwen3-tts-gpu'
+    | 'parakeet_tdt_v3_int8'
+    | 'moonshine_base_en_int8'
+    | 'kws_zipformer_en_int8'
+    | 'duplex_turn_nano'
     | 'whisper_local'
     | 'lipsync_2d'
     | 'depth_anything_v2_small'
     | 'callable_lipsync_tiny'
     | 'rapidocr_ppocrv5'
     | 'camera_local_telemetry'
+    | 'multilingual_e5_small'
     | string;
-  tier: 'tts' | 'stt' | 'avatar' | 'vision' | string;
+  tier: 'tts' | 'stt' | 'avatar' | 'vision' | 'memory' | string;
   size_mb: number;
   languages: string[];
   installed: boolean;
@@ -597,15 +635,33 @@ export interface PersonaImportResult {
   format: 'png' | 'charx' | string;
 }
 
+export type { EmotionClockEvent };
+
 export interface ChatStreamHandlers {
   onTurnStart?: (turnId: string, sessionId?: string) => void;
-  onMeta?: (meta: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming }) => void;
+  onMeta?: (meta: {
+    emotion: Emotion;
+    pose?: CharacterPose;
+    camera?: CameraFraming;
+    turnId?: string;
+    sentenceIdx?: number;
+    audioClockMs?: number;
+    emotionEvents?: EmotionClockEvent[];
+  }) => void;
   onThinking?: (text: string) => void;
   onThinkingReset?: () => void;
   onSentence?: (
     text: string,
     index: number,
-    visual?: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming },
+    visual?: {
+      emotion: Emotion;
+      pose?: CharacterPose;
+      camera?: CameraFraming;
+      turnId?: string;
+      sentenceIdx?: number;
+      audioClockMs?: number;
+      emotionEvents?: EmotionClockEvent[];
+    },
     ttsText?: string
   ) => void;
   onToolStatus?: (ev: ToolExecutionEvent) => void;
@@ -617,16 +673,19 @@ export class BackendService {
   private static pendingTruncatePromise: Promise<void> | null = null;
   private static activeConnections: LlmConnection[] = [];
   private static activeSelectedConnectionId: string | null = null;
+  private static activeCognitiveConnectionId: string | null = null;
   private static activeLlmConfig: LlmRequestConfigPayload | null = null;
 
   static setActiveLlmConfig(
     connections: LlmConnection[],
     llmConfig: LlmRequestConfigPayload | null,
-    selectedConnectionId?: string | null
+    selectedConnectionId?: string | null,
+    cognitiveConnectionId?: string | null
   ): void {
     this.activeConnections = Array.isArray(connections) ? connections : [];
     this.activeLlmConfig = llmConfig;
     this.activeSelectedConnectionId = selectedConnectionId?.trim() || null;
+    this.activeCognitiveConnectionId = cognitiveConnectionId?.trim() || null;
   }
 
   static getActiveVramVoiceConfig(): { vramProfile?: string; autoOffloadLocalTts?: boolean } {
@@ -697,6 +756,41 @@ export class BackendService {
   /**
    * Queries OpenAmadeus via the Python backend (with ChromaDB semantic retrieval & SQLite persistence)
    */
+  static buildVoiceChatRequestPayload(params: {
+    sessionId: string | null;
+    personaId?: string;
+    apiKey: string;
+    history: ChatMessage[];
+    selectedModel?: string;
+    allowModelFallback?: boolean;
+    allowOfflineSimulatorFallback?: boolean;
+    lang?: string;
+    canonicalVoice?: boolean;
+    allowAutoOpenMedia?: boolean;
+    enableSubtext?: boolean;
+    enableReasoning?: boolean;
+    nowPlaying?: string | null;
+  }): Record<string, unknown> {
+    const raw = this.chatBody(
+      '',
+      params.sessionId,
+      params.apiKey,
+      params.history,
+      params.selectedModel,
+      params.allowModelFallback !== false,
+      params.allowOfflineSimulatorFallback !== false,
+      undefined,
+      params.lang,
+      Boolean(params.canonicalVoice),
+      Boolean(params.allowAutoOpenMedia),
+      params.nowPlaying ? { nowPlaying: params.nowPlaying } : undefined,
+      params.personaId || 'amadeus_kurisu',
+      Boolean(params.enableSubtext),
+      Boolean(params.enableReasoning)
+    );
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
+
   private static chatBody(
     message: string,
     sessionId: string | null,
@@ -761,6 +855,7 @@ export class BackendService {
           }
         : {}),
       ...(this.activeSelectedConnectionId ? { selectedConnectionId: this.activeSelectedConnectionId } : {}),
+      ...(this.activeCognitiveConnectionId ? { cognitiveConnectionId: this.activeCognitiveConnectionId } : {}),
       ...(this.activeLlmConfig ? { llmConfig: this.activeLlmConfig } : {}),
       history: formattedHistory,
       selectedModel: selectedModel || null,
@@ -930,7 +1025,14 @@ export class BackendService {
         }
       } else if (ev.event === 'meta') {
         lastMeta = { emotion: ev.emotion, pose: ev.pose ?? undefined, camera: ev.camera ?? undefined };
-        handlers.onMeta?.(lastMeta);
+        const emotionEvents = normalizeEmotionClockEvents(ev.emotionEvents);
+        handlers.onMeta?.({
+          ...lastMeta,
+          turnId: typeof ev.turnId === 'string' ? ev.turnId : undefined,
+          sentenceIdx: typeof ev.sentenceIdx === 'number' ? ev.sentenceIdx : -1,
+          audioClockMs: typeof ev.audioClockMs === 'number' ? ev.audioClockMs : 0,
+          emotionEvents,
+        });
       } else if (ev.event === 'thinking') {
         if (typeof ev.text === 'string' && ev.text) {
           if (streamedThinking.length < MAX_STREAMED_THINKING_CHARS) {
@@ -943,10 +1045,30 @@ export class BackendService {
         handlers.onThinkingReset?.();
       } else if (ev.event === 'sentence') {
         if (ev.text) spoken.push(ev.text);
-        const visual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
+        const emotionEvents = normalizeEmotionClockEvents(ev.emotionEvents);
+        const baseVisual: { emotion: Emotion; pose?: CharacterPose; camera?: CameraFraming } | undefined = ev.emotion
           ? { emotion: ev.emotion as Emotion, pose: (ev.pose ?? undefined) as CharacterPose | undefined, camera: (ev.camera ?? undefined) as CameraFraming | undefined }
           : lastMeta ?? undefined;
-        if (visual) lastMeta = visual;
+        if (baseVisual) lastMeta = baseVisual;
+        const visual = baseVisual
+          ? {
+              ...baseVisual,
+              turnId: typeof ev.turnId === 'string' ? ev.turnId : undefined,
+              sentenceIdx: typeof ev.sentenceIdx === 'number' ? ev.sentenceIdx : ev.index,
+              audioClockMs: typeof ev.audioClockMs === 'number' ? ev.audioClockMs : 0,
+              emotionEvents,
+            }
+          : emotionEvents
+            ? {
+                emotion: emotionEvents[0].emotion,
+                pose: emotionEvents[0].pose,
+                camera: emotionEvents[0].camera,
+                turnId: typeof ev.turnId === 'string' ? ev.turnId : undefined,
+                sentenceIdx: typeof ev.sentenceIdx === 'number' ? ev.sentenceIdx : ev.index,
+                audioClockMs: typeof ev.audioClockMs === 'number' ? ev.audioClockMs : 0,
+                emotionEvents,
+              }
+            : undefined;
         handlers.onSentence?.(ev.text, ev.index, visual, typeof ev.ttsText === 'string' ? ev.ttsText : undefined);
       } else if (ev.event === 'tool_status') {
         const toolEv: ToolExecutionEvent = {
@@ -1830,7 +1952,11 @@ export class BackendService {
     rvc_models: string[];
     kokoro_voices: string[];
     kokoro_onnx_available?: boolean;
+    pocket_tts_available?: boolean;
+    pocket_ref_voices?: string[];
     local_stt_available?: boolean;
+    wake_word_available?: boolean;
+    wake_word_backend?: string;
     edge_voices: string[];
   } | null> {
     try {
@@ -1842,6 +1968,35 @@ export class BackendService {
       // ignore
     }
     return null;
+  }
+
+  static async uploadPocketReference(
+    file: File,
+    consent: boolean
+  ): Promise<{ ref_id: string; pocket_ref_voices: string[] }> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('consent', consent ? 'true' : 'false');
+    const res = await fetch(`${BACKEND_URL}/api/voice/pocket/reference`, {
+      method: 'POST',
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.detail || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  static async deletePocketReference(refId: string): Promise<{ removed: boolean; pocket_ref_voices: string[] }> {
+    const res = await fetch(`${BACKEND_URL}/api/voice/pocket/reference/${encodeURIComponent(refId)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.detail || `HTTP ${res.status}`);
+    }
+    return data;
   }
 
   /**
@@ -2177,8 +2332,12 @@ export class BackendService {
     audioBlob: Blob,
     lang: string = 'pt',
     signal?: AbortSignal,
+    engine: string = 'auto',
   ): Promise<LocalSttResult> {
     const params = new URLSearchParams({ lang });
+    if (engine && engine !== 'auto') {
+      params.set('engine', engine);
+    }
     const res = await fetch(`${BACKEND_URL}/api/voice/transcribe?${params.toString()}`, {
       method: 'POST',
       headers: {

@@ -2,6 +2,24 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- **VRAM Hardware Envelopes (`E0`–`E3`, `E1-A`–`E1-D`) & `llama.cpp` Guards:** Added hardware envelope classification with explicit desktop/anti-sysmem VRAM reserves, automatic `llama.cpp` KV-cache / `--no-mmproj` flags, local Qwen3-TTS offload policy, and an extensible ONNX Runtime `execution_policy` with zero spin-wait.
+- **Full-Duplex Voice Pipeline (`/api/voice/ws`) & `DuplexTurn Nano`:** Added a loopback-only duplex WebSocket voice facade (`VoiceDuplexClient` with transparent HTTP fallback, server-side barge-in, 60 FPS avatar backchannels, `voice_busy` yield, and speculative `PrefetchedRagBundle`), alongside the `DuplexTurn Nano` INT8 ONNX semantic end-of-utterance turn detector (14 languages, SHA-256 Model Hub pack).
+- **Unified `sherpa-onnx` Local Speech Suite (KWS, Multi-Engine STT & Pocket TTS EN):** Added the language-aware `SttRouter` (`Parakeet TDT 0.6B v3` PT/EN, `Moonshine Base EN`, and `faster-whisper` JA/ZH/universal fallback), pluggable `SherpaKeywordSpotterBackend` local wake-word (`kws_zipformer_en_int8` with rolling RMS gate and zero `voice_busy` standby), and `Kyutai Pocket TTS` EN with Kokoro RAM mutual exclusion, zh-CN/JA routing, and explicit ADR-02 voice consent UI (`pt`/`en`/`ja`).
+- **Multilingual Memory, Typed `MemGuard` Schema, CSR/PPR Graph & ACT-R/Flashbulb Rerank:** Added `Xenova/multilingual-e5-small` ONNX INT8 embeddings with FTS5 trigram CJK fallback and atomic `amadeus.db` migration, split voice/cognitive LLM slots with learned-only contradiction expiry, typed `MemGuard` memory records, CSR/PPR associative graph indexing, and ACT-R/Flashbulb recall reranking.
+- **ALMA 3-Scale Affect Engine & ZifaMem Hygiene:** Implemented the 3-scale ALMA affect model anchored to Kurisu's OCEAN baseline with ZifaMem prompt hygiene (qualitative affect trajectory, zero raw PAD floats).
+- **`Reconsider` Etiquette Gate & Zone-3 Anti-Drift Auditor:** Added conversational etiquette gating (`Reconsider`) and Zone-3 persona anti-drift auditing in the cognitive pipeline.
+- **`AudioContext` Emotion Clock Sync:** Synchronized emotion and visual transitions to the `AudioContext` playback clock over WS/SSE with deferred `onMeta` visual updates, preventing premature facial expression shifts before audible playback.
+
+### Changed
+- **Scoped Vocal Micro-Fillers & Startup Order:** Restricted vocal micro-fillers strictly to MCP tool execution, Kreuzberg document extraction, and `inspect_visual_now HIGH`, and warmed ONNX embeddings before MCP startup to prevent GIL timeouts.
+- **Release & Roadmap Metadata Alignment:** Aligned `package.json`, `package-lock.json`, `server/pyproject.toml`, `APP_VERSION`, `electron/preload.ts`, `Dockerfile`, `README.md`, and `docs/ROADMAP.md` to `0.9.0`.
+
+### Security
+- **Model Hub & Supply-Chain Hardening:** Enforced fail-closed SHA-256 verification and commit-pinned downloads across all Model Hub packs (`whisper_local`, `rapidocr_ppocrv5`, `camera_local_telemetry`, `qwen3-tts-gpu`, `parakeet`, `moonshine`, `pocket_tts`, `duplex_turn_nano`, `kws_zipformer_en_int8`), activated `_validate_ocr_weight_path()` with explicit local RapidOCR ONNX paths, moved opt-in vision wheels into `server/requirements-vision-optin.txt` (`--only-binary :all:`), unified `server/requirements-qwen.txt` with `server/requirements-qwen-gpu.txt` (`--index-strategy first-index`), hardened subprocess secret scrubbing, WS CORS/KWS bounds, and backup restore ZIP/config validation, verified `sherpa_onnx` in `scripts/build-sidecar.mjs`, added Docker Dependabot coverage, added expiring `.trivyignore` (`exp:2027-03-01`) for the `transformers serve` advisory on the unused CLI path, and completed SPDX / `CC-BY-4.0` upstream attributions in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## [0.8.5] - 2026-12-24
 
 ### Added

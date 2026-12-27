@@ -49,6 +49,7 @@ import {
   suggestPresetFromKeyPrefix,
 } from '../../services/llmCatalog';
 import { EngravedToggleRow } from './EngravedToggleRow';
+import { ModelHubPanel } from './ModelHubPanel';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -98,6 +99,7 @@ interface CortexTabProps {
   effectiveServerProvider: string;
   llmSettings: LLMFallbackSettings;
   onSaveLlmSettings?: (settings: LLMFallbackSettings) => void;
+  onOpenStorage?: () => void;
 }
 
 function healthBadgeMeta(health?: LlmConnectionHealth | null): { text: string; tone: string } | null {
@@ -152,6 +154,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
   effectiveServerProvider,
   llmSettings,
   onSaveLlmSettings,
+  onOpenStorage,
 }) => {
   const personaList = personas && personas.length > 0 ? personas : FALLBACK_PERSONAS;
   const canonicalPersonas = personaList.filter((p) => !p.isCustom || CANONICAL_PERSONA_IDS.has(p.id));
@@ -1319,6 +1322,44 @@ export const CortexTab: React.FC<CortexTabProps> = ({
               onSaveLlmSettings?.({ ...llmSettings, allowOfflineSimulatorFallback: !blocked })
             }
           />
+
+          {/* Cognitive / Background Slot Split (ADR-06) */}
+          <div className="space-y-1.5 pt-3 border-t border-amber-900/25">
+            <label
+              htmlFor="amadeus-cognitive-slot-select"
+              className="text-[11px] font-mono text-zinc-300 block"
+            >
+              {t.cortexSec.cognitiveSlotLabel}
+            </label>
+            <select
+              id="amadeus-cognitive-slot-select"
+              value={
+                connections.some((c) => c.enabled !== false && c.id === llmSettings.cognitiveConnectionId)
+                  ? llmSettings.cognitiveConnectionId || ''
+                  : ''
+              }
+              onChange={(e) =>
+                onSaveLlmSettings?.({
+                  ...llmSettings,
+                  cognitiveConnectionId: e.target.value || null,
+                })
+              }
+              className="w-full bg-black/70 border border-amber-900/50 text-amber-100 text-[11px] font-mono px-2.5 py-2 focus:outline-none focus:border-orange-400"
+            >
+              <option value="">{t.cortexSec.cognitiveSlotAuto}</option>
+              {connections
+                .filter((c) => c.enabled !== false)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                    {c.model ? ` (${c.model})` : ''}
+                  </option>
+                ))}
+            </select>
+            <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+              {t.cortexSec.cognitiveSlotDesc}
+            </p>
+          </div>
         </div>
       </div>
 
@@ -1525,6 +1566,10 @@ export const CortexTab: React.FC<CortexTabProps> = ({
           <p className="text-[11px] text-zinc-400 font-sans">
             {t.cortexSec.idleInitiativeDesc}
           </p>
+        </div>
+
+        <div className="pt-3 border-t border-amber-900/25">
+          <ModelHubPanel t={t} filter="memory" onOpenStorage={onOpenStorage} />
         </div>
       </div>
     </div>

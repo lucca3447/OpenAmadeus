@@ -37,13 +37,19 @@ class TestModelHubAndEngines(unittest.TestCase):
             set(model_hub.MODEL_HUB_CATALOG.keys()),
             {
                 "kokoro_onnx",
+                "pocket_tts_en_int8",
                 "qwen3-tts-gpu",
+                "parakeet_tdt_v3_int8",
+                "moonshine_base_en_int8",
+                "kws_zipformer_en_int8",
+                "duplex_turn_nano",
                 "whisper_local",
                 "lipsync_2d",
                 "depth_anything_v2_small",
                 "callable_lipsync_tiny",
                 "rapidocr_ppocrv5",
                 "camera_local_telemetry",
+                "multilingual_e5_small",
             },
         )
         for avatar_id in ("lipsync_2d", "depth_anything_v2_small"):
@@ -103,17 +109,27 @@ class TestModelHubAndEngines(unittest.TestCase):
                 return real_client(*args, **kwargs)
 
             progress = []
+            expected_full_sha = hashlib.sha256(b"ABCDEFGH").hexdigest()
             with patch.object(model_hub.httpx, "Client", side_effect=_mock_client):
                 out = model_hub.download_file_atomic(
                     "https://huggingface.co/test/repo/resolve/main/sample.bin",
                     dest,
                     progress_cb=lambda d, t: progress.append((d, t)),
+                    expected_sha256=expected_full_sha,
                 )
             self.assertEqual(out, dest)
             self.assertEqual(seen_ranges, ["bytes=4-"])
             self.assertEqual(dest.read_bytes(), b"ABCDEFGH")
             self.assertFalse(part.exists())
             self.assertTrue(progress and progress[-1] == (8, 8))
+
+            # 1b. Missing SHA-256 fails closed before network access
+            with self.assertRaises(ValueError):
+                model_hub.download_file_atomic(
+                    "https://huggingface.co/test/repo/resolve/main/nohash.bin",
+                    Path(tmp) / "kokoro_onnx" / "nohash.bin",
+                    expected_sha256=None,
+                )
 
             # 2. Cooperative cancellation stops cleanly
             dest2 = Path(tmp) / "kokoro_onnx" / "cancel.bin"
@@ -133,6 +149,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "https://huggingface.co/test/repo/resolve/main/cancel.bin",
                         dest2,
                         cancel_event=cancel_ev,
+                        expected_sha256=hashlib.sha256(b"0123456789").hexdigest(),
                     )
             self.assertFalse(dest2.exists())
 
@@ -151,6 +168,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                     model_hub.download_file_atomic(
                         "https://github.com/org/repo/releases/download/v1/redir.bin",
                         dest3,
+                        expected_sha256="a" * 64,
                     )
             self.assertFalse(dest3.exists())
 
@@ -187,6 +205,21 @@ class TestModelHubAndEngines(unittest.TestCase):
             self.assertIn("SHA-256", str(sha_ctx.exception))
             self.assertFalse(dest_bad.exists())
             self.assertFalse(part_bad.exists())
+
+            # 5. Oversized download stream exceeding max_bytes fails closed and deletes .part
+            dest_big = Path(tmp) / "lipsync_2d" / "big.onnx"
+            part_big = dest_big.with_suffix(dest_big.suffix + ".part")
+            with patch.object(model_hub.httpx, "Client", side_effect=_mock_client_good):
+                with self.assertRaises(ValueError) as cap_ctx:
+                    model_hub.download_file_atomic(
+                        "https://huggingface.co/Lumonopolis/lipsync-2d/resolve/main/onnx/big.onnx",
+                        dest_big,
+                        expected_sha256=good_sha,
+                        max_bytes=8,
+                    )
+            self.assertIn("cap", str(cap_ctx.exception).lower())
+            self.assertFalse(dest_big.exists())
+            self.assertFalse(part_big.exists())
 
     def test_kokoro_trilingual_routing_and_wav_encoding_offline(self):
         self.assertEqual(KokoroTTSManager.resolve_voice_and_lang("pt-BR"), ("pf_dora", "pt-br"))
@@ -259,7 +292,9 @@ class TestModelHubAndEngines(unittest.TestCase):
                 return [_FakeSeg()], _FakeInfo()
 
         with patch.object(LocalSTTService, "_get_model", return_value=_FakeModel()):
-            res = asyncio.run(LocalSTTService.transcribe(b"RIFFfakewav", lang="pt", mime_type="audio/wav"))
+            res = asyncio.run(
+                LocalSTTService.transcribe(b"RIFFfakewav", lang="pt", mime_type="audio/wav", engine="whisper")
+            )
         self.assertEqual(res["text"], "ola amadeus")
         self.assertEqual(res["backend"], "faster_whisper_cpu")
         self.assertEqual(len(seen_paths), 1)
@@ -275,7 +310,7 @@ class TestModelHubAndEngines(unittest.TestCase):
 
         with patch.object(LocalSTTService, "_get_model", return_value=_BoomModel()):
             with self.assertRaises(RuntimeError):
-                asyncio.run(LocalSTTService.transcribe(b"bad", lang="en", mime_type="audio/webm"))
+                asyncio.run(LocalSTTService.transcribe(b"bad", lang="en", mime_type="audio/webm", engine="whisper"))
         self.assertEqual(len(err_paths), 1)
         self.assertFalse(err_paths[0].exists())
 
@@ -322,13 +357,19 @@ class TestModelHubAndEngines(unittest.TestCase):
                     ids,
                     {
                         "kokoro_onnx",
+                        "pocket_tts_en_int8",
                         "qwen3-tts-gpu",
+                        "parakeet_tdt_v3_int8",
+                        "moonshine_base_en_int8",
+                        "kws_zipformer_en_int8",
+                        "duplex_turn_nano",
                         "whisper_local",
                         "lipsync_2d",
                         "depth_anything_v2_small",
                         "callable_lipsync_tiny",
                         "rapidocr_ppocrv5",
                         "camera_local_telemetry",
+                        "multilingual_e5_small",
                     },
                 )
                 self.assertIn("gpu", body)
@@ -895,10 +936,323 @@ class TestModelHubAndEngines(unittest.TestCase):
             with patch.object(config, "get_weights_dir", return_value=Path(tmp)):
                 with patch.object(model_hub, "_missing_pip_packages", return_value=("rapidocr",)):
                     with patch.object(model_hub, "_install_packages") as mock_pip:
-                        with patch.object(importlib, "invalidate_caches") as mock_inv:
-                            model_hub._run_install_job(job, item)
-                            mock_pip.assert_called_once()
-                            self.assertGreaterEqual(mock_inv.call_count, 1)
+                        with patch.object(model_hub, "download_file_atomic", side_effect=lambda u, d, **kw: d) as mock_dl:
+                            with patch.object(importlib, "invalidate_caches") as mock_inv:
+                                model_hub._run_install_job(job, item)
+                                mock_pip.assert_called_once()
+                                self.assertEqual(mock_dl.call_count, len(item.files))
+                                self.assertGreaterEqual(mock_inv.call_count, 1)
+
+        # Verify _install_packages enforces --only-binary :all: and pinned version spec
+        captured_cmds = []
+
+        def _fake_run(cmd, **_kwargs):
+            captured_cmds.append(cmd)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch.object(model_hub, "find_uv_executable", return_value="uv"), \
+             patch.object(model_hub.subprocess, "run", side_effect=_fake_run):
+            model_hub._install_packages("python", ("rapidocr",))
+        self.assertEqual(len(captured_cmds), 1)
+        self.assertIn("--only-binary", captured_cmds[0])
+        self.assertIn(":all:", captured_cmds[0])
+        self.assertIn(model_hub._PINNED_OPTIN_PACKAGES["rapidocr"], captured_cmds[0])
+
+    def test_multilingual_e5_repair_unloads_embedder_before_replacing_files(self):
+        from app.db.memory_store import memory_store
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.MULTILINGUAL_E5_ITEM_ID]
+        events = []
+
+        def _fake_unload():
+            events.append("unload")
+            return True
+
+        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None, max_bytes=None):
+            events.append(f"download:{dest.name}")
+            return dest
+
+        fake_usage = MagicMock(free=20 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(config, "get_weights_dir", return_value=Path(tmp)), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(memory_store, "unload_embedder", side_effect=_fake_unload) as mock_unload, \
+                 patch.object(model_hub, "download_file_atomic", side_effect=_fake_download):
+                job_repair = model_hub.HubJob(job_id="j_e5_repair", item_id=item.id)
+                model_hub._run_install_job(job_repair, item, repair=True)
+                mock_unload.assert_called_once()
+                self.assertEqual(events[0], "unload")
+                self.assertEqual(len(events), 1 + len(item.files))
+
+                events.clear()
+                mock_unload.reset_mock()
+                job_install = model_hub.HubJob(job_id="j_e5_install", item_id=item.id)
+                model_hub._run_install_job(job_install, item, repair=False)
+                mock_unload.assert_not_called()
+                self.assertEqual(len(events), len(item.files))
+
+    def test_stt_sherpa_packs_pinned_sha256_and_non_mit_blocklist(self):
+        for item_id in (model_hub.PARAKEET_TDT_V3_ITEM_ID, model_hub.MOONSHINE_BASE_EN_ITEM_ID):
+            self.assertIn(item_id, model_hub.MODEL_HUB_CATALOG)
+            item = model_hub.MODEL_HUB_CATALOG[item_id]
+            self.assertEqual(item.tier, "stt")
+            self.assertIn("sherpa-onnx", item.core_pip_packages)
+            self.assertGreaterEqual(len(item.files), 4)
+            for f in item.files:
+                self.assertIsNotNone(f.sha256, f"Missing SHA-256 for {item_id}:{f.rel_dest}")
+                self.assertEqual(len(f.sha256 or ""), 64)
+                model_hub.validate_weight_filename_safe(f.rel_dest)
+
+        # .txt allowed for sherpa-onnx tokens.txt, pickle extensions still blocked
+        model_hub.validate_weight_filename_safe("stt/parakeet-tdt-0.6b-v3-int8/tokens.txt")
+        with self.assertRaises(ValueError):
+            model_hub.validate_weight_filename_safe("stt/bad/model.pkl")
+
+        # Non-MIT Moonshine legacy checkpoints & FunASR SenseVoice explicitly blocked
+        for blocked in (
+            "stt/moonshine-tiny-ja/encode.onnx",
+            "stt/moonshine-base-zh/encode.onnx",
+            "stt/moonshine-community/model.onnx",
+            "stt/sense-voice-small/model.onnx",
+        ):
+            with self.assertRaises(ValueError):
+                model_hub.validate_weight_filename_safe(blocked)
+
+    def test_stt_sherpa_repair_and_uninstall_unload_local_stt_before_file_ops(self):
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.PARAKEET_TDT_V3_ITEM_ID]
+        events = []
+
+        def _fake_unload():
+            events.append("unload")
+            return True
+
+        def _fake_download(url, dest, cancel_event=None, progress_cb=None, expected_sha256=None, max_bytes=None):
+            events.append(f"download:{dest.name}")
+            return dest
+
+        fake_usage = MagicMock(free=20 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(config, "get_weights_dir", return_value=Path(tmp)), \
+                 patch.object(config, "get_weights_search_roots", return_value=[Path(tmp)]), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(model_hub, "_missing_pip_packages", return_value=()), \
+                 patch.object(model_hub.LocalSTTService, "unload", side_effect=_fake_unload) as mock_unload, \
+                 patch.object(model_hub, "download_file_atomic", side_effect=_fake_download):
+                job_repair = model_hub.HubJob(job_id="j_pk_repair", item_id=item.id)
+                model_hub._run_install_job(job_repair, item, repair=True)
+                mock_unload.assert_called_once()
+                self.assertEqual(events[0], "unload")
+                self.assertEqual(len(events), 1 + len(item.files))
+
+                mock_unload.reset_mock()
+                model_hub.delete_item_weights(item.id)
+                mock_unload.assert_called_once()
+
+    def test_pocket_tts_pack_pinned_sha256_and_unload_on_repair_and_delete(self):
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.POCKET_TTS_EN_ITEM_ID]
+        self.assertEqual(item.tier, "tts")
+        self.assertFalse(item.requires_gpu)
+        self.assertEqual(item.languages, ("en",))
+        self.assertIn("sherpa-onnx", item.core_pip_packages)
+        self.assertEqual(len(item.files), 8)
+        for f in item.files:
+            self.assertIn(model_hub._POCKET_TTS_EN_COMMIT, f.url)
+            self.assertEqual(len(f.sha256 or ""), 64)
+            model_hub.validate_hub_download_url(f.url)
+            model_hub.validate_weight_filename_safe(f.rel_dest)
+
+        events = []
+        fake_usage = MagicMock(free=20 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(config, "get_weights_dir", return_value=Path(tmp)), \
+                 patch.object(config, "get_weights_search_roots", return_value=[Path(tmp)]), \
+                 patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                 patch.object(model_hub, "_missing_pip_packages", return_value=()), \
+                 patch.object(model_hub, "_unload_item_runtime", side_effect=lambda iid: events.append(f"unload:{iid}")), \
+                 patch.object(model_hub, "download_file_atomic", side_effect=lambda u, d, **kw: (events.append(f"dl:{d.name}"), d)[1]):
+                job = model_hub.HubJob(job_id="j_pocket_repair", item_id=item.id)
+                model_hub._run_install_job(job, item, repair=True)
+                self.assertEqual(events[0], f"unload:{item.id}")
+                self.assertEqual(len(events), 1 + len(item.files))
+
+                events.clear()
+                model_hub.delete_item_weights(item.id)
+                self.assertEqual(events, [f"unload:{item.id}"])
+
+    def test_kws_archive_fail_closed_sha256_zipslip_symlink_and_bpe_vocab(self):
+        import hashlib
+        import io
+        import struct
+        import tarfile
+
+        def _encode_varint(v: int) -> bytes:
+            out = bytearray()
+            while True:
+                b = v & 0x7F
+                v >>= 7
+                if v:
+                    out.append(b | 0x80)
+                else:
+                    out.append(b)
+                    return bytes(out)
+
+        def _make_sp_model(pieces):
+            out = bytearray()
+            for piece, score in pieces:
+                pb = piece.encode("utf-8")
+                entry = b"\x0a" + _encode_varint(len(pb)) + pb + b"\x15" + struct.pack("<f", score)
+                out.extend(b"\x0a" + _encode_varint(len(entry)) + entry)
+            return bytes(out)
+
+        bpe_bytes = _make_sp_model([
+            ("<blk>", 0.0),
+            ("<sos/eos>", 0.0),
+            ("<unk>", 0.0),
+            ("\u2581A", -3.9),
+            ("MA", -4.5),
+            ("DE", -4.6),
+            ("US", -4.7),
+        ])
+        bpe_sha = hashlib.sha256(bpe_bytes).hexdigest()
+
+        # Verify deterministic pure-Python protobuf vocab extraction
+        vocab_txt = model_hub.extract_bpe_vocab_from_sentencepiece_model(bpe_bytes)
+        parsed_vocab = dict(line.split("\t") for line in vocab_txt.splitlines())
+        self.assertEqual(len(parsed_vocab), 7)
+        self.assertAlmostEqual(float(parsed_vocab["\u2581A"]), -3.9, places=5)
+        self.assertAlmostEqual(float(parsed_vocab["US"]), -4.7, places=5)
+
+        prefix = "kws-test"
+        files = {
+            f"{prefix}/enc.int8.onnx": (b"ENC_DATA", "encoder.int8.onnx"),
+            f"{prefix}/dec.int8.onnx": (b"DEC_DATA", "decoder.int8.onnx"),
+            f"{prefix}/joi.int8.onnx": (b"JOI_DATA", "joiner.int8.onnx"),
+            f"{prefix}/tokens.txt": ("<blk> 0\n\u2581A 3\n".encode("utf-8"), "tokens.txt"),
+        }
+        allowlist = {
+            member_name: (target, hashlib.sha256(content).hexdigest())
+            for member_name, (content, target) in files.items()
+        }
+
+        def _build_tar(path: Path, extra_members=()):
+            with tarfile.open(path, "w:bz2") as tf:
+                for member_name, (content, _) in files.items():
+                    ti = tarfile.TarInfo(name=member_name)
+                    ti.size = len(content)
+                    tf.addfile(ti, io.BytesIO(content))
+                ti_bpe = tarfile.TarInfo(name=f"{prefix}/bpe.model")
+                ti_bpe.size = len(bpe_bytes)
+                tf.addfile(ti_bpe, io.BytesIO(bpe_bytes))
+                for ti, bio in extra_members:
+                    tf.addfile(ti, bio)
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            good_tar = tmp_p / "good.tar.bz2"
+            good_sha = _build_tar(good_tar)
+
+            # 1. Invalid archive SHA-256 fails BEFORE opening tarfile
+            with self.assertRaises(ValueError):
+                model_hub.extract_kws_archive_safe(
+                    good_tar,
+                    tmp_p / "out_bad_sha",
+                    expected_archive_sha256="0" * 64,
+                    allowlist=allowlist,
+                    bpe_model_member=f"{prefix}/bpe.model",
+                    bpe_model_sha256=bpe_sha,
+                )
+
+            # 2. Zip-slip (../) rejected fail-closed
+            bad_slip = tmp_p / "slip.tar.bz2"
+            ti_slip = tarfile.TarInfo(name="../evil.txt")
+            ti_slip.size = 4
+            slip_sha = _build_tar(bad_slip, extra_members=[(ti_slip, io.BytesIO(b"evil"))])
+            with self.assertRaises(ValueError):
+                model_hub.extract_kws_archive_safe(
+                    bad_slip,
+                    tmp_p / "out_slip",
+                    expected_archive_sha256=slip_sha,
+                    allowlist=allowlist,
+                    bpe_model_member=f"{prefix}/bpe.model",
+                    bpe_model_sha256=bpe_sha,
+                )
+
+            # 3. Symlink member rejected fail-closed
+            bad_sym = tmp_p / "sym.tar.bz2"
+            ti_sym = tarfile.TarInfo(name=f"{prefix}/link.onnx")
+            ti_sym.type = tarfile.SYMTYPE
+            ti_sym.linkname = "/etc/passwd"
+            sym_sha = _build_tar(bad_sym, extra_members=[(ti_sym, None)])
+            with self.assertRaises(ValueError):
+                model_hub.extract_kws_archive_safe(
+                    bad_sym,
+                    tmp_p / "out_sym",
+                    expected_archive_sha256=sym_sha,
+                    allowlist=allowlist,
+                    bpe_model_member=f"{prefix}/bpe.model",
+                    bpe_model_sha256=bpe_sha,
+                )
+
+            # 4. Valid archive extracts allowlist + deterministic bpe.vocab atomically
+            out_ok = model_hub.extract_kws_archive_safe(
+                good_tar,
+                tmp_p / "out_ok",
+                expected_archive_sha256=good_sha,
+                allowlist=allowlist,
+                bpe_model_member=f"{prefix}/bpe.model",
+                bpe_model_sha256=bpe_sha,
+            )
+            for fname in model_hub._KWS_ZIPFORMER_EN_REQUIRED_FILES:
+                self.assertTrue((out_ok / fname).is_file(), f"Missing extracted {fname}")
+            self.assertEqual((out_ok / "bpe.vocab").read_text(encoding="utf-8"), vocab_txt)
+
+    def test_duplex_turn_nano_catalog_sha256_pinned_and_delete_unloads(self):
+        from app.services.turn_detector import smart_turn_detector
+
+        item = model_hub.MODEL_HUB_CATALOG[model_hub.DUPLEX_TURN_NANO_ITEM_ID]
+        self.assertEqual(item.tier, "stt")
+        self.assertFalse(item.requires_gpu)
+        self.assertEqual(item.weight_subdir, "duplex_turn")
+        self.assertEqual(len(item.files), 1)
+        fspec = item.files[0]
+        self.assertIn(model_hub._DUPLEX_TURN_NANO_COMMIT, fspec.url)
+        self.assertNotIn("/main/", fspec.url)
+        self.assertIsNotNone(fspec.sha256)
+        self.assertEqual(len(fspec.sha256), 64)
+        model_hub.validate_hub_download_url(fspec.url)
+        model_hub.validate_weight_filename_safe(fspec.rel_dest)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            onnx_file = wdir / fspec.rel_dest
+            with patch.object(config, "get_weights_search_roots", return_value=[wdir]):
+                self.assertFalse(model_hub.is_duplex_turn_nano_installed())
+                self.assertFalse(model_hub.is_item_installed(model_hub.DUPLEX_TURN_NANO_ITEM_ID))
+
+                onnx_file.parent.mkdir(parents=True, exist_ok=True)
+                onnx_file.write_bytes(b"fake-duplex-turn-onnx")
+                self.assertTrue(model_hub.is_duplex_turn_nano_installed())
+                self.assertEqual(model_hub.get_duplex_turn_nano_model_path(), onnx_file.resolve())
+                self.assertTrue(model_hub.is_item_installed(model_hub.DUPLEX_TURN_NANO_ITEM_ID))
+
+                with patch.object(smart_turn_detector, "unload", return_value=True) as mock_unload:
+                    out = model_hub.delete_item_weights(model_hub.DUPLEX_TURN_NANO_ITEM_ID)
+                mock_unload.assert_called_once()
+                self.assertTrue(out["removed"])
+                self.assertFalse((wdir / "duplex_turn").exists())
+                self.assertFalse(model_hub.is_duplex_turn_nano_installed())
+
+                # Repair unloads active DuplexTurn Nano handle before overwriting on Windows
+                events = []
+                fake_usage = MagicMock(free=20 * 1024 * 1024 * 1024, total=100 * 1024 * 1024 * 1024)
+                with patch.object(config, "get_weights_dir", return_value=wdir), \
+                     patch.object(model_hub.shutil, "disk_usage", return_value=fake_usage), \
+                     patch.object(smart_turn_detector, "unload", side_effect=lambda: (events.append("unload"), True)[1]), \
+                     patch.object(model_hub, "download_file_atomic", side_effect=lambda u, d, **kw: (events.append(f"dl:{d.name}"), d)[1]):
+                    job_rep = model_hub.HubJob(job_id="j_dt_rep", item_id=item.id)
+                    model_hub._run_install_job(job_rep, item, repair=True)
+                self.assertEqual(events, ["unload", "dl:duplexturn_nano_eou_int8.onnx"])
 
 
 if __name__ == "__main__":

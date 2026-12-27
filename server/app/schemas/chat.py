@@ -109,24 +109,30 @@ class LlmConnectionInput(BaseModel):
     reasoningLevel: Optional[ReasoningLevel] = None
 
 
+VramProfileLiteral = Literal[
+    "auto",
+    "tier_6gb",
+    "tier_8gb",
+    "tier_12gb",
+    "tier_16gb",
+    "balanced_8gb",
+    "gpu_abundant",
+    "cloud_cpu",
+    "manual",
+    "e0",
+    "e1_a",
+    "e1_b",
+    "e1_c",
+    "e1_d",
+]
+
+
 class LLMRequestConfig(BaseModel):
     mode: Literal["auto", "cloud", "local", "openai_compat"] = "auto"
     baseUrl: Optional[str] = Field(default=None, max_length=256)
     localModel: Optional[str] = Field(default=None, max_length=160)
     customApiKey: Optional[str] = Field(default=None, max_length=256)
-    vramProfile: Optional[
-        Literal[
-            "auto",
-            "tier_6gb",
-            "tier_8gb",
-            "tier_12gb",
-            "tier_16gb",
-            "balanced_8gb",
-            "gpu_abundant",
-            "cloud_cpu",
-            "manual",
-        ]
-    ] = None
+    vramProfile: Optional[VramProfileLiteral] = None
     autoOffloadLocalTts: Optional[bool] = None
     autoOffloadLocalVision: Optional[bool] = None
 
@@ -147,6 +153,7 @@ class ChatRequest(BaseModel):
     llmConfig: Optional[LLMRequestConfig] = None
     llmConnections: List[LlmConnectionInput] = Field(default_factory=list, max_length=20)
     selectedConnectionId: Optional[str] = Field(default=None, max_length=80)
+    cognitiveConnectionId: Optional[str] = Field(default=None, max_length=80)
     history: List[HistoryTurn] = Field(default_factory=list)
     selectedModel: Optional[str] = None
     allowModelFallback: Optional[bool] = True

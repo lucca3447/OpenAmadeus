@@ -1,12 +1,5 @@
-# Dependências fixadas para execução do Qwen3-TTS acelerado com CUDA Graphs
-# Previne o erro "AttributeError: 'MimiConfig' object has no attribute 'rope_theta'"
-transformers==5.15.1
-faster-qwen3-tts
-soundfile
-fastapi
-uvicorn
-httpx
-pycloudflared
-pydantic
-numpy
-torch>=2.5.1
+# Manual / local Qwen3-TTS worker requirements.
+# Delegates core CUDA 12.8 and transformers pins to requirements-qwen-gpu.txt (single source of truth).
+-r requirements-qwen-gpu.txt
+httpx>=0.28.0
+pycloudflared>=0.2.0

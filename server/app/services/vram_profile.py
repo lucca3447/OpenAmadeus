@@ -7,13 +7,15 @@ when local LLMs / VLMs compete with local Qwen3-TTS (~4.6 GB VRAM).
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
+import re
 import time
-from dataclasses import asdict, dataclass
-from typing import Any, Dict, Optional, Tuple
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from app.services.llm.targets import estimate_model_vram_mb
+from app.services.llm.catalog import estimate_model_vram_mb
 from app.services.system_probe import probe_nvidia_gpu
 
 logger = logging.getLogger(__name__)
@@ -28,23 +30,183 @@ VALID_VRAM_PROFILES = (
     "gpu_abundant",
     "cloud_cpu",
     "manual",
+    "e0",
+    "e1_a",
+    "e1_b",
+    "e1_c",
+    "e1_d",
 )
 
 QWEN_LOCAL_VRAM_MB = 4600
 QWEN_06B_VRAM_MB = 2200
 LOCAL_VLM_VRAM_MB = 3500
+DESKTOP_VRM_RESERVE_MB = 973  # 0.95 GB: Win11 DWM + Electron 45 + VRM MToon stage
+ANTI_SYSMEM_MARGIN_MB = 666  # 0.65 GB minimum margin anti-Sysmem Fallback
 VRAM_SAFETY_MARGIN_MB = 1024
 COEXIST_MIN_TOTAL_VRAM_MB = 12000
 GPU_PROBE_TTL_SEC = 5.0
 LOCAL_LLM_IDLE_TTL_SEC = 300.0
 
 RECOMMENDED_KV_CACHE_FLAGS: Tuple[str, ...] = (
+    "--jinja",
     "--kv-unified",
     "--cache-prompt",
     "--cache-reuse",
     "--flash-attn",
     "on",
+    "-ctk",
+    "q8_0",
+    "-ctv",
+    "q8_0",
 )
+
+ENVELOPE_SUBPROFILES: Dict[str, Dict[str, Any]] = {
+    "E0": {
+        "id": "e0",
+        "envelope": "E0",
+        "vram_ceiling_mb": 0,
+        "desktop_reserve_mb": 0,
+        "anti_sysmem_margin_mb": 0,
+        "neural_vram_budget_mb": 0,
+        "expected_free_margin_mb": 0,
+        "ram_budget_mb": 4096,
+        "active_stack": [
+            "Cloud LLM / CPU fallback",
+            "CPU Vision (0 GB VRAM)",
+            "Pocket/Kokoro CPU TTS",
+            "Parakeet/Moonshine CPU STT",
+        ],
+    },
+    "E1-A": {
+        "id": "e1_a",
+        "envelope": "E1",
+        "vram_ceiling_mb": 6144,
+        "desktop_reserve_mb": DESKTOP_VRM_RESERVE_MB,
+        "anti_sysmem_margin_mb": ANTI_SYSMEM_MARGIN_MB,
+        "neural_vram_budget_mb": 4400,
+        "expected_free_margin_mb": 6144 - DESKTOP_VRM_RESERVE_MB - 4400,
+        "ram_budget_mb": 6144,
+        "active_stack": [
+            "Qwen3.5-4B Q4 (--no-mmproj, KV q8_0)",
+            "CPU Vision (0 GB VRAM)",
+            "Pocket/Kokoro CPU TTS",
+            "CPU STT + Turn Detector",
+        ],
+    },
+    "E1-B": {
+        "id": "e1_b",
+        "envelope": "E1",
+        "vram_ceiling_mb": 6144,
+        "desktop_reserve_mb": DESKTOP_VRM_RESERVE_MB,
+        "anti_sysmem_margin_mb": ANTI_SYSMEM_MARGIN_MB,
+        "neural_vram_budget_mb": 4500,
+        "expected_free_margin_mb": 6144 - DESKTOP_VRM_RESERVE_MB - 4500,
+        "ram_budget_mb": 6144,
+        "active_stack": [
+            "Cloud LLM",
+            "Local Qwen3-TTS GPU",
+            "CPU Vision (0 GB VRAM)",
+            "CPU STT + Turn Detector",
+        ],
+    },
+    "E1-C": {
+        "id": "e1_c",
+        "envelope": "E1",
+        "vram_ceiling_mb": 6144,
+        "desktop_reserve_mb": DESKTOP_VRM_RESERVE_MB,
+        "anti_sysmem_margin_mb": ANTI_SYSMEM_MARGIN_MB,
+        "neural_vram_budget_mb": 4400,
+        "expected_free_margin_mb": 6144 - DESKTOP_VRM_RESERVE_MB - 4400,
+        "ram_budget_mb": 6144,
+        "active_stack": [
+            "Cloud LLM",
+            "On-demand Local VLM",
+            "Pocket/Kokoro CPU TTS",
+            "CPU STT + Turn Detector",
+        ],
+    },
+    "E1-D": {
+        "id": "e1_d",
+        "envelope": "E1",
+        "vram_ceiling_mb": 6144,
+        "desktop_reserve_mb": DESKTOP_VRM_RESERVE_MB,
+        "anti_sysmem_margin_mb": ANTI_SYSMEM_MARGIN_MB,
+        "neural_vram_budget_mb": 0,
+        "expected_free_margin_mb": 6144 - DESKTOP_VRM_RESERVE_MB,
+        "ram_budget_mb": 4096,
+        "active_stack": [
+            "Cloud LLM",
+            "CPU Vision (0 GB VRAM)",
+            "Pocket/Kokoro CPU TTS",
+            "Fullscreen Game / Low-VRAM Safe Mode",
+        ],
+    },
+}
+
+_SUBPROFILE_KEY_BY_PROFILE = {
+    "e0": "E0",
+    "e1_a": "E1-A",
+    "e1_b": "E1-B",
+    "e1_c": "E1-C",
+    "e1_d": "E1-D",
+}
+
+_QWEN35_MODEL_RE = re.compile(r"qwen[-_\s]*3[._]5", re.I)
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "on", "yes"})
+_KV_REPROCESS_TOKEN = "forcing full prompt re-processing"
+
+
+def is_qwen35_model(model_name: str) -> bool:
+    return bool(_QWEN35_MODEL_RE.search((model_name or "").strip()))
+
+
+def sanitize_llamacpp_env(
+    env: Optional[Mapping[str, str]],
+    model_name: str,
+) -> Tuple[Dict[str, str], List[str]]:
+    """Forces GGML_CUDA_GRAPH_OPT=0 for Qwen3.5 models without mutating the caller's mapping."""
+    out: Dict[str, str] = dict(env) if env is not None else {}
+    warnings: List[str] = []
+    raw_val = out.get("GGML_CUDA_GRAPH_OPT")
+    if (
+        raw_val is not None
+        and str(raw_val).strip().lower() in _TRUTHY_ENV_VALUES
+        and is_qwen35_model(model_name)
+    ):
+        out["GGML_CUDA_GRAPH_OPT"] = "0"
+        warnings.append(
+            f"GGML_CUDA_GRAPH_OPT=1 blocked for Qwen3.5 model '{model_name.strip()}'; forced to 0 to prevent llama.cpp CUDA graph instability."
+        )
+    return out, warnings
+
+
+def build_llamacpp_server_flags(
+    model_name: str = "",
+    *,
+    cpu_vision_active: bool = True,
+    vram_tier: str = "6gb",
+) -> Tuple[str, ...]:
+    """Builds hardened llama-server flags with KV cache quantization and --no-mmproj under CPU vision."""
+    kv_quant = "f16" if vram_tier == "16gb_plus" else "q8_0"
+    flags: List[str] = [
+        "--jinja",
+        "--kv-unified",
+        "--cache-prompt",
+        "--cache-reuse",
+        "--flash-attn",
+        "on",
+        "-ctk",
+        kv_quant,
+        "-ctv",
+        kv_quant,
+    ]
+    if cpu_vision_active:
+        flags.append("--no-mmproj")
+    return tuple(flags)
+
+
+def detect_llamacpp_kv_reprocess(log_text: str) -> bool:
+    return _KV_REPROCESS_TOKEN in (log_text or "").lower()
 
 VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
     "cpu_only": {
@@ -86,9 +248,9 @@ VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
 
 
 def classify_vram_tier(vram_total_mb: int, has_gpu: bool, requested_profile: str = "auto") -> str:
-    if requested_profile == "cloud_cpu":
+    if requested_profile in ("cloud_cpu", "e0"):
         return "cpu_only"
-    if requested_profile == "tier_6gb":
+    if requested_profile in ("tier_6gb", "e1_a", "e1_b", "e1_c", "e1_d"):
         return "6gb"
     if requested_profile in ("tier_8gb", "balanced_8gb"):
         return "8gb"
@@ -105,6 +267,40 @@ def classify_vram_tier(vram_total_mb: int, has_gpu: bool, requested_profile: str
     if vram_total_mb < 15500:
         return "12gb"
     return "16gb_plus"
+
+
+def classify_hardware_envelope(vram_total_mb: int, has_gpu: bool, requested_profile: str = "auto") -> str:
+    tier = classify_vram_tier(vram_total_mb, has_gpu, requested_profile)
+    if tier == "cpu_only":
+        return "E0"
+    if tier in ("6gb", "8gb"):
+        return "E1"
+    if tier == "12gb":
+        return "E2"
+    return "E3"
+
+
+def _resolve_active_subprofile(
+    *,
+    req_profile: str,
+    envelope: str,
+    local_llm_active: bool,
+    game_mode_active: bool,
+    qwen_local_running: bool,
+) -> str:
+    if req_profile in _SUBPROFILE_KEY_BY_PROFILE:
+        return _SUBPROFILE_KEY_BY_PROFILE[req_profile]
+    if envelope == "E0":
+        return "E0"
+    if envelope == "E1":
+        if game_mode_active:
+            return "E1-D"
+        if local_llm_active:
+            return "E1-A"
+        if qwen_local_running:
+            return "E1-B"
+        return "E1-A"
+    return envelope
 
 
 @dataclass(frozen=True)
@@ -128,13 +324,22 @@ class VramPolicyDecision:
     continuous_perception_vram_mb: int = 0
     coexistence_plan: Dict[str, Any] = None  # type: ignore[assignment]
     kv_cache_flags: Tuple[str, ...] = RECOMMENDED_KV_CACHE_FLAGS
+    envelope: str = "E0"
+    active_subprofile: str = "E0"
+    available_subprofiles: Dict[str, Dict[str, Any]] = field(
+        default_factory=lambda: copy.deepcopy(ENVELOPE_SUBPROFILES)
+    )
+    desktop_reserve_mb: int = DESKTOP_VRM_RESERVE_MB
+    anti_sysmem_margin_mb: int = ANTI_SYSMEM_MARGIN_MB
+    llamacpp_flags: Tuple[str, ...] = RECOMMENDED_KV_CACHE_FLAGS
+    llamacpp_warnings: Tuple[str, ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
 def _normalize_profile(profile: Optional[str]) -> str:
-    clean = (profile or "").strip().lower()
+    clean = (profile or "").strip().lower().replace("-", "_")
     if clean in VALID_VRAM_PROFILES:
         return clean
     return "auto"
@@ -152,6 +357,7 @@ def evaluate_vram_policy(
     auto_offload_local_tts: bool = True,
     auto_offload_local_vision: bool = True,
     qwen_tts_vram_mb: int = QWEN_LOCAL_VRAM_MB,
+    env: Optional[Mapping[str, str]] = None,
 ) -> VramPolicyDecision:
     """Pure deterministic policy evaluation for local TTS & Vision VRAM safety (6/8/12/16 GB co-residency)."""
     req_profile = _normalize_profile(profile)
@@ -159,7 +365,24 @@ def evaluate_vram_policy(
     vram_free = int(gpu.get("vram_free_mb") or 0)
     has_gpu = bool(gpu.get("available")) and vram_total > 0
     vram_tier = classify_vram_tier(vram_total, has_gpu, req_profile)
+    envelope = classify_hardware_envelope(vram_total, has_gpu, req_profile)
+    active_subprofile = _resolve_active_subprofile(
+        req_profile=req_profile,
+        envelope=envelope,
+        local_llm_active=local_llm_active,
+        game_mode_active=game_mode_active,
+        qwen_local_running=qwen_local_running,
+    )
     plan = dict(VRAM_TIER_RECOMMENDATIONS.get(vram_tier, VRAM_TIER_RECOMMENDATIONS["cpu_only"]))
+    llamacpp_flags = build_llamacpp_server_flags(
+        local_llm_model,
+        cpu_vision_active=True,
+        vram_tier=vram_tier,
+    )
+    check_env = os.environ if env is None else env
+    _, raw_warnings = sanitize_llamacpp_env(check_env, local_llm_model)
+    llamacpp_warnings = tuple(raw_warnings)
+    subprofiles_copy = copy.deepcopy(ENVELOPE_SUBPROFILES)
 
     if req_profile == "auto":
         if not has_gpu:
@@ -168,7 +391,9 @@ def evaluate_vram_policy(
             effective = "balanced_8gb"
         else:
             effective = "gpu_abundant"
-    elif req_profile in ("tier_6gb", "tier_8gb"):
+    elif req_profile == "e0":
+        effective = "cloud_cpu"
+    elif req_profile in ("tier_6gb", "tier_8gb", "e1_a", "e1_b", "e1_c", "e1_d"):
         effective = "balanced_8gb"
     elif req_profile in ("tier_12gb", "tier_16gb"):
         effective = "gpu_abundant"
@@ -196,21 +421,41 @@ def evaluate_vram_policy(
             continuous_perception_vram_mb=0,
             coexistence_plan=plan,
             kv_cache_flags=RECOMMENDED_KV_CACHE_FLAGS,
+            envelope=envelope,
+            active_subprofile=active_subprofile,
+            available_subprofiles=subprofiles_copy,
+            desktop_reserve_mb=DESKTOP_VRM_RESERVE_MB,
+            anti_sysmem_margin_mb=ANTI_SYSMEM_MARGIN_MB,
+            llamacpp_flags=llamacpp_flags,
+            llamacpp_warnings=llamacpp_warnings,
         )
 
     tts_pressure = False
     vision_pressure = False
     reason = "ok"
     eff_tts_mb = max(1200, int(qwen_tts_vram_mb))
+    reserve_plus_margin_mb = max(VRAM_SAFETY_MARGIN_MB, DESKTOP_VRM_RESERVE_MB + ANTI_SYSMEM_MARGIN_MB)
 
     if req_profile == "cloud_cpu":
         tts_pressure = True
         vision_pressure = True
         reason = "cloud_cpu_profile"
+    elif req_profile == "e0":
+        tts_pressure = True
+        vision_pressure = True
+        reason = "envelope_e0_cpu_only"
     elif game_mode_active:
         tts_pressure = True
         vision_pressure = True
         reason = "fullscreen_game_mode"
+    elif req_profile == "e1_d":
+        tts_pressure = True
+        vision_pressure = True
+        reason = "subprofile_e1_d_game_safe"
+    elif req_profile == "e1_a":
+        tts_pressure = True
+        vision_pressure = True
+        reason = "subprofile_e1_a_talker_priority"
     elif local_llm_active:
         llm_mb = estimated_local_llm_mb or estimate_model_vram_mb(local_llm_model)
         if effective == "balanced_8gb" or (has_gpu and vram_total < COEXIST_MIN_TOTAL_VRAM_MB):
@@ -218,9 +463,13 @@ def evaluate_vram_policy(
             vision_pressure = True
             reason = "local_llm_on_6gb_gpu" if vram_tier == "6gb" else "local_llm_on_8gb_gpu"
         elif has_gpu:
-            needed_tts = llm_mb + eff_tts_mb + VRAM_SAFETY_MARGIN_MB
-            needed_vlm = llm_mb + LOCAL_VLM_VRAM_MB + VRAM_SAFETY_MARGIN_MB
-            free_budget_low = vram_free > 0 and vram_free < (eff_tts_mb + 200) and not qwen_local_running
+            needed_tts = llm_mb + eff_tts_mb + reserve_plus_margin_mb
+            needed_vlm = llm_mb + LOCAL_VLM_VRAM_MB + reserve_plus_margin_mb
+            free_budget_low = (
+                vram_free > 0
+                and vram_free < (eff_tts_mb + ANTI_SYSMEM_MARGIN_MB)
+                and not qwen_local_running
+            )
             if needed_tts > vram_total or free_budget_low:
                 tts_pressure = True
                 reason = "vram_budget_exceeded"
@@ -232,6 +481,12 @@ def evaluate_vram_policy(
             tts_pressure = True
             vision_pressure = True
             reason = "no_gpu_detected"
+    elif req_profile == "e1_b":
+        vision_pressure = True
+        reason = "subprofile_e1_b_voice_priority"
+    elif req_profile == "e1_c":
+        tts_pressure = True
+        reason = "subprofile_e1_c_vlm_priority"
     else:
         # No active conflict (cloud LLM & no fullscreen game; CPU perception uses 0 GB VRAM)
         reason = "no_active_conflict"
@@ -259,6 +514,13 @@ def evaluate_vram_policy(
         continuous_perception_vram_mb=0,
         coexistence_plan=plan,
         kv_cache_flags=RECOMMENDED_KV_CACHE_FLAGS,
+        envelope=envelope,
+        active_subprofile=active_subprofile,
+        available_subprofiles=subprofiles_copy,
+        desktop_reserve_mb=DESKTOP_VRM_RESERVE_MB,
+        anti_sysmem_margin_mb=ANTI_SYSMEM_MARGIN_MB,
+        llamacpp_flags=llamacpp_flags,
+        llamacpp_warnings=llamacpp_warnings,
     )
 
 

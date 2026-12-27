@@ -79,6 +79,7 @@ class MetricsRegistry:
                 "chat_errors": 0,
                 "chat_aborts": 0,
                 "llm_fallbacks": 0,
+                "llamacpp_kv_reprocess_events": 0,
                 "tts_total": 0,
                 "tts_errors": 0,
                 "tts_aborts": 0,
@@ -135,6 +136,17 @@ class MetricsRegistry:
                 return False
             self._seen_llm_keys.add(provider_key)
             return True
+
+    def record_llamacpp_kv_reprocess(self, count: int = 1) -> int:
+        with self._lock:
+            self.counters["llamacpp_kv_reprocess_events"] = (
+                self.counters.get("llamacpp_kv_reprocess_events", 0) + max(1, int(count))
+            )
+            return self.counters["llamacpp_kv_reprocess_events"]
+
+    def get_llamacpp_kv_reprocess_count(self) -> int:
+        with self._lock:
+            return int(self.counters.get("llamacpp_kv_reprocess_events", 0))
 
     def record_chat(self, event: Dict[str, Any]) -> Dict[str, Any]:
         clean = {
@@ -220,6 +232,7 @@ class MetricsRegistry:
             "schema_retries": int(event.get("schema_retries") or 0),
             "failovers": int(event.get("failovers") or 0),
             "facts_saved": int(event.get("facts_saved") or 0),
+            "facts_expired": int(event.get("facts_expired") or 0),
             "core_blocks_updated": int(event.get("core_blocks_updated") or 0),
             "error": event.get("error"),
         }
@@ -291,7 +304,7 @@ class MetricsRegistry:
                 self.turn_counters["complete_count"] += 1
             else:
                 self.turn_counters["held_count"] += 1
-            if clean["backend"] == "smart_turn_onnx":
+            if clean["backend"] in ("duplex_turn_nano_onnx", "smart_turn_onnx"):
                 self.turn_counters["onnx_count"] += 1
             else:
                 self.turn_counters["fallback_count"] += 1

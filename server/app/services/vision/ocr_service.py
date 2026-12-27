@@ -55,7 +55,14 @@ def is_winrt_ocr_available() -> bool:
 
 
 def is_rapidocr_available() -> bool:
-    return _has_module("rapidocr")
+    if not _has_module("rapidocr"):
+        return False
+    try:
+        from app.services import model_hub
+
+        return model_hub.get_rapidocr_model_paths() is not None
+    except Exception:
+        return False
 
 
 def _validate_ocr_weight_path(path: Optional[Path]) -> None:
@@ -143,10 +150,22 @@ class OcrService:
         try:
             with self._rapid_lock:
                 if self._rapid_engine is None:
+                    from app.services import model_hub
                     from rapidocr import RapidOCR  # type: ignore[import-not-found]
 
-                    # Verify any Model Hub PP-OCRv5 weights are OSI (block RapidOCRLite)
-                    self._rapid_engine = RapidOCR()
+                    model_paths = model_hub.get_rapidocr_model_paths()
+                    if model_paths is None:
+                        return OcrResult(False, "", "none", error="rapidocr_weights_not_installed")
+                    det_p, rec_p, cls_p = model_paths
+                    for mp in (det_p, rec_p, cls_p):
+                        _validate_ocr_weight_path(mp)
+                    self._rapid_engine = RapidOCR(
+                        params={
+                            "Det.model_path": str(det_p),
+                            "Rec.model_path": str(rec_p),
+                            "Cls.model_path": str(cls_p),
+                        }
+                    )
                 engine = self._rapid_engine
 
             out = engine(rgb)

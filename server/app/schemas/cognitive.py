@@ -3,12 +3,15 @@
 import math
 import re
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from app.core.config import (
     CORE_MEMORY_BLOCK_KEYS,
     CORE_MEMORY_MAX_BLOCK_CHARS,
+    MAX_CONTRADICTIONS_PER_CYCLE,
     PERSONA_MEMORY_BLOCK_KEYS,
+    VALID_CLOSURE_STATES,
+    VALID_MEMORY_TYPES,
 )
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -111,13 +114,27 @@ class PersonaMemoryPatch(BaseModel):
 class ExtractedFact(BaseModel):
     """Individual durable fact distilled from a conversation session."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     title: str = Field(..., min_length=1, max_length=80)
     content: str = Field(..., min_length=1, max_length=280)
     category: Literal["user", "research", "relationship", "anecdote", "biography"] = "user"
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
     emotional_weight: str = Field(default="Factual", max_length=80)
+    memory_type: Optional[Literal["semantic", "episodic", "procedural", "opinion"]] = Field(
+        default=None,
+        validation_alias=AliasChoices("memory_type", "memoryType"),
+    )
+    closure_state: Literal["open", "closed", "sensitive_ask_first"] = Field(
+        default="open",
+        validation_alias=AliasChoices("closure_state", "closureState"),
+    )
+    emotional_intensity: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        validation_alias=AliasChoices("emotional_intensity", "emotionalIntensity"),
+    )
 
     @field_validator("title", mode="before")
     @classmethod
@@ -146,6 +163,34 @@ class ExtractedFact(BaseModel):
             raise ValueError("confidence must be finite")
         return max(0.0, min(1.0, num))
 
+    @field_validator("memory_type", mode="before")
+    @classmethod
+    def _normalize_memory_type(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        clean = _clean_text(value, 32).lower()
+        return clean if clean in VALID_MEMORY_TYPES else None
+
+    @field_validator("closure_state", mode="before")
+    @classmethod
+    def _normalize_closure_state(cls, value: Any) -> str:
+        if value is None:
+            return "open"
+        clean = _clean_text(value, 32).lower()
+        return clean if clean in VALID_CLOSURE_STATES else "open"
+
+    @field_validator("emotional_intensity", mode="before")
+    @classmethod
+    def _clamp_emotional_intensity(cls, value: Any) -> float:
+        if value is None:
+            return 0.0
+        if isinstance(value, bool):
+            raise ValueError("emotional_intensity must be numeric")
+        num = float(value)
+        if not math.isfinite(num):
+            raise ValueError("emotional_intensity must be finite")
+        return max(0.0, min(1.0, num))
+
 
 class SleepTimeConsolidation(BaseModel):
     """Structured output contract for post-call / idle sleep-time consolidation."""
@@ -156,6 +201,14 @@ class SleepTimeConsolidation(BaseModel):
     core_memory_updates: CoreMemoryPatch = Field(default_factory=CoreMemoryPatch)
     persona_memory_updates: PersonaMemoryPatch = Field(default_factory=PersonaMemoryPatch)
     facts: List[ExtractedFact] = Field(default_factory=list, max_length=8)
+    superseded_memory_ids: List[str] = Field(
+        default_factory=list,
+        max_length=MAX_CONTRADICTIONS_PER_CYCLE,
+        description=(
+            "IDs from ACTIVE LEARNED BELIEFS explicitly contradicted or invalidated by the Operator "
+            "during this session (max 4; never include canonical memories)."
+        ),
+    )
 
     @field_validator("session_summary", mode="before")
     @classmethod
@@ -175,3 +228,66 @@ class SleepTimeConsolidation(BaseModel):
         if isinstance(value, list):
             return value[:8]
         return value
+
+    @field_validator("superseded_memory_ids", mode="before")
+    @classmethod
+    def _sanitize_superseded_ids(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw = [value]
+        elif isinstance(value, list):
+            raw = value
+        else:
+            return []
+        out: List[str] = []
+        seen = set()
+        for item in raw:
+            clean = _clean_text(item, 80)
+            if not clean or clean in seen:
+                continue
+            seen.add(clean)
+            out.append(clean)
+            if len(out) >= MAX_CONTRADICTIONS_PER_CYCLE:
+                break
+        return out
+
+
+ANTI_DRIFT_DIRECTIVE_MAX_CHARS: int = 220
+
+
+class DriftAuditResult(BaseModel):
+    """Structured output contract for periodic anti-drift / anti-sycophancy persona audits."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    drift_detected: bool = False
+    sycophancy_risk: float = Field(default=0.0, ge=0.0, le=1.0)
+    directive: Optional[str] = Field(
+        default=None,
+        max_length=ANTI_DRIFT_DIRECTIVE_MAX_CHARS,
+        description="Surgical 1-2 line Zone-3 calibration directive (<=220 chars) when drift_detected is true; null otherwise.",
+    )
+
+    @field_validator("sycophancy_risk", mode="before")
+    @classmethod
+    def _clamp_risk(cls, value: Any) -> float:
+        if value is None:
+            return 0.0
+        if isinstance(value, bool):
+            raise ValueError("sycophancy_risk must be numeric")
+        num = float(value)
+        if not math.isfinite(num):
+            raise ValueError("sycophancy_risk must be finite")
+        return max(0.0, min(1.0, num))
+
+    @field_validator("directive", mode="before")
+    @classmethod
+    def _sanitize_directive(cls, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        raw = value if isinstance(value, str) else str(value)
+        lines = [_clean_text(line, ANTI_DRIFT_DIRECTIVE_MAX_CHARS) for line in raw.splitlines()]
+        lines = [ln for ln in lines if ln][:2]
+        cleaned = "\n".join(lines)[:ANTI_DRIFT_DIRECTIVE_MAX_CHARS].strip()
+        return cleaned or None

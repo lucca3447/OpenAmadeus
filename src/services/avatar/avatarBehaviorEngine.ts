@@ -5,6 +5,7 @@ import {
   clamp01,
   clampRange,
   createZeroVisemes,
+  type ArkitBlendshapeName,
   type BehaviorAffectSignal,
   type BehaviorFrame,
   type BehaviorInput,
@@ -82,16 +83,32 @@ export class AvatarBehaviorEngine {
         isToolRunning: Boolean(input.isToolRunning),
         voiceAmp,
         bargeInNonce: input.bargeInNonce,
+        backchannel: input.backchannel ?? null,
       },
       dt,
     );
 
-    // Layer 1: Continuous PAD+Rapport Mood Floor + Reactive Emotion Peaks (+ touch deltas)
+    // Layer 1: Continuous PAD+Rapport Mood Floor + Reactive Emotion Peaks (+ touch & backchannel deltas)
+    let extraDeltas: Partial<Record<ArkitBlendshapeName, number>> | null =
+      postureOut.touchReaction?.blendshapeDeltas ?? null;
+    if (postureOut.backchannelDeltas) {
+      if (!extraDeltas) {
+        extraDeltas = postureOut.backchannelDeltas;
+      } else {
+        const merged: Partial<Record<ArkitBlendshapeName, number>> = { ...extraDeltas };
+        for (const [k, v] of Object.entries(postureOut.backchannelDeltas)) {
+          if (typeof v !== 'number') continue;
+          const key = k as ArkitBlendshapeName;
+          merged[key] = clamp01((merged[key] ?? 0) + v);
+        }
+        extraDeltas = merged;
+      }
+    }
     const rawBlendshapes = this.affectBlender.step(
       input.affect,
       input.emotion,
       input.emotionIntensity ?? 1.0,
-      postureOut.touchReaction?.blendshapeDeltas ?? null,
+      extraDeltas,
       dt,
     );
 

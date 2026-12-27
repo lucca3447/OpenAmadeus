@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 import numpy as np
 from PIL import Image
 
+from app.core.execution_policy import WorkloadClass, build_ort_session_config
 from app.services import model_hub
 
 logger = logging.getLogger(__name__)
@@ -61,15 +62,16 @@ def _get_session() -> Any:
 
         import onnxruntime as ort
 
-        sess_opts = ort.SessionOptions()
-        sess_opts.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 2)))
-        sess_opts.inter_op_num_threads = 1
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        providers, sess_opts = build_ort_session_config(
+            WorkloadClass.DEPTH_MAP,
+            graph_opt_all=True,
+            ort_module=ort,
+        )
 
         _session = ort.InferenceSession(
             str(model_path),
             sess_options=sess_opts,
-            providers=["CPUExecutionProvider"],
+            providers=providers,
         )
         _session_path = model_path
         return _session

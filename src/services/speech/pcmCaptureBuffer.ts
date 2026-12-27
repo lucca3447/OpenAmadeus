@@ -21,8 +21,8 @@ export class PcmCaptureBuffer {
     return this.preRollSamples;
   }
 
-  appendFrame(frame: Float32Array | undefined, isSpeechActive: boolean): void {
-    if (!frame || frame.length === 0) return;
+  appendFrame(frame: Float32Array | undefined, isSpeechActive: boolean): Int16Array | null {
+    if (!frame || frame.length === 0) return null;
     const pcm = new Int16Array(frame.length);
     for (let i = 0; i < frame.length; i++) {
       const clamped = Math.max(-1, Math.min(1, frame[i]));
@@ -50,6 +50,18 @@ export class PcmCaptureBuffer {
         if (dropped) this.preRollSamples -= dropped.length;
       }
     }
+    return pcm;
+  }
+
+  /** Promotes any buffered pre-roll into active speech and snapshots all chunks accumulated so far. */
+  promoteAndSnapshotSpeechChunks(): Int16Array[] {
+    if (this.speechSampleCount === 0 && this.preRollSamples > 0) {
+      this.speechChunks = this.preRollChunks;
+      this.speechSampleCount = this.preRollSamples;
+      this.preRollChunks = [];
+      this.preRollSamples = 0;
+    }
+    return this.speechChunks.slice();
   }
 
   foldAbandonedOnsetToPreRoll(): void {

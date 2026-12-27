@@ -34,7 +34,7 @@ export type MouthState = 'closed' | 'half' | 'open';
 export type AppLanguage = 'pt' | 'en' | 'ja';
 export type MicMode = 'ptt' | 'hands_free';
 export type SttKeyMode = 'unified' | 'separate';
-export type TtsFallbackEngine = 'qwen_local' | 'kokoro' | 'edge_rvc' | 'web_speech';
+export type TtsFallbackEngine = 'qwen_local' | 'pocket' | 'kokoro' | 'edge_rvc' | 'web_speech';
 export type SettingsSectionId = 'cortex' | 'voice' | 'whisper' | 'vision' | 'display' | 'system';
 
 export type IdleInitiativeMode = 'off' | 'silent' | 'voice';
@@ -56,7 +56,12 @@ export type VramProfileMode =
   | 'balanced_8gb'
   | 'gpu_abundant'
   | 'cloud_cpu'
-  | 'manual';
+  | 'manual'
+  | 'e0'
+  | 'e1_a'
+  | 'e1_b'
+  | 'e1_c'
+  | 'e1_d';
 export type LlmCodec = 'openai' | 'gemini';
 export type LlmHealthStatus =
   | 'ok'
@@ -125,6 +130,7 @@ export interface LLMFallbackSettings {
   registryVersion?: number;
   connections?: LlmConnection[];
   selectedConnectionId?: string | null;
+  cognitiveConnectionId?: string | null;
   // Legacy v0.7.0 Wave 1 fields (kept optional for automatic one-time migration)
   backupApiKeys?: string[];
   llmMode?: LlmInferenceMode;
@@ -137,6 +143,8 @@ export interface LLMFallbackSettings {
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom' | 'mcp_external';
+export type MemoryType = 'semantic' | 'episodic' | 'procedural' | 'opinion';
+export type MemoryClosureState = 'open' | 'closed' | 'sensitive_ask_first';
 
 export interface MemoryItem {
   id: string;
@@ -151,9 +159,19 @@ export interface MemoryItem {
   confidence?: number;
   validFrom?: number;
   validTo?: number | null;
+  validUntil?: number | null;
   supersededBy?: string | null;
   accessCount?: number;
   lastAccessedAt?: number | null;
+  memoryType?: MemoryType;
+  closureState?: MemoryClosureState;
+  emotionalIntensity?: number;
+}
+
+export interface AffectTrajectoryEntry {
+  tone: string;
+  emotion: string;
+  trigger: string;
 }
 
 export interface AffectState {
@@ -168,6 +186,10 @@ export interface AffectState {
   lastEmotion: Emotion;
   tsundereActive: boolean;
   updatedAt: number;
+  trust?: number;
+  intimacy?: number;
+  friction?: number;
+  trajectory?: AffectTrajectoryEntry[];
 }
 
 export interface CoreMemoryBlock {
@@ -185,6 +207,8 @@ export interface CoreMemorySnapshot {
 
 export type ToolRiskLevel = 'read_only' | 'mutating' | 'blocked';
 
+export type FillerReason = 'mcp_tool' | 'document_extract' | 'inspect_visual_high';
+
 export interface ToolExecutionEvent {
   tool_name: string;
   server_id: string;
@@ -195,6 +219,8 @@ export interface ToolExecutionEvent {
   approval_id?: string | null;
   preview?: string | null;
   error?: string | null;
+  resolution?: 'medium' | 'high' | string | null;
+  filler_reason?: FillerReason | null;
 }
 
 export interface PendingToolApproval {
@@ -298,6 +324,8 @@ export interface CallSession {
   messages?: ChatMessage[];
 }
 
+export type LocalSttEngine = 'auto' | 'parakeet' | 'moonshine' | 'whisper';
+
 export interface VoiceSettings {
   enabled: boolean;
   voiceURI: string | null;
@@ -308,9 +336,11 @@ export interface VoiceSettings {
   lang: string;
   uiLang?: AppLanguage;
   canonicalJpVoice?: boolean;
-  engine?: 'qwen3' | 'kokoro' | 'edge_rvc';
+  engine?: 'qwen3' | 'pocket' | 'kokoro' | 'edge_rvc';
   qwenMode?: 'remote' | 'local' | 'auto';
   qwenRemoteUrl?: string;
+  pocketRefVoice?: string;
+  pocketVoiceConsent?: boolean;
   stream?: boolean;
   useNeural?: boolean;
   neuralVoice?: string;
@@ -324,12 +354,14 @@ export interface VoiceSettings {
   sttKeyMode?: SttKeyMode;
   separateGroqSttKey?: string;
   preferLocalStt?: boolean;
+  localSttEngine?: LocalSttEngine;
   allowSttWebSpeechFallback?: boolean;
   vadSensitivity?: number;
   allowTtsFallback?: boolean;
   allowedTtsFallbacks?: TtsFallbackEngine[];
   prosodyFromAffect?: boolean;
   smartTurnEnabled?: boolean;
+  voiceDuplexEnabled?: boolean;
   microFillersEnabled?: boolean;
   speakerphoneMode?: boolean;
   minSpeechMs?: number;
@@ -352,10 +384,20 @@ export interface VoiceEngineStatus {
   qwen_remote: QwenWorkerStatus;
   qwen_local: QwenWorkerStatus;
   kokoro_available: boolean;
+  pocket_available?: boolean;
   rvc_available: boolean;
   rvc_models: string[];
   active_engine: string;
   smart_turn_available?: boolean;
+  turn_detector_backend?: string;
+  wake_word_available?: boolean;
+  wake_word_backend?: string;
+  local_stt_engines?: {
+    parakeet: boolean;
+    moonshine: boolean;
+    whisper: boolean;
+    active_engine?: string | null;
+  };
 }
 
 export interface TurnCheckResult {
@@ -365,6 +407,8 @@ export interface TurnCheckResult {
   latency_ms: number;
   threshold: number;
   duration_ms: number;
+  media_calibrated?: boolean;
+  recommended_hold_ms?: number;
 }
 
 export interface ChatTurnMetrics {
@@ -422,6 +466,7 @@ export interface BackendMetricsSnapshot {
     chat_errors: number;
     chat_aborts: number;
     llm_fallbacks: number;
+    llamacpp_kv_reprocess_events?: number;
     tts_total: number;
     tts_errors: number;
     tts_aborts: number;

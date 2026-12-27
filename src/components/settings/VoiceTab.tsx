@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Activity, AlertTriangle, Globe, Loader2, Radio } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Activity, AlertTriangle, Globe, Loader2, Radio, Trash2, Upload } from 'lucide-react';
 import { AppLanguage, QwenWorkerStatus, TtsFallbackEngine, VoiceSettings } from '../../types/amadeus';
 import { BackendService, type ModelHubCatalogSnapshot } from '../../services/backendService';
 import { getBcp47Lang, getUiText } from '../../i18n';
@@ -12,6 +12,7 @@ type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
 const DEFAULT_FALLBACK_ENGINES: { id: TtsFallbackEngine; label: string }[] = [
   { id: 'qwen_local', label: 'Qwen3 Local (:8005)' },
+  { id: 'pocket', label: 'Pocket TTS (EN CPU)' },
   { id: 'kokoro', label: 'Kokoro-TTS 82M' },
   { id: 'edge_rvc', label: 'Edge-TTS + RVC v2' },
   { id: 'web_speech', label: 'Web Speech Nativo' },
@@ -55,10 +56,66 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   onOpenStorage,
 }) => {
   const [hubCatalog, setHubCatalog] = useState<ModelHubCatalogSnapshot | null>(null);
+  const [pocketRefs, setPocketRefs] = useState<string[]>([]);
+  const [uploadingRef, setUploadingRef] = useState(false);
+  const [refError, setRefError] = useState<string | null>(null);
+  const refInputRef = useRef<HTMLInputElement | null>(null);
   const qwenGpuItem = hubCatalog?.items.find((i) => i.id === 'qwen3-tts-gpu');
+  const pocketItem = hubCatalog?.items.find((i) => i.id === 'pocket_tts_en_int8');
   const hasNvidiaGpu = hubCatalog?.gpu ? Boolean(hubCatalog.gpu.available) : true;
   const qwenLocalDrift = Boolean(qwenGpuItem && qwenGpuItem.needs_repair && !qwenGpuItem.installed);
   const qwenLocalMissing = Boolean(qwenGpuItem && !qwenGpuItem.installed && !qwenLocalDrift);
+  const pocketMissing = Boolean(pocketItem && !pocketItem.installed);
+
+  useEffect(() => {
+    let cancelled = false;
+    BackendService.getVoiceModels().then((models) => {
+      if (!cancelled && models && Array.isArray(models.pocket_ref_voices)) {
+        setPocketRefs(models.pocket_ref_voices);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hubCatalog]);
+
+  const handleUploadPocketRef = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!voiceSettings.pocketVoiceConsent) {
+      setRefError(t.voiceSec.pocketConsentRequiredErr);
+      return;
+    }
+    setRefError(null);
+    setUploadingRef(true);
+    try {
+      const res = await BackendService.uploadPocketReference(file, true);
+      setPocketRefs(res.pocket_ref_voices || []);
+      onSaveVoiceSettings({
+        ...voiceSettings,
+        pocketRefVoice: res.ref_id,
+        pocketVoiceConsent: true,
+      });
+    } catch (err: any) {
+      setRefError(err?.message || t.voiceSec.pocketUploadErr);
+    } finally {
+      setUploadingRef(false);
+    }
+  };
+
+  const handleDeletePocketRef = async (refId: string) => {
+    setRefError(null);
+    try {
+      const res = await BackendService.deletePocketReference(refId);
+      setPocketRefs(res.pocket_ref_voices || []);
+      if (voiceSettings.pocketRefVoice === refId) {
+        onSaveVoiceSettings({ ...voiceSettings, pocketRefVoice: '' });
+      }
+    } catch (err: any) {
+      setRefError(err?.message || t.voiceSec.pocketUploadErr);
+    }
+  };
 
   return (
   <div className="space-y-6">
@@ -166,12 +223,17 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     {/* Primary Engine Row */}
     <div className="space-y-2">
       <span className="engraved-label block">{t.voiceSec.primaryEngineLabel}</span>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         {[
           {
             id: 'qwen3' as const,
             title: t.voiceSec.engineQwenTitle,
             sub: t.voiceSec.engineQwenSub,
+          },
+          {
+            id: 'pocket' as const,
+            title: t.voiceSec.enginePocketTitle,
+            sub: t.voiceSec.enginePocketSub,
           },
           {
             id: 'kokoro' as const,
@@ -327,6 +389,102 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           ) : (
             <span className="text-zinc-500">{t.voiceSec.statusUnchecked}</span>
           )}
+        </div>
+      </div>
+    )}
+
+    {/* POCKET TTS (EN CPU) SPECIFIC WORKBENCH */}
+    {voiceSettings.engine === 'pocket' && (
+      <div className="p-4 border border-amber-900/50 bg-black/55 space-y-4">
+        <p className="text-[11px] font-sans text-zinc-300">{t.voiceSec.pocketRoutingNote}</p>
+        {pocketMissing && (
+          <div className="p-2.5 border border-amber-500/40 bg-amber-950/25 text-amber-200 text-[11px] font-sans flex items-start gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-400" />
+            <span>{t.voiceSec.pocketNotInstalledNotice}</span>
+          </div>
+        )}
+
+        {/* Voice reference selector (default Apache-2.0 Bria vs custom zero-shot WAV with ADR-02 consent) */}
+        <div className="space-y-2.5 pt-2 border-t border-amber-900/30">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span className="engraved-label">{t.voiceSec.pocketRefVoiceLabel}</span>
+            <div className="flex items-center gap-2">
+              <select
+                value={voiceSettings.pocketVoiceConsent ? (voiceSettings.pocketRefVoice || '') : ''}
+                onChange={(e) =>
+                  onSaveVoiceSettings({
+                    ...voiceSettings,
+                    pocketRefVoice: e.target.value,
+                  })
+                }
+                className="h-8 px-3 bg-black border border-amber-900/60 text-amber-100 text-xs outline-none focus:border-orange-400"
+              >
+                <option value="">{t.voiceSec.pocketDefaultVoiceOption}</option>
+                {pocketRefs.map((refId) => (
+                  <option
+                    key={refId}
+                    value={refId}
+                    disabled={!voiceSettings.pocketVoiceConsent}
+                  >
+                    {refId}.wav
+                  </option>
+                ))}
+              </select>
+              {voiceSettings.pocketRefVoice && pocketRefs.includes(voiceSettings.pocketRefVoice) && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeletePocketRef(voiceSettings.pocketRefVoice!)}
+                  title={t.voiceSec.pocketDeleteRefTitle}
+                  className="h-8 px-2 border border-red-900/60 bg-black/70 text-red-400 hover:text-red-300 hover:border-red-500"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* ADR-02 Explicit Voice Owner Consent Gate */}
+          <div className="p-3 border border-amber-700/50 bg-amber-950/20 space-y-2">
+            <div className="flex items-start gap-2 text-[11px] font-sans text-amber-200/90">
+              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-400" />
+              <span>{t.voiceSec.pocketConsentWarning}</span>
+            </div>
+            <label className="flex items-start gap-2 cursor-pointer text-[11px] font-sans text-zinc-200">
+              <input
+                type="checkbox"
+                checked={Boolean(voiceSettings.pocketVoiceConsent)}
+                onChange={(e) => {
+                  const consented = e.target.checked;
+                  onSaveVoiceSettings({
+                    ...voiceSettings,
+                    pocketVoiceConsent: consented,
+                    ...(consented ? {} : { pocketRefVoice: '' }),
+                  });
+                }}
+                className="mt-0.5 accent-orange-500"
+              />
+              <span>{t.voiceSec.pocketConsentCheckbox}</span>
+            </label>
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                ref={refInputRef}
+                type="file"
+                accept=".wav,audio/wav"
+                onChange={(e) => void handleUploadPocketRef(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={!voiceSettings.pocketVoiceConsent || uploadingRef}
+                onClick={() => refInputRef.current?.click()}
+                className="px-3 py-1.5 border border-amber-900/60 bg-black/75 text-[11px] font-mono text-amber-200 hover:border-orange-400 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {uploadingRef ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3 text-orange-400" />}
+                <span>{t.voiceSec.pocketUploadRefBtn}</span>
+              </button>
+              {refError && <span className="text-[11px] text-red-400 font-sans">{refError}</span>}
+            </div>
+          </div>
         </div>
       </div>
     )}

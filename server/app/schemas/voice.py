@@ -6,7 +6,7 @@ class TTSRequest(BaseModel):
 
     text: str
     lang: Optional[str] = "pt"
-    engine: Optional[str] = "qwen3"  # "qwen3", "kokoro", "edge_rvc", "edge"
+    engine: Optional[str] = "qwen3"  # "qwen3", "pocket", "kokoro", "edge_rvc", "edge"
     qwen_mode: Optional[str] = Field("remote", alias="qwenMode")  # "remote", "local", "auto"
     qwen_remote_url: Optional[str] = Field(None, alias="qwenRemoteUrl")
     emotion: Optional[str] = None
@@ -22,11 +22,13 @@ class TTSRequest(BaseModel):
     stream: Optional[bool] = False
     allow_fallback: Optional[bool] = Field(True, alias="allowTtsFallback")
     allowed_fallbacks: Optional[List[str]] = Field(
-        default_factory=lambda: ["qwen_local", "kokoro", "edge_rvc"],
+        default_factory=lambda: ["qwen_local", "pocket", "kokoro", "edge_rvc"],
         alias="allowedTtsFallbacks",
     )
     vram_profile: Optional[str] = Field(None, alias="vramProfile")
     auto_offload_local_tts: Optional[bool] = Field(None, alias="autoOffloadLocalTts")
+    pocket_ref_voice: Optional[str] = Field(None, alias="pocketRefVoice")
+    pocket_voice_consent: Optional[bool] = Field(False, alias="pocketVoiceConsent")
 
 
 class QwenPingRequest(BaseModel):
@@ -48,10 +50,15 @@ class VoiceEngineStatus(BaseModel):
     qwen_remote: QwenWorkerStatus
     qwen_local: QwenWorkerStatus
     kokoro_available: bool
+    pocket_available: bool = False
     rvc_available: bool
     rvc_models: List[str]
     active_engine: str
     smart_turn_available: bool = False
+    turn_detector_backend: str = "heuristic_fallback"
+    local_stt_engines: Optional[dict] = None
+    wake_word_available: bool = False
+    wake_word_backend: str = "fallback_text"
 
 
 class TurnCheckResponse(BaseModel):
@@ -61,6 +68,8 @@ class TurnCheckResponse(BaseModel):
     latency_ms: float
     threshold: float
     duration_ms: float = 0.0
+    media_calibrated: bool = False
+    recommended_hold_ms: int = 600
 
 
 class FillerWarmRequest(BaseModel):

@@ -3,7 +3,7 @@ import logging
 import os
 from typing import Optional
 from urllib.parse import quote
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -16,10 +16,11 @@ from app.schemas.voice import (
     TurnCheckResponse,
     FillerWarmRequest,
 )
-from app.services.filler_service import get_cached_filler, warm_filler_cache
+from app.services.filler_service import get_cached_filler, is_filler_reason_allowed, warm_filler_cache
 from app.services.voice_service import EmptySpeakableTextError, synthesize_speech
 from app.services.qwen_tts.qwen_manager import QwenTTSManager, WORKER_URL as QWEN_LOCAL_URL
 from app.services.kokoro_tts.kokoro_manager import KokoroTTSManager
+from app.services.pocket_tts.pocket_manager import MAX_CUSTOM_REF_BYTES, PocketTTSManager
 from app.services.local_stt import LocalSTTService, MAX_STT_AUDIO_BYTES
 from app.services.rvc.rvc_manager import RVCManager
 from app.services.turn_detector import (
@@ -28,6 +29,10 @@ from app.services.turn_detector import (
     pcm16le_bytes_to_float32,
     smart_turn_detector,
 )
+from app.services.sensors.media_sensor import is_media_playing_cached
+from app.services.vision.world_state import world_state_buffer
+from app.services.voice_duplex import handle_voice_duplex_ws
+from app.services.wake_word_service import wake_word_service
 from app.services.metrics import metrics_registry
 
 router = APIRouter()
@@ -35,6 +40,7 @@ router = APIRouter()
 @router.post("/tts")
 async def text_to_speech(req: TTSRequest):
     tts_meta: dict = {}
+    busy_token = world_state_buffer.begin_voice_busy(reason="http_tts", ttl_sec=20.0)
     try:
         content_type, audio_stream = await synthesize_speech(
             text=req.text,
@@ -57,10 +63,23 @@ async def text_to_speech(req: TTSRequest):
             lang=req.lang or "pt",
             vram_profile=req.vram_profile,
             auto_offload_local_tts=req.auto_offload_local_tts,
+            pocket_ref_voice=req.pocket_ref_voice,
+            pocket_voice_consent=bool(req.pocket_voice_consent),
             metrics_out=tts_meta,
         )
     except EmptySpeakableTextError:
+        world_state_buffer.end_voice_busy(busy_token)
         return Response(status_code=204, headers={"Cache-Control": "no-cache"})
+    except Exception:
+        world_state_buffer.end_voice_busy(busy_token)
+        raise
+
+    async def _tracked_audio_stream():
+        try:
+            async for chunk in audio_stream:
+                yield chunk
+        finally:
+            world_state_buffer.end_voice_busy(busy_token)
     headers = {
         "X-Accel-Buffering": "no",
         "Cache-Control": "no-cache",
@@ -77,7 +96,7 @@ async def text_to_speech(req: TTSRequest):
         headers["X-Audio-Format"] = "pcm_s16le"
         headers["X-Sample-Rate"] = "24000"
 
-    return StreamingResponse(audio_stream, media_type=content_type, headers=headers)
+    return StreamingResponse(_tracked_audio_stream(), media_type=content_type, headers=headers)
 
 
 @router.post("/voice/ping", response_model=QwenWorkerStatus)
@@ -131,6 +150,7 @@ async def get_voice_status(remote_url: Optional[str] = None):
         )
 
     kokoro_ok = KokoroTTSManager.is_available()
+    pocket_ok = PocketTTSManager.is_available()
     rvc_models = RVCManager.list_available_models()
     rvc_ok = len(rvc_models) > 0
 
@@ -139,15 +159,23 @@ async def get_voice_status(remote_url: Optional[str] = None):
         active = "qwen3"
     elif kokoro_ok:
         active = "kokoro"
+    elif pocket_ok:
+        active = "pocket"
 
+    wake_status = wake_word_service.get_status()
     return VoiceEngineStatus(
         qwen_remote=remote_status,
         qwen_local=local_status,
         kokoro_available=kokoro_ok,
+        pocket_available=pocket_ok,
         rvc_available=rvc_ok,
         rvc_models=rvc_models,
         active_engine=active,
         smart_turn_available=smart_turn_detector.is_model_ready(),
+        turn_detector_backend=smart_turn_detector.active_backend_name(),
+        local_stt_engines=LocalSTTService.get_engines_status(),
+        wake_word_available=bool(wake_status.get("available")),
+        wake_word_backend=str(wake_status.get("backend") or "fallback_text"),
     )
 
 
@@ -172,7 +200,13 @@ async def check_turn_endpoint(
 
     audio = pcm16le_bytes_to_float32(raw_pcm)
     duration_ms = round((audio.size / TURN_SAMPLE_RATE) * 1000.0, 1)
-    prediction = await asyncio.to_thread(smart_turn_detector.predict, audio, threshold)
+    media_playing = is_media_playing_cached()
+    prediction = await asyncio.to_thread(
+        smart_turn_detector.predict,
+        audio,
+        threshold,
+        media_playing=media_playing,
+    )
 
     metrics_registry.record_turn_check(
         {
@@ -181,6 +215,7 @@ async def check_turn_endpoint(
             "backend": prediction.backend,
             "latency_ms": prediction.latency_ms,
             "duration_ms": duration_ms,
+            "media_calibrated": prediction.media_calibrated,
         }
     )
 
@@ -191,6 +226,8 @@ async def check_turn_endpoint(
         latency_ms=prediction.latency_ms,
         threshold=prediction.threshold,
         duration_ms=duration_ms,
+        media_calibrated=prediction.media_calibrated,
+        recommended_hold_ms=prediction.recommended_hold_ms,
     )
 
 
@@ -205,8 +242,11 @@ async def get_cached_filler_endpoint(
     voice: str = "pt-BR-FranciscaNeural",
     lang: str = "pt",
     variant: int = 0,
+    reason: str = "",
 ):
-    """Returns a disk-cached vocal micro-filler strictly matching the active timbre, or 204 on miss."""
+    """Returns a disk-cached vocal micro-filler strictly for allowlisted slow operations, or 204."""
+    if not is_filler_reason_allowed(reason):
+        return Response(status_code=204)
     hit = await asyncio.to_thread(
         get_cached_filler,
         engine=engine,
@@ -262,13 +302,14 @@ async def warm_filler_endpoint(req: FillerWarmRequest):
 async def transcribe_local_audio(
     request: Request,
     lang: str = Query(default="pt"),
+    engine: str = Query(default="auto"),
 ):
-    """Offline speech-to-text via local faster-whisper (CUDA float16 or CPU INT8)."""
+    """Offline speech-to-text via language-aware CPU router (Parakeet TDT, Moonshine EN, faster-whisper)."""
     if not LocalSTTService.is_available():
-        logger.warning("[STT] /api/voice/transcribe rejected: local faster-whisper unavailable")
+        logger.warning("[STT] /api/voice/transcribe rejected: no local STT engine available")
         raise HTTPException(
             status_code=503,
-            detail="Whisper Local (faster-whisper) is not installed. Install it in Setup -> WHISPER.",
+            detail="No local STT engine is installed. Install Parakeet, Moonshine, or Whisper in Setup -> WHISPER.",
         )
     chunks = bytearray()
     async for chunk in request.stream():
@@ -281,14 +322,15 @@ async def transcribe_local_audio(
         raise HTTPException(status_code=400, detail="Empty audio payload for transcription.")
 
     mime_type = request.headers.get("content-type", "audio/webm")
-    try:
-        return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type)
-    except ValueError as exc:
-        logger.warning("[STT] /api/voice/transcribe bad audio (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        logger.warning("[STT] /api/voice/transcribe failed (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
-        raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
+    with world_state_buffer.voice_busy_scope(reason="http_stt", ttl_sec=15.0):
+        try:
+            return await LocalSTTService.transcribe(bytes(chunks), lang=lang, mime_type=mime_type, engine=engine)
+        except ValueError as exc:
+            logger.warning("[STT] /api/voice/transcribe bad audio (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            logger.warning("[STT] /api/voice/transcribe failed (mime=%s bytes=%d lang=%s): %s", mime_type, len(chunks), lang, exc)
+            raise HTTPException(status_code=500, detail=f"Local transcription failed: {exc}")
 
 
 class VoiceUnloadRequest(BaseModel):
@@ -309,17 +351,66 @@ async def unload_unused_voice_engines(req: Optional[VoiceUnloadRequest] = None):
     if target != "kokoro":
         if KokoroTTSManager.unload():
             unloaded.append("kokoro")
+    if target != "pocket":
+        if PocketTTSManager.unload():
+            unloaded.append("pocket")
     return {"status": "ok", "unloaded": unloaded}
+
+
+@router.post("/voice/pocket/reference")
+async def upload_pocket_reference_voice(
+    file: UploadFile = File(...),
+    consent: bool = Form(False),
+):
+    """Stores a user-supplied zero-shot WAV reference for Pocket TTS (ADR-02 consent enforced fail-closed)."""
+    if not consent:
+        raise HTTPException(
+            status_code=400,
+            detail="Consentimento explícito do titular da voz (ADR-02) é obrigatório para enviar áudio de referência.",
+        )
+    fname = (file.filename or "").strip()
+    if not fname.lower().endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Apenas arquivos PCM WAV (.wav) são aceitos.")
+    raw = await file.read(MAX_CUSTOM_REF_BYTES + 1)
+    if len(raw) > MAX_CUSTOM_REF_BYTES:
+        raise HTTPException(status_code=413, detail="Áudio de referência excede o limite de 15 MB.")
+    try:
+        ref_id = PocketTTSManager.save_custom_reference(fname, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "ref_id": ref_id, "pocket_ref_voices": PocketTTSManager.list_custom_references()}
+
+
+@router.delete("/voice/pocket/reference/{ref_id}")
+async def delete_pocket_reference_voice(ref_id: str):
+    """Deletes a stored custom Pocket TTS reference WAV."""
+    try:
+        removed = PocketTTSManager.delete_custom_reference(ref_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "removed": removed, "pocket_ref_voices": PocketTTSManager.list_custom_references()}
+
+
+@router.websocket("/voice/ws")
+async def voice_duplex_websocket(websocket: WebSocket):
+    """Loopback-only full-duplex voice WebSocket facade."""
+    await handle_voice_duplex_ws(websocket)
 
 
 @router.get("/voice/models")
 @router.get("/models")
 async def get_voice_models():
     """Returns available local voice/STT capabilities discovered in weights directories."""
+    wake_status = wake_word_service.get_status()
     return {
         "rvc_models": RVCManager.list_available_models(),
-        "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha"],
+        "kokoro_voices": ["pf_dora", "af_heart", "jf_alpha", "zf_xiaobei"],
         "kokoro_onnx_available": KokoroTTSManager.is_onnx_available(),
+        "pocket_tts_available": PocketTTSManager.is_available(),
+        "pocket_ref_voices": PocketTTSManager.list_custom_references(),
         "local_stt_available": LocalSTTService.is_available(),
+        "local_stt_engines": LocalSTTService.get_engines_status(),
+        "wake_word_available": bool(wake_status.get("available")),
+        "wake_word_backend": str(wake_status.get("backend") or "fallback_text"),
         "edge_voices": ["pt-BR-FranciscaNeural", "pt-BR-ThalitaNeural", "en-US-JennyNeural", "ja-JP-NanamiNeural"],
     }

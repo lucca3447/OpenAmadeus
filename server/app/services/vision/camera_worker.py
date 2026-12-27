@@ -336,6 +336,11 @@ class CameraTelemetryWorker:
                     self._stop_event.wait(0.5)
                     continue
 
+                if world_state_buffer.is_voice_busy():
+                    # Cooperative yield: keep webcam handle open (no LED blink), skip YuNet/MediaPipe/JPEG CPU load
+                    self._stop_event.wait(0.35)
+                    continue
+
                 if cap is None:
                     cap = self._open_capture(cv2)
                     if cap is None:

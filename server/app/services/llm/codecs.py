@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import OrderedDict
 from contextlib import contextmanager
+import hashlib
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
@@ -34,9 +37,98 @@ from app.services.llm.gemini import (
     resolve_reasoning_level,
 )
 from app.services.llm.targets import ProviderTarget
+from app.services.metrics import metrics_registry
+from app.services.vram_profile import detect_llamacpp_kv_reprocess
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 _THINKING_TTFT_CEILING_SEC = 28.0
+_LLAMACPP_ZONE1_CACHE_MAX_ENTRIES = 128
+_LLAMACPP_SEEN_ZONE1_KEYS: "OrderedDict[Tuple[str, str, str], None]" = OrderedDict()
+_LLAMACPP_ZONE1_LOCK = threading.Lock()
+
+
+def reset_llamacpp_zone1_cache() -> None:
+    with _LLAMACPP_ZONE1_LOCK:
+        _LLAMACPP_SEEN_ZONE1_KEYS.clear()
+
+
+def _is_llamacpp_target(target: ProviderTarget) -> bool:
+    return (
+        getattr(target, "dialect", None) == "llamacpp"
+        or getattr(target, "runtime", None) == "llamacpp"
+        or getattr(target, "provider", None) == "llamacpp"
+    )
+
+
+def _llamacpp_zone1_prefix_hash(messages: Sequence[Dict[str, Any]]) -> str:
+    if not messages:
+        return ""
+    first = messages[0]
+    if not isinstance(first, dict) or first.get("role") != "system":
+        return ""
+    content = first.get("content")
+    if isinstance(content, str):
+        raw = content
+    elif isinstance(content, list):
+        raw = json.dumps(content, sort_keys=True, ensure_ascii=False)
+    else:
+        raw = str(content or "")
+    if not raw:
+        return ""
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def _has_seen_llamacpp_zone1(key: Tuple[str, str, str]) -> bool:
+    with _LLAMACPP_ZONE1_LOCK:
+        return key in _LLAMACPP_SEEN_ZONE1_KEYS
+
+
+def _mark_llamacpp_zone1_seen(key: Tuple[str, str, str]) -> None:
+    with _LLAMACPP_ZONE1_LOCK:
+        if key in _LLAMACPP_SEEN_ZONE1_KEYS:
+            _LLAMACPP_SEEN_ZONE1_KEYS.move_to_end(key)
+        else:
+            _LLAMACPP_SEEN_ZONE1_KEYS[key] = None
+            while len(_LLAMACPP_SEEN_ZONE1_KEYS) > _LLAMACPP_ZONE1_CACHE_MAX_ENTRIES:
+                _LLAMACPP_SEEN_ZONE1_KEYS.popitem(last=False)
+
+
+def _extract_llamacpp_timings(obj: Any) -> Optional[Dict[str, Any]]:
+    if obj is None:
+        return None
+    timings = getattr(obj, "timings", None)
+    if timings is None:
+        extra = getattr(obj, "model_extra", None)
+        if isinstance(extra, dict):
+            timings = extra.get("timings")
+    if timings is None and isinstance(obj, dict):
+        timings = obj.get("timings")
+    return timings if isinstance(timings, dict) else None
+
+
+def _check_llamacpp_timings_reprocess(
+    model: str,
+    messages: Sequence[Dict[str, Any]],
+    obj: Any,
+    *,
+    was_seen_before_turn: bool,
+) -> bool:
+    timings = _extract_llamacpp_timings(obj)
+    if not timings:
+        return False
+    prompt_n = timings.get("prompt_n")
+    cache_n = timings.get("cache_n")
+    if not isinstance(prompt_n, (int, float)) or not isinstance(cache_n, (int, float)):
+        return False
+    if len(messages) > 2 and was_seen_before_turn and prompt_n > 0 and cache_n == 0:
+        metrics_registry.record_llamacpp_kv_reprocess()
+        logger.warning(
+            "[llama.cpp KV Guard] Detected full prompt re-processing on consecutive turn (model=%s, prompt_n=%s, cache_n=0).",
+            model,
+            prompt_n,
+        )
+        return True
+    return False
 
 
 def _extract_openai_reasoning(obj: Any) -> str:
@@ -309,6 +401,10 @@ async def openai_complete_turn(
     """Single non-streaming completion via openai.AsyncOpenAI; returns (text, tool_calls)."""
     sdk = build_openai_client(client, target)
     provider_key = target.provider or getattr(target, "dialect", "openai")
+    is_llamacpp = _is_llamacpp_target(target)
+    zone1_hash = _llamacpp_zone1_prefix_hash(messages) if is_llamacpp else ""
+    zone1_key = (target.base_url, model, zone1_hash) if (is_llamacpp and zone1_hash) else None
+    was_seen_before_turn = _has_seen_llamacpp_zone1(zone1_key) if zone1_key else False
     kwargs = build_openai_completion_kwargs(
         target,
         model,
@@ -328,6 +424,8 @@ async def openai_complete_turn(
             break
         except Exception as exc:
             err = _openai_error_to_gemini_error(exc, target.label, model)
+            if is_llamacpp and detect_llamacpp_kv_reprocess(err.message):
+                metrics_registry.record_llamacpp_kv_reprocess()
             if kwargs.get("tools") and is_unsupported_tools_error(err.code, err.message):
                 kwargs.pop("tools", None)
                 kwargs.pop("tool_choice", None)
@@ -335,6 +433,16 @@ async def openai_complete_turn(
             if _downgrade_openai_kwargs_on_400(kwargs, provider_key, model, err):
                 continue
             raise err from exc
+
+    if is_llamacpp:
+        _check_llamacpp_timings_reprocess(
+            model,
+            messages,
+            resp,
+            was_seen_before_turn=was_seen_before_turn,
+        )
+        if zone1_key is not None:
+            _mark_llamacpp_zone1_seen(zone1_key)
 
     choices = getattr(resp, "choices", None) or []
     if not choices:
@@ -363,6 +471,11 @@ async def openai_stream_turn(
     """Streaming completion via openai.AsyncOpenAI yielding ('delta', text) and ('tool_calls', calls)."""
     sdk = build_openai_client(client, target)
     provider_key = target.provider or getattr(target, "dialect", "openai")
+    is_llamacpp = _is_llamacpp_target(target)
+    zone1_hash = _llamacpp_zone1_prefix_hash(messages) if is_llamacpp else ""
+    zone1_key = (target.base_url, model, zone1_hash) if (is_llamacpp and zone1_hash) else None
+    was_seen_before_turn = _has_seen_llamacpp_zone1(zone1_key) if zone1_key else False
+    kv_reprocess_recorded = False
     kwargs = build_openai_completion_kwargs(
         target,
         model,
@@ -388,6 +501,9 @@ async def openai_stream_turn(
             break
         except Exception as exc:
             err = _openai_error_to_gemini_error(exc, target.label, model)
+            if is_llamacpp and not kv_reprocess_recorded and detect_llamacpp_kv_reprocess(err.message):
+                metrics_registry.record_llamacpp_kv_reprocess()
+                kv_reprocess_recorded = True
             if kwargs.get("tools") and is_unsupported_tools_error(err.code, err.message):
                 kwargs.pop("tools", None)
                 kwargs.pop("tool_choice", None)
@@ -398,6 +514,7 @@ async def openai_stream_turn(
 
     started = False
     saw_thought = False
+    stream_completed_ok = False
     tc_acc: Dict[int, Dict[str, str]] = {}
     stream_iter = stream.__aiter__()
     try:
@@ -412,11 +529,25 @@ async def openai_stream_turn(
                 else:
                     chunk = await stream_iter.__anext__()
             except StopAsyncIteration:
+                stream_completed_ok = True
                 break
             except asyncio.TimeoutError:
                 raise GeminiError(504, f"[{target.label} • {model}] Timeout aguardando primeiro token.")
             except Exception as exc:
-                raise _openai_error_to_gemini_error(exc, target.label, model) from exc
+                err = _openai_error_to_gemini_error(exc, target.label, model)
+                if is_llamacpp and not kv_reprocess_recorded and detect_llamacpp_kv_reprocess(err.message):
+                    metrics_registry.record_llamacpp_kv_reprocess()
+                    kv_reprocess_recorded = True
+                raise err from exc
+
+            if is_llamacpp and not kv_reprocess_recorded:
+                if _check_llamacpp_timings_reprocess(
+                    model,
+                    messages,
+                    chunk,
+                    was_seen_before_turn=was_seen_before_turn,
+                ):
+                    kv_reprocess_recorded = True
 
             choices = getattr(chunk, "choices", None) or []
             if not choices:
@@ -450,6 +581,8 @@ async def openai_stream_turn(
                 started = True
                 yield ("delta", content)
     finally:
+        if is_llamacpp and zone1_key is not None and (stream_completed_ok or started):
+            _mark_llamacpp_zone1_seen(zone1_key)
         close_fn = getattr(stream, "close", None)
         if callable(close_fn):
             try:
