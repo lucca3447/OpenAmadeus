@@ -31,7 +31,7 @@ export type CameraFraming = 'closeup' | 'medium' | 'full';
 export type CameraMode = 'auto' | CameraFraming;
 
 export type MouthState = 'closed' | 'half' | 'open';
-export type AppLanguage = 'pt' | 'en' | 'ja';
+export type AppLanguage = 'pt' | 'en' | 'ja' | 'zh';
 export type MicMode = 'ptt' | 'hands_free';
 export type SttKeyMode = 'unified' | 'separate';
 export type TtsFallbackEngine = 'qwen_local' | 'pocket' | 'kokoro' | 'edge_rvc' | 'web_speech';

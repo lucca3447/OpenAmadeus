@@ -173,43 +173,53 @@ _TONE_LABELS: Dict[str, Dict[str, str]] = {
         "alert": "注目",
         "composed": "落ち着き",
     },
+    "zh": {
+        "analytical": "分析性",
+        "amused": "轻松",
+        "warm": "温和",
+        "guarded": "克制",
+        "mildly_defensive": "略带防备",
+        "empathetic": "共情",
+        "alert": "警觉",
+        "composed": "沉稳",
+    },
 }
 
 _TEASING_RE = re.compile(
-    r"(?:\b(?:christina|assistente|zombie|assistant|celebcas|pervertida|tsundere)\b|クリスティーナ|助手|ゾンビ|ツンデレ)",
+    r"(?:\b(?:christina|assistente|zombie|assistant|celebcas|pervertida|tsundere)\b|クリスティーナ|助手|ゾンビ|ツンデレ|克里斯蒂娜|僵尸|傲娇)",
     re.IGNORECASE,
 )
 _AFFECTION_RE = re.compile(
-    r"(?:\b(?:linda|fofa|bonita|maravilhosa|incr[íi]vel|gosto\s+de\s+voc[eê]|te\s+amo|obrigad[oa]|valeu|cute|pretty|beautiful|love\s+you|thank\s+you|thanks|amazing|proud\s+of\s+you)\b|かわいい|可愛い|綺麗|好き|ありがとう|すごい)",
+    r"(?:\b(?:linda|fofa|bonita|maravilhosa|incr[íi]vel|gosto\s+de\s+voc[eê]|te\s+amo|obrigad[oa]|valeu|cute|pretty|beautiful|love\s+you|thank\s+you|thanks|amazing|proud\s+of\s+you)\b|かわいい|可愛い|綺麗|好き|ありがとう|すごい|可爱|漂亮|喜欢你|谢谢|厉害|真棒)",
     re.IGNORECASE,
 )
 _SCIENCE_RE = re.compile(
-    r"(?:\b(?:f[íi]sica|neuroci[êe]ncia|teoria|hip[óo]tese|c[óo]digo|python|experimento|kerr|entropia|amadeus|sinapse|physics|neuroscience|theory|hypothesis|code|experiment|entropy)\b|物理|神経科学|理論|仮説|実験|コード)",
+    r"(?:\b(?:f[íi]sica|neuroci[êe]ncia|teoria|hip[óo]tese|c[óo]digo|python|experimento|kerr|entropia|amadeus|sinapse|physics|neuroscience|theory|hypothesis|code|experiment|entropy)\b|物理|神経科学|理論|仮説|実験|コード|神经科学|理论|假设|实验|代码|熵|突触)",
     re.IGNORECASE,
 )
 _HOSTILE_RE = re.compile(
-    r"(?:\b(?:cala\s+a\s+boca|in[úu]til|lixo|odeio|burra|shut\s+up|useless|trash|hate\s+you|stupid)\b|黙れ|使えない|嫌い|バカ野郎)",
+    r"(?:\b(?:cala\s+a\s+boca|in[úu]til|lixo|odeio|burra|shut\s+up|useless|trash|hate\s+you|stupid)\b|黙れ|使えない|嫌い|バカ野郎|闭嘴|没用|垃圾|讨厌你|蠢货)",
     re.IGNORECASE,
 )
 _SAD_USER_RE = re.compile(
-    r"(?:\b(?:triste|cansad[oa]|exaust[oa]|sozinh[oa]|medo|ansios[oa]|mal\s+hoje|sad|tired|exhausted|lonely|anxious|stressed)\b|悲しい|疲れた|寂しい|不安)",
+    r"(?:\b(?:triste|cansad[oa]|exaust[oa]|sozinh[oa]|medo|ansios[oa]|mal\s+hoje|sad|tired|exhausted|lonely|anxious|stressed)\b|悲しい|疲れた|寂しい|不安|难过|好累|疲惫|孤独|焦虑|压力大)",
     re.IGNORECASE,
 )
 _EXISTENTIAL_RE = re.compile(
-    r"(?:\b(?:consci[êe]ncia|real\s+ou\s+ia|sentir|existir|mem[óo]ria\s+digital|voc[êe]\s+[ée]\s+uma\s+ia|consciousness|alive|real\s+person|being\s+an\s+ai)\b|意識|人工知能|存在|記憶)",
+    r"(?:\b(?:consci[êe]ncia|real\s+ou\s+ia|sentir|existir|mem[óo]ria\s+digital|voc[êe]\s+[ée]\s+uma\s+ia|consciousness|alive|real\s+person|being\s+an\s+ai)\b|意識|人工知能|存在|記憶|意识|人工智能|数字记忆|真实存在)",
     re.IGNORECASE,
 )
 _HUMOR_RE = re.compile(
-    r"(?:\b(?:haha+|kkkk+|rsrs+|piada|brincadeira|engra[çc]ad[oa]|lol|lmao|joke|funny)\b|笑|冗談|面白)",
+    r"(?:\b(?:haha+|kkkk+|rsrs+|piada|brincadeira|engra[çc]ad[oa]|lol|lmao|joke|funny)\b|笑|冗談|面白|哈哈|笑死|玩笑|搞笑)",
     re.IGNORECASE,
 )
 
 _POS_VALENCE_RE = re.compile(
-    r"(?:entusiasmo|alegri|acolhimento|afeto|gratid[ãa]o|simpatia|curiosidade|carinho|feliz|orgulho|positivo|amig[áa]vel|warm|happy|joy|curious|affection|fond|gratitude|proud|喜|嬉|好意|感謝)",
+    r"(?:entusiasmo|alegri|acolhimento|afeto|gratid[ãa]o|simpatia|curiosidade|carinho|feliz|orgulho|positivo|amig[áa]vel|warm|happy|joy|curious|affection|fond|gratitude|proud|喜|嬉|好意|感謝|开心|温暖|好奇|感谢|自豪)",
     re.IGNORECASE,
 )
 _NEG_VALENCE_RE = re.compile(
-    r"(?:triste|melancoli|p[âa]nico|raiva|rancor|medo|ang[úu]stia|tenso|tens[ãa]o|irrit|m[áa]goa|culpa|l[áa]grima|sad|fear|panic|anger|grief|melancholy|tense|annoy|悲|怒|不安|恐怖)",
+    r"(?:triste|melancoli|p[âa]nico|raiva|rancor|medo|ang[úu]stia|tenso|tens[ãa]o|irrit|m[áa]goa|culpa|l[áa]grima|sad|fear|panic|anger|grief|melancholy|tense|annoy|悲|怒|不安|恐怖|难过|焦虑|恐惧|愤怒|失落)",
     re.IGNORECASE,
 )
 
@@ -285,6 +295,7 @@ def rapport_stage(rapport: float, lang: str = "pt") -> Tuple[str, str]:
         labels = {
             "en": "High Rapport",
             "ja": "高信頼・同調",
+            "zh": "高度默契",
             "pt": "Alta Sintonia",
         }
         return "high_rapport", labels.get(lc, labels["pt"])
@@ -292,6 +303,7 @@ def rapport_stage(rapport: float, lang: str = "pt") -> Tuple[str, str]:
         labels = {
             "en": "Established Trust",
             "ja": "信頼形成",
+            "zh": "稳固信任",
             "pt": "Confiança Estabelecida",
         }
         return "established_trust", labels.get(lc, labels["pt"])
@@ -299,12 +311,14 @@ def rapport_stage(rapport: float, lang: str = "pt") -> Tuple[str, str]:
         labels = {
             "en": "Active Engagement",
             "ja": "対話適応",
+            "zh": "积极磨合",
             "pt": "Engajamento Ativo",
         }
         return "active_engagement", labels.get(lc, labels["pt"])
     labels = {
         "en": "Initial Contact",
         "ja": "初期段階",
+        "zh": "初次接触",
         "pt": "Contato Inicial",
     }
     return "initial", labels.get(lc, labels["pt"])
@@ -785,18 +799,18 @@ def compute_mood_congruence_boost(
 
 def _qualitative_trust_label(trust: float, lc: str) -> str:
     if trust >= 0.70:
-        return {"en": "high trust", "ja": "高い信頼", "pt": "confiança alta"}.get(lc, "confiança alta")
+        return {"en": "high trust", "ja": "高い信頼", "zh": "高度信任", "pt": "confiança alta"}.get(lc, "confiança alta")
     if trust >= 0.40:
-        return {"en": "growing trust", "ja": "育ちつつある信頼", "pt": "confiança em construção"}.get(lc, "confiança em construção")
-    return {"en": "measured distance", "ja": "慎重な距離感", "pt": "reserva inicial"}.get(lc, "reserva inicial")
+        return {"en": "growing trust", "ja": "育ちつつある信頼", "zh": "逐步建立的信任", "pt": "confiança em construção"}.get(lc, "confiança em construção")
+    return {"en": "measured distance", "ja": "慎重な距離感", "zh": "克制的距离感", "pt": "reserva inicial"}.get(lc, "reserva inicial")
 
 
 def format_affect_prompt(state: Optional[Dict[str, Any]], lang: str = "pt") -> str:
-    """ZifaMem-hygienic trilingual affective directive: qualitative 3-turn trajectory, ZERO raw PAD/Rapport floats."""
+    """ZifaMem-hygienic multilingual affective directive: qualitative 3-turn trajectory, ZERO raw PAD/Rapport floats."""
     if not state:
         return ""
     lc = (lang or "pt").strip().lower()[:2]
-    if lc not in ("pt", "en", "ja"):
+    if lc not in ("pt", "en", "ja", "zh"):
         lc = "pt"
 
     p = float(state.get("pleasure", BASELINE_PLEASURE))
@@ -840,6 +854,18 @@ def format_affect_prompt(state: Optional[Dict[str, Any]], lang: str = "pt") -> s
         elif tsundere and not high_friction:
             cues.append("控えめな照れ: 親愛と理知的な落ち着きを同居させる（誇張禁止）")
         return f"[感情状態 — 推移]: {stage_lbl} | 推移: {traj_str} | {' | '.join(cues)}。"
+
+    if lc == "zh":
+        cues = []
+        if high_friction:
+            cues.append("残留摩擦: 保持干脆的克制距离，不立刻妥协原谅")
+        else:
+            cues.append(f"姿态: {trust_lbl}")
+        if empathy_mode:
+            cues.append("共情优先: 零调侃，保持沉稳务实的陪伴")
+        elif tsundere and not high_friction:
+            cues.append("克制害羞: 保留真诚温度与理性沉着（避免脸谱化傲娇）")
+        return f"[情感状态 — 轨迹]: {stage_lbl} | 趋势: {traj_str} | {' | '.join(cues)}。"
 
     cues = []
     if high_friction:

@@ -345,12 +345,13 @@ export const EN_UI_TEXT = {
     convLangLabel: 'Conversation Language (Dialogue, Voice & STT):',
     convLangDesc: 'Controls the language Makise Kurisu listens to, reasons with, and speaks.',
     langOptions: {
-      pt: 'Português (PT-BR) — Interface & Diálogo em Português',
+      pt: 'Português (PT-BR) — Interface & Dialogue in Portuguese',
       en: 'English (EN-US) — Interface & Dialogue in English',
       ja: '日本語 (JA-JP) — インターフェースと対話を日本語に設定',
+      zh: '简体中文 (ZH-CN · Beta) — Interface & Dialogue in Simplified Chinese',
     },
     canonicalJpTitle: 'Japanese Voice + Translated Subtitles',
-    canonicalJpDesc: 'When enabled in PT-BR or EN, Kurisu displays subtitles in your chosen language while speaking natural Japanese via Qwen3-TTS.',
+    canonicalJpDesc: 'When enabled in PT-BR, EN, or ZH-CN, Kurisu displays subtitles in your chosen language while speaking natural Japanese via Qwen3-TTS / Kokoro.',
     sectionHeaders: {
       cortex: {
         title: 'LLM Cortex & Credentials',

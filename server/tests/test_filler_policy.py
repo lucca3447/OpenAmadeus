@@ -107,6 +107,18 @@ class TestFillerPolicy(unittest.TestCase):
         self.assertEqual(events[3]["resolution"], "medium")
         self.assertIsNone(events[3]["filler_reason"])
 
+    def test_filler_lang_normalization_supports_zh(self):
+        self.assertEqual(filler_service.normalize_filler_lang("zh-CN"), "zh")
+        self.assertEqual(filler_service.normalize_filler_lang("zh"), "zh")
+        self.assertTrue(len(filler_service.FILLER_PHRASES["zh"]) >= 3)
+        k_zh = filler_service.build_timbre_key(
+            engine="kokoro", qwen_mode="remote", use_rvc=False, rvc_model="", voice="zf_xiaobei", lang="zh-CN"
+        )
+        k_pt = filler_service.build_timbre_key(
+            engine="kokoro", qwen_mode="remote", use_rvc=False, rvc_model="", voice="zf_xiaobei", lang="pt-BR"
+        )
+        self.assertNotEqual(k_zh, k_pt)
+
 
 if __name__ == "__main__":
     unittest.main()

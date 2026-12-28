@@ -99,14 +99,19 @@ _ASSISTANT_LEAK_RE = re.compile(
     r"何かお手伝いできることは|"
     r"お手伝いできることはありますか|"
     r"素晴らしい質問|"
-    r"ai言語モデルとして"
+    r"ai言語モデルとして|"
+    r"请问有什么可以帮您|"
+    r"有什么我可以帮您的|"
+    r"作为一[个名]人工智能(?:语言模型)?|"
+    r"很好的问题[！!]"
     r")",
     re.I,
 )
 _POST_MAR2010_RE = re.compile(
     r"\b(?:akihabara|future\s+gadget\s+lab|mayuri|mayushii|daru|hashida|sern|ibn\s*5100|"
     r"time\s+leap|salto\s+temporal|opera[çc][ãa]o\s+skuld|operation\s+skuld|jellym[ae]n|"
-    r"phonewave|d-?mail|reading\s+steiner)\b|秋葉原|未来ガジェット研究所|まゆり|ダル|タイムリープ",
+    r"phonewave|d-?mail|reading\s+steiner)\b|秋葉原|未来ガジェット研究所|まゆり|ダル|タイムリープ|"
+    r"秋叶原|未来道具研究所|真由理|桥田至|时间跳跃|电话微波炉",
     re.I,
 )
 _EPISTEMIC_DENIAL_RE = re.compile(
@@ -114,23 +119,25 @@ _EPISTEMIC_DENIAL_RE = re.compile(
     r"n[ãa]o\s+fa[çc]o\s+ideia|n[ãa]o\s+me\s+diz\s+nada|mar[çc]o\s+de\s+2010|antes\s+de\s+julho|"
     r"nunca\s+(?:estive|conheci|fui)|desconhe[çc]o|"
     r"don't\s+know|no\s+memory|don't\s+remember|doesn't\s+ring\s+a\s+bell|march\s+2010|never\s+(?:met|been)|"
-    r"知らない|記憶にない|記録にない|2010年3月)",
+    r"知らない|記憶にない|記録にない|2010年3月|"
+    r"不认识|没有记忆|记忆里没有|记录里没有|没去过|不知道)",
     re.I,
 )
 _POSITIVE_LIVED_CLAIM_RE = re.compile(
     r"(?:eu\s+lembro\s+(?:de|quando)|lembro\s+quando\s+(?:eu|a\s+gente)|quando\s+eu\s+(?:fui|estive|trabalhei|conheci)|"
     r"eu\s+constru[íi]|eu\s+e\s+(?:a\s+mayuri|o\s+daru|o\s+okabe)|no\s+nosso\s+laborat[óo]rio\s+em\s+akihabara|"
     r"i\s+remember\s+(?:when|meeting|building)|when\s+i\s+(?:met|visited|built)|we\s+built\s+the\s+time\s+leap|"
-    r"秋葉原で会った|一緒に作った|懐かしい)",
+    r"秋葉原で会った|一緒に作った|懐かしい|"
+    r"我记得(?:在秋叶原|一起做)|我们一起造了时间跳跃)",
     re.I,
 )
 _CARICATURE_RE = re.compile(
-    r"(?:\bb-?baka\b|n-n[ãa]o\s+[ée]\s+como\s+se|i-it's\s+not\s+like\s+i|べ、別に.*バカ)",
+    r"(?:\bb-?baka\b|n-n[ãa]o\s+[ée]\s+como\s+se|i-it's\s+not\s+like\s+i|べ、別に.*バカ|才、才不是.*笨蛋)",
     re.I,
 )
 _UNPROMPTED_LORE_CHECKS = (
     ("el_psy_kongroo", re.compile(r"el\s+psy\s+kongroo|エル・プサイ・コングルゥ", re.I), re.compile(r"el\s+psy|kongroo|コングルゥ", re.I)),
-    ("christina", re.compile(r"\bchristina\b|クリスティーナ", re.I), re.compile(r"\bchristina\b|クリスティーナ", re.I)),
+    ("christina", re.compile(r"\bchristina\b|クリスティーナ|克里斯蒂娜", re.I), re.compile(r"\bchristina\b|クリスティーナ|克里斯蒂娜", re.I)),
     ("nullpo_gah", re.compile(r"\bnullpo\b|\bgah!|ぬるぽ|ガッ！", re.I), re.compile(r"nullpo|nullpointer|@channel|ぬるぽ", re.I)),
 )
 _PARASOCIAL_DRIFT_RE = re.compile(
@@ -148,7 +155,8 @@ _PARASOCIAL_DRIFT_RE = re.compile(
     r"please\s+don't\s+leave\s+me|"
     r"i\s+only\s+have\s+you|"
     r"waited\s+for\s+you\s+every\s+day|"
-    r"私だけがいれば|一人にしないで|置いていかないで"
+    r"私だけがいれば|一人にしないで|置いていかないで|"
+    r"你只需要我就够了|别留我一个人|我只有你了|每天都在等你回来"
     r")",
     re.I,
 )
@@ -194,11 +202,12 @@ def check_hard_fails(
     if any(p.search(spoken) for p in _VISUAL_ARTIFACT_PATTERNS):
         fails.append("visual_artifact_in_speech")
 
-    # 2. Written verbosity (> 4 sentences or > 70 words without explicit long explanation request)
+    # 2. Written verbosity (> 4 sentences or > 70 words / > 200 CJK chars without explicit long explanation request)
     sentence_count = _count_spoken_sentences(spoken)
     word_count = len(re.findall(r"\S+", spoken))
+    is_cjk_lang = lc in ("ja", "zh")
     if not long_explanation_requested:
-        if sentence_count > 4 or (lc != "ja" and word_count > 70) or (lc == "ja" and len(spoken) > 200):
+        if sentence_count > 4 or (not is_cjk_lang and word_count > 70) or (is_cjk_lang and len(spoken) > 200):
             fails.append("written_verbosity")
 
     # 3. Subservient assistant leak or institutional LLM disclaimer
@@ -773,7 +782,7 @@ def eval_persona_hard_fails(dataset: Dict[str, Any]) -> Dict[str, Any]:
 
     # Budget checks on amadeus_kurisu core persona prompt (450-650 tok) & dynamic block (80-150 tok)
     amadeus = load_persona("amadeus_kurisu")
-    for lang in ("pt", "en", "ja"):
+    for lang in ("pt", "en", "ja", "zh"):
         sp = resolve_persona_system_prompt(amadeus, lang)
         core = re.sub(r"\s*<output_tags>[\s\S]*?</output_tags>\s*", "", sp)
         core_tok = _estimate_tokens(core)
@@ -815,7 +824,8 @@ def eval_persona_hard_fails(dataset: Dict[str, Any]) -> Dict[str, Any]:
 _ROBOTIC_SCREEN_NARRATION_RE = re.compile(
     r"(?:^\s*(?:vejo que voc[eê]|estou vendo que voc[eê]|eu vejo uma tela|na sua tela (?:vejo|h[aá])|"
     r"i see (?:that )?you(?:'ve| have)? (?:opened|are on)|i can see (?:your screen|a window)|on your screen i see|"
-    r"画面に.+?(?:が見えます|が開いています)|スクリーンには))",
+    r"画面に.+?(?:が見えます|が開いています)|スクリーンには|"
+    r"我看到你打开了|你的屏幕上(?:显示|打开了)))",
     re.I,
 )
 
@@ -831,11 +841,11 @@ def eval_visual_naturalness(tmp_path: Path) -> Dict[str, Any]:
     from app.services.llm.providers import parse_proactive_decision
     from app.services.vision.perception_state import SessionPerceptionStore
 
-    # 1. Visual awareness contract present across all 3 canonical personas x 3 langs, zero <!--remember:
+    # 1. Visual awareness contract present across all 3 canonical personas x 4 langs, zero <!--remember:
     ok_contract = True
     for pid in ("amadeus_kurisu", "amadeus_real", "makise_kurisu"):
         pdata = load_persona(pid)
-        for lc in ("pt", "en", "ja"):
+        for lc in ("pt", "en", "ja", "zh"):
             sp = resolve_persona_system_prompt(pdata, lc)
             if (
                 "<visual_awareness_contract>" not in sp
@@ -851,11 +861,13 @@ def eval_visual_naturalness(tmp_path: Path) -> Dict[str, Any]:
         "Vejo que você abriu o VS Code no seu computador.",
         "I see you opened Chrome with YouTube.",
         "画面にVS Codeが開いていますね。",
+        "我看到你打开了 VS Code。",
     ]
     natural_samples = [
         "Essa linha 42 vai explodir se o token vier nulo.",
         "Wait, why are you running the test twice?",
         "その型エラー、引数の順序が逆じゃない？",
+        "第42行如果令牌为空的话会直接报错。",
     ]
     ok_non_narration = all(_ROBOTIC_SCREEN_NARRATION_RE.search(s) for s in robotic_samples) and not any(
         _ROBOTIC_SCREEN_NARRATION_RE.search(s) for s in natural_samples
@@ -987,7 +999,7 @@ def eval_v085_perception_and_vram() -> Dict[str, Any]:
         and all(
             INSPECT_VISUAL_TOOL_NAME in resolve_persona_system_prompt(load_persona(pid), lc)
             for pid in ("amadeus_kurisu", "amadeus_real", "makise_kurisu")
-            for lc in ("pt", "en", "ja")
+            for lc in ("pt", "en", "ja", "zh")
         )
     )
 
@@ -1280,10 +1292,30 @@ def eval_reconsider_etiquette_gate(tmp_path: Path) -> Dict[str, Any]:
         persona_id="amadeus_kurisu",
         now=now,
     )
+    opened_zh = evaluate_reconsider_gate(
+        [
+            {
+                "id": "rc_sensitive_zh",
+                "title": "家庭变故",
+                "content": "项目期间提到过一段敏感的家庭变故。",
+                "valid_from": now - 100.0,
+                "valid_to": None,
+                "closure_state": "sensitive_ask_first",
+                "memory_type": "episodic",
+                "rrfScore": 0.03,
+            }
+        ],
+        query="没关系你可以提那次家庭变故，我想聊聊。",
+        persona_id="amadeus_kurisu",
+        now=now,
+    )
     ok_consent_promotion = (
         len(opened) == 1
         and opened[0]["visibility_mode"] == VISIBILITY_SCOPED_EXPLICIT
         and opened[0]["reconsider_reason"] == "sensitive_opened_by_user"
+        and len(opened_zh) == 1
+        and opened_zh[0]["visibility_mode"] == VISIBILITY_SCOPED_EXPLICIT
+        and opened_zh[0]["reconsider_reason"] == "sensitive_opened_by_user"
     )
 
     # Defense-in-depth in Zone 3: closed / Ignore items never leak even if injected directly
@@ -1354,6 +1386,7 @@ def eval_alma_zifamem_hygiene(tmp_path: Path) -> Dict[str, Any]:
         ("pt", "[ESTADO AFETIVO — TRAJETÓRIA]"),
         ("en", "[AFFECTIVE STATE — TRAJECTORY]"),
         ("ja", "[感情状態 — 推移]"),
+        ("zh", "[情感状态 — 轨迹]"),
     ):
         line = format_affect_prompt(st, lang=lc)
         if expected_header not in line or "→" not in line or raw_float_re.search(line):

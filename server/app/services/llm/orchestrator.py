@@ -442,9 +442,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         if camera_count:
             markers.append("[Visual(camera)]")
         if file_img_count:
-            markers.append("[Image]" if lang_code == "en" else ("[画像]" if lang_code == "ja" else "[Imagem]"))
+            markers.append(
+                "[Image]"
+                if lang_code == "en"
+                else ("[画像]" if lang_code == "ja" else ("[图片]" if lang_code == "zh" else "[Imagem]"))
+            )
         for att in processed_files:
-            prefix = "File" if lang_code == "en" else ("添付" if lang_code == "ja" else "Anexo")
+            prefix = (
+                "File"
+                if lang_code == "en"
+                else ("添付" if lang_code == "ja" else ("附件" if lang_code == "zh" else "Anexo"))
+            )
             markers.append(f"[{prefix}: {att['name']}]")
 
         return {
@@ -585,7 +593,15 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 base_msg = (
                     "Look at what I just shared with you."
                     if req_lang_code == "en"
-                    else ("今共有したものを見て。" if req_lang_code == "ja" else "Olhe o que acabei de compartilhar com você.")
+                    else (
+                        "今共有したものを見て。"
+                        if req_lang_code == "ja"
+                        else (
+                            "看看我刚发给你的内容。"
+                            if req_lang_code == "zh"
+                            else "Olhe o que acabei de compartilhar com você."
+                        )
+                    )
                 )
             effective_user_prompt = (
                 f"{base_msg}\n\n{visual_parts['prompt_suffix']}"

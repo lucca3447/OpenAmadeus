@@ -140,8 +140,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             {t.uiLangDesc}
           </p>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {(['pt', 'en', 'ja'] as AppLanguage[]).map((lCode) => {
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {(['pt', 'en', 'ja', 'zh'] as AppLanguage[]).map((lCode) => {
             const isSelected = currentUiLang === lCode;
             return (
               <button
@@ -176,8 +176,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             {t.convLangDesc}
           </p>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {(['pt', 'en', 'ja'] as AppLanguage[]).map((lCode) => {
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {(['pt', 'en', 'ja', 'zh'] as AppLanguage[]).map((lCode) => {
             const isSelected = currentConvLang === lCode;
             return (
               <button
@@ -549,6 +549,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               <option value="ja-JP-NanamiNeural">Nanami Neural (ja-JP)</option>
               <option value="ja-JP-AoiNeural">Aoi Neural (ja-JP)</option>
               <option value="en-US-JennyNeural">Jenny Neural (en-US)</option>
+              <option value="zh-CN-XiaoxiaoNeural">Xiaoxiao Neural (zh-CN)</option>
+              <option value="zh-CN-XiaoyiNeural">Xiaoyi Neural (zh-CN)</option>
             </select>
           </div>
         ) : (

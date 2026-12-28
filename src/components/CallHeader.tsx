@@ -77,7 +77,7 @@ interface CallHeaderProps {
   onDismissUpdate?: () => void;
 }
 
-const APP_LANG_CODES: AppLanguage[] = ['pt', 'en', 'ja'];
+const APP_LANG_CODES: AppLanguage[] = ['pt', 'en', 'ja', 'zh'];
 
 const LangSelectControl: React.FC<{
   badge: string;

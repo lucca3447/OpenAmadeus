@@ -121,8 +121,8 @@ def estimate_segment_max_tokens(seg_text: str, language: str = "Portuguese") -> 
     """Per-segment 12Hz codec token budget to stop missed-EOS hallucinations quickly."""
     clean = (seg_text or "").strip()
     norm_lang = (language or "Portuguese").strip().lower()
-    is_ja = norm_lang.startswith(("jap", "ja")) or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", clean))
-    if is_ja:
+    is_cjk = norm_lang.startswith(("jap", "ja", "chi", "zh")) or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", clean))
+    if is_cjk:
         return min(512, max(96, len(clean) * 6 + 48))
     return min(640, max(96, int(len(clean) * 2.2) + 48))
 
@@ -189,13 +189,15 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
     s = _strip_italic_stage_directions(s)
     s = re.sub(r'''[*_~`#"'«»]''', "", s)
     s = re.sub(r"[…‥]", "...", s)
-    is_pt = (language or "Portuguese").strip().lower().startswith("port") or (language or "").strip().lower().startswith("pt")
-    is_ja = (language or "").strip().lower().startswith("jap") or (language or "").strip().lower().startswith("ja") or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", s))
-    s = re.sub(r"[？?]+[！!]+[？！?!]*|[！!]+[？?]+[？！?!]*", "？" if is_ja else "?", s)
-    if is_pt and not is_ja:
+    norm_lang = (language or "Portuguese").strip().lower()
+    is_pt = norm_lang.startswith("port") or norm_lang.startswith("pt")
+    is_cjk = norm_lang.startswith(("jap", "ja", "chi", "zh")) or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", s))
+    is_zh = norm_lang.startswith(("chi", "zh")) and not bool(re.search(r"[\u3040-\u30ff]", s))
+    s = re.sub(r"[？?]+[！!]+[？！?!]*|[！!]+[？?]+[？！?!]*", "？" if is_cjk else "?", s)
+    if is_pt and not is_cjk:
         s = re.sub(r"!+", ".", s)
         s = re.sub(r"([.,])\s*\.", r"\1", s)
-    if not is_ja:
+    if not is_cjk:
         s = re.sub(
             r"(?i)\b(?:[u]+(?:\s*\.{2,}\s*|-|\s+)[u]+m|[u]+h+m*|[u]+(?:\s*\.{2,}\s*|-|\s+)uh|h+u*m+|e+r+)\b\s*[,;:.]*\s*",
             "",
@@ -209,15 +211,15 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
         return m.group(0)
 
     s = re.sub(r"\b([A-Za-zÀ-ÿ])(?:\s*\.{2,}\s*|-)([a-zà-ÿ]+)\b", _un_stutter, s)
-    if is_ja:
+    if is_cjk:
         s = re.sub(r"\s*\.{2,}\s*$", "。", s)
-        s = re.sub(r"\s*\.{2,}\s*", "、", s)
-        # Drop ASCII spaces inserted when multiple Japanese tags are joined
+        s = re.sub(r"\s*\.{2,}\s*", "，" if is_zh else "、", s)
+        # Drop ASCII spaces inserted when multiple CJK tags are joined
         s = re.sub(r"(?<=[\u3000-\u30ff\u4e00-\u9faf\uff01-\uff60])\s+(?=[\u3000-\u30ff\u4e00-\u9faf\uff01-\uff60])", "", s)
         s = re.sub(r"\s+", " ", s).strip()
         if not _has_speakable_text(s):
             return ""
-        tail_base = s.rstrip("」』）\"')］]")
+        tail_base = s.rstrip("」』）\"')］]”’》】")
         if tail_base and tail_base[-1] not in ".?!。？！":
             s += "。"
         return s
@@ -241,9 +243,9 @@ def sanitize_for_qwen(text: str, language: str = "Portuguese") -> str:
 
 
 def _split_ja_clauses(sentence: str, limit: int) -> list[str]:
-    if len(sentence) <= limit or "、" not in sentence:
+    if len(sentence) <= limit or not any(sep in sentence for sep in ("、", "，", "；")):
         return [sentence]
-    clauses = [c.strip() for c in re.findall(r"[^、]+(?:、|$)", sentence) if c.strip()]
+    clauses = [c.strip() for c in re.findall(r"[^、，；]+(?:[、，；]|$)", sentence) if c.strip()]
     packed: list[str] = []
     for clause in clauses:
         if packed and len(packed[-1]) + len(clause) <= limit:
@@ -266,18 +268,17 @@ def prepare_worker_segments(
     cleaned = sanitize_for_qwen(text, language=language)
     if not cleaned:
         return []
-    is_ja = (
-        (language or "").strip().lower().startswith("jap")
-        or (language or "").strip().lower().startswith("ja")
+    is_cjk = (
+        (language or "").strip().lower().startswith(("jap", "ja", "chi", "zh"))
         or bool(re.search(r"[\u3040-\u30ff\u4e00-\u9faf]", cleaned))
     )
-    # CJK carries ~2-3x more speech duration per character than PT/EN; cap JA passes at 70 chars
-    limit = max_single_pass_chars if max_single_pass_chars is not None else (70 if is_ja else 175)
+    # CJK carries ~2-3x more speech duration per character than PT/EN; cap CJK passes at 70 chars
+    limit = max_single_pass_chars if max_single_pass_chars is not None else (70 if is_cjk else 175)
     if len(cleaned) <= limit:
         return [cleaned]
 
-    if is_ja:
-        sentence_parts = [p.strip() for p in re.findall(r"[^。！？.?!]+(?:[。！？.?!]+[」』）\"')\]]*|$)", cleaned) if p.strip()]
+    if is_cjk:
+        sentence_parts = [p.strip() for p in re.findall(r"[^。！？.?!]+(?:[。！？.?!]+[」』）\"')\]”’》】]*|$)", cleaned) if p.strip()]
         raw_parts: list[str] = []
         for sp in sentence_parts:
             raw_parts.extend(_split_ja_clauses(sp, limit))
@@ -285,20 +286,20 @@ def prepare_worker_segments(
         raw_parts = [p.strip() for p in re.split(r"(?<=[.?!])\s+|(?<=[。！？])\s*", cleaned) if p.strip()]
 
     segments: list[str] = []
-    min_fragment = min(12 if is_ja else 25, max(1, limit // 2))
-    sep_len = 0 if is_ja else 1
+    min_fragment = min(12 if is_cjk else 25, max(1, limit // 2))
+    sep_len = 0 if is_cjk else 1
     for part in raw_parts:
-        if is_ja:
-            if part.endswith("、"):
+        if is_cjk:
+            if part.endswith(("、", "，", "；")):
                 part = part[:-1] + "。"
             else:
-                tail_base = part.rstrip("」』）\"')］]")
+                tail_base = part.rstrip("」』）\"')］]”’》】")
                 if tail_base and tail_base[-1] not in ".?!。？！":
                     part += "。"
         elif part[-1] not in ".?!":
             part += "."
         if segments and (len(segments[-1]) + sep_len + len(part) <= limit or len(part) < min_fragment):
-            segments[-1] = f"{segments[-1]}{part}" if is_ja else f"{segments[-1]} {part}"
+            segments[-1] = f"{segments[-1]}{part}" if is_cjk else f"{segments[-1]} {part}"
         else:
             segments.append(part)
     return segments or [cleaned]

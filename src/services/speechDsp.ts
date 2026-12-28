@@ -80,7 +80,7 @@ export function classifyFormantMouth(
   return { mouth: 'half', amplitude };
 }
 
-/** Normalizes text for natural-sounding speech synthesis across PT/EN/JA. */
+/** Normalizes text for natural-sounding speech synthesis across PT/EN/JA/ZH. */
 export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): string {
   let text = stripSpeechMarkdownAndBold(rawText);
 
@@ -88,6 +88,9 @@ export function normalizeForSpeech(rawText: string, lang: string = 'pt-BR'): str
   if (normLang.startsWith('ja')) {
     text = text.replace(/\bSteins;Gate\b/gi, 'シュタインズ・ゲート');
     text = text.replace(/@channel\b/gi, 'アットちゃんねる');
+  } else if (normLang.startsWith('zh')) {
+    text = text.replace(/\bSteins;Gate\b/gi, '命运石之门');
+    text = text.replace(/@channel\b/gi, 'at channel');
   } else if (normLang.startsWith('en')) {
     text = text.replace(/@channel\b/gi, 'at channel');
     text = text.replace(/\bSteins;Gate\b/gi, 'Steins Gate');

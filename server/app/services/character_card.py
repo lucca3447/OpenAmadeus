@@ -643,13 +643,13 @@ def card_json_to_persona(
     descriptions_map: Dict[str, str] = {}
     if isinstance(oa_ext.get("descriptions"), dict):
         for k, v in oa_ext["descriptions"].items():
-            if k in ("pt", "en", "ja") and isinstance(v, str) and v.strip():
+            if k in ("pt", "en", "ja", "zh") and isinstance(v, str) and v.strip():
                 descriptions_map[k] = _clean_text(v, 300)
 
     system_prompts_map: Dict[str, str] = {}
     if isinstance(oa_ext.get("systemPrompts"), dict):
         for k, v in oa_ext["systemPrompts"].items():
-            if k in ("pt", "en", "ja") and isinstance(v, str) and v.strip():
+            if k in ("pt", "en", "ja", "zh") and isinstance(v, str) and v.strip():
                 cleaned_sp = _clean_text(v, MAX_SYSTEM_PROMPT_CHARS)
                 if cleaned_sp:
                     if "<!--emotion:" not in cleaned_sp:
@@ -916,7 +916,7 @@ def _build_export_payloads(persona: Dict[str, Any], *, include_charx_asset: bool
     exported_sys_prompts: Dict[str, str] = {}
     if isinstance(raw_sys_prompts, dict):
         for k, v in raw_sys_prompts.items():
-            if k in ("pt", "en", "ja") and isinstance(v, str) and v.strip():
+            if k in ("pt", "en", "ja", "zh") and isinstance(v, str) and v.strip():
                 exported_sys_prompts[k] = _clean_text(v, MAX_SYSTEM_PROMPT_CHARS)
 
     oa_ext = {

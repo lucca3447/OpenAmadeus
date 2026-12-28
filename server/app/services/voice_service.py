@@ -189,9 +189,9 @@ def clean_text_for_tts(text: str, lang: str = "pt") -> str:
     clean_text = clean_speech_text(text)
     lc = (lang or "pt").strip().lower()[:2]
     is_pt = lc == "pt"
-    is_ja = lc == "ja"
+    is_cjk = lc in ("ja", "zh")
     # 1. Replace combined punctuation (?!, !?, ？!, ！?) with a single question mark
-    clean_text = re.sub(r"[?？]+[!！]+[!?？！]*|[!！]+[?？]+[!?？！]*", "？" if is_ja else "?", clean_text)
+    clean_text = re.sub(r"[?？]+[!！]+[!?？！]*|[!！]+[?？]+[!?？！]*", "？" if is_cjk else "?", clean_text)
     if is_pt:
         # 2. Replace exclamation marks with '.' to prevent glottal-stop syllable truncation in PT-BR
         clean_text = re.sub(r"!+", ".", clean_text)
@@ -216,8 +216,8 @@ def clean_text_for_tts(text: str, lang: str = "pt") -> str:
 
     clean_text = re.sub(r"\b([A-Za-zÀ-ÿ])(?:\s*\.{2,}\s*|-)([a-zà-ÿ]+)\b", _un_stutter, clean_text)
 
-    if is_ja:
-        # Preserve Japanese phrasing for qwen_worker.sanitize_for_qwen (converts ellipses to 。 / 、)
+    if is_cjk:
+        # Preserve CJK phrasing for qwen_worker.sanitize_for_qwen (converts ellipses to 。 / 、 / ，)
         clean_text = re.sub(r"\s+", " ", clean_text).strip()
         return clean_text if has_speakable_text(clean_text) else ""
 

@@ -62,7 +62,7 @@ export interface DesktopCompanionState {
   subtitle: string;
   interimTranscript: string;
   micError?: string | null;
-  uiLang: 'pt' | 'en' | 'ja';
+  uiLang: 'pt' | 'en' | 'ja' | 'zh';
   showEmotionHud: boolean;
   screenActive?: boolean;
   visionPaused?: boolean;

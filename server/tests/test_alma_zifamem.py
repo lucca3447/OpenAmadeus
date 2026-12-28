@@ -121,11 +121,12 @@ class TestAlmaAndZifaMem(unittest.TestCase):
         self.assertFalse(flattered["tsundereActive"])
         self.assertEqual(flattered["trajectory"][-1]["trigger"], "flattery_guarded")
 
-        # Prompt directives explicitly enforce dry reserve in pt/en/ja without any raw PAD floats
+        # Prompt directives explicitly enforce dry reserve in pt/en/ja/zh without any raw PAD floats
         for lang, marker in (
             ("pt", "Atrito residual"),
             ("en", "Residual friction"),
             ("ja", "摩擦残存"),
+            ("zh", "残留摩擦"),
         ):
             line = format_affect_prompt(flattered, lang=lang)
             self.assertIn(marker, line)
@@ -146,7 +147,11 @@ class TestAlmaAndZifaMem(unittest.TestCase):
             self.assertEqual([e["tone"] for e in st["trajectory"]], ["amused", "guarded", "mildly_defensive"])
             store.save_affect_state(st, persona_id="amadeus_kurisu")
 
-            persona = {"name": "Kurisu", "systemPrompt": "BASE_ZONE_1", "languageProfiles": {"pt": "PT", "en": "EN", "ja": "JA"}}
+            persona = {
+                "name": "Kurisu",
+                "systemPrompt": "BASE_ZONE_1",
+                "languageProfiles": {"pt": "PT", "en": "EN", "ja": "JA", "zh": "ZH"},
+            }
 
             class _NoopMCP:
                 def has_tools(self):
@@ -159,6 +164,7 @@ class TestAlmaAndZifaMem(unittest.TestCase):
                 ("pt", "[ESTADO AFETIVO — TRAJETÓRIA]:"),
                 ("en", "[AFFECTIVE STATE — TRAJECTORY]:"),
                 ("ja", "[感情状態 — 推移]:"),
+                ("zh", "[情感状态 — 轨迹]:"),
             ):
                 req = SimpleNamespace(lang=lang, canonicalVoice=False, personaId="amadeus_kurisu", enableSubtext=False)
                 z1 = build_system_prompt(req, persona, [], "teste", [], "", None, "", mem_store=store, mcp_reg=_NoopMCP())

@@ -13,12 +13,16 @@
 [![Docker](https://img.shields.io/badge/Docker-Optional_CPU-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
 <p align="center">
+  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文 (Beta)</a>
+</p>
+
+<p align="center">
   <img src="docs/brand/openamadeus-banner-crt.png" alt="OpenAmadeus — Analog CRT Identity" width="100%">
 </p>
 
 # OpenAmadeus Companion
 
-> **An open-source, non-commercial *Steins;Gate 0* fan tribute** that brings the **Amadeus System** to your desktop — a local-first, **trilingual (PT-BR / EN / JA)** voice-and-vision companion recreating **Makise Kurisu** with single-file ACID memory, emotional continuity, and a unified **0 GB neural VRAM** Avatar Studio.
+> **An open-source, non-commercial *Steins;Gate 0* fan tribute** that brings the **Amadeus System** to your desktop — a local-first, **multilingual (PT-BR / EN / JA / `zh-CN` Beta)** voice-and-vision companion recreating **Makise Kurisu** with single-file ACID memory, emotional continuity, and a unified **0 GB neural VRAM** Avatar Studio.
 
 <p align="center">
   <a href="https://www.openamadeus.tech/"><strong>openamadeus.tech</strong></a> &nbsp;·&nbsp;

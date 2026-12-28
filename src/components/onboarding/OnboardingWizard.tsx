@@ -194,8 +194,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           {step === 0 && (
             <div className="space-y-4">
               <p className="text-xs text-zinc-300 font-sans leading-relaxed">{t.step1Desc}</p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {(['pt', 'en', 'ja'] as AppLanguage[]).map((code) => (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(['pt', 'en', 'ja', 'zh'] as AppLanguage[]).map((code) => (
                   <button
                     key={code}
                     type="button"
@@ -209,7 +209,13 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                         : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
-                    {code === 'pt' ? 'Português (BR)' : code === 'en' ? 'English' : '日本語'}
+                    {code === 'pt'
+                      ? 'Português (BR)'
+                      : code === 'en'
+                        ? 'English'
+                        : code === 'ja'
+                          ? '日本語'
+                          : '简体中文 (Beta)'}
                   </button>
                 ))}
               </div>

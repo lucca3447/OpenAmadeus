@@ -348,9 +348,10 @@ export const JA_UI_TEXT = {
       pt: 'Português (PT-BR) — ポルトガル語（UI・対話）',
       en: 'English (EN-US) — 英語（UI・対話）',
       ja: '日本語 (JA-JP) — 日本語（UI・対話・原作ボイス）',
+      zh: '简体中文 (ZH-CN · Beta) — 簡体字中国語（UI・対話・音声）',
     },
     canonicalJpTitle: '日本語ボイス＋翻訳字幕',
-    canonicalJpDesc: 'PT-BRまたはEN選択時に有効化すると、字幕は選択言語で表示しつつ、音声はQwen3-TTSの自然な日本語で発話します。',
+    canonicalJpDesc: 'PT-BR・EN・ZH-CN選択時に有効化すると、字幕は選択言語で表示しつつ、音声はQwen3-TTS / Kokoroの自然な日本語で発話します。',
     sectionHeaders: {
       cortex: {
         title: 'LLM コルテックス・認証情報',

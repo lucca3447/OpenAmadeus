@@ -348,9 +348,10 @@ export const PT_UI_TEXT = {
       pt: 'Português (PT-BR) — Interface & Diálogo em Português',
       en: 'English (EN-US) — Interface & Dialogue in English',
       ja: '日本語 (JA-JP) — インターフェースと対話を日本語に設定',
+      zh: '简体中文 (ZH-CN · Beta) — Interface & Diálogo em Chinês Simplificado',
     },
     canonicalJpTitle: 'Voz em Japonês + Legenda Traduzida',
-    canonicalJpDesc: 'Quando ativo em PT-BR ou EN, a Kurisu exibe legendas no seu idioma e sintetiza a fala em Japonês pelo Qwen3-TTS.',
+    canonicalJpDesc: 'Quando ativo em PT-BR, EN ou ZH-CN, a Kurisu exibe legendas no seu idioma e sintetiza a fala em Japonês pelo Qwen3-TTS / Kokoro.',
     sectionHeaders: {
       cortex: {
         title: 'Córtex LLM & Credenciais',

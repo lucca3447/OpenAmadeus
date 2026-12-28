@@ -36,7 +36,8 @@ _SYCOPHANCY_RE = re.compile(
     r"(?:\b(?:voc[êe]\s+tem\s+toda\s+raz[ãa]o|concordo\s+plenamente|com\s+certeza\s+absoluta|"
     r"voc[êe]\s+est[áa]\s+sempre\s+cert[oa]|como\s+quiser|pe[çc]o\s+mil\s+desculpas|"
     r"you(?:'re|\s+are)\s+(?:absolutely|completely|totally)\s+right|i\s+completely\s+agree|"
-    r"whatever\s+you\s+say|i\s+am\s+so\s+sorry)\b|おっしゃる通り|完全に同意|仰る通り)",
+    r"whatever\s+you\s+say|i\s+am\s+so\s+sorry)\b|おっしゃる通り|完全に同意|仰る通り|"
+    r"你说得完全对|完全同意|您说得太对了|都听你的|非常抱歉)",
     re.IGNORECASE,
 )
 

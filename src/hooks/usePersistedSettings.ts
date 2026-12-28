@@ -583,7 +583,13 @@ export function usePersistedSettings({
 
   const getConvSpeakFallback = useCallback((): Partial<SpeakOptions> => {
     const defaultNeural =
-      convLang === 'en' ? 'en-US-JennyNeural' : convLang === 'ja' ? 'ja-JP-NanamiNeural' : 'pt-BR-FranciscaNeural';
+      convLang === 'en'
+        ? 'en-US-JennyNeural'
+        : convLang === 'ja'
+          ? 'ja-JP-NanamiNeural'
+          : convLang === 'zh'
+            ? 'zh-CN-XiaoxiaoNeural'
+            : 'pt-BR-FranciscaNeural';
     return {
       lang: getBcp47Lang(convLang),
       neuralVoice: voiceSettings.neuralVoice?.startsWith('ja-JP')
