@@ -83,6 +83,39 @@ class TestDesktopSensors(unittest.TestCase):
         self.assertIsNone(incognito["title"])
         self.assertIsNone(format_now_playing(incognito))
 
+    def test_smtc_script_uses_utf8_and_resilient_multisession_scan_and_timeout_grace(self):
+        import subprocess
+        import time
+        from app.services.sensors import media_sensor
+
+        self.assertIn("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8", media_sensor._WIN_SMTC_PS)
+        self.assertIn("GetSessions()", media_sensor._WIN_SMTC_PS)
+        self.assertIn("catch { continue }", media_sensor._WIN_SMTC_PS)
+
+        # Unicode/Japanese title preserved cleanly
+        jp = parse_smtc_output('{"status":"Playing","title":"色彩","artist":"Maaya Sakamoto","app":"Spotify.exe"}')
+        self.assertEqual(format_now_playing(jp), "色彩 — Maaya Sakamoto")
+
+        # Transient PowerShell timeout preserves a recent playing snapshot instead of flashing stopped
+        prev_snap = media_sensor._cached_snapshot
+        prev_at = media_sensor._cached_at
+        try:
+            media_sensor._cached_snapshot = jp
+            media_sensor._cached_at = time.monotonic() - 8.0
+            with patch.object(media_sensor.sys, "platform", "win32"), patch.object(
+                media_sensor.shutil, "which", return_value="powershell.exe"
+            ), patch.object(
+                media_sensor.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd="powershell.exe", timeout=4.5),
+            ):
+                res = media_sensor.query_media_context(force_refresh=True)
+            self.assertEqual(res["status"], "playing")
+            self.assertEqual(res["title"], "色彩")
+        finally:
+            media_sensor._cached_snapshot = prev_snap
+            media_sensor._cached_at = prev_at
+
     def test_sensors_context_and_release_vram_endpoints(self):
         client = TestClient(app)
         fake_game = {"supported": True, "active": True, "state": "d3d_fullscreen", "stateCode": 3}

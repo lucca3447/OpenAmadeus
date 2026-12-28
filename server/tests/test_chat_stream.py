@@ -388,7 +388,12 @@ class TestChatStream(unittest.TestCase):
         self.assertEqual(len(captured_bodies), 1)
         body = captured_bodies[0]
         gen_cfg = body["generationConfig"]
-        self.assertNotIn("thinkingConfig", gen_cfg)
+        tc = gen_cfg.get("thinkingConfig") or {}
+        self.assertNotIn("thinkingBudget", tc)
+        self.assertNotIn("thinkingLevel", tc)
+        if tc:
+            inc = tc.get("includeThoughts") if "includeThoughts" in tc else tc.get("include_thoughts")
+            self.assertIs(inc, False)
         self.assertIn("temperature", gen_cfg)
         self.assertIn("maxOutputTokens", gen_cfg)
         self.assertTrue(body["contents"][-1]["parts"][0]["text"])
@@ -494,6 +499,60 @@ class TestChatStream(unittest.TestCase):
         saved = [m for m in memory_store.get_session_messages(req["sessionId"]) if m["sender"] == "amadeus"]
         self.assertEqual(len(saved), 1)
         self.assertNotIn("secreto", saved[0]["content"])
+
+    def test_gemini_reasoning_off_sends_include_thoughts_false_and_downgrades_on_400(self):
+        from app.services.llm.gemini import clear_gemini_model_cache
+
+        captured_bodies = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    },
+                )
+            body_obj = json.loads(request.content.decode("utf-8"))
+            captured_bodies.append(body_obj)
+            if len(captured_bodies) == 1:
+                return httpx.Response(
+                    400,
+                    json={"error": {"message": "Unknown name \"includeThoughts\": Cannot find field."}},
+                )
+            chunks = [
+                {"candidates": [{"content": {"parts": [{"text": "Pensamento ignorado.", "thought": True}]}}]},
+                {"candidates": [{"content": {"parts": [{"text": "<!--emotion:neutral--> Resposta sem vazamento."}]}}]},
+            ]
+            raw = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode("utf-8")
+            return httpx.Response(200, content=raw)
+
+        def factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+        clear_gemini_model_cache()
+        orch_module._model_cache.clear()
+        req = self.payload(
+            apiKey="AIza_test_gemini_off_0006",
+            selectedModel="gemini-flash-latest",
+            enableReasoning=False,
+            reasoningLevel="off",
+        )
+        with patch.object(orch_module.httpx, "AsyncClient", factory):
+            ev = read_events(self.client, req)
+
+        self.assertEqual(len(captured_bodies), 2)
+        tc0 = captured_bodies[0]["generationConfig"]["thinkingConfig"]
+        inc0 = tc0.get("includeThoughts") if "includeThoughts" in tc0 else tc0.get("include_thoughts")
+        self.assertIs(inc0, False)
+        self.assertNotIn("thinkingConfig", captured_bodies[1]["generationConfig"])
+        self.assertFalse(any(e.get("event") == "thinking" for e in ev))
+        done = next(e for e in ev if e.get("event") == "done")["response"]
+        self.assertEqual(done["response"], "Resposta sem vazamento.")
+        self.assertIsNone(done.get("thinking"))
 
     def test_inline_think_tag_stream_isolated_from_tts_and_db(self):
         body = sse(

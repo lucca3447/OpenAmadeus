@@ -1,7 +1,7 @@
 import re
 from typing import Optional, Tuple
 from app.schemas.chat import LearnedMemoryInfo
-from app.services.llm.sentence_stream import strip_italic_stage_directions
+from app.services.llm.sentence_stream import strip_italic_stage_directions, strip_thinking_blocks
 
 
 VALID_EMOTIONS = [
@@ -71,26 +71,22 @@ def is_scratchpad_or_reasoning(text: Optional[str]) -> bool:
 
 def strip_thinking_tags(raw: Optional[str]) -> str:
     """
-    Strips internal chain-of-thought blocks such as:
-    - <think>...</think>
-    - <thought>...</thought>
-    - <reasoning>...</reasoning>
-    - <reflection>...</reflection>
-    - <scratchpad>...</scratchpad>
-    - Unclosed thinking tags (when generation finishes inside thought)
-    - Markdown thought headers like **Thinking Process:**
-    - Rejects pure scratchpads/planning text
+    Strips internal chain-of-thought blocks (XML, native Gemini/Gemma tokens, and anchored plain-text preambles),
+    leaked <call:...> tool syntax, and rejects pure scratchpads/planning text.
     """
     if not raw:
         return ""
-    text = raw
-    text = re.sub(r"(?is)<(think|thought|reasoning|reflection|internal|scratchpad)>.*?</\1>", "", text)
-    text = re.sub(r"(?is)<(think|thought|reasoning|reflection|internal|scratchpad)>.*$", "", text)
+    text = strip_thinking_blocks(raw)
     text = re.sub(r"(?is)<call:[^\s{<>]+\s*\{[\s\S]*?\}\s*(?:>|(?:</call>))?", " ", text)
     text = re.sub(r"(?is)<call:[\s\S]*$", "", text)
-    text = re.sub(r"(?is)\*{0,2}(?:thinking(?:\s+process)?|racioc[íi]nio|pensamento|思考过程|推理过程):\*{0,2}.*?\n\n", "", text)
 
+    # If a scratchpad preamble precedes <!--emotion:...-->, recover the spoken reply from the directive onward
     if is_scratchpad_or_reasoning(text):
+        emo_m = re.search(r"(?is)<!--\s*emotion\s*:", text)
+        if emo_m and emo_m.start() > 0:
+            candidate = text[emo_m.start() :].strip()
+            if candidate and not is_scratchpad_or_reasoning(candidate):
+                return candidate
         return ""
 
     return text.strip()

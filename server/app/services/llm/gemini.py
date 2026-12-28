@@ -76,6 +76,8 @@ def classify_param_400_error(code: int, message: str) -> Optional[str]:
         return "thinking_level"
     if any(tok in low for tok in ("thinkingbudget", "thinking_budget", "thinking budget")):
         return "thinking_budget"
+    if any(tok in low for tok in ("includethoughts", "include_thoughts", "include thoughts")):
+        return "thinking"
     if any(tok in low for tok in ("reasoning_effort", "reasoning effort", "include_reasoning")):
         return "reasoning_effort"
     if any(tok in low for tok in ("thinkingconfig", "thinking_config", "thinking is not", "think")):
@@ -260,6 +262,9 @@ def is_gemini_retryable_400(code: int, message: str) -> bool:
             "is not found",
             "thinkingconfig",
             "thinking_config",
+            "includethoughts",
+            "include_thoughts",
+            "include thoughts",
             "thinking_budget",
             "thinking budget",
             "thinkinglevel",

@@ -102,9 +102,17 @@ export function stripThinkingTagsText(
 ): string {
   if (!rawText) return '';
   let text = rawText;
+  text = text.replace(/<\|channel>\s*thought\b[\s\S]*?<channel\|>/gi, '');
+  text = text.replace(/<\|thought\|>[\s\S]*?<\|\/thought\|>/gi, '');
   text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi, '');
-  text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)(?:\s[^>]*)?>[\s\S]*$/gi, '');
-  text = text.replace(/\*{0,2}(?:thinking(?:\s+process)?|racioc[íi]nio|pensamento):\*{0,2}[\s\S]*?\n\n/gi, '');
+  text = text.replace(/<(think|thought|reasoning|reflection|internal|scratchpad)(?:\s[^>]*)?>[\s\S]*?(?=<!--\s*emotion\s*:|$)/gi, '');
+  text = text.replace(/^[\s\S]*?<\/(?:think|thought|reasoning|reflection|internal|scratchpad)\s*>/i, (match) =>
+    /<!--\s*emotion\s*:/i.test(match) ? match : ''
+  );
+  text = text.replace(
+    /^\s*(?:thought[ \t]*\r?\n|\*{0,2}(?:thinking(?:\s+process)?|thought(?:\s+process)?|reasoning|racioc[íi]nio|pensamento|思考过程|推理过程)\s*:\*{0,2}[ \t]*\r?\n?|\[(?:SUBTEXTO INTERNO|PRIVATE SUBTEXT BEAT|内部サブテキスト|私密潜台词)\]\s*:[ \t]*)[\s\S]*?(?=<!--\s*(?:emotion|ja)\s*:|\r?\n[ \t]*\r?\n|$)/i,
+    ''
+  );
   if (isScratchpadFn && isScratchpadFn(text)) {
     return '';
   }

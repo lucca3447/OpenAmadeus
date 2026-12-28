@@ -109,7 +109,7 @@ class TestAmadeusBackend(unittest.TestCase):
         data = res.json()
         self.assertIn("Olá", data.get("response", ""))
         self.assertEqual(data.get("emotion"), "smile")
-        self.assertEqual(data.get("model"), "Simulador Local (ChromaDB + SQLite)")
+        self.assertEqual(data.get("model"), "Simulador Local (sqlite-vec + SQLite)")
         self.assertTrue(bool(data.get("sessionId")))
 
     def test_06_chat_offline_simulator_easter_egg(self):

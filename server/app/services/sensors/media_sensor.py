@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -13,26 +14,40 @@ from typing import Any, Dict, Optional
 
 from app.services.vision.privacy import is_sensitive_window_title
 
+logger = logging.getLogger(__name__)
+
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _CACHE_TTL_SEC = 5.0
+_TIMEOUT_GRACE_SEC = 30.0
+_WIN_SMTC_TIMEOUT_SEC = 4.5
 _cache_lock = threading.Lock()
 _cached_at = 0.0
 _cached_snapshot: Optional[Dict[str, Any]] = None
 
 _WIN_SMTC_PS = (
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"
+    "$OutputEncoding = [System.Text.Encoding]::UTF8;"
     "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
     "[void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime];"
     "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0];"
     "$op = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync();"
     "$mgr = $asTask.MakeGenericMethod([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]).Invoke($null, @($op)).GetAwaiter().GetResult();"
-    "$s = $mgr.GetCurrentSession();"
-    "if ($s) {"
-    "  $pOp = $s.TryGetMediaPropertiesAsync();"
-    "  $p = $asTask.MakeGenericMethod([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]).Invoke($null, @($pOp)).GetAwaiter().GetResult();"
-    "  $st = $s.GetPlaybackInfo().PlaybackStatus.ToString();"
-    "  $out = @{ status=$st; title=$p.Title; artist=$p.Artist; album=$p.AlbumTitle; app=$s.SourceAppUserModelId };"
-    "  Write-Output ($out | ConvertTo-Json -Compress)"
-    "} else { Write-Output '{}' }"
+    "$readProps = { param($sess) $pOp = $sess.TryGetMediaPropertiesAsync(); $p = $asTask.MakeGenericMethod([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]).Invoke($null, @($pOp)).GetAwaiter().GetResult(); $st = $sess.GetPlaybackInfo().PlaybackStatus.ToString(); @{ status=$st; title=$p.Title; artist=$p.Artist; album=$p.AlbumTitle; app=$sess.SourceAppUserModelId } };"
+    "$chosen = $null;"
+    "try { $sessions = $mgr.GetSessions() } catch { $sessions = @() };"
+    "foreach ($sess in $sessions) {"
+    "  try {"
+    "    $info = & $readProps $sess;"
+    "    if ($info.status -eq 'Playing' -and -not [string]::IsNullOrWhiteSpace($info.title)) { $chosen = $info; break }"
+    "  } catch { continue }"
+    "}"
+    "if (-not $chosen) {"
+    "  try {"
+    "    $cur = $mgr.GetCurrentSession();"
+    "    if ($cur) { $chosen = & $readProps $cur }"
+    "  } catch { $chosen = $null }"
+    "}"
+    "if ($chosen) { Write-Output ($chosen | ConvertTo-Json -Compress) } else { Write-Output '{}' }"
 )
 
 
@@ -173,7 +188,7 @@ def format_now_playing(snap: Optional[Dict[str, Any]], max_chars: int = 160) -> 
     return label[:max_chars]
 
 
-def _query_windows_smtc() -> Dict[str, Any]:
+def _query_windows_smtc() -> Optional[Dict[str, Any]]:
     ps = shutil.which("powershell.exe") or shutil.which("powershell")
     if not ps:
         return _build_snapshot(supported=False, source="none")
@@ -185,13 +200,18 @@ def _query_windows_smtc() -> Dict[str, Any]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=2.5,
+            timeout=_WIN_SMTC_TIMEOUT_SEC,
             creationflags=creationflags,
         )
         if proc.returncode != 0:
+            logger.debug("[MediaSensor] SMTC PowerShell exited rc=%s: %s", proc.returncode, (proc.stderr or "")[:180])
             return _build_snapshot(supported=True, source="smtc")
         return parse_smtc_output(proc.stdout)
-    except Exception:
+    except subprocess.TimeoutExpired:
+        logger.debug("[MediaSensor] SMTC PowerShell timed out after %.1fs", _WIN_SMTC_TIMEOUT_SEC)
+        return None
+    except Exception as exc:
+        logger.debug("[MediaSensor] SMTC query failed: %s", exc)
         return _build_snapshot(supported=True, source="smtc")
 
 
@@ -261,6 +281,16 @@ def query_media_context(*, force_refresh: bool = False) -> Dict[str, Any]:
 
     if sys.platform == "win32":
         snap = _query_windows_smtc()
+        if snap is None:
+            # Preserve a recent playing snapshot across a single transient PowerShell timeout
+            with _cache_lock:
+                if (
+                    _cached_snapshot is not None
+                    and _cached_snapshot.get("status") == "playing"
+                    and (time.monotonic() - _cached_at) < _TIMEOUT_GRACE_SEC
+                ):
+                    return dict(_cached_snapshot)
+            snap = _build_snapshot(supported=True, source="smtc")
     elif sys.platform == "darwin":
         snap = _query_macos_media_control()
     elif sys.platform.startswith("linux"):

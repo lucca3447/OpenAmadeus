@@ -303,7 +303,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
         {!isGamePaused && nowPlaying && (
           <span
             title={nowPlaying}
-            className="hidden min-[1900px]:inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-[130px]"
+            className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-[125px] 2xl:max-w-[175px]"
           >
             <Music className="w-3 h-3 text-orange-400 shrink-0" />
             <span className="truncate">{nowPlaying}</span>
@@ -767,11 +767,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
                   (backendState ?? (backendHealth ? 'online' : 'offline')) === 'online' && Boolean(backendHealth);
                 const showNowPlayingInMenu = !isGamePaused && Boolean(nowPlaying);
                 if (!isGamePaused && !showNowPlayingInMenu && !isBackendOnline) return null;
-                const rowVisibility = showNowPlayingInMenu
-                  ? ''
-                  : isGamePaused && !isBackendOnline
-                    ? 'xl:hidden'
-                    : '2xl:hidden';
+                const rowVisibility = isBackendOnline ? '2xl:hidden' : 'xl:hidden';
                 return (
                   <div className={`${rowVisibility} flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-900/35`}>
                     {isGamePaused && (
@@ -792,7 +788,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
                     {showNowPlayingInMenu && nowPlaying && (
                       <span
                         title={nowPlaying}
-                        className="min-[1900px]:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-full min-w-0"
+                        className="xl:hidden inline-flex items-center gap-1.5 px-2 py-1 rounded bg-zinc-900/90 border border-amber-500/35 text-amber-200 text-[10px] font-mono max-w-full min-w-0"
                       >
                         <Music className="w-3 h-3 text-orange-400 shrink-0" />
                         <span className="truncate">{nowPlaying}</span>

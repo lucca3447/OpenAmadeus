@@ -117,6 +117,82 @@ class TestCameraTelemetryV085(unittest.TestCase):
         self.assertTrue(gate.json()["attentionGate"]["suppressed"])
         self.assertEqual(gate.json()["attentionGate"]["suppressReason"], "pomodoro_focus")
 
+    def test_05_on_demand_jpeg_works_without_preview_and_absence_hysteresis(self) -> None:
+        import io
+        import numpy as np
+        from PIL import Image
+        from app.services.vision.camera_worker import CAMERA_ABSENCE_MISS_FRAMES
+
+        w = CameraTelemetryWorker()
+        w._enabled = True
+        w._preview_enabled = False
+        w._latest_bgr = np.zeros((480, 640, 3), dtype=np.uint8)
+
+        # Preview remains strictly blocked when preview_enabled=False
+        self.assertIsNone(w.get_preview_jpeg_bytes())
+
+        # On-demand JPEG encodes 640x480 from RAM BGR even with preview disabled
+        jpeg = w.get_latest_jpeg_bytes()
+        self.assertIsNotNone(jpeg)
+        assert jpeg is not None
+        with Image.open(io.BytesIO(jpeg)) as im:
+            self.assertEqual(im.size, (640, 480))
+
+        # Absence hysteresis: 1..N-1 misses keep presence=True; Nth miss flips to away
+        world_state_buffer.update_camera_telemetry(active=True, presence=True, posture="upright")
+        for _ in range(CAMERA_ABSENCE_MISS_FRAMES - 1):
+            self.assertFalse(w._handle_face_miss())
+            self.assertTrue(world_state_buffer.get_camera_telemetry()["presence"])
+        self.assertTrue(w._handle_face_miss())
+        self.assertFalse(world_state_buffer.get_camera_telemetry()["presence"])
+        self.assertEqual(world_state_buffer.get_camera_telemetry()["posture"], "away")
+
+        w.stop()
+        self.assertIsNone(w.get_latest_jpeg_bytes())
+
+    def test_06_orchestrator_auto_attach_respects_screen_exclusive_and_consent(self) -> None:
+        from app.schemas.chat import ChatRequest, VisionRequestConfig
+        from app.services.llm.orchestrator import LLMOrchestrator
+        from app.services.vision.screen_worker import screen_perception_worker
+
+        orch = LLMOrchestrator()
+        fake_jpeg = b"\xff\xd8\xff\xe0camframe"
+
+        with (
+            patch.object(camera_telemetry_worker, "_enabled", True),
+            patch.object(camera_telemetry_worker, "_paused", False),
+            patch.object(camera_telemetry_worker, "get_latest_jpeg_bytes", return_value=fake_jpeg),
+            patch.object(screen_perception_worker, "_enabled", True),
+        ):
+            # Screen-exclusive forceVisualRefresh with screen active must NOT attach webcam photo
+            req_screen = ChatRequest(
+                message="olha esse erro na tela",
+                sessionId="s_cam_scope",
+                forceVisualRefresh=True,
+                visionConfig=VisionRequestConfig(mode="auto", cloudConsentGranted=True),
+            )
+            p_screen = orch._evaluate_perception(req_screen)
+            self.assertEqual(len(p_screen["kept_images"]), 0)
+
+            # Explicit camera request WITH cloud consent attaches on-demand camera frame
+            req_cam = ChatRequest(
+                message="o que estou segurando na câmera?",
+                sessionId="s_cam_scope",
+                visionConfig=VisionRequestConfig(mode="auto", cloudConsentGranted=True),
+            )
+            p_cam = orch._evaluate_perception(req_cam)
+            self.assertEqual(len(p_cam["kept_images"]), 1)
+            self.assertEqual(p_cam["kept_images"][0].source, "camera")
+
+            # Explicit camera request WITHOUT cloud consent in cloud mode must NOT attach pixels
+            req_no_consent = ChatRequest(
+                message="o que estou segurando na câmera?",
+                sessionId="s_cam_scope",
+                visionConfig=VisionRequestConfig(mode="auto", cloudConsentGranted=False),
+            )
+            p_no = orch._evaluate_perception(req_no_consent)
+            self.assertEqual(len(p_no["kept_images"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

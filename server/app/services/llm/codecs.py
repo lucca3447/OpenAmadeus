@@ -759,13 +759,19 @@ def _build_genai_config(
     eff_level = resolve_reasoning_level(request_level=reasoning_level, enable_reasoning=enable_reasoning)
     low_model = (model or "").lower()
     compat = get_model_param_compat(provider, low_model)
-    want_thoughts = bool(
+    allow_thinking_cfg = bool(
         not omit_thinking_override
         and not compat.get("omit_thinking_config")
-        and eff_level in ("low", "medium", "high")
         and low_model
+        and (
+            re.search(r"gemini-(?:2\.5|3(?:\.\d+)?)", low_model)
+            or ("gemini-" in low_model and "latest" in low_model)
+        )
+    )
+    want_thoughts = bool(
+        allow_thinking_cfg
+        and eff_level in ("low", "medium", "high")
         and "latest" not in low_model
-        and re.search(r"gemini-(?:2\.5|3(?:\.\d+)?)", low_model)
     )
     thinking_cfg = None
     active_thinking_level: Optional[str] = None
@@ -776,13 +782,15 @@ def _build_genai_config(
         tc_kwargs: Dict[str, Any] = {
             "thinking_budget": tc.get("thinkingBudget"),
             "thinking_level": active_thinking_level,
+            "include_thoughts": True if want_thoughts else False,
         }
-        if want_thoughts:
-            tc_kwargs["include_thoughts"] = True
         thinking_cfg = genai_types.ThinkingConfig(**tc_kwargs)
         has_thinking_cfg = True
     elif want_thoughts:
         thinking_cfg = genai_types.ThinkingConfig(include_thoughts=True)
+        has_thinking_cfg = True
+    elif allow_thinking_cfg:
+        thinking_cfg = genai_types.ThinkingConfig(include_thoughts=False)
         has_thinking_cfg = True
 
     sdk_tools: Optional[List[genai_types.Tool]] = None
@@ -1067,7 +1075,8 @@ async def gemini_stream_turn(
         if thought:
             # Keep started=False so thinking-only streams still trigger candidate fallback/retry.
             saw_thought = True
-            yield ("thought", thought)
+            if normalize_reasoning_level(reasoning_level) != "off":
+                yield ("thought", thought)
         if calls:
             started = True
             for c in calls:
