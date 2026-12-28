@@ -257,11 +257,20 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
         flags_6gb = build_llamacpp_server_flags("Qwen3.5-4B", cpu_vision_active=True, vram_tier="6gb")
         for expected in RECOMMENDED_KV_CACHE_FLAGS:
             self.assertIn(expected, flags_6gb)
+        self.assertIn("--cache-reuse", RECOMMENDED_KV_CACHE_FLAGS)
+        self.assertEqual(RECOMMENDED_KV_CACHE_FLAGS[RECOMMENDED_KV_CACHE_FLAGS.index("--cache-reuse") + 1], "256")
+        self.assertIn("-np", flags_6gb)
+        self.assertEqual(flags_6gb[flags_6gb.index("-np") + 1], "1")
         self.assertIn("--no-mmproj", flags_6gb)
         self.assertIn("q8_0", flags_6gb)
 
+        flags_8gb = build_llamacpp_server_flags("Qwen3.5-4B", cpu_vision_active=True, vram_tier="8gb")
+        self.assertIn("-np", flags_8gb)
+        self.assertEqual(flags_8gb[flags_8gb.index("-np") + 1], "1")
+
         flags_16gb_vlm = build_llamacpp_server_flags("Qwen3.5-9B", cpu_vision_active=False, vram_tier="16gb_plus")
         self.assertNotIn("--no-mmproj", flags_16gb_vlm)
+        self.assertNotIn("-np", flags_16gb_vlm)
         self.assertIn("f16", flags_16gb_vlm)
 
         guard = build_llamacpp_launch_guard("qwen3.5-4b", cpu_vision_active=True, vram_tier="6gb", env=orig_env)
@@ -359,6 +368,14 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
                 res = await update_vram_profile(VramProfileUpdateRequest(profile=prof))
                 self.assertTrue(res["ok"])
                 self.assertEqual(res["vram"]["profile_requested"], prof)
+
+            # /api/health exposes activeSubprofile alongside legacy vramProfile
+            from app.api.v1.endpoints.health import health as health_endpoint
+
+            await update_vram_profile(VramProfileUpdateRequest(profile="e1_a"))
+            h_body = health_endpoint()
+            self.assertEqual(h_body["vramProfile"], "balanced_8gb")
+            self.assertEqual(h_body["activeSubprofile"], "E1-A")
 
 
 if __name__ == "__main__":

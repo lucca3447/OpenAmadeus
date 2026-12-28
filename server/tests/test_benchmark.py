@@ -37,6 +37,7 @@ class TestBenchmarkSuite(unittest.TestCase):
         self.assertIn("vectorCount", checks["health"])
         self.assertIn("hardware_envelope", checks["health"])
         self.assertIn("effective_profile", checks["health"])
+        self.assertIn("active_subprofile", checks["health"])
         self.assertTrue(checks["rag"]["isolated"])
         self.assertGreaterEqual(checks["rag"]["hit_rate"], 0.85)
         self.assertTrue(checks["voice_ws_duplex"]["busy_after_pcm"])
@@ -97,6 +98,31 @@ class TestBenchmarkSuite(unittest.TestCase):
         self.assertFalse(bad["pass"])
         self.assertEqual(bad["kv_reprocess_count"], 1)
 
+        # 5. llama-server 1.1.1-dev task.n_tokens + cached n_tokens (ANSI colored, Zone 1 preserved across Zone 3 turns)
+        v111_clean = (
+            "\x1b[32m0.19.659 I slot operator(): id 0 | task 0 | new prompt, n_ctx_slot = 8192, task.n_tokens = 3372\x1b[0m\n"
+            "0.19.660 I slot operator(): id 0 | task 0 | cached n_tokens = 0, memory_seq_rm [0, end)\n"
+            "0.20.931 I slot operator(): id 0 | task 0 | cached n_tokens = 2048, memory_seq_rm [2048, end)\n"
+            "0.54.659 I slot operator(): id 0 | task 100 | new prompt, n_ctx_slot = 8192, task.n_tokens = 3551\n"
+            "0.54.678 I slot operator(): id 0 | task 100 | cached n_tokens = 2675, memory_seq_rm [2675, end)\n"
+            "1.29.821 I slot operator(): id 0 | task 200 | new prompt, n_ctx_slot = 8192, task.n_tokens = 3832\n"
+            "1.29.826 I slot operator(): id 0 | task 200 | cached n_tokens = 2806, memory_seq_rm [2806, end)\n"
+        )
+        v111_ok = bench.parse_llamacpp_log(v111_clean)
+        self.assertTrue(v111_ok["pass"])
+        self.assertEqual(v111_ok["turns_with_kv_stats"], 2)
+        self.assertEqual(v111_ok["zone1_baseline_tokens"], 2675)
+        self.assertGreaterEqual(v111_ok["zone1_prefix_reuse_ratio"], 0.95)
+
+        # 6. llama-server 1.1.1-dev with mid-session KV cache eviction -> Zone 1 reuse drops below 0.95
+        v111_evicted = v111_clean + (
+            "2.05.000 I slot operator(): id 0 | task 300 | new prompt, n_ctx_slot = 8192, task.n_tokens = 3900\n"
+            "2.05.004 I slot operator(): id 0 | task 300 | cached n_tokens = 3, memory_seq_rm [3, end)\n"
+        )
+        v111_bad = bench.parse_llamacpp_log(v111_evicted)
+        self.assertFalse(v111_bad["pass"])
+        self.assertLess(v111_bad["zone1_prefix_reuse_ratio"], 0.95)
+
     def test_05_gpu_delta_and_hardware_gates(self):
         before = {"available": True, "name": "RTX 3050", "vram_used_mb": 900, "shared_gpu_mb": 120.0}
         after_ok = {"available": True, "name": "RTX 3050", "vram_used_mb": 4200, "shared_gpu_mb": 120.0}
@@ -115,7 +141,17 @@ class TestBenchmarkSuite(unittest.TestCase):
             "csr_ppr_ms": {"pass": True, "latency_ms": {"p95": 11.2}},
             "rag": {"pass": True, "hit_rate": 1.0},
         }
+        d_jitter_ok = bench.compute_gpu_memory_delta(
+            before,
+            {"available": True, "name": "RTX 3050", "vram_used_mb": 4200, "shared_gpu_mb": 120.9},
+        )
+        d_jitter_fail = bench.compute_gpu_memory_delta(
+            before,
+            {"available": True, "name": "RTX 3050", "vram_used_mb": 4200, "shared_gpu_mb": 122.5},
+        )
         self.assertTrue(bench.evaluate_hardware_gate("t1", checks=checks_ok, gpu_delta=d_ok)["pass"])
+        self.assertTrue(bench.evaluate_hardware_gate("t1", checks=checks_ok, gpu_delta=d_jitter_ok)["pass"])
+        self.assertFalse(bench.evaluate_hardware_gate("t1", checks=checks_ok, gpu_delta=d_jitter_fail)["pass"])
         self.assertFalse(bench.evaluate_hardware_gate("t1", checks=checks_ok, gpu_delta=d_spill)["pass"])
         self.assertTrue(bench.evaluate_hardware_gate("t2", checks=checks_ok)["pass"])
         self.assertTrue(bench.evaluate_hardware_gate("t5", checks=checks_ok)["pass"])

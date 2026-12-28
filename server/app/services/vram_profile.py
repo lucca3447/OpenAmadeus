@@ -52,6 +52,7 @@ RECOMMENDED_KV_CACHE_FLAGS: Tuple[str, ...] = (
     "--kv-unified",
     "--cache-prompt",
     "--cache-reuse",
+    "256",
     "--flash-attn",
     "on",
     "-ctk",
@@ -193,6 +194,7 @@ def build_llamacpp_server_flags(
         "--kv-unified",
         "--cache-prompt",
         "--cache-reuse",
+        "256",
         "--flash-attn",
         "on",
         "-ctk",
@@ -200,6 +202,8 @@ def build_llamacpp_server_flags(
         "-ctv",
         kv_quant,
     ]
+    if vram_tier in ("6gb", "8gb"):
+        flags.extend(["-np", "1"])
     if cpu_vision_active:
         flags.append("--no-mmproj")
     return tuple(flags)

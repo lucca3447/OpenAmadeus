@@ -436,6 +436,11 @@ def get_active_bg_target_count() -> int:
     return len(_build_bg_targets())
 
 
+def has_cloud_bg_target() -> bool:
+    """Returns True when at least one non-local background LLM target is configured."""
+    return any(not target.is_local for target, _models in _build_bg_targets())
+
+
 def _build_candidates() -> List[Tuple[str, str, str]]:
     """Compatibility adapter returning (provider, key_or_url_token, model) tuples."""
     out: List[Tuple[str, str, str]] = []

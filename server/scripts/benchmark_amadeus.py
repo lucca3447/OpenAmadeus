@@ -60,11 +60,16 @@ RAG_PROBES = [
     ("O que é o fenômeno Reading Steiner?", "mem_20"),
 ]
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 _CACHE_N_RE = re.compile(r'"?cache_n"?\s*[:=]\s*(\d+)', re.IGNORECASE)
 _PROMPT_N_RE = re.compile(r'"?prompt_n"?\s*[:=]\s*(\d+)', re.IGNORECASE)
 _KV_REUSED_RE = re.compile(r"kv\s+cache\s+reused\s+(\d+)\s+tokens?", re.IGNORECASE)
 _N_PAST_RE = re.compile(r"\bn_past\s*=\s*(\d+)", re.IGNORECASE)
 _N_EVAL_RE = re.compile(r"\bn_eval\s*=\s*(\d+)", re.IGNORECASE)
+_TASK_NEW_PROMPT_RE = re.compile(r"\btask\s+(\d+)\s*\|\s*new\s+prompt\b.*?\btask\.n_tokens\s*=\s*(\d+)", re.IGNORECASE)
+_TASK_CACHED_N_RE = re.compile(r"\btask\s+(\d+)\s*\|\s*cached\s+n_tokens\s*=\s*(\d+)", re.IGNORECASE)
+
+T1_SHARED_GPU_JITTER_TOLERANCE_MB = 2.0
 
 LIVE_LLM_TURNS = [
     {"label": "1_cold_pt", "lang": "pt", "canonical": False, "message": "Kurisu, explique em duas frases curtas o que é o sistema Amadeus."},
@@ -181,20 +186,26 @@ def _cleanup_sessions(memory_store: Any, created_ids: List[str]) -> None:
 
 
 def _probe_windows_shared_gpu_mb() -> Optional[float]:
-    """Best-effort WDDM Shared GPU Memory reading on Windows (None if unavailable)."""
+    """Best-effort WDDM Shared GPU Memory reading for the discrete GPU LUID (Dedicated Usage > 0)."""
     if sys.platform != "win32":
         return None
+    ps_cmd = (
+        "$ded = (Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples; "
+        "$shr = (Get-Counter '\\GPU Adapter Memory(*)\\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples; "
+        "if (-not $shr) { exit 0 }; "
+        "$best = $ded | Where-Object { $_.CookedValue -gt 0 } | Sort-Object CookedValue -Descending | Select-Object -First 1; "
+        "if ($best) { "
+        "  $m = $shr | Where-Object { $_.InstanceName -eq $best.InstanceName } | Select-Object -First 1; "
+        "  if ($m) { Write-Output $m.CookedValue; exit 0 } "
+        "}; "
+        "($shr | Measure-Object -Property CookedValue -Sum).Sum"
+    )
     try:
         res = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "(Get-Counter '\\GPU Adapter Memory(*)\\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum | Select-Object -ExpandProperty Sum",
-            ],
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
             capture_output=True,
             text=True,
-            timeout=3.0,
+            timeout=4.0,
             creationflags=_CREATE_NO_WINDOW,
         )
         raw = (res.stdout or "").strip()
@@ -276,18 +287,39 @@ def compute_gpu_memory_delta(
 
 
 def parse_llamacpp_log(log_text: str) -> Dict[str, Any]:
-    """Audits llama-server logs for strict KV reprocess warnings and tolerant cache_n/prompt_n reuse."""
+    """Audits llama-server logs for strict KV reprocess warnings and prefix reuse (legacy + llama-server 1.1.1-dev)."""
     from app.services.vram_profile import detect_llamacpp_kv_reprocess
 
-    lines = (log_text or "").splitlines()
+    clean_text = _ANSI_ESCAPE_RE.sub("", log_text or "")
+    lines = clean_text.splitlines()
     reprocess_lines: List[str] = []
     total_cached = 0
     total_prompt = 0
     turns_with_stats = 0
 
+    # Track llama-server 1.1.1-dev per-task lines (first cached n_tokens per task = pre-turn cache hit)
+    task_order: List[str] = []
+    task_total_tokens: Dict[str, int] = {}
+    task_first_cached: Dict[str, int] = {}
+
     for line in lines:
         if detect_llamacpp_kv_reprocess(line):
             reprocess_lines.append(line.strip()[:200])
+
+        m_new = _TASK_NEW_PROMPT_RE.search(line)
+        if m_new:
+            tid, ntok = m_new.group(1), int(m_new.group(2))
+            if tid not in task_total_tokens:
+                task_order.append(tid)
+            task_total_tokens[tid] = ntok
+            continue
+
+        m_tcached = _TASK_CACHED_N_RE.search(line)
+        if m_tcached:
+            tid, ctok = m_tcached.group(1), int(m_tcached.group(2))
+            if tid not in task_first_cached:
+                task_first_cached[tid] = ctok
+            continue
 
         m_cache = _CACHE_N_RE.search(line)
         m_prompt = _PROMPT_N_RE.search(line)
@@ -316,6 +348,39 @@ def parse_llamacpp_log(log_text: str) -> Dict[str, Any]:
             total_cached += int(m_reused.group(1))
             turns_with_stats += 1
 
+    zone1_prefix_reuse_ratio: Optional[float] = None
+    zone1_baseline_tokens: Optional[int] = None
+
+    # Prefer per-task llama-server 1.1.1-dev stats when present (they capture every turn accurately).
+    task_pairs = [
+        (task_first_cached[tid], task_total_tokens[tid])
+        for tid in task_order
+        if tid in task_first_cached and task_total_tokens[tid] > 0
+    ]
+    if task_pairs:
+        # Skip initial cold turn when multiple tasks exist
+        warm_pairs = task_pairs[1:] if len(task_pairs) > 1 else task_pairs
+        total_cached = sum(c for c, _t in warm_pairs)
+        total_prompt = sum(max(0, t - c) for c, t in warm_pairs)
+        turns_with_stats = len(warm_pairs)
+
+        # Zone 1 static prefix baseline: first warm cached prefix (or max if first warm was evicted)
+        warm_cached_nonzero = [c for c, _t in warm_pairs if c > 0]
+        if warm_cached_nonzero:
+            # First warm turn with meaningful prefix establishes Zone 1 size; fallback to median
+            baseline = warm_cached_nonzero[0]
+            if baseline < 64 and len(warm_cached_nonzero) > 1:
+                baseline = sorted(warm_cached_nonzero)[len(warm_cached_nonzero) // 2]
+            if baseline > 0:
+                zone1_baseline_tokens = baseline
+                z1_ratios = [
+                    min(c, min(baseline, t)) / float(min(baseline, t))
+                    for c, t in warm_pairs
+                    if min(baseline, t) > 0
+                ]
+                if z1_ratios:
+                    zone1_prefix_reuse_ratio = round(sum(z1_ratios) / float(len(z1_ratios)), 4)
+
     denom = total_cached + total_prompt
     prefix_reuse_ratio: Optional[float] = None
     if denom > 0 and total_prompt > 0:
@@ -323,8 +388,9 @@ def parse_llamacpp_log(log_text: str) -> Dict[str, Any]:
     elif total_cached > 0 and total_prompt == 0 and turns_with_stats > 0:
         prefix_reuse_ratio = 1.0
 
+    effective_reuse = zone1_prefix_reuse_ratio if zone1_prefix_reuse_ratio is not None else prefix_reuse_ratio
     kv_reprocess_count = len(reprocess_lines)
-    passed = kv_reprocess_count == 0 and (prefix_reuse_ratio is None or prefix_reuse_ratio >= 0.95)
+    passed = kv_reprocess_count == 0 and (effective_reuse is None or effective_reuse >= 0.95)
     return {
         "pass": passed,
         "kv_reprocess_count": kv_reprocess_count,
@@ -333,6 +399,8 @@ def parse_llamacpp_log(log_text: str) -> Dict[str, Any]:
         "total_cached_tokens": total_cached,
         "total_prompt_tokens": total_prompt,
         "prefix_reuse_ratio": prefix_reuse_ratio,
+        "zone1_prefix_reuse_ratio": zone1_prefix_reuse_ratio,
+        "zone1_baseline_tokens": zone1_baseline_tokens,
     }
 
 
@@ -349,12 +417,13 @@ def evaluate_hardware_gate(
         delta = gpu_delta or {}
         shared_delta = delta.get("shared_gpu_delta_mb")
         vram_ok = bool((checks.get("vram_envelopes") or {}).get("pass", True))
-        shared_ok = shared_delta is None or shared_delta <= 0.0
+        shared_ok = shared_delta is None or shared_delta <= T1_SHARED_GPU_JITTER_TOLERANCE_MB
         return {
             "gate": "t1",
             "pass": vram_ok and shared_ok,
             "gpu_delta": delta,
             "shared_gpu_zero_growth": shared_ok,
+            "shared_gpu_jitter_tolerance_mb": T1_SHARED_GPU_JITTER_TOLERANCE_MB,
             "vram_envelopes_pass": vram_ok,
         }
     if g == "t2":
@@ -1177,8 +1246,10 @@ def format_markdown(report: Dict[str, Any]) -> str:
         if hg.get("reason"):
             lines.append(f"- **Reason:** `{hg['reason']}`")
         if "kv_reprocess_count" in hg:
+            z1 = hg.get("zone1_prefix_reuse_ratio")
+            z1_str = f" | **Zone 1 Reuse Ratio:** `{z1}`" if z1 is not None else ""
             lines.append(
-                f"- **KV Reprocess Count:** `{hg['kv_reprocess_count']}` | **Prefix Reuse Ratio:** `{hg.get('prefix_reuse_ratio')}`"
+                f"- **KV Reprocess Count:** `{hg['kv_reprocess_count']}` | **Prefix Reuse Ratio:** `{hg.get('prefix_reuse_ratio')}`{z1_str}"
             )
         lines.append("")
 

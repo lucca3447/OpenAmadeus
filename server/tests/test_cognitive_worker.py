@@ -487,6 +487,70 @@ class TestCognitiveCoreAndWorker(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(s_body["runtimeConnections"][0]["id"], "ui-deepseek-e2e")
                 self.assertTrue(s_body["runtimeConnections"][0]["hasKey"])
 
+    async def test_07_e1_a_single_slot_local_llm_defers_non_hangup_consolidation_and_drift(self):
+        from app.services.llm.background import BackgroundResult
+        from app.services.vram_profile import vram_coordinator
+
+        sid = self.store.create_session()
+        self.store.save_message(sid, "user", "Explique o sistema Amadeus.")
+        self.store.save_message(sid, "amadeus", "O sistema Amadeus digitaliza memórias.")
+
+        calls = 0
+
+        async def _fake_complete(prompt, response_model, system_prompt=""):
+            nonlocal calls
+            calls += 1
+            return BackgroundResult(
+                data=SleepTimeConsolidation(session_summary="Resumo ok.", facts=[]),
+                provider="llamacpp",
+                model="qwen3-4b",
+                latency_ms=10.0,
+                schema_retries=0,
+                failovers=0,
+            )
+
+        worker = CognitiveWorker(store=self.store, metrics=self.metrics, complete_fn=_fake_complete, idle_seconds=0.0)
+        gpu_6gb = {"available": True, "name": "RTX 3050 6GB", "vram_total_mb": 6144, "vram_free_mb": 2000}
+
+        try:
+            vram_coordinator.reset_for_tests()
+            vram_coordinator.set_profile("e1_a")
+            vram_coordinator.mark_local_llm_active(model="qwen3-4b", vram_mb=3200)
+
+            with patch("app.services.vram_profile.probe_nvidia_gpu", return_value=gpu_6gb), \
+                 patch("app.services.cognitive_worker.has_cloud_bg_target", return_value=False):
+                # 1. turn_checkpoint is deferred (zero LLM calls, zero circuit breaker failures)
+                ev = await worker.process_session(sid, reason="turn_checkpoint")
+                self.assertEqual(ev["status"], "deferred")
+                self.assertEqual(ev["provider"], "local_e1a_deferred")
+                self.assertEqual(calls, 0)
+                self.assertEqual(worker._consecutive_failures, 0)
+
+                # 2. idle sweep also defers while single-slot local LLM is active
+                self.assertEqual(await worker.run_idle_sweep_once(), 0)
+
+                # 3. anti-drift falls back to zero-LLM deterministic auditor without hitting local slot
+                drift = await worker.audit_session_drift(sid)
+                self.assertEqual(drift["provider"], "deterministic_local")
+                self.assertEqual(calls, 0)
+
+                # 4. explicit hangup still consolidates immediately
+                ev_hangup = await worker.process_session(sid, reason="hangup")
+                self.assertEqual(ev_hangup["status"], "ok")
+                self.assertEqual(calls, 1)
+
+            # 5. If a cloud BG provider IS configured, turn_checkpoint does not defer
+            sid2 = self.store.create_session()
+            self.store.save_message(sid2, "user", "Mais uma pergunta.")
+            self.store.save_message(sid2, "amadeus", "Resposta curta.")
+            with patch("app.services.vram_profile.probe_nvidia_gpu", return_value=gpu_6gb), \
+                 patch("app.services.cognitive_worker.has_cloud_bg_target", return_value=True):
+                ev_cloud = await worker.process_session(sid2, reason="turn_checkpoint")
+                self.assertEqual(ev_cloud["status"], "ok")
+                self.assertEqual(calls, 2)
+        finally:
+            vram_coordinator.reset_for_tests()
+
 
 class TestPromptOrderingAndEndpoints(unittest.TestCase):
     def test_01_kv_prefix_cache_core_memory_order_and_fallback(self):
