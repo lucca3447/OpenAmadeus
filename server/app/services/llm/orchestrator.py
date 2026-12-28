@@ -998,7 +998,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             clean_text, tts_resp, emotion, pose, camera, lead_emotion, lead_pose, learned, affect_snapshot = await asyncio.to_thread(_run_offline)
             total_ms = (time.perf_counter() - t_start) * 1000.0
             recorded = metrics_registry.record_chat({
-                "status": "ok", "provider": "offline", "model": "Simulador Local (ChromaDB + SQLite)",
+                "status": "ok", "provider": "offline", "model": "Simulador Local (sqlite-vec + SQLite)",
                 "stream": False, "cold_start": False, "rag_ms": rag_ms, "model_discovery_ms": 0.0,
                 "llm_fallback_attempts": 0, "llm_ttft_ms": 0.0, "llm_first_sentence_ms": total_ms,
                 "llm_total_ms": 0.0, "total_ms": total_ms, "sentences_count": 1,
@@ -1015,7 +1015,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 recalledMemories=recalled_ids,
                 sessionId=session_id,
                 learnedMemory=learned,
-                model="Simulador Local (ChromaDB + SQLite)",
+                model="Simulador Local (sqlite-vec + SQLite)",
                 metrics=recorded,
                 affectState=affect_snapshot,
             )

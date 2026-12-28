@@ -418,7 +418,7 @@ export const CallHeader: React.FC<CallHeaderProps> = ({
                 : 'bg-zinc-800 text-zinc-400 border-zinc-700'
             }`}
           >
-            {isLlmStrict ? 'Fixo' : 'Cascata'}
+            {isLlmStrict ? t.llmPolicyStrict : t.llmPolicyCascade}
           </span>
         </button>
 

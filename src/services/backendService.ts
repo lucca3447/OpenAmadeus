@@ -1422,7 +1422,7 @@ export class BackendService {
           ? { kind: 'error', message: backendRes.error }
           : isOfflineSim
             ? { kind: 'offline' }
-            : { kind: 'online', model: backendRes.model || 'ChromaDB + SQLite (Python)' },
+            : { kind: 'online', model: backendRes.model || 'sqlite-vec + SQLite (Python)' },
         isError: isHardError,
         streamError: !isHardError && trimmedErr ? trimmedErr : undefined,
         learnedMemory: backendRes.learnedMemory,

@@ -220,22 +220,31 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d_e1b.active_subprofile, "E1-B")
         self.assertTrue(d_e1b.allow_local_qwen_tts)
         self.assertFalse(d_e1b.allow_local_vision)
+        self.assertEqual(d_e1b.llamacpp_flags, ())
+        self.assertEqual(d_e1b.kv_cache_flags, ())
+        self.assertFalse(any("Qwen3.5-4B" in m for m in d_e1b.coexistence_plan["llm"]))
 
         d_e1c = evaluate_vram_policy(profile="e1_c", gpu=gpu_6gb, local_llm_active=False)
         self.assertEqual(d_e1c.active_subprofile, "E1-C")
         self.assertFalse(d_e1c.allow_local_qwen_tts)
         self.assertTrue(d_e1c.allow_local_vision)
+        self.assertEqual(d_e1c.llamacpp_flags, ())
 
         d_e1d = evaluate_vram_policy(profile="e1_d", gpu=gpu_6gb, local_llm_active=False)
         self.assertEqual(d_e1d.active_subprofile, "E1-D")
         self.assertFalse(d_e1d.allow_local_qwen_tts)
         self.assertFalse(d_e1d.allow_local_vision)
+        self.assertEqual(d_e1d.llamacpp_flags, ())
+        self.assertEqual(d_e1d.kv_cache_flags, ())
+        self.assertFalse(any("Qwen3.5-4B" in m for m in d_e1d.coexistence_plan["llm"]))
 
         d_e0 = evaluate_vram_policy(profile="e0", gpu=gpu_6gb, local_llm_active=False)
         self.assertEqual(d_e0.envelope, "E0")
         self.assertEqual(d_e0.active_subprofile, "E0")
         self.assertFalse(d_e0.allow_local_qwen_tts)
         self.assertFalse(d_e0.allow_local_vision)
+        self.assertEqual(d_e0.llamacpp_flags, ())
+        self.assertEqual(d_e0.kv_cache_flags, ())
 
     def test_07_llamacpp_cuda_graph_guard_flags_and_reprocess_detection(self) -> None:
         self.assertTrue(is_qwen35_model("Qwen3.5-4B-Q4_K_M.gguf"))

@@ -126,7 +126,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           {t.langSectionTitle}
         </span>
         <span className="text-[10px] font-mono text-zinc-400 uppercase">
-          TRILINGUAL ENGINE
+          MULTILINGUAL ENGINE
         </span>
       </div>
 
@@ -143,10 +143,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {(['pt', 'en', 'ja', 'zh'] as AppLanguage[]).map((lCode) => {
             const isSelected = currentUiLang === lCode;
+            const shortName = { pt: 'Português (BR)', en: 'English (US)', ja: '日本語', zh: '简体中文 · Beta' }[lCode];
             return (
               <button
                 key={`ui-${lCode}`}
                 type="button"
+                title={t.langOptions[lCode]}
                 onClick={() => {
                   onChangeUiLang?.(lCode);
                 }}
@@ -158,7 +160,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               >
                 <div className="font-bold text-amber-300 uppercase">{lCode.toUpperCase()}</div>
                 <div className="text-[10px] text-zinc-400 truncate mt-0.5">
-                  {t.langOptions[lCode]}
+                  {shortName}
                 </div>
               </button>
             );
@@ -179,10 +181,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {(['pt', 'en', 'ja', 'zh'] as AppLanguage[]).map((lCode) => {
             const isSelected = currentConvLang === lCode;
+            const shortName = { pt: 'Português (BR)', en: 'English (US)', ja: '日本語', zh: '简体中文 · Beta' }[lCode];
             return (
               <button
                 key={`conv-${lCode}`}
                 type="button"
+                title={t.langOptions[lCode]}
                 onClick={() =>
                   onSaveVoiceSettings({
                     ...voiceSettings,
@@ -197,7 +201,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
               >
                 <div className="font-bold text-orange-400 uppercase">{lCode.toUpperCase()}</div>
                 <div className="text-[10px] text-zinc-400 truncate mt-0.5">
-                  {t.langOptions[lCode]}
+                  {shortName}
                 </div>
               </button>
             );
