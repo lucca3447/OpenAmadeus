@@ -723,7 +723,8 @@ export class BackendService {
 
     const probe = (async (): Promise<BackendHealth | null> => {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      // Must exceed backend nvidia-smi probe cap (2.5s) so GPU wake-up never fakes an offline backend
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
       try {
         const res = await fetch(`${BACKEND_URL}/api/health`, {
           signal: controller.signal,
@@ -1440,8 +1441,10 @@ export class BackendService {
       };
     } catch (err: any) {
       const errMsg = err?.message || String(err);
-      const isHttpError = typeof errMsg === 'string' && errMsg.startsWith('[Backend ');
-      if (!isHttpError) {
+      const isBackendAppError =
+        err?.name === 'StreamTimeoutError' ||
+        (typeof errMsg === 'string' && /^\[Backend(?:\s+\d+|\])/.test(errMsg));
+      if (!isBackendAppError) {
         this.isAvailable = false;
         this.cachedHealth = null;
         this.lastCheckTime = Date.now();
