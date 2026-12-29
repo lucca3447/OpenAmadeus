@@ -1355,6 +1355,52 @@ class TestModelHubAndEngines(unittest.TestCase):
         self.assertNotEqual(model_hub.get_openani_venv_dir(), model_hub.get_qwen_venv_dir())
         self.assertEqual(model_hub.get_openani_venv_dir().name, "openani")
 
+        # Exercise _install_openani_job end-to-end with mocked uv + download_file_atomic
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            weights_dir = Path(tmp) / "weights"
+            data_dir.mkdir()
+            weights_dir.mkdir()
+            job = model_hub.HubJob(job_id="test_openani_job", item_id=model_hub.OPENANI_ITEM_ID)
+
+            def _fake_subproc(cmd, *, env, cancel_event, on_line=None):
+                if len(cmd) >= 2 and cmd[1] == "venv":
+                    venv_py = model_hub.get_openani_venv_python(Path(cmd[2]))
+                    venv_py.parent.mkdir(parents=True, exist_ok=True)
+                    venv_py.write_bytes(b"py")
+                    return 0, ["Created venv"]
+                if len(cmd) >= 2 and cmd[1] == "pip":
+                    if on_line:
+                        on_line("Installed torch==2.10.0+cu128")
+                    return 0, ["Installed"]
+                return 0, [json.dumps({"torch_version": "2.10.0+cu128", "cuda_available": True, "cuda_version": "12.8"})]
+
+            def _fake_dl(url, dest, *, cancel_event=None, progress_cb=None, expected_sha256=None, max_bytes=None):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"fake-safetensors")
+                if progress_cb:
+                    progress_cb(1024, 1024)
+
+            with (
+                patch.object(config, "DATA_DIR", data_dir),
+                patch.object(config, "get_weights_dir", return_value=weights_dir),
+                patch.object(config, "get_weights_search_roots", return_value=[weights_dir]),
+                patch.object(model_hub, "find_uv_executable", return_value="uv"),
+                patch.object(model_hub, "probe_nvidia_gpu", return_value={"available": True, "name": "RTX 3050", "vram_total_mb": 6144}),
+                patch.object(model_hub, "_check_qwen_disk_space", return_value=None),
+                patch.object(model_hub, "_run_cancellable_subprocess", side_effect=_fake_subproc),
+                patch.object(model_hub, "download_file_atomic", side_effect=_fake_dl),
+            ):
+                model_hub._install_openani_job(job, item, repair=False)
+                self.assertEqual(job.percent, 100)
+                self.assertEqual(job.stage, "done")
+                self.assertTrue(model_hub.is_openani_installed())
+                manifest = model_hub.read_openani_ready_manifest()
+                self.assertIsNotNone(manifest)
+                assert manifest is not None
+                self.assertEqual(manifest["requirements_file"], "requirements-openani-cu128.txt")
+                self.assertTrue(manifest["cuda_available"])
+
 
 if __name__ == "__main__":
     unittest.main()

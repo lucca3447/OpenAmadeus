@@ -2329,10 +2329,11 @@ def _unload_item_runtime(item_id: str) -> None:
 
 def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False) -> None:
     """Provisions isolated DATA_DIR/venvs/openani (cu128 on NVIDIA GPU, cpu-only on E0) + SHA-256 verified weights."""
-    job.stage = "checking_environment"
+    t_start = time.monotonic()
+    job.stage = "validating_hardware"
+    job.percent = 2
     job.message = "Checking GPU, disk space, and uv..."
-    job.progress = 2
-    _emit_job_update(job)
+    job.updated_at = time.monotonic()
 
     uv_bin = find_uv_executable()
     if not uv_bin:
@@ -2352,7 +2353,7 @@ def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False
     venv_dir = get_openani_venv_dir().resolve()
     weights_dir = get_openani_weights_dir().resolve()
     if not venv_dir.is_relative_to(data_root) or not weights_dir.is_relative_to(weights_root):
-        raise RuntimeError("Refusing OpenANI-1 install outside DATA_DIR/WEIGHTS_DIR.")
+        raise ValueError("Refusing OpenANI-1 install outside DATA_DIR/WEIGHTS_DIR.")
 
     min_free_mb = 3400 if has_gpu else 700
     _check_qwen_disk_space(data_root, weights_root, min_free_mb)
@@ -2366,34 +2367,39 @@ def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False
         manifest_path.unlink(missing_ok=True)
 
     env = _sanitized_subprocess_env()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONUTF8"] = "1"
+
     base_py = _resolve_base_python_for_venv()
     venv_py = get_openani_venv_python(venv_dir)
 
     try:
         job.stage = "creating_venv"
-        job.progress = 8
+        job.percent = 8
         job.message = f"uv venv ({Path(base_py).name})"
-        _emit_job_update(job)
+        job.updated_at = time.monotonic()
         venv_dir.parent.mkdir(parents=True, exist_ok=True)
         rc, tail = _run_cancellable_subprocess(
             [uv_bin, "venv", str(venv_dir), "--python", base_py, "--clear"],
-            job=job,
             env=env,
+            cancel_event=job.cancel_event,
         )
         if rc != 0 or not venv_py.is_file():
             raise RuntimeError(f"Failed to create isolated OpenANI-1 venv: {' | '.join(tail[-5:])}")
 
-        job.stage = "installing_cuda_runtime" if has_gpu else "installing_packages"
-        job.progress = 15
+        job.stage = "installing_cuda_runtime" if has_gpu else "installing_deps"
+        job.percent = 15
         job.message = f"Installing {req_path.name}..."
-        _emit_job_update(job)
+        job.updated_at = time.monotonic()
 
         def _on_uv_line(line: str) -> None:
             if line:
                 job.message = line[:140]
-                if job.progress < 62:
-                    job.progress = min(62, job.progress + 1)
-                _emit_job_update(job)
+                if job.percent < 62:
+                    job.percent = min(62, job.percent + 1)
+                job.updated_at = time.monotonic()
 
         rc, tail = _run_cancellable_subprocess(
             [
@@ -2409,8 +2415,8 @@ def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False
                 "-r",
                 str(req_path),
             ],
-            job=job,
             env=env,
+            cancel_event=job.cancel_event,
             on_line=_on_uv_line,
         )
         if rc != 0:
@@ -2418,31 +2424,55 @@ def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False
 
         if not preserve_existing_weights:
             job.stage = "downloading_weights"
-            job.progress = 65
+            job.percent = 65
+            job.total_mb = float(item.size_mb)
             job.message = "Downloading OpenANI-1 .safetensors weights..."
-            _emit_job_update(job)
+            job.updated_at = time.monotonic()
             wdir = config.get_weights_dir().resolve()
             wdir.mkdir(parents=True, exist_ok=True)
+            total_files = len(item.files)
             for idx, fspec in enumerate(item.files):
                 if job.cancel_event.is_set():
-                    raise _DownloadCancelled()
+                    raise InterruptedError("Download cancelled.")
                 dest = (wdir / fspec.rel_dest).resolve()
                 if not dest.is_relative_to(wdir):
-                    raise RuntimeError(f"Refusing unsafe destination path: {fspec.rel_dest}")
-                _download_file(fspec, dest, job, base_progress=65 + idx * 14, span_progress=14)
+                    raise ValueError(f"Refusing unsafe destination path: {fspec.rel_dest}")
+                job.message = f"({idx + 1}/{total_files}) {dest.name}"
+                job.updated_at = time.monotonic()
+                base_pct = 65 + idx * 14
+
+                def _dl_cb(done_b: int, tot_b: int, _base: int = base_pct) -> None:
+                    job.downloaded_mb = round(done_b / (1024 * 1024), 1)
+                    if tot_b > 0:
+                        frac = done_b / tot_b
+                        job.percent = min(92, max(_base, _base + int(frac * 14)))
+                        elapsed = max(0.5, time.monotonic() - t_start)
+                        rate = done_b / elapsed
+                        if rate > 0:
+                            job.eta_s = max(1, int((tot_b - done_b) / rate))
+                    job.updated_at = time.monotonic()
+
+                download_file_atomic(
+                    fspec.url,
+                    dest,
+                    cancel_event=job.cancel_event,
+                    progress_cb=_dl_cb,
+                    expected_sha256=fspec.sha256,
+                    max_bytes=256 * 1024 * 1024,
+                )
         else:
-            job.progress = 90
+            job.percent = 90
             job.message = "Preserving intact OpenANI-1 weights..."
-            _emit_job_update(job)
+            job.updated_at = time.monotonic()
 
         job.stage = "verifying_cuda" if has_gpu else "verifying"
-        job.progress = 94
+        job.percent = 94
         job.message = "Verifying OpenANI-1 runtime (torch/numpy/scipy)..."
-        _emit_job_update(job)
+        job.updated_at = time.monotonic()
         rc, tail = _run_cancellable_subprocess(
             [str(venv_py), "-I", "-c", _OPENANI_SELFTEST_SCRIPT],
-            job=job,
             env=env,
+            cancel_event=job.cancel_event,
         )
         if rc != 0:
             raise RuntimeError(f"OpenANI-1 self-test failed: {' | '.join(tail[-5:])}")
@@ -2467,9 +2497,11 @@ def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False
             "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        job.progress = 100
+        invalidate_probe_cache()
+        job.percent = 100
         job.stage = "done"
         job.message = "OpenANI-1 ready"
+        job.updated_at = time.monotonic()
     except Exception:
         if venv_dir.is_dir() and venv_dir.is_relative_to(data_root) and venv_dir != data_root:
             shutil.rmtree(venv_dir, ignore_errors=True)
