@@ -1,0 +1,10 @@
+# Direct opt-in local CPU vision dependencies (excluding mediapipe, which lives in requirements-vision-mediapipe.txt
+# because mediapipe==1.5.0 declares flatbuffers~=25.9 and opencv-contrib-python, conflicting with requirements-desktop.txt).
+# Recompile with:
+#   uv pip compile server/requirements-vision-optin.in -c server/requirements-desktop.txt --universal --generate-hashes --python-version 3.12 --only-binary :all: -o server/requirements-vision-optin.txt
+rapidocr==3.10.1
+opencv-python-headless==5.1.0.95
+absl-py==2.5.1
+flatbuffers==26.12.11
+certifi==2026.11.20
+matplotlib==3.11.2

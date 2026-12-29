@@ -943,7 +943,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                                 self.assertEqual(mock_dl.call_count, len(item.files))
                                 self.assertGreaterEqual(mock_inv.call_count, 1)
 
-        # Verify _install_packages enforces --only-binary :all: and pinned version spec
+        # Verify _install_packages routes vision packs to --require-hashes lockfiles and leaves non-vision packages isolated
         captured_cmds = []
 
         def _fake_run(cmd, **_kwargs):
@@ -953,10 +953,23 @@ class TestModelHubAndEngines(unittest.TestCase):
         with patch.object(model_hub, "find_uv_executable", return_value="uv"), \
              patch.object(model_hub.subprocess, "run", side_effect=_fake_run):
             model_hub._install_packages("python", ("rapidocr",))
-        self.assertEqual(len(captured_cmds), 1)
+            model_hub._install_packages("python", ("mediapipe",), no_deps=True)
+            model_hub._install_packages("python", ("kokoro-onnx",))
+        self.assertEqual(len(captured_cmds), 3)
+        # 1. Vision core -> requirements-vision-optin.txt with --require-hashes --no-deps --only-binary :all:
+        self.assertIn("--require-hashes", captured_cmds[0])
+        self.assertIn("--no-deps", captured_cmds[0])
         self.assertIn("--only-binary", captured_cmds[0])
         self.assertIn(":all:", captured_cmds[0])
-        self.assertIn(model_hub._PINNED_OPTIN_PACKAGES["rapidocr"], captured_cmds[0])
+        self.assertIn(str(model_hub.get_vision_optin_requirements_path()), captured_cmds[0])
+        # 2. MediaPipe -> requirements-vision-mediapipe.txt with --require-hashes --no-deps --only-binary :all:
+        self.assertIn("--require-hashes", captured_cmds[1])
+        self.assertIn("--no-deps", captured_cmds[1])
+        self.assertIn(str(model_hub.get_vision_mediapipe_requirements_path()), captured_cmds[1])
+        # 3. Non-vision pack -> untouched binary-only install (never hijacked by vision lockfiles)
+        self.assertNotIn("--require-hashes", captured_cmds[2])
+        self.assertIn("--only-binary", captured_cmds[2])
+        self.assertIn("kokoro-onnx", captured_cmds[2])
 
     def test_multilingual_e5_repair_unloads_embedder_before_replacing_files(self):
         from app.db.memory_store import memory_store

@@ -1,0 +1,17 @@
+# Opt-in MediaPipe FaceLandmarker lockfile installed on demand with --require-hashes --no-deps --only-binary :all:.
+# Isolated from server/requirements-vision-optin.txt because mediapipe==1.5.0 declares flatbuffers~=25.9 and
+# opencv-contrib-python, which conflict with flatbuffers==26.12.11 (requirements-desktop.txt) and opencv-python-headless.
+# Wheels covered (CPython 3.12+ / py3-none-*):
+#   - mediapipe-1.5.0-py3-none-macosx_11_0_arm64.whl
+#   - mediapipe-1.5.0-py3-none-manylinux_2_28_aarch64.whl
+#   - mediapipe-1.5.0-py3-none-manylinux_2_28_x86_64.whl
+#   - mediapipe-1.5.0-py3-none-win_amd64.whl
+#   - mediapipe-1.5.0-py3-none-win_arm64.whl
+--only-binary :all:
+
+mediapipe==1.5.0 \
+    --hash=sha256:bc0e7f2d19f75b8ff87ec6f160d7957e86ad6c03dc798ca1bb71700014605e72 \
+    --hash=sha256:348ac5dace0f7ae35562b4121192bde27662a08715358b2c297ce2bede211785 \
+    --hash=sha256:1d1b1ef3be8037627342b19cfb8b16e482a406850d8c3f8439664b59774b6223 \
+    --hash=sha256:7e259ee37ddbdfa3acf9f76f45d30ba366c78ac22c31093a0eeaaf05113eada7 \
+    --hash=sha256:a30ba3ef45817555fd0622057861741165aa1bf3b5935e9e504aa203b566b454

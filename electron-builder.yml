@@ -41,6 +41,7 @@ extraResources:
       - main.py
       - requirements-qwen-gpu.txt
       - requirements-vision-optin.txt
+      - requirements-vision-mediapipe.txt
       - mcp_servers.example.json
       - app/**/*.py
       - personas/*.json
