@@ -902,6 +902,8 @@ export const ZH_UI_TEXT = {
       vrmaClipsLabel: '.VRMA 动画（0.5秒平滑过渡）',
       vrmaProceduralIdle: '程序化待机',
       vrmEmptyHint: '尚未导入 .vrm 模型。加载本地 .vrm 文件（0.x 或 1.0）即可激活 3D 舞台。',
+      vrmHukeLabel: 'Huke NPR 着色器与风格化光照 (VRM)',
+      vrmHukeDesc: 'amadeus_kurisu 人设默认开启。关闭后使用符合 MToon 标准的中性光照（NoToneMapping + 白色方向光）。',
       live2dPanelTitle: 'LIVE2D 舞台（断网沙箱 · 本地）',
       live2dPanelDesc: '在本地导入 live2dcubismcore.min.js（或官方 CubismSdkForWeb-5-r.5.zip）及编译版 Live2D .zip 模型包，运行于断网沙箱 iframe 内。',
       live2dImportRuntimeBtn: '导入 Core JS/ZIP',

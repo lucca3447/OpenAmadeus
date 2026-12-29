@@ -218,6 +218,7 @@ export const App: React.FC = () => {
     avatarRenderer,
     speechDriverPreference,
     scanlines,
+    vrmHukeStyle,
     showEmotionHud,
     showThinkingBubble,
     uiLang,
@@ -241,6 +242,7 @@ export const App: React.FC = () => {
     handleSaveApiKey,
     handleSaveVoiceSettings,
     handleToggleScanlines,
+    handleToggleVrmHukeStyle,
     handleToggleEmotionHud,
     handleToggleThinkingBubble,
     handleToggleStream,
@@ -1387,6 +1389,7 @@ export const App: React.FC = () => {
               isSpeaking={isSpeaking}
               isListening={isListening}
               scanlines={scanlines}
+              vrmHukeStyle={vrmHukeStyle}
               personaId={activePersonaId}
               personaName={persona.name}
               affectState={affectState}
@@ -1423,6 +1426,7 @@ export const App: React.FC = () => {
                 memoryPulse={memoryPulse}
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}
+                vrmHukeStyle={vrmHukeStyle}
                 className="h-full w-full"
               />
             </div>
@@ -1535,6 +1539,8 @@ export const App: React.FC = () => {
           onSaveLlmSettings={handleSaveLlmSettings}
           scanlines={scanlines}
           onToggleScanlines={handleToggleScanlines}
+          vrmHukeStyle={vrmHukeStyle}
+          onToggleVrmHukeStyle={handleToggleVrmHukeStyle}
           showEmotionHud={showEmotionHud}
           onToggleEmotionHud={(val) => handleToggleEmotionHud(val)}
           showThinkingBubble={showThinkingBubble}

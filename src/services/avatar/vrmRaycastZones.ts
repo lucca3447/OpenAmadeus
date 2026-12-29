@@ -105,9 +105,13 @@ export function classifyVrmTouchZone(
   return 'body';
 }
 
+export const VRM_CAMERA_FOV_DEG = 30;
+
 /**
  * Computes 3D PerspectiveCamera framing from the loaded VRM's humanoid bone heights
- * so both tall and petite avatars frame cleanly in `closeup`, `medium`, and `full`.
+ * using fixed 30 deg FOV and `distance = shotExtent / (2 * tan(fov / 2))`
+ * so both tall and petite avatars frame cleanly in `closeup`, `medium`, and `full`
+ * without perspective distortion shifts across camera modes.
  */
 export function computeVrmCameraFraming(
   framing: CameraFraming,
@@ -119,29 +123,34 @@ export function computeVrmCameraFraming(
   const hipsY = landmarks.hips?.y ?? headY * 0.56;
   const scale = clampRange(headY / 1.46, 0.55, 1.5);
   const floatDistBias = isFloating ? 0.92 : 1.0;
+  const halfFovRad = (VRM_CAMERA_FOV_DEG * Math.PI) / 360;
+  const denom = 2 * Math.tan(halfFovRad);
 
   if (framing === 'closeup') {
+    const shotExtent = 0.48 * scale;
     return {
       targetY: headY + 0.06 * scale,
       cameraY: headY + 0.065 * scale,
-      distance: 0.92 * scale * floatDistBias,
-      fov: 28,
+      distance: (shotExtent / denom) * floatDistBias,
+      fov: VRM_CAMERA_FOV_DEG,
     };
   }
   if (framing === 'full') {
+    const shotExtent = 1.48 * scale;
     return {
       targetY: hipsY + 0.16 * scale,
       cameraY: hipsY + 0.20 * scale,
-      distance: 2.72 * scale * floatDistBias,
-      fov: 33,
+      distance: (shotExtent / denom) * floatDistBias,
+      fov: VRM_CAMERA_FOV_DEG,
     };
   }
   // Default: medium (waist-up / American shot with comfortable headroom below top pills)
+  const shotExtent = 0.82 * scale;
   return {
     targetY: (headY + chestY) * 0.5 + 0.05 * scale,
     cameraY: (headY + chestY) * 0.5 + 0.07 * scale,
-    distance: 1.52 * scale * floatDistBias,
-    fov: 30,
+    distance: (shotExtent / denom) * floatDistBias,
+    fov: VRM_CAMERA_FOV_DEG,
   };
 }
 

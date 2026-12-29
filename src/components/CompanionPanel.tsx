@@ -28,6 +28,7 @@ interface CompanionPanelProps {
   bargeInNonce?: number;
   memoryPulse?: number;
   scanlines?: boolean;
+  vrmHukeStyle?: boolean;
   personaId?: string;
   personaName: string;
   affectState?: AffectState | null;
@@ -57,6 +58,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
   bargeInNonce,
   memoryPulse = 0,
   scanlines = false,
+  vrmHukeStyle,
   personaId,
   personaName,
   affectState,
@@ -113,6 +115,7 @@ export const CompanionPanel: React.FC<CompanionPanelProps> = ({
           bargeInNonce={bargeInNonce}
           memoryPulse={memoryPulse}
           scanlines={scanlines}
+          vrmHukeStyle={vrmHukeStyle}
           lang={lang}
           className="w-full h-full"
         />

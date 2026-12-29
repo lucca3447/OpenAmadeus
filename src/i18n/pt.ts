@@ -903,6 +903,8 @@ export const PT_UI_TEXT = {
       vrmaClipsLabel: 'ANIMAÇÕES .VRMA (CROSSFADE 0,5s)',
       vrmaProceduralIdle: 'IDLE PROCEDURAL',
       vrmEmptyHint: 'Nenhum modelo .vrm importado ainda. Carregue um arquivo .vrm local (VRM 0.x ou 1.0) para ativar o palco 3D.',
+      vrmHukeLabel: 'Shader NPR Huke & Iluminação Estilizada (VRM)',
+      vrmHukeDesc: 'Ativo por padrão na persona amadeus_kurisu. Quando OFF, usa iluminação neutra fiel ao MToon (NoToneMapping + luz direcional branca).',
       live2dPanelTitle: 'PALCO LIVE2D (ISOLADO · LOCAL)',
       live2dPanelDesc: 'Importe localmente o live2dcubismcore.min.js (ou CubismSdkForWeb-5-r.5.zip oficial) e pacotes .zip compilados (.model3.json/.moc3). Execução em iframe sandboxed sem acesso à rede.',
       live2dImportRuntimeBtn: 'Importar Core JS/ZIP',

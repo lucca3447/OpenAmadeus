@@ -30,6 +30,8 @@ interface DisplayTabProps {
   t: SettingsUi;
   scanlines: boolean;
   onToggleScanlines: (enabled: boolean) => void;
+  vrmHukeStyle?: boolean;
+  onToggleVrmHukeStyle?: (enabled: boolean) => void;
   showEmotionHud: boolean;
   onToggleEmotionHud?: (enabled: boolean) => void;
   showThinkingBubble?: boolean;
@@ -50,6 +52,8 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   t,
   scanlines,
   onToggleScanlines,
+  vrmHukeStyle = false,
+  onToggleVrmHukeStyle,
   showEmotionHud,
   onToggleEmotionHud,
   showThinkingBubble = true,
@@ -239,6 +243,16 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
 
       {avatarRenderer === 'vrm_3d' && (
         <VrmAssetsPanel t={t} onVrmUpdated={handleVrmUpdated} />
+      )}
+
+      {avatarRenderer === 'vrm_3d' && onToggleVrmHukeStyle && (
+        <EngravedToggleRow
+          className="space-y-1.5 pt-3 border-t border-amber-900/30"
+          label={ds.vrmHukeLabel}
+          description={ds.vrmHukeDesc}
+          active={vrmHukeStyle}
+          onChange={(next) => onToggleVrmHukeStyle(next)}
+        />
       )}
 
       {/* Speech-to-Face CPU Driver Selector (VRM & Live2D) */}

@@ -903,6 +903,8 @@ export const EN_UI_TEXT = {
       vrmaClipsLabel: '.VRMA ANIMATIONS (0.5s CROSSFADE)',
       vrmaProceduralIdle: 'PROCEDURAL IDLE',
       vrmEmptyHint: 'No .vrm model imported yet. Load a local .vrm file (VRM 0.x or 1.0) to activate the 3D stage.',
+      vrmHukeLabel: 'Huke NPR Shader & Stylized Lighting (VRM)',
+      vrmHukeDesc: 'Enabled by default for amadeus_kurisu. When OFF, uses neutral MToon-accurate lighting (NoToneMapping + white directional light).',
       live2dPanelTitle: 'LIVE2D STAGE (ISOLATED · LOCAL)',
       live2dPanelDesc: 'Locally import live2dcubismcore.min.js (or official CubismSdkForWeb-5-r.5.zip) and compiled Live2D .zip packages (.model3.json/.moc3). Runs inside a network-isolated sandbox iframe.',
       live2dImportRuntimeBtn: 'Import Core JS/ZIP',

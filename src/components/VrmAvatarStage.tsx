@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin, VRMUtils, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 import {
   createVRMAnimationClip,
   VRMAnimationLoaderPlugin,
@@ -11,13 +11,22 @@ import { Box, Camera, Loader2, Repeat, RotateCcw, Upload } from 'lucide-react';
 import { getUiText } from '../i18n';
 import { AvatarBehaviorEngine } from '../services/avatar/avatarBehaviorEngine';
 import { createExternalMouthSpeechFrame } from '../services/avatar/speechToFaceDriver';
+import { SpringBoneStabilizer } from '../services/avatar/springBoneStabilizer';
 import {
   detectVrmExpressionCapability,
   resolveVrmExpressionWeights,
   type VrmExpressionCapability,
 } from '../services/avatar/vrmExpressionMapper';
-import { computeHukeUniformState } from '../services/avatar/vrmHukeConfig';
+import {
+  computeHukeUniformState,
+  resolveDefaultVrmHukeEnabled,
+} from '../services/avatar/vrmHukeConfig';
 import { applyHukeShaderToVrm, type HukeShaderController } from '../services/avatar/vrmHukeShader';
+import {
+  disposeVrmHandle,
+  prepareLoadedVrm,
+  type ManagedVrmHandle,
+} from '../services/avatar/vrmLifecycleManager';
 import {
   computeAdditiveHeadDelta,
   computeIdleHumanoidPose,
@@ -27,14 +36,16 @@ import {
   type ProceduralVrmBoneName,
   type VrmaLoopMode,
 } from '../services/avatar/vrmPoseHelper';
-import type { AvatarActivityState } from '../services/avatar/types';
+import { clampRange, type AvatarActivityState } from '../services/avatar/types';
 import {
   classifyVrmTouchZone,
   computeVrmCameraFraming,
   computeVrmTargetFps,
   FLOATING_HOVER_RAYCAST_THROTTLE_MS,
+  VRM_CAMERA_FOV_DEG,
   type VrmBoneLandmarks,
 } from '../services/avatar/vrmRaycastZones';
+import { isVrmTelemetryEnabled, VrmTelemetryCollector } from '../services/avatar/vrmTelemetry';
 import { BACKEND_URL, BackendService, type VrmAssetsStatusSnapshot } from '../services/backendService';
 import { SpeechService } from '../services/speechService';
 import type { CameraFraming, CameraMode, CharacterPose } from '../types/amadeus';
@@ -190,6 +201,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   mouthState: externalMouthState,
   memoryPulse = 0,
   scanlines = false,
+  vrmHukeStyle,
   variant = 'workbench',
   onHitTestRegister,
   className = '',
@@ -227,12 +239,16 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         ? 'medium'
         : (cameraProp || 'medium');
 
+  const effectiveHukeEnabled =
+    typeof vrmHukeStyle === 'boolean' ? vrmHukeStyle : resolveDefaultVrmHukeEnabled(personaId);
+
   // Imperative refs consumed inside the 60/24/0 FPS rAF loop (zero React re-render churn)
   const latestPropsRef = useRef({
     emotion,
     pose,
     activeFraming,
     personaId,
+    hukeEnabled: effectiveHukeEnabled,
     isSpeaking,
     isListening,
     isProcessing,
@@ -249,6 +265,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     pose,
     activeFraming,
     personaId,
+    hukeEnabled: effectiveHukeEnabled,
     isSpeaking,
     isListening,
     isProcessing,
@@ -265,10 +282,20 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   if (!behaviorEngineRef.current) {
     behaviorEngineRef.current = new AvatarBehaviorEngine({ seed: 1048596 });
   }
+  const springStabilizerRef = useRef<SpringBoneStabilizer | null>(null);
+  if (!springStabilizerRef.current) {
+    springStabilizerRef.current = new SpringBoneStabilizer();
+  }
+  const telemetryRef = useRef<VrmTelemetryCollector | null>(null);
+  if (!telemetryRef.current) {
+    telemetryRef.current = new VrmTelemetryCollector(isVrmTelemetryEnabled());
+  }
 
   const pointerRef = useRef({ x: 0, y: 0, activeUntilMs: 0 });
   const glitchUntilMsRef = useRef(0);
+  const managedVrmRef = useRef<ManagedVrmHandle | null>(null);
   const vrmRef = useRef<VRM | null>(null);
+  const baseYawRef = useRef<number>(0);
   const metaVersionRef = useRef<string>('1');
   const capabilityRef = useRef<VrmExpressionCapability | null>(null);
   const allExpressionNamesRef = useRef<string[]>([]);
@@ -281,6 +308,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   const raycastMeshesRef = useRef<THREE.Object3D[]>([]);
   const worldBoxRef = useRef<THREE.Box3>(new THREE.Box3());
   const cameraObjRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const lookAtTargetRef = useRef<THREE.Object3D | null>(null);
 
@@ -367,15 +395,16 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.0;
     renderer.setClearColor(0x000000, 0);
+    rendererRef.current = renderer;
 
     const scene = new THREE.Scene();
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 25);
-    camera.position.set(0, 1.38, 1.28);
+    const camera = new THREE.PerspectiveCamera(VRM_CAMERA_FOV_DEG, 1, 0.1, 25);
+    camera.position.set(0, 1.38, 1.52);
     cameraObjRef.current = camera;
 
     const lookAtTarget = new THREE.Object3D();
@@ -383,17 +412,46 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     scene.add(lookAtTarget);
     lookAtTargetRef.current = lookAtTarget;
 
-    // Steins;Gate Huke lighting: warm key, subtle cool fill, amber/cyan rim directional accents
-    const keyLight = new THREE.DirectionalLight(0xfff1e0, 1.35);
-    keyLight.position.set(1.2, 2.2, 2.0);
+    // Neutral MToon spec default: NoToneMapping + DirectionalLight(0xffffff, Math.PI)
+    // + light neutral ambient (0.25) so non-MToon MeshStandardMaterial accessories stay legible.
+    const keyLight = new THREE.DirectionalLight(0xffffff, Math.PI);
+    keyLight.position.set(1.0, 2.0, 2.0);
     scene.add(keyLight);
 
-    const rimCyanLight = new THREE.DirectionalLight(0x7dd3fc, 0.55);
+    const rimCyanLight = new THREE.DirectionalLight(0x7dd3fc, 0);
     rimCyanLight.position.set(-1.8, 1.5, -1.6);
     scene.add(rimCyanLight);
 
-    const ambientLight = new THREE.AmbientLight(0xd4d4d8, 0.58);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.25);
     scene.add(ambientLight);
+
+    let appliedHukeLighting: boolean | null = null;
+    const syncLightingPreset = (hukeOn: boolean) => {
+      if (appliedHukeLighting === hukeOn) return;
+      appliedHukeLighting = hukeOn;
+      if (hukeOn) {
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.02;
+        keyLight.color.setHex(0xfff1e0);
+        keyLight.intensity = 1.35;
+        keyLight.position.set(1.2, 2.2, 2.0);
+        rimCyanLight.intensity = 0.55;
+        ambientLight.color.setHex(0xd4d4d8);
+        ambientLight.intensity = 0.58;
+      } else {
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        keyLight.color.setHex(0xffffff);
+        keyLight.intensity = Math.PI;
+        keyLight.position.set(1.0, 2.0, 2.0);
+        rimCyanLight.intensity = 0;
+        ambientLight.color.setHex(0xffffff);
+        ambientLight.intensity = 0.25;
+      }
+    };
+    syncLightingPreset(latestPropsRef.current.hukeEnabled);
+
+    const detachTelemetry = telemetryRef.current!.attachToWindow();
 
     const resize = () => {
       const w = Math.max(1, container.clientWidth);
@@ -470,8 +528,9 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     let lastRenderMs = lastFrameMs;
     let lastActivityMs = lastFrameMs;
     let elapsedSec = 0;
+    let smoothedBodyYaw = 0;
     const camTarget = new THREE.Vector3(0, 1.36, 0);
-    const desiredCamPos = new THREE.Vector3(0, 1.38, 1.28);
+    const desiredCamPos = new THREE.Vector3(0, 1.38, 1.52);
     const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     const tmpQuat = new THREE.Quaternion();
 
@@ -508,10 +567,13 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         return;
       }
 
+      const rawFrameMs = nowMs - lastRenderMs;
       const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
       lastRenderMs = nowMs;
       elapsedSec += dtSec;
+
+      syncLightingPreset(props.hukeEnabled);
 
       const vrm = vrmRef.current;
       if (vrm) {
@@ -621,6 +683,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
         // 3. Expressions (ARKit-52 / 5 Visemes + calibrated VRoid presets + Blinks) & LookAt
         const cap = capabilityRef.current;
+        let eyelidLoad = 0;
+        let mandibleLoad = 0;
         if (vrm.expressionManager && cap) {
           const weights = resolveVrmExpressionWeights(behaviorFrame, cap);
           const allNames = allExpressionNamesRef.current;
@@ -628,6 +692,17 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             const name = allNames[i];
             vrm.expressionManager.setValue(name, weights[name] ?? 0);
           }
+          eyelidLoad = Math.max(
+            behaviorFrame.eyes.blinkLeft,
+            behaviorFrame.eyes.blinkRight,
+            weights.blink ?? 0,
+            weights.blinkLeft ?? 0,
+            weights.blinkRight ?? 0,
+          );
+          mandibleLoad = Math.max(
+            weights.jawOpen ?? 0,
+            (weights.aa ?? 0) + (weights.oh ?? 0),
+          );
         }
         if (vrm.lookAt && lookAtTargetRef.current) {
           const headY = landmarksRef.current.head?.y ?? 1.46;
@@ -638,32 +713,43 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           );
         }
 
-        // 4. vrm.update(dt) LAST (updates SpringBones, LookAt, ExpressionManager, MToon)
-        vrm.update(dtSec);
+        // Azimuth lock at 0: apply subtle pointer parallax to bodyYaw (preserving baseYaw from rotateVRM0)
+        const lerpAlpha = 1 - Math.exp(-dtSec * 6.0);
+        const targetBodyYaw = clampRange(pointerRef.current.x * 0.12, -0.14, 0.14);
+        smoothedBodyYaw += (targetBodyYaw - smoothedBodyYaw) * lerpAlpha;
+        vrm.scene.rotation.y = baseYawRef.current + smoothedBodyYaw;
 
-        // Smooth camera framing lerp
+        // 4. Fixed 60 Hz sub-stepped VRM frame update LAST (exact VRMCore + VRM order)
+        const springPlan = springStabilizerRef.current!.stepVrmFrame(
+          vrm,
+          dtSec,
+          elapsedSec,
+          behaviorFrame.posture.hairSway,
+        );
+
+        // Smooth camera framing lerp (fixed FOV 30 deg, azimuth locked at X = 0)
         const camPose = computeVrmCameraFraming(
           props.activeFraming,
           landmarksRef.current,
           props.isFloating,
         );
         desiredCamPos.set(
-          pointerRef.current.x * 0.035,
-          camPose.cameraY + pointerRef.current.y * 0.02,
+          0,
+          camPose.cameraY + pointerRef.current.y * 0.015,
           camPose.distance,
         );
-        const lerpAlpha = 1 - Math.exp(-dtSec * 6.0);
         camera.position.lerp(desiredCamPos, lerpAlpha);
         camTarget.y += (camPose.targetY - camTarget.y) * lerpAlpha;
-        if (Math.abs(camera.fov - camPose.fov) > 0.05) {
-          camera.fov += (camPose.fov - camera.fov) * lerpAlpha;
+        if (Math.abs(camera.fov - VRM_CAMERA_FOV_DEG) > 0.01) {
+          camera.fov = VRM_CAMERA_FOV_DEG;
           camera.updateProjectionMatrix();
         }
         camera.lookAt(camTarget);
 
-        // Update Huke NPR uniforms
+        // Update Huke NPR uniforms (instant live toggle via uHukeEnabled)
         if (hukeRef.current) {
           const hukeState = computeHukeUniformState({
+            enabled: props.hukeEnabled,
             personaId: props.personaId,
             isThinking: props.isThinking,
             isGlitching: isGlitchingNow,
@@ -674,6 +760,45 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
 
         renderer.render(scene, camera);
+
+        // Lightweight dev/test telemetry snapshot for T3/T4 hardware gate automation
+        if (telemetryRef.current!.isEnabled()) {
+          let pelvisDriftCm = 0;
+          const hipsNode = vrm.humanoid?.getNormalizedBoneNode('hips');
+          const restHips = vrm.humanoid?.normalizedRestPose?.hips?.position;
+          if (hipsNode && restHips) {
+            const dx = hipsNode.position.x - restHips[0];
+            const dz = hipsNode.position.z - restHips[2];
+            pelvisDriftCm = Math.hypot(dx, dz) * 100;
+          }
+
+          let audioContextDeltaMs: number | null = null;
+          if (
+            speechFrame &&
+            speechFrame.source !== 'external' &&
+            speechFrame.source !== 'silent' &&
+            Number.isFinite(speechFrame.timeSec) &&
+            speechFrame.timeSec > 0
+          ) {
+            const audioNowSec = SpeechService.getAudioCurrentTime();
+            if (audioNowSec > 0) {
+              audioContextDeltaMs = (audioNowSec - speechFrame.timeSec) * 1000;
+            }
+          }
+
+          telemetryRef.current!.recordFrame({
+            rawFrameMs,
+            targetFps,
+            geometries: renderer.info.memory.geometries,
+            textures: renderer.info.memory.textures,
+            pelvisDriftCm,
+            eyelidLoad,
+            mandibleLoad,
+            audioContextDeltaMs,
+            springSubsteps: springPlan.steps,
+            hukeEnabled: props.hukeEnabled,
+          });
+        }
       } else {
         renderer.clear();
       }
@@ -695,6 +820,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
       } else {
         lastActivityMs = performance.now();
+        springStabilizerRef.current?.handleVisibilityResume(vrmRef.current);
         scheduleLoop();
       }
     };
@@ -704,6 +830,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
     return () => {
       disposed = true;
+      detachTelemetry();
       onHitTestRegister?.(null);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
@@ -711,18 +838,16 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
-      hukeRef.current?.dispose();
+      disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
+      managedVrmRef.current = null;
+      vrmRef.current = null;
       hukeRef.current = null;
-      mixerRef.current?.stopAllAction();
       mixerRef.current = null;
       activeActionRef.current = null;
-      if (vrmRef.current) {
-        scene.remove(vrmRef.current.scene);
-        VRMUtils.deepDispose(vrmRef.current.scene);
-        vrmRef.current = null;
-      }
+      springStabilizerRef.current?.clear();
       raycastMeshesRef.current = [];
       allExpressionNamesRef.current = [];
+      rendererRef.current = null;
       renderer.dispose();
     };
   }, [onHitTestRegister]);
@@ -733,20 +858,19 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     if (!scene) return;
 
     const cleanupCurrent = () => {
-      hukeRef.current?.dispose();
+      disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
+      managedVrmRef.current = null;
+      vrmRef.current = null;
+      baseYawRef.current = 0;
       hukeRef.current = null;
-      mixerRef.current?.stopAllAction();
       mixerRef.current = null;
       activeActionRef.current = null;
-      if (vrmRef.current) {
-        scene.remove(vrmRef.current.scene);
-        VRMUtils.deepDispose(vrmRef.current.scene);
-        vrmRef.current = null;
-      }
+      springStabilizerRef.current?.clear();
       capabilityRef.current = null;
       allExpressionNamesRef.current = [];
       raycastMeshesRef.current = [];
       worldBoxRef.current.makeEmpty();
+      telemetryRef.current?.setModelMeta(null, false, latestPropsRef.current.hukeEnabled);
       setModelMeta(null);
     };
 
@@ -767,37 +891,33 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
     loader
       .loadAsync(activeModelUrl)
-      .then((gltf) => {
+      .then(async (gltf) => {
         if (cancelled) {
+          disposeVrmHandle(null, null, null, null);
+          const { VRMUtils } = await import('@pixiv/three-vrm');
           VRMUtils.deepDispose(gltf.scene);
           return;
-        }
-        const vrm = gltf.userData.vrm as VRM | undefined;
-        if (!vrm) {
-          VRMUtils.deepDispose(gltf.scene);
-          throw new Error('Loaded file does not contain a valid VRM payload.');
         }
 
         cleanupCurrent();
 
-        // 1. Safe VRMUtils optimizations BEFORE Huke shader patch
-        //    (Skip combineSkeletons so VRoid SpringBone colliders and coat skinning stay intact)
-        try {
-          VRMUtils.combineMorphs(vrm);
-        } catch {
-          // Safe fallback if morph targets are already merged
-        }
-        VRMUtils.rotateVRM0(vrm);
-
-        const metaVersion =
-          (vrm.meta as { metaVersion?: string } | undefined)?.metaVersion === '1' ? '1' : '0';
-        metaVersionRef.current = metaVersion;
-
-        vrm.scene.traverse((obj) => {
-          obj.frustumCulled = false;
+        const handle = await prepareLoadedVrm(gltf, {
+          scene,
+          camera: cameraObjRef.current!,
+          renderer: rendererRef.current,
+          lookAtTarget: lookAtTargetRef.current,
         });
 
-        scene.add(vrm.scene);
+        if (cancelled) {
+          disposeVrmHandle(scene, handle, null, null);
+          return;
+        }
+
+        const { vrm, metaVersion, baseYaw, meshes, expressionNames } = handle;
+        managedVrmRef.current = handle;
+        metaVersionRef.current = metaVersion;
+        baseYawRef.current = baseYaw;
+
         proceduralQuatCacheRef.current.clear();
         vrm.humanoid?.resetNormalizedPose();
         applyProceduralPoseSlerp(
@@ -815,45 +935,38 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         );
         vrm.update(0);
         vrm.springBoneManager?.reset();
+        springStabilizerRef.current?.captureBaselines(vrm);
         vrm.scene.updateMatrixWorld(true);
 
-        // 2. Attach LookAt target & compute humanoid landmarks + Box3
-        if (vrm.lookAt && lookAtTargetRef.current) {
-          vrm.lookAt.target = lookAtTargetRef.current;
-        }
         const landmarks = extractBoneLandmarks(vrm);
         landmarksRef.current = landmarks;
-
-        const meshes: THREE.Object3D[] = [];
-        vrm.scene.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) meshes.push(obj);
-        });
         raycastMeshesRef.current = meshes;
         worldBoxRef.current.setFromObject(vrm.scene).expandByScalar(0.06);
 
-        // 3. Detect VRM 0.x vs 1.0 & ARKit-52 vs 5-viseme capability
-        const exprNames = vrm.expressionManager
-          ? vrm.expressionManager.expressions.map((e) => e.expressionName)
-          : [];
-        allExpressionNamesRef.current = exprNames;
-        const cap = detectVrmExpressionCapability(exprNames);
+        allExpressionNamesRef.current = expressionNames;
+        const cap = detectVrmExpressionCapability(expressionNames);
         capabilityRef.current = cap;
 
-        // 4. Apply Huke NPR Shader AFTER VRMUtils
+        // Apply Huke NPR Shader controller AFTER VRMUtils (supports instant neutral/Huke toggle)
         const camPose = computeVrmCameraFraming(
           latestPropsRef.current.activeFraming,
           landmarks,
           latestPropsRef.current.isFloating,
         );
         const hukeState = computeHukeUniformState({
+          enabled: latestPropsRef.current.hukeEnabled,
           personaId: latestPropsRef.current.personaId,
           timeSec: 0,
         });
         hukeRef.current = applyHukeShaderToVrm(vrm, hukeState, camPose.distance);
 
-        // 5. Initialize AnimationMixer for .vrma clips
         mixerRef.current = new THREE.AnimationMixer(vrm.scene);
         vrmRef.current = vrm;
+        telemetryRef.current?.setModelMeta(
+          metaVersion,
+          cap.hasArkit,
+          latestPropsRef.current.hukeEnabled,
+        );
 
         const spec = metaVersion === '1' ? 'VRM 1.0' : 'VRM 0.x';
         const activeEntry = vrmStatus?.models.find((m) => m.id === vrmStatus.active_model_id);

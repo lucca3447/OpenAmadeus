@@ -242,6 +242,10 @@ export class SpeechService {
     return audioEngine.getLatestSpeechFrame();
   }
 
+  static getAudioCurrentTime(): number {
+    return audioEngine.getCurrentTime();
+  }
+
   static addSpeechFrameListener(cb: SpeechFrameCallback): () => void {
     return audioEngine.addSpeechFrameListener(cb);
   }

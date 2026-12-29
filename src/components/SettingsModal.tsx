@@ -62,6 +62,8 @@ interface SettingsModalProps {
   onSaveLlmSettings?: (settings: LLMFallbackSettings) => void;
   scanlines: boolean;
   onToggleScanlines: (enabled: boolean) => void;
+  vrmHukeStyle?: boolean;
+  onToggleVrmHukeStyle?: (enabled: boolean) => void;
   showEmotionHud?: boolean;
   onToggleEmotionHud?: (enabled: boolean) => void;
   showThinkingBubble?: boolean;
@@ -116,6 +118,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveLlmSettings,
   scanlines,
   onToggleScanlines,
+  vrmHukeStyle,
+  onToggleVrmHukeStyle,
   showEmotionHud = true,
   onToggleEmotionHud,
   showThinkingBubble = true,
@@ -628,6 +632,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 t={t}
                 scanlines={scanlines}
                 onToggleScanlines={onToggleScanlines}
+                vrmHukeStyle={vrmHukeStyle}
+                onToggleVrmHukeStyle={onToggleVrmHukeStyle}
                 showEmotionHud={showEmotionHud}
                 onToggleEmotionHud={onToggleEmotionHud}
                 showThinkingBubble={showThinkingBubble}

@@ -903,6 +903,8 @@ export const JA_UI_TEXT = {
       vrmaClipsLabel: '.VRMA アニメーション（0.5秒クロスフェード）',
       vrmaProceduralIdle: 'プロシージャル待機',
       vrmEmptyHint: '.vrm モデルがまだ読み込まれていません。ローカルの .vrm（0.x / 1.0）ファイルを選択してください。',
+      vrmHukeLabel: 'Huke NPR シェーダー＆ライティング (VRM)',
+      vrmHukeDesc: 'amadeus_kurisu ペルソナではデフォルトで ON。OFF の場合は MToon 準拠のニュートラル照明（NoToneMapping + 白色指向性ライト）を使用します。',
       live2dPanelTitle: 'LIVE2D ステージ（サンドボックス分離・ローカル）',
       live2dPanelDesc: 'live2dcubismcore.min.js（または公式 CubismSdkForWeb-5-r.5.zip）とコンパイル済み .zip モデルをローカル読み込みします。ネットワーク遮断 iframe 内で安全に実行されます。',
       live2dImportRuntimeBtn: 'Core JS/ZIP 読込',

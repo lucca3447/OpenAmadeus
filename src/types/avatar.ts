@@ -40,6 +40,8 @@ export interface AvatarStageProps {
   mouthState?: MouthState;
   memoryPulse?: number;
   scanlines?: boolean;
+  /** Optional override for VRM Huke NPR shader/lighting (defaults to ON for amadeus_kurisu, neutral otherwise). */
+  vrmHukeStyle?: boolean;
   /** Presentation mode: full framed workbench stage vs transparent floating overlay. */
   variant?: AvatarStageVariant;
   /** Invoked when the active sprite element loads, fails, or unmounts (used by alpha hit-testing). */

@@ -9,6 +9,7 @@ import {
 } from '../types/amadeus';
 import type { AvatarRendererKind } from '../types/avatar';
 import type { SpeechToFaceDriverPreference } from '../services/avatar/types';
+import { isAmadeusPersona, VRM_HUKE_STORAGE_KEY } from '../services/avatar/vrmHukeConfig';
 import {
   AIProvider,
   AIStatus,
@@ -213,6 +214,13 @@ export function usePersistedSettings({
   }, [speechDriverPreference]);
 
   const [scanlines, setScanlines] = useState<boolean>(() => safeGet('amadeus_scanlines') === 'true');
+  const [vrmHukeOverride, setVrmHukeOverride] = useState<boolean | null>(() => {
+    const val = safeGet(VRM_HUKE_STORAGE_KEY);
+    if (val === 'true') return true;
+    if (val === 'false') return false;
+    return null;
+  });
+  const vrmHukeStyle = vrmHukeOverride ?? isAmadeusPersona(activePersonaId);
   const [showEmotionHud, setShowEmotionHud] = useState<boolean>(() => {
     const val = safeGet('amadeus_show_emotion_hud');
     return val !== null ? val === 'true' : true;
@@ -488,6 +496,15 @@ export function usePersistedSettings({
     });
   }, []);
 
+  const handleToggleVrmHukeStyle = useCallback((forced?: boolean) => {
+    setVrmHukeOverride((prev) => {
+      const current = prev ?? isAmadeusPersona(activePersonaId);
+      const next = typeof forced === 'boolean' ? forced : !current;
+      safeSet(VRM_HUKE_STORAGE_KEY, String(next));
+      return next;
+    });
+  }, [activePersonaId]);
+
   const handleToggleEmotionHud = useCallback((forced?: boolean) => {
     setShowEmotionHud((prev) => {
       const next = typeof forced === 'boolean' ? forced : !prev;
@@ -649,6 +666,7 @@ export function usePersistedSettings({
     avatarRenderer,
     speechDriverPreference,
     scanlines,
+    vrmHukeStyle,
     showEmotionHud,
     showThinkingBubble,
     uiLang,
@@ -673,6 +691,7 @@ export function usePersistedSettings({
     handleSaveApiKey,
     handleSaveVoiceSettings,
     handleToggleScanlines,
+    handleToggleVrmHukeStyle,
     handleToggleEmotionHud,
     handleToggleThinkingBubble,
     handleToggleStream,

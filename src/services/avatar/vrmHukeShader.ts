@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import type { MToonMaterial, VRM } from '@pixiv/three-vrm';
 import {
   isFaceMaterialName,
+  isTeethMaterialName,
   resolveHukeOutlineWidth,
   type HukeUniformState,
-} from './vrmHukeConfig';
+} from './vrmHukeConfig.ts';
 
 export interface HukeShaderController {
   update(state: HukeUniformState, timeSec: number, cameraDistance: number): void;
@@ -12,6 +13,7 @@ export interface HukeShaderController {
 }
 
 interface HukeSharedUniforms {
+  uHukeEnabled: { value: number };
   uHukeTime: { value: number };
   uHukeGrain: { value: number };
   uHukeDesaturate: { value: number };
@@ -22,7 +24,21 @@ interface HukeSharedUniforms {
   uHukeGlitch: { value: number };
 }
 
+interface TrackedOutlineMaterial {
+  mat: MToonMaterial;
+  origWidthMode: MToonMaterial['outlineWidthMode'];
+  origWidthFactor: number;
+  origColorHex: number;
+  origLightingMix: number;
+}
+
+interface TrackedBodyMaterial {
+  mat: MToonMaterial;
+  origShadeColor: THREE.Color;
+}
+
 const HUKE_UNIFORMS_GLSL = /* glsl */ `
+uniform float uHukeEnabled;
 uniform float uHukeTime;
 uniform float uHukeGrain;
 uniform float uHukeFaceMask;
@@ -42,7 +58,7 @@ float amadeusHukeHash(vec2 p) {
 
 const HUKE_FRAGMENT_PATCH = /* glsl */ `
   #if !defined( OUTLINE )
-  {
+  if (uHukeEnabled > 0.5) {
     float hukeLuma = dot(col, vec3(0.299, 0.587, 0.114));
     // Subtle Steins;Gate desaturated palette shift
     col = mix(col, vec3(hukeLuma), uHukeDesaturate);
@@ -82,11 +98,13 @@ function isMToonMaterial(mat: THREE.Material): mat is MToonMaterial {
 }
 
 /**
- * Applies the Huke NPR style onto a VRM's MToonMaterials AFTER `VRMUtils` optimizations:
- * - Thin distance-compensated inverted-hull outlines (untouched by grain/rim/glitch)
- * - Distinct `customProgramCacheKey` for facial vs body materials
- * - Shadow grain (attenuated on face), desaturated grading, amber/cyan dual rim,
- *   and holographic micro-glitch strictly gated to `amadeus_kurisu`.
+ * Applies the Huke NPR style controller onto a VRM's MToonMaterials AFTER `VRMUtils` optimizations:
+ * - Guard #1839: preserves `outlineWidthMode === 'none'` on materials that originally have no outline
+ * - Teeth guard: always disables inverted-hull outlines on teeth materials
+ * - Live `uHukeEnabled` toggle (zero model reload / zero shader recompile) restoring stock MToon
+ *   shade & outline parameters when neutral mode is active
+ * - Thin distance-compensated inverted-hull outlines, shadow grain (attenuated on face),
+ *   desaturated grading, amber/cyan dual rim, and holographic micro-glitch strictly on `amadeus_kurisu`.
  */
 export function applyHukeShaderToVrm(
   vrm: VRM,
@@ -94,6 +112,7 @@ export function applyHukeShaderToVrm(
   initialCameraDistance: number,
 ): HukeShaderController {
   const shared: HukeSharedUniforms = {
+    uHukeEnabled: { value: initialState.enabled ? 1 : 0 },
     uHukeTime: { value: 0 },
     uHukeGrain: { value: initialState.grainStrength },
     uHukeDesaturate: { value: initialState.desaturate },
@@ -104,9 +123,38 @@ export function applyHukeShaderToVrm(
     uHukeGlitch: { value: initialState.glitchIntensity },
   };
 
-  const outlineMaterials: MToonMaterial[] = [];
+  const outlineMaterials: TrackedOutlineMaterial[] = [];
+  const bodyMaterials: TrackedBodyMaterial[] = [];
   const patchedMaterials = new Set<THREE.Material>();
-  const outlineWidth = resolveHukeOutlineWidth(initialCameraDistance);
+
+  const applyOutlineMode = (enabled: boolean, state: HukeUniformState, cameraDistance: number) => {
+    const hukeWidth = resolveHukeOutlineWidth(cameraDistance);
+    for (let i = 0; i < outlineMaterials.length; i++) {
+      const entry = outlineMaterials[i];
+      if (enabled) {
+        entry.mat.outlineWidthMode = 'worldCoordinates';
+        entry.mat.outlineWidthFactor = hukeWidth;
+        entry.mat.outlineColorFactor.setHex(state.outlineColorHex);
+        entry.mat.outlineLightingMixFactor = 0.35;
+      } else {
+        entry.mat.outlineWidthMode = entry.origWidthMode;
+        entry.mat.outlineWidthFactor = entry.origWidthFactor;
+        entry.mat.outlineColorFactor.setHex(entry.origColorHex);
+        entry.mat.outlineLightingMixFactor = entry.origLightingMix;
+      }
+    }
+  };
+
+  const applyShadeMode = (enabled: boolean) => {
+    for (let i = 0; i < bodyMaterials.length; i++) {
+      const entry = bodyMaterials[i];
+      if (!entry.mat.shadeColorFactor) continue;
+      entry.mat.shadeColorFactor.copy(entry.origShadeColor);
+      if (enabled) {
+        entry.mat.shadeColorFactor.multiplyScalar(0.92);
+      }
+    }
+  };
 
   vrm.scene.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
@@ -121,27 +169,42 @@ export function applyHukeShaderToVrm(
       if (!isMToonMaterial(mat)) continue;
 
       if (mat.isOutline) {
-        mat.outlineWidthMode = 'worldCoordinates';
-        mat.outlineWidthFactor = outlineWidth;
-        mat.outlineColorFactor.setHex(initialState.outlineColorHex);
-        mat.outlineLightingMixFactor = 0.35;
+        // Always disable outlines on teeth materials to prevent dark oral artifacts
+        if (isTeethMaterialName(mat.name) || isTeethMaterialName(mesh.name)) {
+          mat.outlineWidthMode = 'none';
+          mat.outlineWidthFactor = 0;
+          mat.needsUpdate = true;
+          continue;
+        }
+        // Guard #1839: never force worldCoordinates onto materials authored without outlines
+        if (mat.outlineWidthMode === 'none') {
+          continue;
+        }
+        outlineMaterials.push({
+          mat,
+          origWidthMode: mat.outlineWidthMode,
+          origWidthFactor: mat.outlineWidthFactor,
+          origColorHex: mat.outlineColorFactor ? mat.outlineColorFactor.getHex() : 0x000000,
+          origLightingMix: mat.outlineLightingMixFactor ?? 1.0,
+        });
         mat.needsUpdate = true;
-        outlineMaterials.push(mat);
         continue;
       }
 
       const isFace = isFaceMaterialName(mat.name) || isFaceMaterialName(mesh.name);
       const faceMaskValue = isFace ? initialState.faceGrainAttenuation : 1.0;
 
-      // Subtle cool-dark shade contrast without crushing facial skin tones
       if (!isFace && mat.shadeColorFactor) {
-        mat.shadeColorFactor.multiplyScalar(0.92);
+        bodyMaterials.push({
+          mat,
+          origShadeColor: mat.shadeColorFactor.clone(),
+        });
       }
 
       const prevCacheKey = mat.customProgramCacheKey?.bind(mat);
       mat.customProgramCacheKey = () => {
         const base = prevCacheKey ? prevCacheKey() : 'mtoon';
-        return `${base}:amadeus_huke_${isFace ? 'face' : 'body'}_v1`;
+        return `${base}:amadeus_huke_${isFace ? 'face' : 'body'}_v2`;
       };
 
       const prevOnBeforeCompile = mat.onBeforeCompile?.bind(mat);
@@ -149,6 +212,7 @@ export function applyHukeShaderToVrm(
         if (prevOnBeforeCompile) {
           prevOnBeforeCompile(shader, renderer);
         }
+        shader.uniforms.uHukeEnabled = shared.uHukeEnabled;
         shader.uniforms.uHukeTime = shared.uHukeTime;
         shader.uniforms.uHukeGrain = shared.uHukeGrain;
         shader.uniforms.uHukeFaceMask = { value: faceMaskValue };
@@ -159,7 +223,7 @@ export function applyHukeShaderToVrm(
         shader.uniforms.uHukeHoloEnabled = shared.uHukeHoloEnabled;
         shader.uniforms.uHukeGlitch = shared.uHukeGlitch;
 
-        if (!shader.fragmentShader.includes('uHukeTime')) {
+        if (!shader.fragmentShader.includes('uHukeEnabled')) {
           shader.fragmentShader = shader.fragmentShader.replace(
             'void main() {',
             `${HUKE_UNIFORMS_GLSL}\nvoid main() {`,
@@ -174,8 +238,13 @@ export function applyHukeShaderToVrm(
     }
   });
 
+  let lastEnabled = initialState.enabled;
+  applyOutlineMode(initialState.enabled, initialState, initialCameraDistance);
+  applyShadeMode(initialState.enabled);
+
   return {
     update(state: HukeUniformState, timeSec: number, cameraDistance: number) {
+      shared.uHukeEnabled.value = state.enabled ? 1 : 0;
       shared.uHukeTime.value = timeSec;
       shared.uHukeGrain.value = state.grainStrength;
       shared.uHukeDesaturate.value = state.desaturate;
@@ -193,13 +262,20 @@ export function applyHukeShaderToVrm(
       shared.uHukeHoloEnabled.value = state.hologramEnabled;
       shared.uHukeGlitch.value = state.glitchIntensity;
 
-      const nextOutline = resolveHukeOutlineWidth(cameraDistance);
-      for (let i = 0; i < outlineMaterials.length; i++) {
-        outlineMaterials[i].outlineWidthFactor = nextOutline;
+      if (state.enabled !== lastEnabled) {
+        lastEnabled = state.enabled;
+        applyShadeMode(state.enabled);
+        applyOutlineMode(state.enabled, state, cameraDistance);
+      } else if (state.enabled) {
+        const nextOutline = resolveHukeOutlineWidth(cameraDistance);
+        for (let i = 0; i < outlineMaterials.length; i++) {
+          outlineMaterials[i].mat.outlineWidthFactor = nextOutline;
+        }
       }
     },
     dispose() {
       outlineMaterials.length = 0;
+      bodyMaterials.length = 0;
       patchedMaterials.clear();
     },
   };
