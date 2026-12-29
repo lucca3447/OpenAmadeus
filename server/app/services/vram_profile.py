@@ -40,6 +40,10 @@ VALID_VRAM_PROFILES = (
 QWEN_LOCAL_VRAM_MB = 4600
 QWEN_06B_VRAM_MB = 2200
 LOCAL_VLM_VRAM_MB = 3500
+OPENANI_GPU_VRAM_MB = 154  # 153.2 MB measured peak VRAM (Body + Face ARKit)
+OPENANI_GPU_ENTER_HEADROOM_MB = 256  # Hysteresis entry threshold above ANTI_SYSMEM_MARGIN_MB
+OPENANI_GPU_EXIT_HEADROOM_MB = 154  # Hysteresis exit threshold above ANTI_SYSMEM_MARGIN_MB
+VALID_OPENANI_MODES = ("auto", "cpu", "off")
 DESKTOP_VRM_RESERVE_MB = 973  # 0.95 GB: Win11 DWM + Electron 45 + VRM MToon stage
 ANTI_SYSMEM_MARGIN_MB = 666  # 0.65 GB minimum margin anti-Sysmem Fallback
 VRAM_SAFETY_MARGIN_MB = 1024
@@ -337,6 +341,14 @@ class VramPolicyDecision:
     anti_sysmem_margin_mb: int = ANTI_SYSMEM_MARGIN_MB
     llamacpp_flags: Tuple[str, ...] = RECOMMENDED_KV_CACHE_FLAGS
     llamacpp_warnings: Tuple[str, ...] = ()
+    openani_mode: str = "auto"  # "auto" | "cpu" | "off"
+    openani_device: str = "cpu"  # "gpu" | "cpu" | "disabled"
+    openani_locked_device: Optional[str] = None  # latched per session/worker start
+    openani_reason_code: str = "no_gpu"
+    effective_free_vram_mb: int = 0
+    local_neural_committed_mb: int = 0
+    tts_is_remote: bool = True
+    motion_profile_alias: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -347,6 +359,106 @@ def _normalize_profile(profile: Optional[str]) -> str:
     if clean in VALID_VRAM_PROFILES:
         return clean
     return "auto"
+
+
+def _normalize_openani_mode(mode: Optional[str]) -> str:
+    clean = (mode or "").strip().lower()
+    if clean in VALID_OPENANI_MODES:
+        return clean
+    return "auto"
+
+
+def _is_tts_endpoint_remote(
+    tts_engine: str,
+    qwen_mode: str,
+    qwen_remote_url: str,
+    qwen_local_running: bool,
+) -> bool:
+    eng = (tts_engine or "qwen3").strip().lower()
+    if eng in ("kokoro", "pocket", "edge", "browser", "none"):
+        return True
+    if eng == "qwen3":
+        mode = (qwen_mode or "remote").strip().lower()
+        if mode == "local":
+            return False
+        if mode == "remote":
+            return not qwen_local_running
+        if qwen_remote_url.strip():
+            return not qwen_local_running
+    return not qwen_local_running
+
+
+def _evaluate_openani_allocation(
+    *,
+    openani_mode: str,
+    req_profile: str,
+    active_subprofile: str,
+    has_gpu: bool,
+    vram_total: int,
+    vram_free: int,
+    local_llm_active: bool,
+    llm_mb: int,
+    qwen_local_running: bool,
+    qwen_tts_vram_mb: int,
+    tts_is_remote: bool,
+    local_vlm_active: bool,
+    game_mode_active: bool,
+    current_openani_device: Optional[str],
+) -> Tuple[str, str, int, int, Optional[str]]:
+    """Computes OpenANI-1 device ('gpu' | 'cpu' | 'disabled') using local-only VRAM accounting + hysteresis."""
+    norm_mode = _normalize_openani_mode(openani_mode)
+
+    # Only workloads actually occupying local GPU VRAM count against local headroom.
+    local_llm_committed = max(0, int(llm_mb)) if local_llm_active else 0
+    local_tts_committed = 0
+    if qwen_local_running:
+        local_tts_committed = max(1200, int(qwen_tts_vram_mb))
+    elif not tts_is_remote and active_subprofile != "E1-A":
+        local_tts_committed = max(1200, int(qwen_tts_vram_mb))
+    elif active_subprofile == "E1-B" and not tts_is_remote:
+        local_tts_committed = max(1200, int(qwen_tts_vram_mb))
+    local_vlm_committed = LOCAL_VLM_VRAM_MB if local_vlm_active else 0
+
+    local_neural_committed_mb = local_llm_committed + local_tts_committed + local_vlm_committed
+
+    if has_gpu and vram_total > 0:
+        static_headroom = (
+            vram_total
+            - DESKTOP_VRM_RESERVE_MB
+            - ANTI_SYSMEM_MARGIN_MB
+            - local_neural_committed_mb
+        )
+        runtime_headroom = (
+            (vram_free - ANTI_SYSMEM_MARGIN_MB) if vram_free > 0 else static_headroom
+        )
+        effective_free_vram_mb = int(min(static_headroom, runtime_headroom))
+    else:
+        effective_free_vram_mb = 0
+
+    motion_alias: Optional[str] = None
+    if active_subprofile == "E1-A":
+        motion_alias = "E1-Local4B+Motion"
+    elif active_subprofile == "E1-B":
+        motion_alias = "E1-Voice+Motion"
+
+    if norm_mode == "off":
+        return "disabled", "user_disabled", effective_free_vram_mb, local_neural_committed_mb, motion_alias
+    if norm_mode == "cpu":
+        return "cpu", "user_forced_cpu", effective_free_vram_mb, local_neural_committed_mb, motion_alias
+
+    if not has_gpu or vram_total <= 0:
+        return "cpu", "no_gpu", effective_free_vram_mb, local_neural_committed_mb, motion_alias
+    if game_mode_active:
+        return "cpu", "fullscreen_game_mode", effective_free_vram_mb, local_neural_committed_mb, motion_alias
+    if req_profile in ("e0", "cloud_cpu", "e1_d") or active_subprofile in ("E0", "E1-D"):
+        return "cpu", "low_vram_profile", effective_free_vram_mb, local_neural_committed_mb, motion_alias
+
+    # Hysteresis: require >= 256 MB headroom to enter GPU, stay on GPU while >= 154 MB
+    is_currently_gpu = current_openani_device == "gpu"
+    threshold = OPENANI_GPU_EXIT_HEADROOM_MB if is_currently_gpu else OPENANI_GPU_ENTER_HEADROOM_MB
+    if effective_free_vram_mb >= threshold:
+        return "gpu", "gpu_headroom_ok", effective_free_vram_mb, local_neural_committed_mb, motion_alias
+    return "cpu", "tight_local_vram_fallback", effective_free_vram_mb, local_neural_committed_mb, motion_alias
 
 
 def evaluate_vram_policy(
@@ -361,6 +473,13 @@ def evaluate_vram_policy(
     auto_offload_local_tts: bool = True,
     auto_offload_local_vision: bool = True,
     qwen_tts_vram_mb: int = QWEN_LOCAL_VRAM_MB,
+    tts_engine: str = "qwen3",
+    qwen_mode: str = "remote",
+    qwen_remote_url: str = "",
+    local_vlm_active: bool = False,
+    openani_mode: str = "auto",
+    current_openani_device: Optional[str] = None,
+    openani_locked_device: Optional[str] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> VramPolicyDecision:
     """Pure deterministic policy evaluation for local TTS & Vision VRAM safety (6/8/12/16 GB co-residency)."""
@@ -424,6 +543,37 @@ def evaluate_vram_policy(
     _, raw_warnings = sanitize_llamacpp_env(check_env, local_llm_model)
     llamacpp_warnings = tuple(raw_warnings)
     subprofiles_copy = copy.deepcopy(ENVELOPE_SUBPROFILES)
+    llm_mb_resolved = (
+        estimated_local_llm_mb or estimate_model_vram_mb(local_llm_model)
+        if local_llm_active
+        else 0
+    )
+    norm_openani_mode = _normalize_openani_mode(openani_mode)
+    tts_is_remote = _is_tts_endpoint_remote(
+        tts_engine, qwen_mode, qwen_remote_url, qwen_local_running
+    )
+    (
+        openani_device,
+        openani_reason,
+        effective_free_vram_mb,
+        local_neural_committed_mb,
+        motion_profile_alias,
+    ) = _evaluate_openani_allocation(
+        openani_mode=norm_openani_mode,
+        req_profile=req_profile,
+        active_subprofile=active_subprofile,
+        has_gpu=has_gpu,
+        vram_total=vram_total,
+        vram_free=vram_free,
+        local_llm_active=local_llm_active,
+        llm_mb=llm_mb_resolved,
+        qwen_local_running=qwen_local_running,
+        qwen_tts_vram_mb=qwen_tts_vram_mb,
+        tts_is_remote=tts_is_remote,
+        local_vlm_active=local_vlm_active,
+        game_mode_active=game_mode_active,
+        current_openani_device=current_openani_device,
+    )
 
     if req_profile == "auto":
         if not has_gpu:
@@ -469,6 +619,14 @@ def evaluate_vram_policy(
             anti_sysmem_margin_mb=ANTI_SYSMEM_MARGIN_MB,
             llamacpp_flags=llamacpp_flags,
             llamacpp_warnings=llamacpp_warnings,
+            openani_mode=norm_openani_mode,
+            openani_device=openani_device,
+            openani_locked_device=openani_locked_device,
+            openani_reason_code=openani_reason,
+            effective_free_vram_mb=effective_free_vram_mb,
+            local_neural_committed_mb=local_neural_committed_mb,
+            tts_is_remote=tts_is_remote,
+            motion_profile_alias=motion_profile_alias,
         )
 
     tts_pressure = False
@@ -562,6 +720,14 @@ def evaluate_vram_policy(
         anti_sysmem_margin_mb=ANTI_SYSMEM_MARGIN_MB,
         llamacpp_flags=llamacpp_flags,
         llamacpp_warnings=llamacpp_warnings,
+        openani_mode=norm_openani_mode,
+        openani_device=openani_device,
+        openani_locked_device=openani_locked_device,
+        openani_reason_code=openani_reason,
+        effective_free_vram_mb=effective_free_vram_mb,
+        local_neural_committed_mb=local_neural_committed_mb,
+        tts_is_remote=tts_is_remote,
+        motion_profile_alias=motion_profile_alias,
     )
 
 
@@ -576,6 +742,13 @@ class VramProfileCoordinator:
         self._local_llm_base_url: str = ""
         self._local_llm_vram_mb: int = 0
         self._local_llm_touched_at: float = 0.0
+        self._tts_engine: str = "qwen3"
+        self._qwen_mode: str = "remote"
+        self._qwen_remote_url: str = (os.environ.get("QWEN_REMOTE_URL") or "").strip()
+        self._local_vlm_active: bool = False
+        self._openani_mode: str = _normalize_openani_mode(os.environ.get("AMADEUS_OPENANI_MODE", "auto"))
+        self._openani_last_device: Optional[str] = None
+        self._openani_locked_device: Optional[str] = None
         self._gpu_cache: Optional[Dict[str, Any]] = None
         self._gpu_cache_at: float = 0.0
 
@@ -589,6 +762,13 @@ class VramProfileCoordinator:
         self._local_llm_base_url = ""
         self._local_llm_vram_mb = 0
         self._local_llm_touched_at = 0.0
+        self._tts_engine = "qwen3"
+        self._qwen_mode = "remote"
+        self._qwen_remote_url = ""
+        self._local_vlm_active = False
+        self._openani_mode = "auto"
+        self._openani_last_device = None
+        self._openani_locked_device = None
         self._gpu_cache = None
         self._gpu_cache_at = 0.0
 
@@ -628,6 +808,10 @@ class VramProfileCoordinator:
         profile: Optional[str] = None,
         auto_offload_local_tts: Optional[bool] = None,
         auto_offload_local_vision: Optional[bool] = None,
+        openani_mode: Optional[str] = None,
+        tts_engine: Optional[str] = None,
+        qwen_mode: Optional[str] = None,
+        qwen_remote_url: Optional[str] = None,
     ) -> VramPolicyDecision:
         if profile is not None:
             self._profile = _normalize_profile(profile)
@@ -635,7 +819,40 @@ class VramProfileCoordinator:
             self._auto_offload_local_tts = bool(auto_offload_local_tts)
         if auto_offload_local_vision is not None:
             self._auto_offload_local_vision = bool(auto_offload_local_vision)
+        if openani_mode is not None:
+            self._openani_mode = _normalize_openani_mode(openani_mode)
+        if tts_engine is not None:
+            self._tts_engine = (tts_engine or "qwen3").strip().lower()
+        if qwen_mode is not None:
+            self._qwen_mode = (qwen_mode or "remote").strip().lower()
+        if qwen_remote_url is not None:
+            self._qwen_remote_url = (qwen_remote_url or "").strip()
         return self.evaluate()
+
+    def update_tts_endpoint(
+        self,
+        *,
+        engine: Optional[str] = None,
+        qwen_mode: Optional[str] = None,
+        qwen_remote_url: Optional[str] = None,
+    ) -> None:
+        if engine is not None:
+            self._tts_engine = (engine or "qwen3").strip().lower()
+        if qwen_mode is not None:
+            self._qwen_mode = (qwen_mode or "remote").strip().lower()
+        if qwen_remote_url is not None:
+            self._qwen_remote_url = (qwen_remote_url or "").strip()
+
+    def set_openani_locked_device(self, device: Optional[str]) -> None:
+        clean = (device or "").strip().lower()
+        if clean in ("gpu", "cuda"):
+            self._openani_locked_device = "gpu"
+            self._openani_last_device = "gpu"
+        elif clean == "cpu":
+            self._openani_locked_device = "cpu"
+            self._openani_last_device = "cpu"
+        else:
+            self._openani_locked_device = None
 
     def set_profile(self, profile: str) -> VramPolicyDecision:
         return self.update_settings(profile=profile)
@@ -682,7 +899,7 @@ class VramProfileCoordinator:
             if auto_offload_local_vision_override is not None
             else self._auto_offload_local_vision
         )
-        return evaluate_vram_policy(
+        decision = evaluate_vram_policy(
             profile=eff_profile,
             gpu=self._get_gpu(force=force_gpu_probe),
             local_llm_active=self._local_llm_active,
@@ -692,7 +909,17 @@ class VramProfileCoordinator:
             qwen_local_running=self._is_qwen_local_running(),
             auto_offload_local_tts=eff_tts_toggle,
             auto_offload_local_vision=eff_vis_toggle,
+            tts_engine=self._tts_engine,
+            qwen_mode=self._qwen_mode,
+            qwen_remote_url=self._qwen_remote_url,
+            local_vlm_active=self._local_vlm_active,
+            openani_mode=self._openani_mode,
+            current_openani_device=self._openani_locked_device or self._openani_last_device,
+            openani_locked_device=self._openani_locked_device,
         )
+        if decision.openani_device in ("gpu", "cpu"):
+            self._openani_last_device = decision.openani_device
+        return decision
 
     def should_offload_local_qwen_tts(
         self,

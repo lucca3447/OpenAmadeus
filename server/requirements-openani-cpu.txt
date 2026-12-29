@@ -1,0 +1,8 @@
+# Lightweight CPU-only runtime for OpenANI-1 neural 3D motion & ARKit-52 producer (Windows x64 / CPython 3.12)
+# Installed into isolated venv DATA_DIR/venvs/openani on E0 / non-NVIDIA systems (~180 MB wheel, 189 FPS CPU).
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+
+torch==2.10.0+cpu
+numpy==2.2.6
+scipy==1.15.3

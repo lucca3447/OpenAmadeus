@@ -518,6 +518,15 @@ export const JA_UI_TEXT = {
       vramCoexistenceYes: '有効 (LLM + TTS)',
       vramCoexistenceNo: '自動退避',
       vramPerceptionZeroBadge: 'CPU 知覚: VRAM 0 GB',
+      vramOpenAniLabel: 'OpenANI-1 (3D):',
+      vramOpenAniGpuBadge: 'OpenANI-1: GPU (153 MB)',
+      vramOpenAniCpuBadge: 'OpenANI-1: CPU (189 FPS)',
+      vramOpenAniOffBadge: 'OpenANI-1: オフ',
+      vramOpenAniModes: {
+        auto: '自動',
+        cpu: 'CPU 強制',
+        off: 'オフ',
+      },
       vramKvCacheLabel: '推奨 KV キャッシュフラグ (llama.cpp):',
       vramKvQuantLabel: 'KV 量子化:',
       vramReasons: {
@@ -832,6 +841,10 @@ export const JA_UI_TEXT = {
         callable_lipsync_tiny: {
           title: 'callable-lipsync Tiny（ARKit-52 WASM · CPU）',
           desc: 'VRM の口・顎を高表現に駆動する CPU ニューラルドライバ（Apache-2.0、約 18 MB、SHA-256 検証付きオンデマンド取得）。',
+        },
+        openani_1: {
+          title: 'OpenANI-1（3D モーション + ARKit-52 · GPU/CPU）',
+          desc: 'オプトインの Apache-2.0 ニューラル 3D モーション生成器（140 MB .safetensors + 分離 venv）。GPU（153 MB）または自動 CPU フォールバック（189 FPS）で 30 FPS 動作。',
         },
         camera_local_telemetry: {
           title: 'ローカルカメラテレメトリ (YuNet + MediaPipe CPU)',

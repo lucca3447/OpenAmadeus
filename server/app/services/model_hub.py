@@ -69,6 +69,7 @@ QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 LIPSYNC_2D_ITEM_ID = "lipsync_2d"
 DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
 CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
+OPENANI_ITEM_ID = "openani_1"
 RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
 CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
 MULTILINGUAL_E5_ITEM_ID = "multilingual_e5_small"
@@ -102,6 +103,18 @@ _RAPIDOCR_HF_BASE = f"https://huggingface.co/SWHL/RapidOCR/resolve/{_RAPIDOCR_CO
 _LIPSYNC_2D_COMMIT = "ab2160dd6fbb0886c6adee1d1fae6ef0d524ca8f"
 _DEPTH_ANYTHING_COMMIT = "4472b7362082ad9968fee890ca0f1e5aca36b93d"
 _YUNET_COMMIT = "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
+_OPENANI_COMMIT = "8e2d10e43d4991cb364c48a1cedb2f8d77518f3b"
+_OPENANI_HF_BASE = f"https://huggingface.co/howdeploy/OpenANI-1/resolve/{_OPENANI_COMMIT}"
+_OPENANI_SELFTEST_SCRIPT = (
+    "import json, numpy, scipy, torch; "
+    "print(json.dumps({"
+    "'torch_version': getattr(torch, '__version__', ''), "
+    "'cuda_available': bool(torch.cuda.is_available()), "
+    "'cuda_version': str(getattr(torch.version, 'cuda', None) or ''), "
+    "'numpy_version': getattr(numpy, '__version__', ''), "
+    "'scipy_version': getattr(scipy, '__version__', '')"
+    "}))"
+)
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _KWS_ZIPFORMER_EN_ARCHIVE_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/"
@@ -570,6 +583,27 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    OPENANI_ITEM_ID: HubCatalogItem(
+        id=OPENANI_ITEM_ID,
+        tier="avatar",
+        size_mb=140,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="openani_1",
+        requires_gpu=False,
+        min_free_mb=600,
+        files=(
+            HubDownloadFile(
+                url=f"{_OPENANI_HF_BASE}/openani-1-body.safetensors",
+                rel_dest="openani_1/openani-1-body.safetensors",
+                sha256="9a330733a98e15427b430688c38ff455b664f8596bc8fffde66400d9f8a0cb9d",
+            ),
+            HubDownloadFile(
+                url=f"{_OPENANI_HF_BASE}/openani-1-face.safetensors",
+                rel_dest="openani_1/openani-1-face.safetensors",
+                sha256="39acb93f580b53bbc3a4aee5ab0da9f5581f546c28b16de183697d751866b43c",
+            ),
+        ),
+    ),
     RAPIDOCR_PPOCRV5_ITEM_ID: HubCatalogItem(
         id=RAPIDOCR_PPOCRV5_ITEM_ID,
         tier="vision",
@@ -834,6 +868,109 @@ def get_qwen_weights_dir() -> Path:
     return config.get_weights_dir() / "qwen3"
 
 
+def get_openani_venv_dir() -> Path:
+    return config.DATA_DIR / "venvs" / "openani"
+
+
+def get_openani_venv_python(venv_dir: Optional[Path] = None) -> Path:
+    base = venv_dir or get_openani_venv_dir()
+    if sys.platform == "win32":
+        return base / "Scripts" / "python.exe"
+    return base / "bin" / "python"
+
+
+def get_openani_ready_manifest_path(venv_dir: Optional[Path] = None) -> Path:
+    return (venv_dir or get_openani_venv_dir()) / ".ready.json"
+
+
+def select_openani_requirements_path(has_nvidia_gpu: Optional[bool] = None) -> Path:
+    """Selects CUDA 12.8 lockfile on NVIDIA systems (supports GPU + CPU fallback) or lightweight CPU wheel (~180 MB) on E0."""
+    if has_nvidia_gpu is None:
+        try:
+            gpu = probe_nvidia_gpu()
+            has_nvidia_gpu = bool(gpu.get("available"))
+        except Exception:
+            has_nvidia_gpu = False
+    name = "requirements-openani-cu128.txt" if has_nvidia_gpu else "requirements-openani-cpu.txt"
+    return config.SERVER_DIR / name
+
+
+def get_openani_requirements_hash(req_path: Optional[Path] = None) -> str:
+    target = req_path or select_openani_requirements_path()
+    if not target.is_file():
+        return ""
+    return hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def get_openani_weights_dir() -> Path:
+    return config.get_weights_dir() / "openani_1"
+
+
+def get_openani_weight_paths() -> Optional[Tuple[Path, Path]]:
+    body = resolve_hub_item_file(OPENANI_ITEM_ID, 0)
+    face = resolve_hub_item_file(OPENANI_ITEM_ID, 1)
+    if body is not None and face is not None:
+        return body, face
+    return None
+
+
+def inspect_openani_ready_state() -> Dict[str, Any]:
+    venv_dir = get_openani_venv_dir()
+    manifest_path = get_openani_ready_manifest_path(venv_dir)
+    venv_py = get_openani_venv_python(venv_dir)
+    weights = get_openani_weight_paths()
+    weights_ok = weights is not None
+
+    manifest: Optional[Dict[str, Any]] = None
+    if manifest_path.is_file():
+        try:
+            parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and parsed.get("item_id") == OPENANI_ITEM_ID:
+                manifest = parsed
+        except Exception:
+            manifest = None
+
+    drift_reasons: List[str] = []
+    if manifest is None:
+        if venv_dir.is_dir() or weights_ok:
+            drift_reasons.append("manifest_missing")
+        return {
+            "installed": False,
+            "needs_repair": bool(venv_dir.is_dir() or weights_ok),
+            "drift_reasons": drift_reasons,
+            "manifest": None,
+        }
+
+    if not venv_py.is_file():
+        drift_reasons.append("venv_python_missing")
+    if not weights_ok:
+        drift_reasons.append("weights_missing")
+    req_file = str(manifest.get("requirements_file") or "")
+    saved_hash = str(manifest.get("requirements_sha256") or "")
+    if req_file:
+        cur_req = config.SERVER_DIR / Path(req_file).name
+        cur_hash = get_openani_requirements_hash(cur_req) if cur_req.is_file() else ""
+        if cur_hash and saved_hash and saved_hash != cur_hash:
+            drift_reasons.append("requirements_changed")
+
+    installed = not drift_reasons
+    return {
+        "installed": installed,
+        "needs_repair": bool(drift_reasons),
+        "drift_reasons": drift_reasons,
+        "manifest": manifest if installed else None,
+    }
+
+
+def read_openani_ready_manifest() -> Optional[Dict[str, Any]]:
+    state = inspect_openani_ready_state()
+    return state["manifest"] if state["installed"] else None
+
+
+def is_openani_installed() -> bool:
+    return read_openani_ready_manifest() is not None
+
+
 def _dir_has_safetensors(path: Path) -> bool:
     if not path.is_dir():
         return False
@@ -1096,6 +1233,8 @@ def is_item_installed(item_id: str) -> bool:
         return get_depth_anything_model_path() is not None
     if item_id == CALLABLE_LIPSYNC_ITEM_ID:
         return is_callable_lipsync_installed()
+    if item_id == OPENANI_ITEM_ID:
+        return is_openani_installed()
     if item_id == RAPIDOCR_PPOCRV5_ITEM_ID:
         return importlib.util.find_spec("rapidocr") is not None and get_rapidocr_model_paths() is not None
     if item_id == CAMERA_LOCAL_TELEMETRY_ITEM_ID:
@@ -1124,16 +1263,24 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
     gpu_vram = int(gpu.get("vram_total_mb") or 0)
     qwen_state = inspect_qwen_ready_state()
     qwen_manifest = qwen_state["manifest"] if qwen_state["installed"] else None
+    openani_state = inspect_openani_ready_state()
+    openani_manifest = openani_state["manifest"] if openani_state["installed"] else None
     active_jobs = get_active_jobs_by_item()
 
     items: List[Dict[str, Any]] = []
     for item in MODEL_HUB_CATALOG.values():
-        installed = (
-            bool(qwen_state["installed"])
-            if item.id == QWEN_GPU_ITEM_ID
-            else is_item_installed(item.id)
-        )
-        min_free = item.min_free_mb if item.min_free_mb is not None else (item.size_mb + 150)
+        if item.id == QWEN_GPU_ITEM_ID:
+            installed = bool(qwen_state["installed"])
+        elif item.id == OPENANI_ITEM_ID:
+            installed = bool(openani_state["installed"])
+        else:
+            installed = is_item_installed(item.id)
+        if item.id == OPENANI_ITEM_ID:
+            size_mb_eff = 2900 if gpu_ok else 420
+            min_free = 3400 if gpu_ok else 700
+        else:
+            size_mb_eff = item.size_mb
+            min_free = item.min_free_mb if item.min_free_mb is not None else (item.size_mb + 150)
         gpu_compatible = (not item.requires_gpu) or (gpu_ok and gpu_vram >= (item.min_vram_mb or 0))
         recommended = (
             (recommended_tier == "qwen3_local" and item.id == QWEN_GPU_ITEM_ID)
@@ -1143,7 +1290,7 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
         entry: Dict[str, Any] = {
             "id": item.id,
             "tier": item.tier,
-            "size_mb": item.size_mb,
+            "size_mb": size_mb_eff,
             "languages": list(item.languages),
             "installed": installed,
             "recommended": recommended,
@@ -1154,6 +1301,16 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
             "gpu_compatible": gpu_compatible,
             "active_job": active_jobs.get(item.id),
         }
+        if item.id == OPENANI_ITEM_ID:
+            entry["needs_repair"] = bool(openani_state["needs_repair"])
+            entry["drift_reasons"] = list(openani_state["drift_reasons"])
+            if openani_manifest:
+                entry["ready_manifest"] = {
+                    "torch_version": openani_manifest.get("torch_version"),
+                    "cuda_version": openani_manifest.get("cuda_version"),
+                    "python_version": openani_manifest.get("python_version"),
+                    "installed_at": openani_manifest.get("installed_at"),
+                }
         if item.id == QWEN_GPU_ITEM_ID:
             entry["needs_repair"] = bool(qwen_state["needs_repair"])
             entry["drift_reasons"] = list(qwen_state["drift_reasons"])
@@ -2150,6 +2307,12 @@ def _unload_item_runtime(item_id: str) -> None:
     elif item_id == QWEN_GPU_ITEM_ID:
         from app.services.qwen_tts.qwen_manager import QwenTTSManager
         QwenTTSManager.shutdown_sync()
+    elif item_id == OPENANI_ITEM_ID:
+        try:
+            from app.services.openani_manager import openani_manager
+            openani_manager.shutdown_sync()
+        except Exception:
+            pass
     elif item_id == DEPTH_ANYTHING_ITEM_ID:
         try:
             from app.services.sprites import depth_generator
@@ -2164,9 +2327,168 @@ def _unload_item_runtime(item_id: str) -> None:
             pass
 
 
+def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False) -> None:
+    """Provisions isolated DATA_DIR/venvs/openani (cu128 on NVIDIA GPU, cpu-only on E0) + SHA-256 verified weights."""
+    job.stage = "checking_environment"
+    job.message = "Checking GPU, disk space, and uv..."
+    job.progress = 2
+    _emit_job_update(job)
+
+    uv_bin = find_uv_executable()
+    if not uv_bin:
+        raise RuntimeError(
+            "Bundled 'uv' executable not found. Reinstall OpenAmadeus or install uv on PATH."
+        )
+
+    gpu = probe_nvidia_gpu()
+    has_gpu = bool(gpu.get("available"))
+    req_path = select_openani_requirements_path(has_nvidia_gpu=has_gpu)
+    if not req_path.is_file():
+        raise RuntimeError(f"Missing OpenANI-1 requirements manifest: {req_path}")
+    req_hash = get_openani_requirements_hash(req_path)
+
+    data_root = config.DATA_DIR.resolve()
+    weights_root = config.get_weights_dir().resolve()
+    venv_dir = get_openani_venv_dir().resolve()
+    weights_dir = get_openani_weights_dir().resolve()
+    if not venv_dir.is_relative_to(data_root) or not weights_dir.is_relative_to(weights_root):
+        raise RuntimeError("Refusing OpenANI-1 install outside DATA_DIR/WEIGHTS_DIR.")
+
+    min_free_mb = 3400 if has_gpu else 700
+    _check_qwen_disk_space(data_root, weights_root, min_free_mb)
+
+    weights_already_present = get_openani_weight_paths() is not None
+    preserve_existing_weights = bool(repair and weights_already_present)
+    _unload_item_runtime(OPENANI_ITEM_ID)
+
+    manifest_path = get_openani_ready_manifest_path(venv_dir)
+    if manifest_path.is_file():
+        manifest_path.unlink(missing_ok=True)
+
+    env = _sanitized_subprocess_env()
+    base_py = _resolve_base_python_for_venv()
+    venv_py = get_openani_venv_python(venv_dir)
+
+    try:
+        job.stage = "creating_venv"
+        job.progress = 8
+        job.message = f"uv venv ({Path(base_py).name})"
+        _emit_job_update(job)
+        venv_dir.parent.mkdir(parents=True, exist_ok=True)
+        rc, tail = _run_cancellable_subprocess(
+            [uv_bin, "venv", str(venv_dir), "--python", base_py, "--clear"],
+            job=job,
+            env=env,
+        )
+        if rc != 0 or not venv_py.is_file():
+            raise RuntimeError(f"Failed to create isolated OpenANI-1 venv: {' | '.join(tail[-5:])}")
+
+        job.stage = "installing_cuda_runtime" if has_gpu else "installing_packages"
+        job.progress = 15
+        job.message = f"Installing {req_path.name}..."
+        _emit_job_update(job)
+
+        def _on_uv_line(line: str) -> None:
+            if line:
+                job.message = line[:140]
+                if job.progress < 62:
+                    job.progress = min(62, job.progress + 1)
+                _emit_job_update(job)
+
+        rc, tail = _run_cancellable_subprocess(
+            [
+                uv_bin,
+                "pip",
+                "install",
+                "--python",
+                str(venv_py),
+                "--only-binary",
+                ":all:",
+                "--index-strategy",
+                "first-index",
+                "-r",
+                str(req_path),
+            ],
+            job=job,
+            env=env,
+            on_line=_on_uv_line,
+        )
+        if rc != 0:
+            raise RuntimeError(f"Failed to install OpenANI-1 runtime: {' | '.join(tail[-5:])}")
+
+        if not preserve_existing_weights:
+            job.stage = "downloading_weights"
+            job.progress = 65
+            job.message = "Downloading OpenANI-1 .safetensors weights..."
+            _emit_job_update(job)
+            wdir = config.get_weights_dir().resolve()
+            wdir.mkdir(parents=True, exist_ok=True)
+            for idx, fspec in enumerate(item.files):
+                if job.cancel_event.is_set():
+                    raise _DownloadCancelled()
+                dest = (wdir / fspec.rel_dest).resolve()
+                if not dest.is_relative_to(wdir):
+                    raise RuntimeError(f"Refusing unsafe destination path: {fspec.rel_dest}")
+                _download_file(fspec, dest, job, base_progress=65 + idx * 14, span_progress=14)
+        else:
+            job.progress = 90
+            job.message = "Preserving intact OpenANI-1 weights..."
+            _emit_job_update(job)
+
+        job.stage = "verifying_cuda" if has_gpu else "verifying"
+        job.progress = 94
+        job.message = "Verifying OpenANI-1 runtime (torch/numpy/scipy)..."
+        _emit_job_update(job)
+        rc, tail = _run_cancellable_subprocess(
+            [str(venv_py), "-I", "-c", _OPENANI_SELFTEST_SCRIPT],
+            job=job,
+            env=env,
+        )
+        if rc != 0:
+            raise RuntimeError(f"OpenANI-1 self-test failed: {' | '.join(tail[-5:])}")
+        probe_meta: Dict[str, Any] = {}
+        for line in reversed(tail):
+            if line.strip().startswith("{"):
+                try:
+                    probe_meta = json.loads(line.strip())
+                    break
+                except Exception:
+                    pass
+
+        manifest = {
+            "item_id": OPENANI_ITEM_ID,
+            "requirements_file": req_path.name,
+            "requirements_sha256": req_hash,
+            "python_exe": str(venv_py),
+            "python_version": f"{sys.version_info.major}.{sys.version_info.minor}",
+            "torch_version": probe_meta.get("torch_version", ""),
+            "cuda_available": bool(probe_meta.get("cuda_available", False)),
+            "cuda_version": probe_meta.get("cuda_version", ""),
+            "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        job.progress = 100
+        job.stage = "done"
+        job.message = "OpenANI-1 ready"
+    except Exception:
+        if venv_dir.is_dir() and venv_dir.is_relative_to(data_root) and venv_dir != data_root:
+            shutil.rmtree(venv_dir, ignore_errors=True)
+        if (
+            not preserve_existing_weights
+            and weights_dir.is_dir()
+            and weights_dir.is_relative_to(weights_root)
+            and weights_dir != weights_root
+        ):
+            shutil.rmtree(weights_dir, ignore_errors=True)
+        raise
+
+
 def _run_install_job(job: HubJob, item: HubCatalogItem, repair: bool = False) -> None:
     if item.id == QWEN_GPU_ITEM_ID:
         _install_qwen_gpu_job(job, item, repair=repair)
+        return
+    if item.id == OPENANI_ITEM_ID:
+        _install_openani_job(job, item, repair=repair)
         return
 
     wdir = config.get_weights_dir().resolve()
@@ -2392,6 +2714,14 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
         venv_dir = get_qwen_venv_dir().resolve()
         if not venv_dir.is_relative_to(data_root) or venv_dir == data_root:
             raise ValueError("Invalid Qwen3 venv removal path.")
+        if venv_dir.is_dir():
+            shutil.rmtree(venv_dir)
+            removed = True
+    elif item_id == OPENANI_ITEM_ID:
+        data_root = config.DATA_DIR.resolve()
+        venv_dir = get_openani_venv_dir().resolve()
+        if not venv_dir.is_relative_to(data_root) or venv_dir == data_root:
+            raise ValueError("Invalid OpenANI-1 venv removal path.")
         if venv_dir.is_dir():
             shutil.rmtree(venv_dir)
             removed = True

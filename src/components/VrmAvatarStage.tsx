@@ -12,6 +12,11 @@ import { getUiText } from '../i18n';
 import { AvatarBehaviorEngine } from '../services/avatar/avatarBehaviorEngine';
 import { SecondOrderDynamics } from '../services/avatar/secondOrderDynamics';
 import { createExternalMouthSpeechFrame } from '../services/avatar/speechToFaceDriver';
+import { OpenAniMotionClient } from '../services/avatar/openAniClient';
+import {
+  OpenAniRetargeter,
+  type OpenAniVrmBoneName,
+} from '../services/avatar/openAniRetargeter';
 import { SpringBoneStabilizer } from '../services/avatar/springBoneStabilizer';
 import {
   arbitrateVrmExpressionWeights,
@@ -292,6 +297,11 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   if (!telemetryRef.current) {
     telemetryRef.current = new VrmTelemetryCollector(isVrmTelemetryEnabled());
   }
+  const openAniRetargeterRef = useRef<OpenAniRetargeter | null>(null);
+  if (!openAniRetargeterRef.current) {
+    openAniRetargeterRef.current = new OpenAniRetargeter();
+  }
+  const openAniClientRef = useRef<OpenAniMotionClient | null>(null);
 
   const pointerRef = useRef({ x: 0, y: 0, activeUntilMs: 0 });
   const glitchUntilMsRef = useRef(0);
@@ -323,7 +333,38 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   useEffect(() => {
     if (!bargeInNonce) return;
     glitchUntilMsRef.current = performance.now() + 220;
+    openAniClientRef.current?.cancel(bargeInNonce);
+    openAniRetargeterRef.current?.reset(true);
   }, [bargeInNonce]);
+
+  // Opt-in OpenANI-1 loopback motion WebSocket (disabled on FloatingCompanion mirror to prevent duplicate PCM)
+  useEffect(() => {
+    if (externalMouthState !== undefined) return;
+    const retargeter = openAniRetargeterRef.current!;
+    const client = new OpenAniMotionClient((packet) => {
+      retargeter.pushPacket(packet);
+    });
+    openAniClientRef.current = client;
+    client.setEnabled(true);
+
+    const unsubPcm = SpeechService.addPcmScheduleListener((pcm, sr, startSec) => {
+      client.pushScheduledPcm(pcm, sr, startSec);
+    });
+    const unsubReset = SpeechService.addStreamResetListener(() => {
+      client.cancel(latestPropsRef.current.bargeInNonce);
+      retargeter.reset(false);
+    });
+
+    return () => {
+      unsubPcm();
+      unsubReset();
+      client.dispose();
+      if (openAniClientRef.current === client) {
+        openAniClientRef.current = null;
+      }
+      retargeter.reset(true);
+    };
+  }, [externalMouthState]);
 
   // Fetch active VRM / VRMA configuration from backend DATA_DIR store
   useEffect(() => {
@@ -623,6 +664,10 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
 
         const hasActiveVrma = Boolean(mixerRef.current && activeActionRef.current);
+        const audioNowSec = SpeechService.getAudioCurrentTime();
+        const openAniSample = !hasActiveVrma
+          ? openAniRetargeterRef.current!.sample(audioNowSec * 1000, dtSec, metaVer === '0' ? '0' : '1')
+          : null;
 
         // === STRICT rAF ORDER (1 -> 2 -> 3 -> 4) ===
         // 1. AnimationMixer (.vrma) + root/abduction guards OR smooth slerped natural procedural idle
@@ -644,6 +689,34 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             tmpEuler,
             tmpQuat,
           );
+          // Blend opt-in OpenANI-1 neural body motion smoothly over procedural base
+          if (openAniSample && openAniSample.blendWeight > 0.005 && vrm.humanoid) {
+            const w = openAniSample.blendWeight;
+            const boneEntries = Object.entries(openAniSample.boneQuaternions) as Array<
+              [OpenAniVrmBoneName, [number, number, number, number]]
+            >;
+            for (let i = 0; i < boneEntries.length; i++) {
+              const [boneName, q] = boneEntries[i];
+              const node = vrm.humanoid.getNormalizedBoneNode(boneName);
+              if (!node) continue;
+              tmpQuat.set(q[0], q[1], q[2], q[3]);
+              if (w >= 0.995) {
+                node.quaternion.copy(tmpQuat);
+              } else {
+                node.quaternion.slerp(tmpQuat, w);
+              }
+            }
+            // Apply pelvis-locked (< 2 cm) & auto-grounded (Y=0) hip offset
+            const hipsNode = vrm.humanoid.getNormalizedBoneNode('hips');
+            const restHips = vrm.humanoid.normalizedRestPose?.hips?.position;
+            if (hipsNode && restHips) {
+              hipsNode.position.set(
+                restHips[0] + openAniSample.hipsOffset[0] * w,
+                restHips[1] + openAniSample.hipsOffset[1] * w,
+                restHips[2] + openAniSample.hipsOffset[2] * w,
+              );
+            }
+          }
         }
 
         // 2. Additive AvatarBehaviorEngine humanoid bone offsets via sign-corrected quaternions
@@ -698,6 +771,18 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
 
         // 3. Layer 5: T4 Facial Arbitration (ARKit-52 / 5 Visemes + VRoid presets + Blinks + Soft Ducking) & LookAt
+        // Route OpenANI-1 named ARKit-52 speech/face channels through FacialArbitrator (keeping eyes/blinks on EyesAliveController)
+        if (openAniSample && openAniSample.active && openAniSample.blendWeight > 0.01) {
+          const fw = openAniSample.blendWeight;
+          for (const [k, val] of Object.entries(openAniSample.arkit52)) {
+            if (k.startsWith('eyeBlink') || k.startsWith('eyeLook')) continue;
+            const key = k as keyof typeof behaviorFrame.blendshapes;
+            if (typeof val === 'number' && key in behaviorFrame.blendshapes) {
+              behaviorFrame.blendshapes[key] =
+                behaviorFrame.blendshapes[key] * (1 - fw) + val * fw;
+            }
+          }
+        }
         const cap = capabilityRef.current;
         let eyelidLoad = 0;
         let mandibleLoad = 0;
@@ -770,13 +855,13 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
         // Lightweight dev/test telemetry snapshot for T3/T4 hardware gate automation
         if (telemetryRef.current!.isEnabled()) {
-          let pelvisDriftCm = 0;
+          let pelvisDriftCm = openAniSample ? openAniSample.pelvisDriftCm : 0;
           const hipsNode = vrm.humanoid?.getNormalizedBoneNode('hips');
           const restHips = vrm.humanoid?.normalizedRestPose?.hips?.position;
           if (hipsNode && restHips) {
             const dx = hipsNode.position.x - restHips[0];
             const dz = hipsNode.position.z - restHips[2];
-            pelvisDriftCm = Math.hypot(dx, dz) * 100;
+            pelvisDriftCm = Math.max(pelvisDriftCm, Math.hypot(dx, dz) * 100);
           }
 
           let audioContextDeltaMs: number | null = null;

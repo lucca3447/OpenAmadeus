@@ -47,6 +47,8 @@ export type AutonomousEventType =
   | 'pomodoro_focus_start';
 
 export type LlmInferenceMode = 'auto' | 'cloud' | 'local' | 'openai_compat';
+export type OpenAniMode = 'auto' | 'cpu' | 'off';
+
 export type VramProfileMode =
   | 'auto'
   | 'tier_6gb'
@@ -140,6 +142,7 @@ export interface LLMFallbackSettings {
   vramProfile?: VramProfileMode;
   autoOffloadLocalTts?: boolean;
   autoOffloadLocalVision?: boolean;
+  openAniMode?: OpenAniMode;
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom' | 'mcp_external';

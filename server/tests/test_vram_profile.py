@@ -385,6 +385,91 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
             h_body = health_endpoint()
             self.assertEqual(h_body["vramProfile"], "balanced_8gb")
             self.assertEqual(h_body["activeSubprofile"], "E1-A")
+            self.assertIn("openaniDevice", h_body)
+            self.assertIn("openaniMode", h_body)
+
+    def test_08_openani_dynamic_vram_remote_vs_local_and_hysteresis(self) -> None:
+        gpu_6gb = {"available": True, "name": "RTX 3050", "vram_total_mb": 6144, "vram_free_mb": 5200}
+
+        # 1. Remote TTS (Colab) + Cloud LLM on 6 GB GPU -> 0 MB local neural committed -> GPU!
+        d_colab = evaluate_vram_policy(
+            profile="auto",
+            gpu=gpu_6gb,
+            local_llm_active=False,
+            tts_engine="qwen3",
+            qwen_mode="remote",
+            qwen_remote_url="https://colab.example.trycloudflare.com",
+            openani_mode="auto",
+        )
+        self.assertTrue(d_colab.tts_is_remote)
+        self.assertEqual(d_colab.local_neural_committed_mb, 0)
+        self.assertEqual(d_colab.openani_device, "gpu")
+        self.assertEqual(d_colab.openani_reason_code, "gpu_headroom_ok")
+
+        # 2. Local E1-B (Qwen3-TTS 1.7B local 4600 MB) on 6 GB GPU -> tight VRAM -> CPU fallback (189 FPS)
+        d_local_tts = evaluate_vram_policy(
+            profile="e1_b",
+            gpu={"available": True, "name": "RTX 3050", "vram_total_mb": 6144, "vram_free_mb": 900},
+            local_llm_active=False,
+            qwen_local_running=True,
+            tts_engine="qwen3",
+            qwen_mode="local",
+            openani_mode="auto",
+        )
+        self.assertFalse(d_local_tts.tts_is_remote)
+        self.assertEqual(d_local_tts.active_subprofile, "E1-B")
+        self.assertEqual(d_local_tts.openani_device, "cpu")
+        self.assertEqual(d_local_tts.openani_reason_code, "tight_local_vram_fallback")
+
+        # 3. Hysteresis: between 154 MB and 256 MB effective free VRAM, CPU stays CPU and GPU stays GPU
+        gpu_mid = {"available": True, "name": "RTX 3050", "vram_total_mb": 6144, "vram_free_mb": 866}  # 866 - 666 = 200 MB
+        d_from_cpu = evaluate_vram_policy(
+            profile="auto",
+            gpu=gpu_mid,
+            local_llm_active=False,
+            tts_engine="kokoro",
+            openani_mode="auto",
+            current_openani_device="cpu",
+        )
+        d_from_gpu = evaluate_vram_policy(
+            profile="auto",
+            gpu=gpu_mid,
+            local_llm_active=False,
+            tts_engine="kokoro",
+            openani_mode="auto",
+            current_openani_device="gpu",
+        )
+        self.assertEqual(d_from_cpu.openani_device, "cpu")
+        self.assertEqual(d_from_gpu.openani_device, "gpu")
+
+        # 4. E0 / E1-D / game mode / explicit overrides
+        d_game = evaluate_vram_policy(
+            profile="auto",
+            gpu=gpu_6gb,
+            local_llm_active=False,
+            game_mode_active=True,
+            openani_mode="auto",
+        )
+        self.assertEqual(d_game.openani_device, "cpu")
+        self.assertEqual(d_game.active_subprofile, "E1-D")
+
+        d_force_cpu = evaluate_vram_policy(
+            profile="auto",
+            gpu=gpu_6gb,
+            local_llm_active=False,
+            openani_mode="cpu",
+        )
+        self.assertEqual(d_force_cpu.openani_device, "cpu")
+        self.assertEqual(d_force_cpu.openani_reason_code, "user_forced_cpu")
+
+        d_off = evaluate_vram_policy(
+            profile="auto",
+            gpu=gpu_6gb,
+            local_llm_active=False,
+            openani_mode="off",
+        )
+        self.assertEqual(d_off.openani_device, "disabled")
+        self.assertEqual(d_off.openani_reason_code, "user_disabled")
 
 
 if __name__ == "__main__":

@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from app.core.ws_guard import validate_loopback_ws
 from app.services import vrm_manager
+from app.services.openani_manager import openani_manager
 
 router = APIRouter()
+
+_MOTION_WS_MAX_SESSIONS = 2
+_MOTION_WS_MAX_FRAME_BYTES = 256 * 1024
+_motion_ws_lock = threading.Lock()
+_motion_ws_active = 0
 
 
 class SetActiveVrmRequest(BaseModel):
@@ -128,3 +137,68 @@ async def serve_vrm_asset(kind: str, filename: str, v: Optional[str] = Query(def
         else {"Cache-Control": "no-cache"}
     )
     return FileResponse(str(file_path), media_type="model/gltf-binary", headers=headers)
+
+
+@router.get("/avatars/vrm/motion/status")
+async def get_vrm_motion_status() -> Dict[str, Any]:
+    return openani_manager.status_snapshot()
+
+
+@router.websocket("/avatars/vrm/motion/ws")
+async def vrm_motion_ws(websocket: WebSocket) -> None:
+    """Loopback-only WebSocket bridge for opt-in OpenANI-1 neural 3D motion (Section 4.3)."""
+    global _motion_ws_active
+    ok, reason = validate_loopback_ws(websocket)
+    if not ok:
+        await websocket.close(code=1008, reason=reason)
+        return
+
+    with _motion_ws_lock:
+        if _motion_ws_active >= _MOTION_WS_MAX_SESSIONS:
+            await websocket.close(code=1013, reason="Too many active motion sessions.")
+            return
+        _motion_ws_active += 1
+
+    await websocket.accept()
+    try:
+        status = openani_manager.status_snapshot()
+        await websocket.send_json({"type": "status", **status})
+        while True:
+            raw_text = await websocket.receive_text()
+            if len(raw_text.encode("utf-8")) > _MOTION_WS_MAX_FRAME_BYTES:
+                await websocket.send_json({"type": "error", "detail": "Motion frame exceeds 256 KB limit."})
+                continue
+            try:
+                msg = json.loads(raw_text)
+            except Exception:
+                await websocket.send_json({"type": "error", "detail": "Invalid JSON frame."})
+                continue
+            if not isinstance(msg, dict):
+                continue
+
+            kind = str(msg.get("type") or "")
+            if kind == "ping":
+                await websocket.send_json({"type": "pong", **openani_manager.status_snapshot()})
+            elif kind == "cancel":
+                await openani_manager.cancel(
+                    turn_id=str(msg.get("turn_id") or ""),
+                    barge_in_nonce=int(msg.get("barge_in_nonce") or 0),
+                )
+                await websocket.send_json(
+                    {
+                        "type": "cancelled",
+                        "turn_id": str(msg.get("turn_id") or ""),
+                        "barge_in_nonce": int(msg.get("barge_in_nonce") or 0),
+                    }
+                )
+            elif kind == "audio_window":
+                try:
+                    result = await openani_manager.infer_audio_window(msg)
+                    await websocket.send_json(result)
+                except Exception as exc:
+                    await websocket.send_json({"type": "error", "detail": str(exc)[:240]})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        with _motion_ws_lock:
+            _motion_ws_active = max(0, _motion_ws_active - 1)

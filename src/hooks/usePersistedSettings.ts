@@ -282,12 +282,20 @@ export function usePersistedSettings({
       profile: llmSettings.vramProfile || 'auto',
       autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
       autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
+      openAniMode: llmSettings.openAniMode || 'auto',
+      ttsEngine: voiceSettings.engine || 'qwen3',
+      qwenMode: voiceSettings.qwenMode || 'remote',
+      qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? '' : (voiceSettings.qwenRemoteUrl || ''),
     });
   }, [
     backendHealth,
     llmSettings.vramProfile,
     llmSettings.autoOffloadLocalTts,
     llmSettings.autoOffloadLocalVision,
+    llmSettings.openAniMode,
+    voiceSettings.engine,
+    voiceSettings.qwenMode,
+    voiceSettings.qwenRemoteUrl,
   ]);
 
   const [modelOptions, setModelOptions] = useState<ModelOption[]>(() =>

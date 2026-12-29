@@ -518,6 +518,15 @@ export const ZH_UI_TEXT = {
       vramCoexistenceYes: '已启用 (LLM + TTS)',
       vramCoexistenceNo: '自动卸载保护',
       vramPerceptionZeroBadge: 'CPU 视觉感知：0 GB 显存',
+      vramOpenAniLabel: 'OpenANI-1 (3D)：',
+      vramOpenAniGpuBadge: 'OpenANI-1：GPU (153 MB)',
+      vramOpenAniCpuBadge: 'OpenANI-1：CPU (189 FPS)',
+      vramOpenAniOffBadge: 'OpenANI-1：已关闭',
+      vramOpenAniModes: {
+        auto: '自动',
+        cpu: '强制 CPU',
+        off: '关闭',
+      },
       vramKvCacheLabel: '推荐 KV-cache 启动参数 (llama.cpp)：',
       vramKvQuantLabel: 'KV 量化：',
       vramReasons: {
@@ -831,6 +840,10 @@ export const ZH_UI_TEXT = {
         callable_lipsync_tiny: {
           title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
           desc: '按需加载的 Apache-2.0 神经 CPU 驱动（约 18 MB，SHA-256 校验），用于高表现力 VRM 唇形/下颌同步。',
+        },
+        openani_1: {
+          title: 'OpenANI-1（3D 动作 + ARKit-52 · GPU/CPU）',
+          desc: '可选 Apache-2.0 神经 3D 动作生成器（140 MB .safetensors + 独立 venv），支持 GPU（153 MB）或自动 CPU 回退（189 FPS）30 FPS 运行。',
         },
         camera_local_telemetry: {
           title: '本地摄像头遥测 (YuNet + MediaPipe CPU)',

@@ -272,6 +272,14 @@ export interface VramPolicySnapshot {
   anti_sysmem_margin_mb?: number;
   llamacpp_flags?: string[];
   llamacpp_warnings?: string[];
+  openani_mode?: 'auto' | 'cpu' | 'off' | string;
+  openani_device?: 'gpu' | 'cpu' | 'disabled' | string;
+  openani_locked_device?: 'gpu' | 'cpu' | null;
+  openani_reason_code?: string;
+  effective_free_vram_mb?: number;
+  local_neural_committed_mb?: number;
+  tts_is_remote?: boolean;
+  motion_profile_alias?: string | null;
 }
 
 export interface LlmStatusSnapshot {
@@ -2678,6 +2686,10 @@ export class BackendService {
     profile?: import('../types/amadeus').VramProfileMode;
     autoOffloadLocalTts?: boolean;
     autoOffloadLocalVision?: boolean;
+    openAniMode?: import('../types/amadeus').OpenAniMode;
+    ttsEngine?: string;
+    qwenMode?: string;
+    qwenRemoteUrl?: string;
   }): Promise<{ ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot } | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/llm/vram-profile`, {

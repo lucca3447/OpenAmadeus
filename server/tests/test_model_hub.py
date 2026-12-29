@@ -47,6 +47,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                 "lipsync_2d",
                 "depth_anything_v2_small",
                 "callable_lipsync_tiny",
+                "openani_1",
                 "rapidocr_ppocrv5",
                 "camera_local_telemetry",
                 "multilingual_e5_small",
@@ -367,6 +368,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "lipsync_2d",
                         "depth_anything_v2_small",
                         "callable_lipsync_tiny",
+                        "openani_1",
                         "rapidocr_ppocrv5",
                         "camera_local_telemetry",
                         "multilingual_e5_small",
@@ -1328,6 +1330,30 @@ class TestModelHubAndEngines(unittest.TestCase):
                 self.assertEqual(res_clear.status_code, 200)
                 self.assertIsNone(res_clear.json()["hf_endpoint"])
                 self.assertEqual(res_clear.json()["hf_endpoint_source"], "default")
+
+    def test_openani_pack_catalog_lockfile_selection_and_isolated_venv(self):
+        item = model_hub.MODEL_HUB_CATALOG.get(model_hub.OPENANI_ITEM_ID)
+        self.assertIsNotNone(item)
+        assert item is not None
+        self.assertEqual(item.tier, "avatar")
+        self.assertFalse(item.requires_gpu)
+        self.assertEqual(len(item.files), 2)
+        for fspec in item.files:
+            self.assertTrue(fspec.url.startswith("https://huggingface.co/howdeploy/OpenANI-1/resolve/8e2d10e43d4991cb364c48a1cedb2f8d77518f3b/"))
+            self.assertTrue(fspec.rel_dest.endswith(".safetensors"))
+            self.assertEqual(len(fspec.sha256 or ""), 64)
+
+        # Dual lockfile selection (cu128 on NVIDIA vs lightweight cpu wheel on E0)
+        cu_req = model_hub.select_openani_requirements_path(has_nvidia_gpu=True)
+        cpu_req = model_hub.select_openani_requirements_path(has_nvidia_gpu=False)
+        self.assertEqual(cu_req.name, "requirements-openani-cu128.txt")
+        self.assertEqual(cpu_req.name, "requirements-openani-cpu.txt")
+        self.assertTrue(cu_req.is_file())
+        self.assertTrue(cpu_req.is_file())
+
+        # Isolated venv decoupled from qwen3
+        self.assertNotEqual(model_hub.get_openani_venv_dir(), model_hub.get_qwen_venv_dir())
+        self.assertEqual(model_hub.get_openani_venv_dir().name, "openani")
 
 
 if __name__ == "__main__":

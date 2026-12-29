@@ -16,7 +16,7 @@ from app.core.config import (
     DEFAULT_OLLAMA_URL,
     OPENROUTER_DEFAULT_MODEL,
 )
-from app.schemas.chat import LlmConnectionInput, VramProfileLiteral
+from app.schemas.chat import LlmConnectionInput, OpenAniModeLiteral, VramProfileLiteral
 from app.services.llm.catalog import (
     build_catalog_snapshot,
     discover_connection_models,
@@ -73,6 +73,10 @@ class VramProfileUpdateRequest(BaseModel):
     profile: Optional[VramProfileLiteral] = None
     autoOffloadLocalTts: Optional[bool] = None
     autoOffloadLocalVision: Optional[bool] = None
+    openAniMode: Optional[OpenAniModeLiteral] = None
+    ttsEngine: Optional[str] = Field(default=None, max_length=32)
+    qwenMode: Optional[str] = Field(default=None, max_length=32)
+    qwenRemoteUrl: Optional[str] = Field(default=None, max_length=320)
 
 
 @router.get("/llm/status")
@@ -360,11 +364,23 @@ async def update_vram_profile(req: VramProfileUpdateRequest) -> Dict[str, Any]:
         profile=req.profile,
         auto_offload_local_tts=req.autoOffloadLocalTts,
         auto_offload_local_vision=req.autoOffloadLocalVision,
+        openani_mode=req.openAniMode,
+        tts_engine=req.ttsEngine,
+        qwen_mode=req.qwenMode,
+        qwen_remote_url=req.qwenRemoteUrl,
     )
     unloaded_qwen = False
     if not decision.allow_local_qwen_tts and decision.qwen_local_running:
         unloaded_qwen = await vram_coordinator.unload_local_qwen_if_running()
         decision = vram_coordinator.evaluate(force_gpu_probe=True)
+    if req.openAniMode is not None:
+        try:
+            from app.services.openani_manager import openani_manager
+
+            await openani_manager.apply_policy_change(decision)
+            decision = vram_coordinator.evaluate()
+        except Exception:
+            pass
     return {
         "ok": True,
         "unloadedLocalQwen": unloaded_qwen,

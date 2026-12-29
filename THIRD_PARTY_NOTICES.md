@@ -28,6 +28,7 @@ OpenAmadeus Companion is licensed under **AGPL-3.0-or-later**. All bundled runti
 | `@met4citizen/headaudio` & `wlipsync` | `MIT` | Client-side real-time lip-sync drivers |
 | `lipsync-2d` (`Lumonopolis/lipsync-2d`, `lipsync_student_streaming_fp16.onnx`) | `Apache-2.0` | Opt-in causal 50 Hz 2D lip-sync ONNX model (commit-pinned & SHA-256 verified via Model Hub) |
 | `callable-lipsync` (vendored JS + ONNX, `callabledev/callable-lipsync`) | `Apache-2.0` | CPU/WASM real-time ARKit-52 speech-to-face lip-sync (commit-pinned & SHA-256 verified) |
+| `OpenANI-1` (`howdeploy/OpenANI-1` weights & `howdeploy/OpenANImates` `models/openani-1/openani/` inference package) | `Apache-2.0` | Opt-in neural 3D motion + ARKit-52 producer (`server/app/services/openani_vendor/`, `LICENSE`/`NOTICE` preserved per Apache-2.0 §4(d); `.safetensors` weights downloaded on-demand via Model Hub, zero pickle) |
 | `Depth-Anything-V2 Small` (`onnx-community/depth-anything-v2-small`, ONNX INT8) | `Apache-2.0` | On-demand CPU depth map generation for 2.5D sprites (commit-pinned & SHA-256 verified) |
 | `Kokoro-ONNX` (`thewh1teagle/kokoro-onnx`) & `espeakng-loader` | `Apache-2.0` / `GPL-3.0-or-later` | Local CPU trilingual TTS (SHA-256 verified via Model Hub) |
 | `faster-whisper` (`CTranslate2`) + `Systran/faster-whisper-small` | `MIT` | Local CPU speech-to-text (JA/ZH primary & universal fallback, commit-pinned & SHA-256 verified via Model Hub) |

@@ -55,6 +55,8 @@ def health():
         "activeLlmProvider": active_llm_provider,
         "vramProfile": vram_snap["effective_profile"],
         "activeSubprofile": vram_snap["active_subprofile"],
+        "openaniMode": vram_snap.get("openani_mode", "auto"),
+        "openaniDevice": vram_snap.get("openani_locked_device") or vram_snap.get("openani_device", "cpu"),
         "cognitiveWorker": cognitive_worker.health_snapshot(),
         "uptimeSeconds": round(time.time() - metrics_registry.started_at, 1),
     }

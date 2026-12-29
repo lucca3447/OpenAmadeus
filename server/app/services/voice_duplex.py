@@ -33,11 +33,12 @@ from app.services.wake_word_service import WakeStreamSession, wake_word_service
 
 logger = logging.getLogger(__name__)
 
-# Hard protocol limits (fail-closed)
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-DEFAULT_ALLOWED_ORIGINS = (
-    "http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:5174,"
-    "http://localhost:8000,http://127.0.0.1:8000"
+from app.core.ws_guard import (
+    DEFAULT_WS_ALLOWED_ORIGINS as DEFAULT_ALLOWED_ORIGINS,
+    LOOPBACK_HOSTS,
+    get_allowed_ws_origins as _get_allowed_origins,
+    is_loopback_host as _is_loopback_host,
+    is_ws_origin_allowed as _is_origin_allowed,
 )
 WS_MAX_CONCURRENT_SESSIONS = 4
 WS_MAX_TEXT_FRAME_BYTES = 64 * 1024
@@ -57,29 +58,6 @@ BACKCHANNEL_ANTICIPATE_DURATION_MS = 150
 
 _active_sessions_lock = threading.Lock()
 _active_sessions_count = 0
-
-
-def _get_allowed_origins() -> set[str]:
-    """Honors explicit CORS_ORIGINS strictly (matching main.py), falling back to defaults only when unset."""
-    raw = (os.environ.get("CORS_ORIGINS") or "").strip()
-    source = raw if raw else DEFAULT_ALLOWED_ORIGINS
-    return {o.strip().rstrip("/") for o in source.split(",") if o.strip()}
-
-
-def _is_loopback_host(host: Optional[str]) -> bool:
-    if not host:
-        return False
-    norm = host.strip().lower()
-    if norm.startswith("::ffff:"):
-        norm = norm[7:]
-    return norm in LOOPBACK_HOSTS
-
-
-def _is_origin_allowed(origin: Optional[str]) -> bool:
-    clean = (origin or "").strip().rstrip("/")
-    if not clean:
-        return True
-    return clean in _get_allowed_origins()
 
 
 def _passes_speculative_rag_floor(text: str) -> bool:

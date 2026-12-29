@@ -127,6 +127,8 @@ VramProfileLiteral = Literal[
     "e1_d",
 ]
 
+OpenAniModeLiteral = Literal["auto", "cpu", "off"]
+
 
 class LLMRequestConfig(BaseModel):
     mode: Literal["auto", "cloud", "local", "openai_compat"] = "auto"

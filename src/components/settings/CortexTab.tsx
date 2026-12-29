@@ -426,6 +426,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
       profile: next.vramProfile || 'auto',
       autoOffloadLocalTts: next.autoOffloadLocalTts !== false,
       autoOffloadLocalVision: next.autoOffloadLocalVision !== false,
+      openAniMode: next.openAniMode || 'auto',
     })
       .then((res) => {
         if (res?.vram) {
@@ -1537,7 +1538,55 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                     {t.cortexSec.vramPerceptionZeroBadge}
                   </span>
                 )}
+                {(() => {
+                  const effDev = vramSnapshot.openani_locked_device || vramSnapshot.openani_device;
+                  const isOff = (llmSettings.openAniMode || vramSnapshot.openani_mode) === 'off' || effDev === 'disabled';
+                  const isGpu = !isOff && effDev === 'gpu';
+                  return (
+                    <span
+                      title={vramSnapshot.openani_reason_code || ''}
+                      className={`px-1.5 py-0.5 border ${
+                        isOff
+                          ? 'border-zinc-700 bg-zinc-900/60 text-zinc-400'
+                          : isGpu
+                            ? 'border-orange-500/50 bg-orange-950/35 text-orange-200'
+                            : 'border-sky-500/45 bg-sky-950/30 text-sky-300'
+                      }`}
+                    >
+                      {isOff
+                        ? t.cortexSec.vramOpenAniOffBadge
+                        : isGpu
+                          ? t.cortexSec.vramOpenAniGpuBadge
+                          : t.cortexSec.vramOpenAniCpuBadge}
+                    </span>
+                  );
+                })()}
                 <span className="text-zinc-300">• {vramReasonText}</span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-900/20 text-[10px] font-mono">
+                <span className="text-zinc-400">{t.cortexSec.vramOpenAniLabel}</span>
+                <div className="inline-flex items-center gap-1">
+                  {(['auto', 'cpu', 'off'] as const).map((mode) => {
+                    const activeMode = llmSettings.openAniMode || 'auto';
+                    const isSelected = activeMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => handleUpdateVram({ openAniMode: mode })}
+                        className={`px-2 py-0.5 border transition-all ${
+                          isSelected
+                            ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+                            : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t.cortexSec.vramOpenAniModes[mode]}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {(vramSnapshot.desktop_reserve_mb || vramSnapshot.anti_sysmem_margin_mb) &&

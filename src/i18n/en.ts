@@ -518,6 +518,15 @@ export const EN_UI_TEXT = {
       vramCoexistenceYes: 'Enabled (LLM + TTS)',
       vramCoexistenceNo: 'Auto-offload',
       vramPerceptionZeroBadge: 'CPU Perception: 0 GB VRAM',
+      vramOpenAniLabel: 'OpenANI-1 (3D):',
+      vramOpenAniGpuBadge: 'OpenANI-1: GPU (153 MB)',
+      vramOpenAniCpuBadge: 'OpenANI-1: CPU (189 FPS)',
+      vramOpenAniOffBadge: 'OpenANI-1: Off',
+      vramOpenAniModes: {
+        auto: 'Auto',
+        cpu: 'Force CPU',
+        off: 'Off',
+      },
       vramKvCacheLabel: 'Recommended KV-cache flags (llama.cpp):',
       vramKvQuantLabel: 'KV Quant:',
       vramReasons: {
@@ -832,6 +841,10 @@ export const EN_UI_TEXT = {
         callable_lipsync_tiny: {
           title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
           desc: 'On-demand Apache-2.0 neural CPU driver (~18 MB, SHA-256 verified) for expressive VRM mouth/jaw lip-sync.',
+        },
+        openani_1: {
+          title: 'OpenANI-1 (3D Motion + ARKit-52 · GPU/CPU)',
+          desc: 'Opt-in Apache-2.0 neural 3D motion producer (140 MB .safetensors + isolated venv) at 30 FPS on GPU (153 MB) or automatic CPU fallback (189 FPS).',
         },
         camera_local_telemetry: {
           title: 'Local Camera Telemetry (YuNet + MediaPipe CPU)',
