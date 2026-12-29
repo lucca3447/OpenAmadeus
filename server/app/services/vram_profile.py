@@ -341,10 +341,10 @@ class VramPolicyDecision:
     anti_sysmem_margin_mb: int = ANTI_SYSMEM_MARGIN_MB
     llamacpp_flags: Tuple[str, ...] = RECOMMENDED_KV_CACHE_FLAGS
     llamacpp_warnings: Tuple[str, ...] = ()
-    openani_mode: str = "auto"  # "auto" | "cpu" | "off"
-    openani_device: str = "cpu"  # "gpu" | "cpu" | "disabled"
+    openani_mode: str = "off"  # "off" | "auto" | "cpu" (experimental, off by default in v0.9.5)
+    openani_device: str = "disabled"  # "disabled" | "gpu" | "cpu"
     openani_locked_device: Optional[str] = None  # latched per session/worker start
-    openani_reason_code: str = "no_gpu"
+    openani_reason_code: str = "user_disabled"
     effective_free_vram_mb: int = 0
     local_neural_committed_mb: int = 0
     tts_is_remote: bool = True
@@ -365,7 +365,7 @@ def _normalize_openani_mode(mode: Optional[str]) -> str:
     clean = (mode or "").strip().lower()
     if clean in VALID_OPENANI_MODES:
         return clean
-    return "auto"
+    return "off"
 
 
 def _is_tts_endpoint_remote(
@@ -477,7 +477,7 @@ def evaluate_vram_policy(
     qwen_mode: str = "remote",
     qwen_remote_url: str = "",
     local_vlm_active: bool = False,
-    openani_mode: str = "auto",
+    openani_mode: str = "off",
     current_openani_device: Optional[str] = None,
     openani_locked_device: Optional[str] = None,
     env: Optional[Mapping[str, str]] = None,
@@ -746,7 +746,7 @@ class VramProfileCoordinator:
         self._qwen_mode: str = "remote"
         self._qwen_remote_url: str = (os.environ.get("QWEN_REMOTE_URL") or "").strip()
         self._local_vlm_active: bool = False
-        self._openani_mode: str = _normalize_openani_mode(os.environ.get("AMADEUS_OPENANI_MODE", "auto"))
+        self._openani_mode: str = _normalize_openani_mode(os.environ.get("AMADEUS_OPENANI_MODE", "off"))
         self._openani_last_device: Optional[str] = None
         self._openani_locked_device: Optional[str] = None
         self._gpu_cache: Optional[Dict[str, Any]] = None
@@ -766,7 +766,7 @@ class VramProfileCoordinator:
         self._qwen_mode = "remote"
         self._qwen_remote_url = ""
         self._local_vlm_active = False
-        self._openani_mode = "auto"
+        self._openani_mode = "off"
         self._openani_last_device = None
         self._openani_locked_device = None
         self._gpu_cache = None

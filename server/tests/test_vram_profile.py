@@ -471,6 +471,15 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d_off.openani_device, "disabled")
         self.assertEqual(d_off.openani_reason_code, "user_disabled")
 
+        # 5. v0.9.5 default: experimental OpenANI-1 is off-by-default (0 MB extra neural VRAM)
+        d_default = evaluate_vram_policy(
+            profile="auto",
+            gpu=gpu_6gb,
+            local_llm_active=False,
+        )
+        self.assertEqual(d_default.openani_mode, "off")
+        self.assertEqual(d_default.openani_device, "disabled")
+
 
 if __name__ == "__main__":
     unittest.main()

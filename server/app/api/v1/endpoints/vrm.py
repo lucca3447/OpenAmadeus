@@ -31,6 +31,10 @@ class SetActiveVrmRequest(BaseModel):
     animation_id: Optional[str] = None
 
 
+class SetVrmaTagRequest(BaseModel):
+    slot_tag: Optional[str] = None
+
+
 @router.get("/avatars/vrm/status")
 async def get_vrm_status() -> Dict[str, Any]:
     return await asyncio.to_thread(vrm_manager.get_vrm_status)
@@ -114,6 +118,16 @@ async def set_active_vrm_assets(req: SetActiveVrmRequest) -> Dict[str, Any]:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/avatars/vrm/animations/{asset_id}/tag")
+async def set_vrma_clip_tag(asset_id: str, req: SetVrmaTagRequest) -> Dict[str, Any]:
+    try:
+        return await asyncio.to_thread(vrm_manager.set_vrma_clip_tag, asset_id, req.slot_tag)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.delete("/avatars/vrm/{kind}/{asset_id}")

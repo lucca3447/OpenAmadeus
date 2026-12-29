@@ -8,7 +8,10 @@ import {
 
 export {
   arbitrateVrmExpressionWeights,
+  DEFAULT_ARKIT_SAFETY_CAPS,
+  type ArkitSafetyCaps,
   type FacialArbitrationMetrics,
+  type FacialArbitrationOptions,
   type FacialArbitrationResult,
 } from './facialArbitrator.ts';
 
@@ -25,7 +28,7 @@ export const VRM_PRESET_CAPS: Record<Exclude<VrmEmotionPreset, 'neutral'>, numbe
   angry: 0.26,
   sad: 0.34,
   surprised: 0.24,
-  relaxed: 0.26,
+  relaxed: 0.18,
 };
 
 export interface VrmExpressionCapability {
@@ -88,6 +91,7 @@ export function detectVrmExpressionCapability(
 export function resolveVrmExpressionWeights(
   frame: BehaviorFrame,
   capability: VrmExpressionCapability,
+  options?: import('./facialArbitrator.ts').FacialArbitrationOptions,
 ): Record<string, number> {
-  return arbitrateVrmExpressionWeights(frame, capability).weights;
+  return arbitrateVrmExpressionWeights(frame, capability, options).weights;
 }

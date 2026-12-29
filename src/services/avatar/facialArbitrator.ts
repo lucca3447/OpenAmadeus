@@ -27,6 +27,86 @@ export interface FacialArbitrationResult {
   metrics: FacialArbitrationMetrics;
 }
 
+export type ArkitSafetyCaps = Partial<Record<ArkitBlendshapeName, number>>;
+
+export interface FacialArbitrationOptions {
+  /** Optional per-channel ARKit-52 safety cap overrides (merged over DEFAULT_ARKIT_SAFETY_CAPS). */
+  arkitCaps?: ArkitSafetyCaps;
+}
+
+/**
+ * Default per-channel ARKit-52 safety ceilings (Etapa 4.5D):
+ * Prevents extreme mesh distortion at 1.0 on BYOM models converted via Blender/HANA_Tool
+ * while preserving `eyeBlinkLeft/Right = 1.0` for full eye closure.
+ */
+export const DEFAULT_ARKIT_SAFETY_CAPS: Readonly<Record<ArkitBlendshapeName, number>> = {
+  // Eyes: full blink closure preserved; squint capped to avoid sleepy/clipped lids
+  eyeBlinkLeft: 1.0,
+  eyeBlinkRight: 1.0,
+  eyeLookDownLeft: 1.0,
+  eyeLookDownRight: 1.0,
+  eyeLookInLeft: 1.0,
+  eyeLookInRight: 1.0,
+  eyeLookOutLeft: 1.0,
+  eyeLookOutRight: 1.0,
+  eyeLookUpLeft: 1.0,
+  eyeLookUpRight: 1.0,
+  eyeSquintLeft: 0.42,
+  eyeSquintRight: 0.42,
+  eyeWideLeft: 0.78,
+  eyeWideRight: 0.78,
+  // Brows
+  browDownLeft: 0.70,
+  browDownRight: 0.70,
+  browInnerUp: 0.75,
+  browOuterUpLeft: 0.65,
+  browOuterUpRight: 0.65,
+  // Cheeks & nose
+  cheekPuff: 0.50,
+  cheekSquintLeft: 0.42,
+  cheekSquintRight: 0.42,
+  noseSneerLeft: 0.45,
+  noseSneerRight: 0.45,
+  // Jaw
+  jawOpen: 0.85,
+  jawForward: 0.45,
+  jawLeft: 0.45,
+  jawRight: 0.45,
+  // Mouth
+  mouthClose: 0.70,
+  mouthDimpleLeft: 0.60,
+  mouthDimpleRight: 0.60,
+  mouthFrownLeft: 0.55,
+  mouthFrownRight: 0.55,
+  mouthFunnel: 0.65,
+  mouthLeft: 0.55,
+  mouthRight: 0.55,
+  mouthLowerDownLeft: 0.60,
+  mouthLowerDownRight: 0.60,
+  mouthPressLeft: 0.60,
+  mouthPressRight: 0.60,
+  mouthPucker: 0.65,
+  mouthRollLower: 0.55,
+  mouthRollUpper: 0.55,
+  mouthShrugLower: 0.60,
+  mouthShrugUpper: 0.60,
+  mouthSmileLeft: 0.72,
+  mouthSmileRight: 0.72,
+  mouthStretchLeft: 0.55,
+  mouthStretchRight: 0.55,
+  mouthUpperUpLeft: 0.60,
+  mouthUpperUpRight: 0.60,
+  tongueOut: 0.60,
+};
+
+function resolveArkitCap(name: ArkitBlendshapeName, overrides?: ArkitSafetyCaps): number {
+  const custom = overrides?.[name];
+  if (typeof custom === 'number' && Number.isFinite(custom)) {
+    return clamp01(custom);
+  }
+  return DEFAULT_ARKIT_SAFETY_CAPS[name];
+}
+
 const ARKIT_BLINK_KEYS = new Set<ArkitBlendshapeName>(['eyeBlinkLeft', 'eyeBlinkRight']);
 const ARKIT_LOOK_KEYS = new Set<ArkitBlendshapeName>([
   'eyeLookDownLeft',
@@ -70,7 +150,9 @@ const PRESET_EYELID_FACTOR: Record<Exclude<VrmEmotionPreset, 'neutral'>, number>
 export function arbitrateVrmExpressionWeights(
   frame: BehaviorFrame,
   capability: VrmExpressionCapability,
+  options?: FacialArbitrationOptions,
 ): FacialArbitrationResult {
+  const arkitCaps = options?.arkitCaps;
   const weights: Record<string, number> = {};
   const setIfPresent = (lowerKey: string, value: number) => {
     const actual = capability.availableLowerMap.get(lowerKey);
@@ -137,10 +219,10 @@ export function arbitrateVrmExpressionWeights(
     // Software overrideBlink='blend': scale down eye-closing squints while blinking so eyelid load <= 1.00
     const leftAvail = Math.max(0, 1.0 - effectiveBlinkL);
     const rightAvail = Math.max(0, 1.0 - effectiveBlinkR);
-    const rawEyeSquintL = clamp01(b.eyeSquintLeft);
-    const rawCheekSquintL = clamp01(b.cheekSquintLeft);
-    const rawEyeSquintR = clamp01(b.eyeSquintRight);
-    const rawCheekSquintR = clamp01(b.cheekSquintRight);
+    const rawEyeSquintL = Math.min(clamp01(b.eyeSquintLeft), resolveArkitCap('eyeSquintLeft', arkitCaps));
+    const rawCheekSquintL = Math.min(clamp01(b.cheekSquintLeft), resolveArkitCap('cheekSquintLeft', arkitCaps));
+    const rawEyeSquintR = Math.min(clamp01(b.eyeSquintRight), resolveArkitCap('eyeSquintRight', arkitCaps));
+    const rawCheekSquintR = Math.min(clamp01(b.cheekSquintRight), resolveArkitCap('cheekSquintRight', arkitCaps));
 
     const squintLoadL = rawEyeSquintL * 0.35 + rawCheekSquintL * 0.25;
     const squintScaleL = squintLoadL > leftAvail && squintLoadL > 1e-6 ? leftAvail / squintLoadL : 1.0;
@@ -159,29 +241,30 @@ export function arbitrateVrmExpressionWeights(
       if (ARKIT_LOOK_KEYS.has(name)) {
         continue;
       }
+      const channelCap = resolveArkitCap(name, arkitCaps);
       if (name === 'jawOpen') {
         if (capability.hasVisemes && visemeJawSum > 0.04) {
           weights[modelKey] = 0;
           appliedJawOpen = 0;
         } else {
-          appliedJawOpen = clamp01(b.jawOpen);
+          appliedJawOpen = Math.min(clamp01(b.jawOpen), channelCap);
           weights[modelKey] = appliedJawOpen;
         }
         continue;
       }
 
-      let val = clamp01(b[name]);
+      let val = Math.min(clamp01(b[name]), channelCap);
       if (name === 'eyeSquintLeft' || name === 'cheekSquintLeft') {
         val *= squintScaleL;
       } else if (name === 'eyeSquintRight' || name === 'cheekSquintRight') {
         val *= squintScaleR;
       } else if (name === 'eyeBlinkLeft') {
-        val = effectiveBlinkL;
+        val = Math.min(effectiveBlinkL, channelCap);
       } else if (name === 'eyeBlinkRight') {
-        val = effectiveBlinkR;
+        val = Math.min(effectiveBlinkR, channelCap);
       } else if (EMOTIONAL_MOUTH_SET.has(name) && speechActivity > 0.01) {
-        // Ensure emotional mouth channels respect soft ducking even if a raw frame bypassed blender
-        val = Math.min(val, val * emoMouthScale + (1 - emoMouthScale) * 0.35);
+        // Enforce soft ducking ceiling (1 - 0.65 * speech_activity) without double-attenuating pre-ducked frames
+        val = Math.min(val, channelCap * emoMouthScale);
       }
 
       weights[modelKey] = clamp01(val);

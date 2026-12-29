@@ -58,7 +58,7 @@ export class OpenAniMotionClient {
   private pendingStartClockMs = 0;
   private reconnectTimer: number | null = null;
   private enabled = false;
-  private installed = false;
+  private serverActive = false;
   private readonly onPosePacket: (packet: OpenAniPosePacket) => void;
   private readonly onStatus?: (status: OpenAniMotionStatus) => void;
 
@@ -82,7 +82,7 @@ export class OpenAniMotionClient {
   }
 
   isReady(): boolean {
-    return this.enabled && this.installed && this.ws?.readyState === WebSocket.OPEN;
+    return this.enabled && this.serverActive && this.ws?.readyState === WebSocket.OPEN;
   }
 
   private buildWsUrl(): string {
@@ -103,8 +103,12 @@ export class OpenAniMotionClient {
         try {
           const msg = JSON.parse(String(ev.data || '{}'));
           if (msg.type === 'status') {
-            this.installed = Boolean(msg.installed);
-            this.onStatus?.(msg as OpenAniMotionStatus);
+            const st = msg as OpenAniMotionStatus;
+            this.serverActive =
+              Boolean(st.installed) &&
+              st.mode !== 'off' &&
+              st.recommended_device !== 'disabled';
+            this.onStatus?.(st);
           } else if (msg.type === 'pose_frames') {
             this.onPosePacket(msg as OpenAniPosePacket);
           }
@@ -115,7 +119,7 @@ export class OpenAniMotionClient {
 
       ws.onclose = () => {
         if (this.ws === ws) this.ws = null;
-        if (!this.disposed && this.enabled && this.installed) {
+        if (!this.disposed && this.enabled && this.serverActive) {
           this.scheduleReconnect();
         }
       };
@@ -143,6 +147,7 @@ export class OpenAniMotionClient {
     }
     this.pendingChunks = [];
     this.pendingSamples = 0;
+    this.serverActive = false;
     if (this.ws) {
       try {
         this.ws.close();
@@ -165,6 +170,13 @@ export class OpenAniMotionClient {
 
     if (this.pendingSamples >= CHUNK_SAMPLES_24K) {
       this.flushPending('SPEAKING');
+    }
+  }
+
+  /** Flushes any trailing short PCM tail (< 160 ms) at the end of a spoken utterance. */
+  flushTail(): void {
+    if (this.pendingSamples > 0) {
+      this.flushPending('TAIL');
     }
   }
 

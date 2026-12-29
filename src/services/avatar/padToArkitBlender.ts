@@ -24,8 +24,8 @@ export const PAD_ARKIT_MATRIX: ReadonlyArray<
 > = [
   ['mouthSmileLeft', 0.42, 0.06, 0.04, 0.22],
   ['mouthSmileRight', 0.42, 0.06, 0.04, 0.22],
-  ['cheekSquintLeft', 0.28, 0.08, 0.0, 0.16],
-  ['cheekSquintRight', 0.28, 0.08, 0.0, 0.16],
+  ['cheekSquintLeft', 0.18, 0.05, 0.0, 0.10],
+  ['cheekSquintRight', 0.18, 0.05, 0.0, 0.10],
   ['mouthFrownLeft', -0.4, -0.05, -0.08, -0.1],
   ['mouthFrownRight', -0.4, -0.05, -0.08, -0.1],
   ['browInnerUp', -0.26, 0.14, -0.24, 0.05],
@@ -35,8 +35,8 @@ export const PAD_ARKIT_MATRIX: ReadonlyArray<
   ['browOuterUpRight', 0.14, 0.24, -0.06, 0.08],
   ['eyeWideLeft', 0.05, 0.34, -0.06, 0.0],
   ['eyeWideRight', 0.05, 0.34, -0.06, 0.0],
-  ['eyeSquintLeft', -0.12, 0.12, 0.22, 0.08],
-  ['eyeSquintRight', -0.12, 0.12, 0.22, 0.08],
+  ['eyeSquintLeft', -0.10, 0.08, 0.14, 0.04],
+  ['eyeSquintRight', -0.10, 0.08, 0.14, 0.04],
   ['noseSneerLeft', -0.24, 0.16, 0.18, -0.12],
   ['noseSneerRight', -0.24, 0.16, 0.18, -0.12],
   ['mouthPressLeft', -0.14, 0.12, 0.18, -0.06],
@@ -50,14 +50,30 @@ export const PAD_ARKIT_MATRIX: ReadonlyArray<
 
 type EmotionPeakMap = Partial<Record<ArkitBlendshapeName, number>>;
 
+/**
+ * Dedicated GENTLE SMILE (`emotion === 'smile'`) profile:
+ * Warm light smile with alert, open eyes (prevents sleepy half-closed eyelids on ARKit-52 rigs
+ * without altering `normalizeEmotion('smile') === 'happy'` for 2D/2.5D/Live2D sprites).
+ */
+const GENTLE_SMILE_PEAKS: EmotionPeakMap = {
+  mouthSmileLeft: 0.38,
+  mouthSmileRight: 0.38,
+  cheekSquintLeft: 0.10,
+  cheekSquintRight: 0.10,
+  mouthDimpleLeft: 0.14,
+  mouthDimpleRight: 0.14,
+  browOuterUpLeft: 0.10,
+  browOuterUpRight: 0.10,
+};
+
 /** Reactive peak deltas for all 14 canonical OpenAmadeus emotions. */
 const CANONICAL_EMOTION_PEAKS: Record<CanonicalEmotion, EmotionPeakMap> = {
   neutral: {},
   happy: {
-    mouthSmileLeft: 0.65,
-    mouthSmileRight: 0.65,
-    cheekSquintLeft: 0.45,
-    cheekSquintRight: 0.45,
+    mouthSmileLeft: 0.62,
+    mouthSmileRight: 0.62,
+    cheekSquintLeft: 0.28,
+    cheekSquintRight: 0.28,
     browOuterUpLeft: 0.18,
     browOuterUpRight: 0.18,
   },
@@ -320,14 +336,23 @@ export class PadToArkitBlender {
       }
     }
 
-    // 2. Reactive Emotion Peaks (scaled by intensity)
+    // 2. Reactive Emotion Peaks (scaled by intensity; dedicated gentle profile for 'smile')
+    const isGentleSmile = emotion === 'smile';
     const canonical = normalizeEmotion(emotion);
-    const peaks = CANONICAL_EMOTION_PEAKS[canonical];
+    const peaks = isGentleSmile ? GENTLE_SMILE_PEAKS : CANONICAL_EMOTION_PEAKS[canonical];
     const intensity = clamp01(emotionIntensity);
     for (const [k, delta] of Object.entries(peaks)) {
       if (typeof delta !== 'number') continue;
       const key = k as ArkitBlendshapeName;
       target[key] = clamp01(target[key] + delta * intensity);
+    }
+
+    // Keep eyelids alert and non-sleepy during GENTLE SMILE even under high PAD rapport/dominance
+    if (isGentleSmile) {
+      target.cheekSquintLeft = Math.min(target.cheekSquintLeft, 0.18);
+      target.cheekSquintRight = Math.min(target.cheekSquintRight, 0.18);
+      target.eyeSquintLeft = Math.min(target.eyeSquintLeft, 0.08);
+      target.eyeSquintRight = Math.min(target.eyeSquintRight, 0.08);
     }
 
     // 3. Optional extra additive deltas (e.g., Layer 4 touch reaction)

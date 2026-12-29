@@ -11,6 +11,7 @@ export interface BoneEulerTuple {
 }
 
 export type ProceduralVrmBoneName =
+  | 'hips'
   | 'spine'
   | 'chest'
   | 'leftShoulder'
@@ -105,102 +106,116 @@ export function computeIdleHumanoidPose(
   const e = (rx: number, ry: number, rz: number) => toVrmBoneEuler(rx, ry, rz, metaVersion);
 
   // Subtle state-specific posture shifts (interpolated via slerp in VrmAvatarStage)
-  let spinePitch = 0.015 + b * 0.012;
-  let spineRoll = 0.022 + slowSway * 0.008; // subtle contrapposto asymmetry
-  let chestYaw = -0.032 + slowSway * 0.012;
-  let lUpperZ = -1.32 + b * 0.016; // ~75.6 deg down -> ~14.4 deg coat clearance
-  let rUpperZ = 1.35 - b * 0.016;  // ~77.3 deg down -> ~12.7 deg coat clearance (non-mirrored)
-  let lUpperY = -0.06;
-  let rUpperY = 0.08;
-  let lLowerY = -0.30;
-  let rLowerY = 0.25;
+  let hipsYaw = 0.024 + slowSway * 0.010;
+  let hipsRoll = -0.018 + slowSway * 0.006; // subtle contrapposto weight shift (rotation only, 0 cm drift)
+  let spinePitch = 0.018 + b * 0.012;
+  let spineRoll = 0.026 + slowSway * 0.008; // counter-roll balancing hips asymmetry
+  let chestYaw = -0.036 + slowSway * 0.012;
+  let lUpperX = -0.07; // slight natural forward hang (breaks stiff soldier posture)
+  let rUpperX = -0.05;
+  let lUpperZ = -1.30 + b * 0.016; // ~74.5 deg down -> ~15.5 deg coat clearance
+  let rUpperZ = 1.34 - b * 0.016;  // ~76.8 deg down -> ~13.2 deg coat clearance (non-mirrored)
+  let lUpperY = -0.10;
+  let rUpperY = 0.12;
+  let lLowerY = -0.44; // ~25 deg relaxed elbow flexion
+  let rLowerY = 0.38;  // ~22 deg asymmetric relaxed elbow flexion
+  let lHandX = 0.22;   // natural wrist pronation (palm turned gently inward)
+  let rHandX = 0.20;
   let fingerCurlScale = 1.0;
 
   if (activityState === 'listening') {
-    spinePitch = 0.042 + b * 0.012;
-    chestYaw = -0.018;
-    lUpperZ = -1.30 + b * 0.015;
+    spinePitch = 0.044 + b * 0.012;
+    chestYaw = -0.020;
+    lUpperZ = -1.29 + b * 0.015;
     rUpperZ = 1.32 - b * 0.015;
-    lLowerY = -0.34;
-    rLowerY = 0.30;
+    lLowerY = -0.46;
+    rLowerY = 0.42;
   } else if (activityState === 'thinking') {
+    hipsYaw = -0.022;
     spinePitch = 0.028 + b * 0.01;
     spineRoll = -0.026;
     chestYaw = 0.042;
-    lUpperZ = -1.33;
+    lUpperZ = -1.31;
     rUpperZ = 1.24;
-    rUpperY = 0.16;
-    lLowerY = -0.26;
-    rLowerY = 0.48; // contemplative slightly raised right forearm
-    fingerCurlScale = 1.12;
+    rUpperY = 0.18;
+    lLowerY = -0.38;
+    rLowerY = 0.54; // contemplative slightly raised right forearm
+    fingerCurlScale = 1.08;
   } else if (activityState === 'speaking') {
     const gesture = Math.sin(timeSec * 2.6) * amp;
     spinePitch = 0.022 + amp * 0.018 + b * 0.012;
     chestYaw = -0.02 + gesture * 0.028;
-    lUpperZ = -1.27 + gesture * 0.045;
+    lUpperZ = -1.26 + gesture * 0.045;
     rUpperZ = 1.28 - gesture * 0.045;
-    lLowerY = -0.38 - amp * 0.10;
-    rLowerY = 0.34 + amp * 0.12;
-    fingerCurlScale = 0.86;
+    lLowerY = -0.48 - amp * 0.10;
+    rLowerY = 0.44 + amp * 0.12;
+    lHandX = 0.16;
+    rHandX = 0.16;
+    fingerCurlScale = 0.85;
   }
 
   // Optional crossed_arms override kept safely forward of torso/coat
   if (pose === 'crossed_arms') {
+    lUpperX = -0.18;
+    rUpperX = -0.18;
     lUpperZ = -0.96 + b * 0.018;
     rUpperZ = 0.96 - b * 0.018;
     lUpperY = -0.34;
     rUpperY = 0.34;
     lLowerY = -0.82;
     rLowerY = 0.82;
+    lHandX = 0.10;
+    rHandX = 0.10;
   }
 
-  // Natural cascaded finger curl (index loosest -> little tightest) so hands never splay flat
+  // Natural relaxed finger curvature (no claw hand: gentle proximal-led cascade index -> little)
   const f = (rad: number) => rad * fingerCurlScale;
   const fingerBones = {
-    leftThumbMetacarpal: e(0.08, -0.18, -0.10),
-    leftThumbProximal: e(0.04, -0.14, f(-0.16)),
-    leftThumbDistal: e(0, -0.06, f(-0.18)),
-    leftIndexProximal: e(0, 0, f(-0.22)),
-    leftIndexIntermediate: e(0, 0, f(-0.28)),
-    leftIndexDistal: e(0, 0, f(-0.18)),
-    leftMiddleProximal: e(0, 0, f(-0.28)),
-    leftMiddleIntermediate: e(0, 0, f(-0.36)),
-    leftMiddleDistal: e(0, 0, f(-0.22)),
-    leftRingProximal: e(0, 0, f(-0.34)),
-    leftRingIntermediate: e(0, 0, f(-0.42)),
-    leftRingDistal: e(0, 0, f(-0.26)),
-    leftLittleProximal: e(0, 0, f(-0.40)),
-    leftLittleIntermediate: e(0, 0, f(-0.48)),
-    leftLittleDistal: e(0, 0, f(-0.30)),
+    leftThumbMetacarpal: e(0.06, -0.14, -0.08),
+    leftThumbProximal: e(0.03, -0.10, f(-0.10)),
+    leftThumbDistal: e(0, -0.04, f(-0.10)),
+    leftIndexProximal: e(0, 0, f(-0.14)),
+    leftIndexIntermediate: e(0, 0, f(-0.16)),
+    leftIndexDistal: e(0, 0, f(-0.08)),
+    leftMiddleProximal: e(0, 0, f(-0.18)),
+    leftMiddleIntermediate: e(0, 0, f(-0.20)),
+    leftMiddleDistal: e(0, 0, f(-0.10)),
+    leftRingProximal: e(0, 0, f(-0.22)),
+    leftRingIntermediate: e(0, 0, f(-0.24)),
+    leftRingDistal: e(0, 0, f(-0.12)),
+    leftLittleProximal: e(0, 0, f(-0.26)),
+    leftLittleIntermediate: e(0, 0, f(-0.28)),
+    leftLittleDistal: e(0, 0, f(-0.14)),
 
-    rightThumbMetacarpal: e(0.08, 0.18, 0.10),
-    rightThumbProximal: e(0.04, 0.14, f(0.16)),
-    rightThumbDistal: e(0, 0.06, f(0.18)),
-    rightIndexProximal: e(0, 0, f(0.22)),
-    rightIndexIntermediate: e(0, 0, f(0.28)),
-    rightIndexDistal: e(0, 0, f(0.18)),
-    rightMiddleProximal: e(0, 0, f(0.28)),
-    rightMiddleIntermediate: e(0, 0, f(0.36)),
-    rightMiddleDistal: e(0, 0, f(0.22)),
-    rightRingProximal: e(0, 0, f(0.34)),
-    rightRingIntermediate: e(0, 0, f(0.42)),
-    rightRingDistal: e(0, 0, f(0.26)),
-    rightLittleProximal: e(0, 0, f(0.40)),
-    rightLittleIntermediate: e(0, 0, f(0.48)),
-    rightLittleDistal: e(0, 0, f(0.30)),
+    rightThumbMetacarpal: e(0.06, 0.14, 0.08),
+    rightThumbProximal: e(0.03, 0.10, f(0.10)),
+    rightThumbDistal: e(0, 0.04, f(0.10)),
+    rightIndexProximal: e(0, 0, f(0.14)),
+    rightIndexIntermediate: e(0, 0, f(0.16)),
+    rightIndexDistal: e(0, 0, f(0.08)),
+    rightMiddleProximal: e(0, 0, f(0.18)),
+    rightMiddleIntermediate: e(0, 0, f(0.20)),
+    rightMiddleDistal: e(0, 0, f(0.10)),
+    rightRingProximal: e(0, 0, f(0.22)),
+    rightRingIntermediate: e(0, 0, f(0.24)),
+    rightRingDistal: e(0, 0, f(0.12)),
+    rightLittleProximal: e(0, 0, f(0.26)),
+    rightLittleIntermediate: e(0, 0, f(0.28)),
+    rightLittleDistal: e(0, 0, f(0.14)),
   };
 
   return {
+    hips: e(0, hipsYaw, hipsRoll),
     spine: e(spinePitch, 0, spineRoll),
     chest: e(0.01 + b * 0.01, chestYaw, -spineRoll * 0.5),
-    leftShoulder: e(0, -0.02, -0.02 + b * 0.016),
-    rightShoulder: e(0, 0.02, 0.035 - b * 0.016),
-    leftUpperArm: e(pose === 'crossed_arms' ? -0.18 : -0.05, lUpperY, lUpperZ),
-    rightUpperArm: e(pose === 'crossed_arms' ? -0.18 : -0.04, rUpperY, rUpperZ),
-    leftLowerArm: e(0, lLowerY, pose === 'crossed_arms' ? 0.08 : -0.04),
-    rightLowerArm: e(0, rLowerY, pose === 'crossed_arms' ? -0.08 : 0.05),
-    leftHand: e(0.04, -0.08, -0.10),
-    rightHand: e(0.04, 0.08, 0.10),
+    leftShoulder: e(0, -0.03, -0.045 + b * 0.016),
+    rightShoulder: e(0, 0.03, 0.055 - b * 0.016),
+    leftUpperArm: e(lUpperX, lUpperY, lUpperZ),
+    rightUpperArm: e(rUpperX, rUpperY, rUpperZ),
+    leftLowerArm: e(0, lLowerY, pose === 'crossed_arms' ? 0.08 : -0.05),
+    rightLowerArm: e(0, rLowerY, pose === 'crossed_arms' ? -0.08 : 0.06),
+    leftHand: e(lHandX, -0.06, -0.06),
+    rightHand: e(rHandX, 0.07, 0.06),
     ...fingerBones,
   };
 }
@@ -287,4 +302,20 @@ export function inferVrmaLoopMode(displayName: string, clipDurationSec: number):
     return 'loop';
   }
   return clipDurationSec < 2.5 ? 'once' : 'loop';
+}
+
+/**
+ * Identifies non-body tracks (embedded expressions, lookAt, morphTargetInfluences) inside a
+ * Three.js AnimationClip created from `.vrma` so FacialArbitrator & EyesAliveController retain
+ * exclusive ownership of face/eyes without fighting the AnimationMixer.
+ */
+export function isNonHumanoidVrmaTrackName(trackName: string): boolean {
+  const clean = (trackName || '').trim();
+  if (!clean) return false;
+  return (
+    /VRMExpression_/i.test(clean) ||
+    /\.morphTargetInfluences/i.test(clean) ||
+    /VRMLookAt/i.test(clean) ||
+    /Normalized_(?:left|right)Eye\./i.test(clean)
+  );
 }

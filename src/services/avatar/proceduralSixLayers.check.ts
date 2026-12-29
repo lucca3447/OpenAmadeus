@@ -340,6 +340,59 @@ function measureStepT90(f: number, z: number, r: number, fps: number): number {
     1 / 60,
   );
   assert.equal(antFrame.posture.backchannelAction, 'anticipate');
+
+  // 5. Etapa 4.5C/4.5D: GENTLE SMILE (non-sleepy eyelids) & configurable ARKit-52 safety caps
+  const smileEng = new AvatarBehaviorEngine({ seed: 2026 });
+  let smileFrame = antFrame;
+  for (let i = 0; i < 60; i++) {
+    smileFrame = smileEng.step(
+      {
+        emotion: 'smile',
+        affect: { pleasure: 0.7, arousal: 0.22, dominance: 0.3, rapport: 0.85, tsundereActive: false },
+        isSpeaking: false,
+        isListening: false,
+        isProcessing: false,
+      },
+      1 / 60,
+    );
+  }
+  const smileRes = arbitrateVrmExpressionWeights(smileFrame, vrm1Cap);
+  assert.ok((smileRes.weights.mouthSmileLeft ?? 0) >= 0.25, 'GENTLE SMILE must still show a clear smile');
+  assert.ok(
+    (smileRes.weights.cheekSquintLeft ?? 0) <= 0.22 && (smileRes.weights.eyeSquintLeft ?? 0) <= 0.12,
+    `GENTLE SMILE must not produce sleepy eyelids (cheekSquint=${smileRes.weights.cheekSquintLeft}, eyeSquint=${smileRes.weights.eyeSquintLeft})`,
+  );
+
+  // Saturate all 52 ARKit channels to 1.0 -> safety caps must prevent distortion while preserving eyeBlink = 1.0
+  const maxShapes = createZeroArkitBlendshapes();
+  for (const name of ARKIT_52_NAMES) {
+    maxShapes[name] = 1.0;
+  }
+  const pureArkitCap = detectVrmExpressionCapability(ARKIT_52_NAMES);
+  const satFrame: BehaviorFrame = {
+    ...t4aFrame,
+    state: 'idle',
+    blendshapes: maxShapes,
+    visemes: { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 },
+    voiceAmp: 0,
+    eyes: { blinkLeft: 1.0, blinkRight: 1.0, isBlinking: true, lidSaccade: 0, lidDroop: 0 },
+  };
+  const satRes = arbitrateVrmExpressionWeights(satFrame, pureArkitCap);
+  assert.equal(satRes.weights.eyeBlinkLeft, 1.0, 'eyeBlinkLeft cap must remain 1.0');
+  assert.equal(satRes.weights.eyeBlinkRight, 1.0, 'eyeBlinkRight cap must remain 1.0');
+  assert.ok((satRes.weights.jawOpen ?? 0) <= 0.85 + 1e-6, 'jawOpen must respect default safety cap');
+  assert.ok((satRes.weights.jawForward ?? 0) <= 0.45 + 1e-6, 'jawForward must respect default safety cap');
+  assert.ok((satRes.weights.mouthSmileLeft ?? 0) <= 0.72 + 1e-6, 'mouthSmileLeft must respect default safety cap');
+  assert.ok((satRes.weights.cheekPuff ?? 0) <= 0.50 + 1e-6, 'cheekPuff must respect default safety cap');
+  assert.ok((satRes.weights.noseSneerLeft ?? 0) <= 0.45 + 1e-6, 'noseSneerLeft must respect default safety cap');
+  assert.ok(satRes.metrics.maxEyelidLoad <= 1.0 + 1e-6);
+  assert.ok(satRes.metrics.mandibleLoad <= 1.0 + 1e-6);
+
+  // Custom per-channel override works cleanly
+  const customCapRes = arbitrateVrmExpressionWeights(satFrame, pureArkitCap, {
+    arkitCaps: { mouthSmileLeft: 0.40 },
+  });
+  assert.ok((customCapRes.weights.mouthSmileLeft ?? 0) <= 0.40 + 1e-6);
 }
 
 console.log('proceduralSixLayers.check.ts OK');

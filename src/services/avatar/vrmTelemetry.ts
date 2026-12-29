@@ -3,6 +3,8 @@ export interface VrmTelemetryMemory {
   textures: number;
 }
 
+export type VrmMotionEngineKind = 'vrma_state_machine' | 'procedural_6l' | 'openani_experimental';
+
 export interface VrmTelemetrySnapshot {
   enabled: boolean;
   fps: number;
@@ -22,6 +24,9 @@ export interface VrmTelemetrySnapshot {
   metaVersion: '0' | '1' | null;
   hasArkit: boolean;
   hukeEnabled: boolean;
+  motionEngine: VrmMotionEngineKind;
+  activeVrmaState: string | null;
+  activeVrmaClipId: string | null;
 }
 
 export interface VrmTelemetryHandle {
@@ -75,6 +80,9 @@ export class VrmTelemetryCollector {
   private metaVersion: '0' | '1' | null = null;
   private hasArkit = false;
   private hukeEnabled = false;
+  private motionEngine: VrmMotionEngineKind = 'procedural_6l';
+  private activeVrmaState: string | null = null;
+  private activeVrmaClipId: string | null = null;
 
   constructor(enabled: boolean) {
     this.enabled = enabled;
@@ -116,6 +124,9 @@ export class VrmTelemetryCollector {
     audioContextDeltaMs: number | null;
     springSubsteps: number;
     hukeEnabled: boolean;
+    motionEngine?: VrmMotionEngineKind;
+    activeVrmaState?: string | null;
+    activeVrmaClipId?: string | null;
   }): void {
     if (!this.enabled) return;
 
@@ -155,6 +166,9 @@ export class VrmTelemetryCollector {
 
     this.springSubstepsLastFrame = params.springSubsteps;
     this.hukeEnabled = params.hukeEnabled;
+    if (params.motionEngine) this.motionEngine = params.motionEngine;
+    if (params.activeVrmaState !== undefined) this.activeVrmaState = params.activeVrmaState;
+    if (params.activeVrmaClipId !== undefined) this.activeVrmaClipId = params.activeVrmaClipId;
   }
 
   getSnapshot(): VrmTelemetrySnapshot {
@@ -181,6 +195,9 @@ export class VrmTelemetryCollector {
       metaVersion: this.metaVersion,
       hasArkit: this.hasArkit,
       hukeEnabled: this.hukeEnabled,
+      motionEngine: this.motionEngine,
+      activeVrmaState: this.activeVrmaState,
+      activeVrmaClipId: this.activeVrmaClipId,
     };
   }
 

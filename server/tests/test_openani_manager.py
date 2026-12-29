@@ -85,6 +85,7 @@ class TestOpenANIManager(unittest.IsolatedAsyncioTestCase):
 
     async def test_ensure_started_latches_gpu_device_and_handles_infer_and_cancel(self) -> None:
         mgr = OpenANIManager()
+        vram_coordinator.update_settings(openani_mode="auto")
         ready_line = (
             json.dumps({"type": "ready", "device": "cuda", "fps": 30, "has_face": True}) + "\n"
         ).encode("utf-8")
@@ -144,6 +145,7 @@ class TestOpenANIManager(unittest.IsolatedAsyncioTestCase):
 
     async def test_gpu_startup_error_falls_back_cleanly_to_cpu(self) -> None:
         mgr = OpenANIManager()
+        vram_coordinator.update_settings(openani_mode="auto")
         cpu_ready = (
             json.dumps({"type": "ready", "device": "cpu", "fps": 30, "has_face": True}) + "\n"
         ).encode("utf-8")
@@ -165,7 +167,9 @@ class TestOpenANIManager(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_mode_blocks_startup_and_stops_running_worker(self) -> None:
         mgr = OpenANIManager()
-        vram_coordinator.update_settings(openani_mode="off")
+        # Default mode in v0.9.5 is experimental off-by-default ("off" -> "disabled")
+        self.assertEqual(vram_coordinator.evaluate().openani_mode, "off")
+        self.assertEqual(vram_coordinator.evaluate().openani_device, "disabled")
         with patch("app.services.openani_manager.model_hub.is_openani_installed", return_value=True):
             with self.assertRaises(RuntimeError):
                 await mgr.ensure_started()

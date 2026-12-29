@@ -648,6 +648,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onVrmUpdated={onVrmUpdated}
                 onLive2DUpdated={onLive2DUpdated}
                 onOpenModelHub={handleOpenModelHub}
+                llmSettings={llmSettings}
+                onSaveLlmSettings={onSaveLlmSettings}
               />
             )}
 

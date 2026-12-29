@@ -45,6 +45,7 @@ export const DEFAULT_LLM_SETTINGS: LLMFallbackSettings = {
   enableReasoning: false,
   autoPauseGames: true,
   musicSensorEnabled: true,
+  openAniMode: 'off',
 };
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
@@ -282,7 +283,7 @@ export function usePersistedSettings({
       profile: llmSettings.vramProfile || 'auto',
       autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
       autoOffloadLocalVision: llmSettings.autoOffloadLocalVision !== false,
-      openAniMode: llmSettings.openAniMode || 'auto',
+      openAniMode: llmSettings.openAniMode || 'off',
       ttsEngine: voiceSettings.engine || 'qwen3',
       qwenMode: voiceSettings.qwenMode || 'remote',
       qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? '' : (voiceSettings.qwenRemoteUrl || ''),

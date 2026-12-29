@@ -1390,6 +1390,7 @@ export const App: React.FC = () => {
               isListening={isListening}
               scanlines={scanlines}
               vrmHukeStyle={vrmHukeStyle}
+              experimentalNeuralMotion={(llmSettings.openAniMode ?? 'off') !== 'off'}
               personaId={activePersonaId}
               personaName={persona.name}
               affectState={affectState}
@@ -1427,6 +1428,7 @@ export const App: React.FC = () => {
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}
                 vrmHukeStyle={vrmHukeStyle}
+                experimentalNeuralMotion={(llmSettings.openAniMode ?? 'off') !== 'off'}
                 className="h-full w-full"
               />
             </div>

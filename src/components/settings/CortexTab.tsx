@@ -426,7 +426,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
       profile: next.vramProfile || 'auto',
       autoOffloadLocalTts: next.autoOffloadLocalTts !== false,
       autoOffloadLocalVision: next.autoOffloadLocalVision !== false,
-      openAniMode: next.openAniMode || 'auto',
+      openAniMode: next.openAniMode || 'off',
     })
       .then((res) => {
         if (res?.vram) {
@@ -1540,7 +1540,8 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                 )}
                 {(() => {
                   const effDev = vramSnapshot.openani_locked_device || vramSnapshot.openani_device;
-                  const isOff = (llmSettings.openAniMode || vramSnapshot.openani_mode) === 'off' || effDev === 'disabled';
+                  const activeOpenAniMode = llmSettings.openAniMode || 'off';
+                  const isOff = activeOpenAniMode === 'off' || effDev === 'disabled';
                   const isGpu = !isOff && effDev === 'gpu';
                   return (
                     <span
@@ -1564,30 +1565,46 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                 <span className="text-zinc-300">• {vramReasonText}</span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-900/20 text-[10px] font-mono">
-                <span className="text-zinc-400">{t.cortexSec.vramOpenAniLabel}</span>
-                <div className="inline-flex items-center gap-1">
-                  {(['auto', 'cpu', 'off'] as const).map((mode) => {
-                    const activeMode = llmSettings.openAniMode || 'auto';
-                    const isSelected = activeMode === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        aria-pressed={isSelected}
-                        onClick={() => handleUpdateVram({ openAniMode: mode })}
-                        className={`px-2 py-0.5 border transition-all ${
-                          isSelected
-                            ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
-                            : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {t.cortexSec.vramOpenAniModes[mode]}
-                      </button>
-                    );
-                  })}
+              <details
+                open={(llmSettings.openAniMode || 'off') !== 'off'}
+                className="pt-1 border-t border-amber-900/20 text-[10px] font-mono"
+              >
+                <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-zinc-400 hover:text-amber-200">
+                  <span>{t.cortexSec.vramOpenAniExperimentalSummary}</span>
+                  <span className="text-zinc-500">
+                    {t.cortexSec.vramOpenAniModes[llmSettings.openAniMode || 'off']}
+                  </span>
+                </summary>
+                <div className="pt-1.5 space-y-1.5">
+                  <p className="text-[10px] font-sans text-zinc-400 leading-snug">
+                    {t.cortexSec.vramOpenAniExperimentalHint}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-zinc-400">{t.cortexSec.vramOpenAniLabel}</span>
+                    <div className="inline-flex items-center gap-1">
+                      {(['off', 'auto', 'cpu'] as const).map((mode) => {
+                        const activeMode = llmSettings.openAniMode || 'off';
+                        const isSelected = activeMode === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={isSelected}
+                            onClick={() => handleUpdateVram({ openAniMode: mode })}
+                            className={`px-2 py-0.5 border transition-all ${
+                              isSelected
+                                ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+                                : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            {t.cortexSec.vramOpenAniModes[mode]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              </details>
 
               {(vramSnapshot.desktop_reserve_mb || vramSnapshot.anti_sysmem_margin_mb) &&
                 vramSnapshot.envelope !== 'E0' && (
