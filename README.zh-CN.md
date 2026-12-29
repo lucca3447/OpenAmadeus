@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="https://www.openamadeus.tech/"><strong>openamadeus.tech</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>下载 Releases</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>下载 v0.9.1 (Releases)</strong></a> &nbsp;·&nbsp;
   <a href="https://discord.gg/8J985sacP"><strong>Discord</strong></a> &nbsp;·&nbsp;
   <a href="docs/AVATAR_STUDIO_GUIDE.md"><strong>Avatar Studio 指南</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md"><strong>更新日志</strong></a>
@@ -46,7 +46,7 @@
 
 在《命运石之门 0》中，**Amadeus** 是维克多·孔多利亚大学以**牧濑红莉栖**的数字化突触记忆构建的实验性 AI。**OpenAmadeus Companion** 并非给通用聊天机器人套壳，而是将**忠于原作底色的角色设计**与扎实的多模态工程结合：
 
-- 单文件 **`sqlite-vec` + FTS5 + 内存 CSR/PPR 图索引** 混合记忆检索（支持 `MemGuard` 类型隔离、双时态信念与 `MEMORY.md` / Obsidian / Anki 导出）。
+- 单文件 **`sqlite-vec` + FTS5 + 内存 CSR/PPR 图索引** 混合记忆检索（支持 `MemGuard` 类型隔离、双时态信念，以及通过 `GET /api/memories/export` 导出 `MEMORY.md`、人物隔离的 Obsidian `.zip` 知识库、Anki `.tsv` 与 JSON，支持 `include_history` 历史开关）。
 - **ALMA 三尺度情感引擎**（OCEAN 基线 → 瞬时 OCC → 情绪惯性 → 信任/亲密/摩擦关系向量）与 **ZifaMem 提示词卫生**（不向对话模型注入原始 PAD 浮点数）。
 - **0 GB 神经显存的统一 Avatar Studio**（全息核心、Living 2.5D WebGL2 视差、断网隔离沙箱 Live2D、持续打磨中的 3D VRM NPR），仓库与安装包 **100% 符合 OSI 规范**（绝不捆绑任何版权立绘或闭源 Live2D SDK 二进制文件）。
 
@@ -63,7 +63,7 @@
 ### 覆盖全硬件档位
 
 - **无独显 / 纯 CPU 笔记本（包络 `E0`）：** 开箱即用 0 GB 神经显存 Avatar Studio、CPU 屏幕/摄像头感知、免费云端 LLM（或本地离线模拟器）、Edge-TTS、本地 Silero VAD + `DuplexTurn Nano`，以及一键安装的离线 `Kokoro ONNX`（含中文 `zf_xiaobei`）、`Pocket TTS EN`、`faster-whisper` 与 `RapidOCR PP-OCRv5`。
-- **本地 NVIDIA GPU（包络 `E1`–`E3` / `E1-A`–`E1-D`）：** 支持隔离虚拟环境运行 `Qwen3-TTS 1.7B`（CUDA 12.8 / CUDA Graphs）、可选 `RVC v2` 音色转换、以及本地 Ollama / LM Studio / `llama.cpp` LLM/VLM——由自动显存守护（ADR-05）与 `llama.cpp` KV-cache 护栏统一协调。
+- **本地 NVIDIA GPU（包络 `E1`–`E3` / `E1-A`–`E1-D`）：** 支持隔离虚拟环境运行 `Qwen3-TTS 1.7B`（CUDA 12.8 / CUDA Graphs）、可选 `RVC v2` 音色转换、以及本地 Ollama / LM Studio / `llama.cpp` LLM/VLM——由自动显存守护（ADR-05）、`E1-A` 单槽（`-np 1`）后台认知整理延迟保护、`--cache-reuse 256` KV-cache 护栏与 `/api/health` 的 `activeSubprofile` 遥测统一协调。
 - **远程 Google Colab GPU：** 将 `Qwen3-TTS` 托管至 Colab 隧道（`L4`/`A100`），保持桌面端轻量流畅。
 
 ---
@@ -98,6 +98,7 @@ npm run dev:electron
 - `npm run start:electron` — 构建前端与 Electron 并在本地启动。
 - `npm run dist:win:dir` — 构建免安装便携目录（含哈希锁定的 Python 3.12 Sidecar）。
 - `npm run dist:win` — 构建 Windows `x64` NSIS 安装包。
+- **桌面分发与更新：** 内置 opt-in `electron-updater`（`autoDownload=false`、`autoInstallOnAppQuit=false`），在 SignPath 代码签名生效前自动回退至 GitHub Releases 与 `SHA256SUMS.txt` 手动校验，并配套独立 SHA-40 锁定的 WinGet 发布工作流（详情见 [CODE_SIGNING.md](CODE_SIGNING.md) 与 [PRIVACY.md](PRIVACY.md)）。
 
 ### 方式二：Web 开发模式（前后端分开启动）
 
@@ -155,6 +156,9 @@ python -m unittest discover -s server/tests -p "test_*.py"
 
 # 离线黄金回归评测套件（13/13）
 server\.venv\Scripts\python.exe server/scripts/run_evals.py --offline --no-save
+
+# 离线延迟与健康基准测试（可选 --hardware-gate t1|t2|t5|t6）
+server\.venv\Scripts\python.exe server/scripts/benchmark_amadeus.py --offline --no-save
 ```
 
 ---

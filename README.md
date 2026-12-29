@@ -44,7 +44,7 @@
 
 In *Steins;Gate 0*, **Amadeus** is Viktor Chondria University's experimental AI built from a digitized backup of **Makise Kurisu**'s memories. **OpenAmadeus Companion** is an independent, free fan project that asks: *what would it actually take to run a living, responsive Amadeus on an everyday PC?*
 
-Rather than wrapping a generic chatbot in a skin, OpenAmadeus pairs **canon-faithful personality design** with real multimodal engineering — single-file **`sqlite-vec`** episodic hybrid RAG, continuous **PAD + Rapport** emotional state, low-latency trilingual voice synthesis, a **4-layer 60 FPS behavioral Avatar Studio**, screen/camera/document perception, and approval-gated MCP tools. Because the repository and installer are **100% OSI-clean** (zero copyrighted *Steins;Gate* assets or proprietary Live2D SDK binaries bundled), it runs out of the box with the procedural **Amadeus Hologram** and lets you optionally bring your own local sprites, Live2D models, or `.vrm` avatars.
+Rather than wrapping a generic chatbot in a skin, OpenAmadeus pairs **canon-faithful personality design** with real multimodal engineering — single-file **`sqlite-vec`** episodic hybrid RAG, continuous **PAD + Rapport** emotional state, low-latency multilingual voice synthesis, a **4-layer 60 FPS behavioral Avatar Studio**, screen/camera/document perception, and approval-gated MCP tools. Because the repository and installer are **100% OSI-clean** (zero copyrighted *Steins;Gate* assets or proprietary Live2D SDK binaries bundled), it runs out of the box with the procedural **Amadeus Hologram** and lets you optionally bring your own local sprites, Live2D models, or `.vrm` avatars.
 
 ### Three Isolated Personas
 
@@ -120,17 +120,17 @@ Read the full setup guide and clean **VRM 1.0 ARKit-52** recipe (`hinzka/52blend
   2. **3D VRM  NPR *(WIP)*:** Lazy-loaded `@pixiv/three-vrm` + `@pixiv/three-vrm-animation` with stylized anime NPR shading on `MToonMaterial` (distance-compensated outlines, subtle face-attenuated paper grain, amber/cyan rim light, micro-glitch), `.vrma` 0.5 s crossfade, Three.js `Raycaster` touch zones, and idle FPS throttling.
   3. **Live2D *(Pluggable)*:** Clean-room WebGL2 engine (zero `CubismWebFramework`) isolated inside `<iframe sandbox="allow-scripts">` with `connect-src 'none'`, Cubism Core 4/5/6 ABI, SHA-256 verified local import of `live2dcubismcore.min.js` / `CubismSdkForWeb-5-r.5.zip`, 30 Hz physics, layered blush, 8K texture downscaling, native HitAreas, and a quick variant switcher pill (`Open` / `Classic` / `Buttoned`).
 
-### Core Platform (`v0.8.5`–`v0.9.0` Voice, Memory, Perception & Hardening)
+### Core Platform (`v0.8.5`–`v0.9.1` Voice, Memory, Perception & Hardening)
 
-- **Unified LLM Registry, Cognitive Slot Split & VRAM Envelopes (`E0`–`E3`):** Official `openai` + `google-genai` 2-codec adapter, priority-ordered connections with per-connection reasoning levels, separate voice and cognitive background LLM slots, multi-key rotation, 1-click local auto-discovery (Ollama, LM Studio, `llama.cpp`), automatic hardware **VRAM Envelopes (`E0`–`E3`, `E1-A`–`E1-D`)** with desktop/anti-sysmem reserves and `llama.cpp` KV-cache / `--no-mmproj` guards, plus zero-spin-wait ONNX Runtime `execution_policy`.
-- **Single-File ACID Memory (`sqlite-vec`), `MemGuard` & Associative Graph RAG:** Memory embeddings (`Xenova/multilingual-e5-small` ONNX INT8 + `all-MiniLM-L6-v2` fallback + FTS5 trigram CJK fallback) and dialogue exemplars live inside `amadeus.db` (`WAL` + `FTS5` + `sqlite-vec`), with typed `MemGuard` records, in-memory CSR/PPR associative graph indexing, ACT-R/Flashbulb recall reranking, learned-only contradiction expiry, 4-block RAM Core Memory, bitemporal Beliefs, and live `.zip` backup/restore.
-- **ALMA 3-Scale Affect, ZifaMem Hygiene, `Reconsider` & Anti-Drift:** Continuous 3-scale ALMA affect engine anchored to Kurisu's OCEAN baseline with ZifaMem prompt hygiene (qualitative affect trajectory, zero raw PAD floats), `Reconsider` turn-level etiquette gating, Zone-3 persona anti-drift auditing, native PT/EN/JA XML prompts with KV-cache-safe prefixes, Character Cards V2/V3 (`.png`/`.charx`), and a collapsed **silent `<think>` bubble** isolated from TTS.
-- **Full-Duplex Voice (`/api/voice/ws`), `DuplexTurn Nano` & Unified `sherpa-onnx` Speech Suite:** Loopback-only full-duplex WebSocket voice pipeline (`VoiceDuplexClient` with transparent HTTP fallback, server-side barge-in, 60 FPS avatar backchannels, `voice_busy` yield, speculative `PrefetchedRagBundle`), **`AudioContext` emotion clock sync** (deferred `onMeta` visual updates preventing premature expression shifts before audible playback), **`DuplexTurn Nano`** INT8 ONNX semantic turn detector (14 languages; legacy local Smart Turn v3 fallback), pluggable `sherpa-onnx` local wake-word (`kws_zipformer_en_int8`), language-aware `SttRouter` (`Parakeet TDT 0.6B v3`, `Moonshine Base EN`, `faster-whisper`), and multi-tier TTS (**Qwen3-TTS 1.7B**, **Kyutai Pocket TTS EN**, **Kokoro ONNX 82M**, **Edge-TTS** + optional **RVC v2**, Web Speech API) — all installable via the SHA-256 verified **Model Hub**.
+- **Unified LLM Registry, Cognitive Slot Split & VRAM Envelopes (`E0` / `E1-A`–`E1-D`–`E3`):** Official `openai` + `google-genai` 2-codec adapter, priority-ordered connections with per-connection reasoning levels, separate voice and cognitive background LLM slots, multi-key rotation, 1-click local auto-discovery (Ollama, LM Studio, `llama.cpp`), automatic hardware **VRAM Envelopes (`E0`–`E3`, `E1-A`–`E1-D`)** with human-readable policy guidance & collapsible manual overrides in `CortexTab`, single-slot `E1-A` (`-np 1`) background `cognitive_worker` deferral, `--cache-reuse 256` / `-np 1` / `--no-mmproj` `llama.cpp` KV-cache guards, `activeSubprofile` telemetry in `/api/health`, plus zero-spin-wait ONNX Runtime `execution_policy`.
+- **Single-File ACID Memory (`sqlite-vec`), `MemGuard`, Associative Graph RAG & Bitemporal Export:** Memory embeddings (`Xenova/multilingual-e5-small` ONNX INT8 + `all-MiniLM-L6-v2` fallback + FTS5 trigram CJK fallback) and dialogue exemplars live inside `amadeus.db` (`WAL` + `FTS5` + `sqlite-vec`), with typed `MemGuard` records, in-memory CSR/PPR associative graph indexing, ACT-R/Flashbulb recall reranking, learned-only contradiction expiry, 4-block RAM Core Memory, bitemporal Beliefs, **bitemporal memory export (`GET /api/memories/export`)** to `MEMORY.md`, persona-isolated Obsidian `.zip` vault (`INDEX.md` + cross-persona SQL edge isolation), Anki `.tsv` (closed facts excluded), and JSON with an `include_history` toggle in Memory Inspector, plus live `.zip` backup/restore.
+- **ALMA 3-Scale Affect, ZifaMem Hygiene, `Reconsider`, Multilingual (`zh-CN` Beta) & Anti-Drift:** Continuous 3-scale ALMA affect engine anchored to Kurisu's OCEAN baseline with ZifaMem prompt hygiene (qualitative affect trajectory, zero raw PAD floats), `Reconsider` turn-level etiquette gating, Zone-3 persona anti-drift auditing, native **PT-BR/EN/JA/ZH-CN** XML prompts and persona language profiles loaded directly from disk (zero DB migration) with KV-cache-safe prefixes and hybrid `zh-CN` subtitles + canonical JA Qwen3-TTS audio routing, Character Cards V2/V3 (`.png`/`.charx`), and a collapsed **silent `<think>` bubble** with Gemini/Gemma thought/scratchpad isolation (`includeThoughts: false` when reasoning is `off`) isolated from TTS.
+- **Full-Duplex Voice (`/api/voice/ws`), `DuplexTurn Nano` & Unified `sherpa-onnx` Speech Suite:** Loopback-only full-duplex WebSocket voice pipeline (`VoiceDuplexClient` with transparent HTTP fallback, server-side barge-in, 60 FPS avatar backchannels, `voice_busy` yield, speculative `PrefetchedRagBundle`), **`AudioContext` emotion clock sync** (deferred `onMeta` visual updates preventing premature expression shifts before audible playback), **`DuplexTurn Nano`** INT8 ONNX semantic turn detector (14 languages; legacy local Smart Turn v3 fallback), pluggable `sherpa-onnx` local wake-word (`kws_zipformer_en_int8`), language-aware `SttRouter` (`Parakeet TDT 0.6B v3`, `Moonshine Base EN`, `faster-whisper`), and multi-tier TTS (**Qwen3-TTS 1.7B**, **Kyutai Pocket TTS EN**, **Kokoro ONNX 82M**, **Edge-TTS** + optional **RVC v2**, Web Speech API) — all installable via the SHA-256 verified **Model Hub** with 3-layer fail-closed **`HF_ENDPOINT`** mirror support (write validation, read `env_invalid` surfacing, and SHA-256 download enforcement, ADR-08).
 - **Lightweight Continuous Perception (0 GB VRAM) & Kreuzberg Document Intake:** Event-driven Windows CPU screen awareness (`dxcam` / `windows-cap`, `uiautomation`, native `Windows.Media.Ocr` + opt-in `RapidOCR`), opt-in local camera telemetry (`YuNet` + `MediaPipe FaceLandmarker` with direct avatar eye-tracking), quiet gating during Pomodoro focus sessions, and pinned Rust-core `kreuzberg` document extraction (88 formats: PDF, DOCX/OMML, PPTX, XLSX, ODT/ODS/ODP, EPUB, RTF) with secret redaction.
 - **Authoritative Clock, Clean Boot State & Scoped Micro-Fillers:** Explicit `starting` sidecar boot state, authoritative per-turn local clock (`clientTimezone` + `tzdata`), and vocal micro-fillers scoped strictly to MCP tools, Kreuzberg extraction, and `inspect_visual_now HIGH`.
 - **MCP Tooling & `amadeus-mcp` Server:** Fail-closed JSON-RPC 2.0 client (`lab_notes`, allowlisted `web_media`) with atomic SQLite HITL approvals, plus an opt-in **`amadeus-mcp`** server (`mcp >= 2.3.0`) with a live SSE bridge to the desktop companion.
-- **Electron Desktop, Sensors & Pomodoro:** Windows `x64` NSIS app with managed Python 3.12 CPU sidecar, System Tray, Global PTT (`Ctrl+Shift+Space`), Floating Companion (`Ctrl+Shift+M`), fullscreen game auto-pause with VRAM release, music metadata sensor (SMTC / MPRIS / `media-control`), and built-in Pomodoro timer (`25/5`, `50/10`).
-- **Supply-Chain & Release Hardening:** Hash-pinned Python sidecar lockfile (`--require-hashes --no-deps`), multi-arch hash-pinned opt-in vision lockfiles (`server/requirements-vision-optin.txt` + `server/requirements-vision-mediapipe.txt`, `--require-hashes --no-deps --only-binary :all:`), commit-pinned SHA-256 Model Hub downloads, SHA-40-pinned GitHub Actions, Trivy `HIGH,CRITICAL` SARIF gate + expiring `.trivyignore`, automated draft Windows releases with `SHA256SUMS.txt` + GitHub Build Provenance Attestation, and Electron `sandbox` / `contextIsolation` / `webSecurity` / `will-attach-webview` guards.
+- **Electron Desktop, Opt-In Distribution, Sensors & Pomodoro:** Windows `x64` NSIS app with managed Python 3.12 CPU sidecar, opt-in `electron-updater` (`autoDownload=false`, `autoInstallOnAppQuit=false`) with automatic fallback to GitHub Releases + `SHA256SUMS.txt` when pre-SignPath signature checks fail, automated WinGet publishing ([`.github/workflows/winget.yml`](.github/workflows/winget.yml); see [CODE_SIGNING.md](CODE_SIGNING.md) and [PRIVACY.md](PRIVACY.md)), System Tray, Global PTT (`Ctrl+Shift+Space`), Floating Companion (`Ctrl+Shift+M`), fullscreen game auto-pause with VRAM release, music metadata sensor (SMTC / MPRIS / `media-control`), and built-in Pomodoro timer (`25/5`, `50/10`).
+- **Supply-Chain & Release Hardening:** Hash-pinned Python sidecar lockfile (`--require-hashes --no-deps`), multi-arch hash-pinned opt-in vision lockfiles (`server/requirements-vision-optin.txt` + `server/requirements-vision-mediapipe.txt`, `--require-hashes --no-deps --only-binary :all:`), commit-pinned SHA-256 Model Hub downloads, SHA-40-pinned GitHub Actions, Trivy `HIGH,CRITICAL` SARIF gate + expiring `.trivyignore`, automated draft Windows releases with `SHA256SUMS.txt` + GitHub Build Provenance Attestation, tightened loopback CSRF checks, and Electron `sandbox` / `contextIsolation` / `webSecurity` / `will-attach-webview` guards.
 
 ---
 
@@ -214,7 +214,7 @@ flowchart TD
 | **`lipsync_2d`** *(Avatar)* | CPU / WASM | ~7 MB (0 GB VRAM) | Causal 50 Hz lip-sync ONNX driver for 2D / 2.5D sprites (`Formant` fallback). |
 | **`depth_anything_v2_small`** *(Avatar)* | CPU ONNX | ~26 MB (0 GB VRAM) | Generates cached `.depth.png` relief maps for real 2.5D parallax. |
 | **`callable_lipsync_tiny`** *(Avatar)* | CPU / WASM | ~18 MB (0 GB VRAM) | Apache-2.0 ARKit-52 neural lip-sync for VRM/Live2D (falls back to `HeadAudio` → `wLipSync` → `Formant`). |
-| **`kokoro_onnx`** *(TTS)* | Local CPU / GPU | ~310 MB | 100% offline trilingual synthesis (`pt`, `en`, `ja`). |
+| **`kokoro_onnx`** *(TTS)* | Local CPU / GPU | ~310 MB | 100% offline multilingual synthesis (`pt`, `en`, `ja`, `zh`). |
 | **`pocket_tts_en_int8`** *(TTS)* | CPU (`sherpa-onnx`) | ~191 MB | Low-latency offline English TTS (Kyutai Pocket TTS INT8, ADR-02 consent gated). |
 | **`qwen3-tts-gpu`** *(TTS)* | Isolated CUDA 12.8 venv | ~9.5 GB (`>= 4 GB` min / `6 GB` rec. VRAM) | `Qwen3-TTS 1.7B` streaming PCM16 (`faster` CUDA Graphs). |
 | **`parakeet_tdt_v3_int8`** *(STT)* | CPU (`sherpa-onnx`) | ~642 MB | High-accuracy local PT/EN speech recognition (`CC-BY-4.0`). |
@@ -225,7 +225,7 @@ flowchart TD
 | **`multilingual_e5_small`** *(Memory)* | CPU ONNX INT8 | ~135 MB | Multilingual PT/EN/JA/ZH embeddings for `amadeus.db` hybrid recall (`MIT`). |
 | **`rapidocr_ppocrv5`** *(Vision)* | CPU ONNX (`opt-in`) | ~20 MB (0 GB VRAM) | Multilingual CPU OCR fallback when Windows `Windows.Media.Ocr` is insufficient. |
 | **`camera_local_telemetry`** *(Vision)* | CPU (`opt-in`) | ~95 MB (0 GB VRAM) | Local `YuNet` + `MediaPipe FaceLandmarker` gaze, posture, and presence telemetry. |
-| **Edge-TTS** *(Default Fallback)* | Cloud stream | 0 MB / 0 GB VRAM | Zero local downloads required (`pt-BR`, `en-US`, `ja-JP`). |
+| **Edge-TTS** *(Default Fallback)* | Cloud stream | 0 MB / 0 GB VRAM | Zero local downloads required (`pt-BR`, `en-US`, `ja-JP`, `zh-CN`). |
 | **Kokoro / Edge + RVC v2** *(Manual)* | NVIDIA GPU (FP16) | Optional checkpoint | Local timbre conversion (`KurisuRVCv147` + HuBERT + RMVPE). |
 
 ---
@@ -306,7 +306,7 @@ Starts `amadeus-backend` on `127.0.0.1:8000` (mounting `./server/data` and `./se
 ### Optional Avatar, Voice & Vision Setup
 
 - **Avatar Studio (`Setup → DISPLAY`):** Import local Steam *STEINS;GATE 0* sprites or custom packs, Live2D (`CubismSdkForWeb-5-r.5.zip` + compiled model `.zip`), or `.vrm` / `.vrma` files — and install `lipsync_2d`, `depth_anything_v2_small`, or `callable_lipsync_tiny` in 1 click. See **[docs/AVATAR_STUDIO_GUIDE.md](docs/AVATAR_STUDIO_GUIDE.md)**.
-- **1-Click Voice/STT Model Hub:** Open **Setup → VOICE** or **Setup → WHISPER** (or the Onboarding Wizard) to install, verify, repair, or delete `kokoro_onnx`, `whisper_local`, and `qwen3-tts-gpu`.
+- **1-Click Voice/STT Model Hub & `HF_ENDPOINT` Mirror:** Open **Setup → VOICE** or **Setup → WHISPER** (or the Onboarding Wizard) to install, verify, repair, or delete local packs (`kokoro_onnx`, `pocket_tts_en_int8`, `parakeet_tdt_v3_int8`, `moonshine_base_en_int8`, `whisper_local`, `kws_zipformer_en_int8`, `duplex_turn_nano`, `multilingual_e5_small`, `qwen3-tts-gpu`) and optionally configure a fail-closed HTTPS `HF_ENDPOINT` mirror.
 - **Qwen3-TTS via Google Colab:** Open [notebooks/Amadeus_Qwen3_TTS_Colab.ipynb](notebooks/Amadeus_Qwen3_TTS_Colab.ipynb), run the cells, and paste the `https://*.trycloudflare.com` URL into **Setup → VOICE** (or `QWEN_REMOTE_URL`).
 - **Qwen3-TTS Local Worker (`:8005`):**
   ```powershell
@@ -346,6 +346,7 @@ Copy [server/.env.example](server/.env.example) to `server/.env` if configuring 
 | `QWEN_USE_EMOTION_INSTRUCT` / `QWEN_LORA_PATH` | CustomVoice instruct toggle (keep `false` for SFT) and optional LoRA path. | `false` / `""` |
 | `QWEN_PYTHON` / `RVC_PYTHON` / `AMADEUS_BASE_PYTHON` / `AMADEUS_UV_BIN` | Optional executable overrides for GPU/RVC venvs and `uv`. | Auto-detected |
 | `AMADEUS_STT_DEVICE` / `AMADEUS_OFFLINE` / `HF_TOKEN` | `faster-whisper` device (`auto`/`cpu`/`cuda`), offline Smart Turn toggle (`0`/`1`), optional HF token. | `auto` / `0` / `""` |
+| `HF_ENDPOINT` | Optional fail-closed HTTPS Hugging Face mirror for Model Hub downloads (e.g. `https://hf-mirror.com`). | `""` |
 
 ### Cognitive Core, MCP, Vision, Sprites, Graph & Desktop Build
 
@@ -394,9 +395,9 @@ See [server/README.md](server/README.md) and `http://localhost:8000/docs` for fu
 | **Health & Telemetry** | `GET /health`, `GET /metrics`, `POST /metrics/reset` |
 | **Chat & LLM Registry** | `POST /chat`, `POST /chat/stream`, `GET /llm/status`, `POST /llm/catalog`, `POST /llm/local/discover`, `POST /llm/test`, `POST /llm/vram-profile` |
 | **Personas & Cards** | `GET /personas`, `POST /personas/import`, `GET /personas/{persona_id}`, `GET /personas/{persona_id}/export`, `GET /personas/{persona_id}/avatar`, `DELETE /personas/{persona_id}` |
-| **Memory, Affect & Sessions** | `/core-memory`, `/persona-memory/{persona_id}`, `/memories`, `/affect`, `/sessions` |
+| **Memory, Affect & Sessions** | `/core-memory`, `/persona-memory/{persona_id}`, `/memories`, `GET /memories/export`, `/affect`, `/sessions` |
 | **Voice, KWS & STT** | `WS /voice/ws` *(full-duplex)*, `POST /tts`, `POST /voice/transcribe`, `GET /voice/status`, `POST /voice/ping`, `POST /voice/unload`, `GET /voice/models`, `POST /voice/turn-check`, `GET /voice/filler`, `POST /voice/filler/warm` |
-| **Model Hub & Local Assets** | `GET /voice/hub/catalog`, `POST /voice/hub/install/{item_id}`, `POST /voice/hub/repair/{item_id}`, `POST /voice/hub/cancel/{job_id}`, `DELETE /voice/hub/weights/{item_id}`, `GET /voice/hub/jobs/{job_id}/events`, `GET /assets/models/lipsync-2d.onnx`, `GET /assets/models/callable-lipsync/{subdir}/{filename}` |
+| **Model Hub & Local Assets** | `GET /voice/hub/catalog`, `PUT /voice/hub/mirror`, `POST /voice/hub/install/{item_id}`, `POST /voice/hub/repair/{item_id}`, `POST /voice/hub/cancel/{job_id}`, `DELETE /voice/hub/weights/{item_id}`, `GET /voice/hub/jobs/{job_id}/events`, `GET /assets/models/lipsync-2d.onnx`, `GET /assets/models/callable-lipsync/{subdir}/{filename}` |
 | **Sprites (2D / 2.5D)** | `/sprites/status`, `/sprites/import/*`, `/sprites/packs/active`, `/sprites/template`, `POST /sprites/depth/generate`, `GET /assets/sprites/{pack_id}/{filename}`, `GET /assets/sprites/{pack_id}/depth/{filename}` |
 | **Live2D & 3D VRM** | `/avatars/live2d/status`, `/avatars/live2d/runtime` (`GET`/`DELETE`), `POST /avatars/live2d/runtime/import`, `POST /avatars/live2d/models/import`, `POST /avatars/live2d/active`, `DELETE /avatars/live2d/models/{model_id}`, `GET /assets/live2d/{model_id}/{asset_path}`, `/avatars/vrm/status`, `POST /avatars/vrm/import`, `POST /avatars/vrm/active`, `DELETE /avatars/vrm/{kind}/{asset_id}`, `GET /assets/vrm/{kind}/{filename}` |
 | **Vision & Kreuzberg Docs** | `GET /vision/status`, `POST /vision/local/models`, `POST /vision/local/test`, `GET /vision/active-window`, `POST /vision/extract-document` *(alias: `/vision/extract-pdf`)* |
@@ -415,7 +416,7 @@ See [server/README.md](server/README.md) and `http://localhost:8000/docs` for fu
 
 ```text
 OpenAmadeus/
-├── .github/workflows/         # SHA-pinned ci.yml, trivy.yml (SARIF), release.yml (SHA256SUMS + attestation)
+├── .github/workflows/         # SHA-pinned ci.yml, trivy.yml (SARIF), release.yml (SHA256SUMS + attestation), winget.yml
 ├── build-resources/           # Electron installer & app icons
 ├── docs/                      # Brand assets, screenshots, AVATAR_STUDIO_GUIDE.md, ROADMAP.md
 ├── electron/                  # Main/preload, hardened webview/security guards, sidecar, tray, updater
@@ -430,7 +431,7 @@ OpenAmadeus/
 │   │   ├── schemas/           # Pydantic contracts
 │   │   └── services/          # llm, mcp, character_card, cognitive, vrm_manager, live2d_manager, model_hub, qwen_tts, kokoro_tts, rvc, local_stt, sensors, sprites, vision, vram_profile, affect_engine, turn_detector, filler_service, metrics
 │   ├── evals/                 # Golden evaluation datasets & multi-turn scenarios
-│   ├── personas/              # Trilingual persona JSON definitions (amadeus_kurisu, makise_kurisu, amadeus_real)
+│   ├── personas/              # Multilingual persona JSON definitions (PT-BR, EN, JA, ZH-CN: amadeus_kurisu, makise_kurisu, amadeus_real)
 │   ├── scripts/               # amadeus_mcp_server.py, stdio MCP servers, run_evals.py, benchmark_amadeus.py
 │   ├── tests/                 # Backend unittest suite
 │   ├── training/              # Contrastive exemplar packs, Modelfile, Unsloth fine-tuning helpers
@@ -439,7 +440,7 @@ OpenAmadeus/
 ├── src/
 │   ├── components/            # HUD, AvatarStage, Living25DSpriteCanvas, Live2DAvatarStage, VrmAvatarStage, Onboarding, FloatingCompanionApp, SettingsModal, settings/*, memory/*, vision/*
 │   ├── hooks/                 # Chat, companion/sensors, Pomodoro, voice, vision, tool approval hooks
-│   ├── i18n/                  # Trilingual dictionaries (pt.ts, en.ts, ja.ts)
+│   ├── i18n/                  # Multilingual dictionaries (pt.ts, en.ts, ja.ts, zh.ts) + i18n.check.ts
 │   ├── services/              # backendService, avatar/ (4-layer engine, drivers, live2d/, vendor/), speech/, vision/, modelHub, llmCatalog, spriteCatalog, living25dShader
 │   ├── types/                 # Domain & Electron IPC TypeScript types
 │   └── App.tsx                # Top-level UI shell & turn orchestration
@@ -468,12 +469,13 @@ npm run build:electron
 # Backend unit & integration tests (with server/.venv active)
 python -m unittest discover -s server/tests -p "test_*.py"
 
-# Deterministic persona & regression eval gates (offline / multi-turn live)
+# Deterministic persona & regression eval gates (13 offline suites / multi-turn live)
 python server/scripts/run_evals.py --offline
 python server/scripts/run_evals.py --live-multiturn
 
-# Unified E2E benchmark (offline or live LLM + Qwen3-TTS)
+# Unified E2E benchmark (offline, optional hardware gate, or live LLM + Qwen3-TTS)
 python server/scripts/benchmark_amadeus.py --offline
+python server/scripts/benchmark_amadeus.py --offline --hardware-gate t1   # t1 | t2 | t5 | t6
 python server/scripts/benchmark_amadeus.py --live --in-process --api-key "<KEY>" --qwen-url "https://<tunnel>.trycloudflare.com"
 
 # Optional Python lint check

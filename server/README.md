@@ -1,6 +1,6 @@
 # OpenAmadeus Backend (`v0.9.1`)
 
-Python **FastAPI** backend for OpenAmadeus. It handles chat and SSE streaming, loopback full-duplex voice WebSockets (`WS /api/voice/ws`), single-file ACID memory and ALMA affect modeling, multi-provider LLM routing with voice/cognitive slot separation and VRAM envelopes (`E0`–`E3`), `sherpa-onnx` local speech (STT, KWS, Pocket TTS EN), `DuplexTurn Nano` turn detection, CPU screen/camera perception, Kreuzberg document extraction, Live2D/VRM/Sprite asset management, approval-gated MCP tools, desktop sensors, and the SHA-256 verified Model Hub.
+Python **FastAPI** backend for OpenAmadeus. It handles multilingual (**PT-BR / EN / JA / `zh-CN` Beta**) chat and SSE streaming, loopback full-duplex voice WebSockets (`WS /api/voice/ws`), single-file ACID memory with bitemporal export (`MEMORY.md`, Obsidian `.zip`, Anki `.tsv`, JSON) and ALMA affect modeling, multi-provider LLM routing with voice/cognitive slot separation and VRAM envelopes (`E0` / `E1-A`–`E1-D`–`E3`, including single-slot `E1-A` cognitive deferral), `sherpa-onnx` local speech (STT, KWS, Pocket TTS EN), `DuplexTurn Nano` turn detection, CPU screen/camera perception, Kreuzberg document extraction, Live2D/VRM/Sprite asset management, approval-gated MCP tools, desktop sensors, and the SHA-256 verified Model Hub with fail-closed `HF_ENDPOINT` mirror support.
 
 ---
 
@@ -66,7 +66,7 @@ Interactive API docs are available at `http://localhost:8000/docs`.
 
 ## Optional Speech & Vision Packs (Model Hub)
 
-All Model Hub packs use commit-pinned URLs with fail-closed SHA-256 verification and are downloaded on demand into `AMADEUS_WEIGHTS_DIR` (`server/weights` by default).
+All Model Hub packs use commit-pinned URLs with fail-closed SHA-256 verification and are downloaded on demand into `AMADEUS_WEIGHTS_DIR` (`server/weights` by default). An optional `HF_ENDPOINT` HTTPS mirror can be configured via environment variable or `PUT /api/voice/hub/mirror` with 3-layer fail-closed HTTPS, SSRF, and SHA-256 validation (ADR-08).
 
 ### Local CPU Speech Suite (`sherpa-onnx` & `DuplexTurn Nano`)
 
@@ -76,9 +76,9 @@ All Model Hub packs use commit-pinned URLs with fail-closed SHA-256 verification
 - **Wake Word KWS (`kws_zipformer_en_int8`):** 1-thread local CPU keyword spotting via `sherpa-onnx` (official `k2-fsa` archive, SHA-256 verified).
 - **DuplexTurn Nano (`duplex_turn_nano`):** 14-language semantic end-of-utterance turn detector (`Apache-2.0`, CPU ONNX INT8; legacy local Smart Turn v3 supported when pre-installed).
 - **Kyutai Pocket TTS EN (`pocket_tts_en_int8`):** Offline CPU English TTS via `sherpa-onnx` with Kokoro RAM mutual exclusion and ADR-02 voice consent.
-- **Kokoro ONNX & Edge-TTS:** Offline trilingual **Kokoro-82M** ([hexgrad/kokoro](https://github.com/hexgrad/kokoro)) via Model Hub, and zero-setup cloud **Edge-TTS** fallback.
+- **Kokoro ONNX & Edge-TTS:** Offline multilingual **Kokoro-82M** (`pt`, `en`, `ja`, `zh`; [hexgrad/kokoro](https://github.com/hexgrad/kokoro)) via Model Hub, and zero-setup cloud **Edge-TTS** fallback (`pt-BR`, `en-US`, `ja-JP`, `zh-CN`).
 
-### Qwen3-TTS 1.7B (JA / EN / PT-BR)
+### Qwen3-TTS 1.7B (JA / EN / PT-BR / ZH-CN & Hybrid `zh-CN` Subtitles + JA Audio)
 
 - **Recommended (no local GPU):** Open `notebooks/Amadeus_Qwen3_TTS_Colab.ipynb` in Google Colab, run all cells, and set the tunnel URL in **Settings → Voice** (or `QWEN_REMOTE_URL` in `server/.env`).
 - **Local NVIDIA GPU (`:8005`, CUDA 12.8):** Install through the in-app **Model Hub** (uses `requirements-qwen-gpu.txt` with automatic integrity/Python-version checks and 1-click repair). To set it up manually in an isolated virtual environment:
@@ -114,12 +114,12 @@ All routes are served under `/api`:
 
 | Group | Routes | Purpose |
 | :--- | :--- | :--- |
-| **Health & Metrics** | `GET /health`, `GET /metrics`, `POST /metrics/reset` | Server status, provider checks, and latency metrics |
-| **Chat & LLM Registry** | `POST /chat`, `POST /chat/stream`, `GET /llm/status`, `POST /llm/catalog`, `POST /llm/local/discover`, `POST /llm/test`, `POST /llm/vram-profile` | Streaming chat, Connection Registry, local model discovery, and VRAM envelopes (`E0`–`E3`) |
-| **Memory & Affect** | `/core-memory`, `/persona-memory/{persona_id}`, `/memories`, `/affect`, `/sessions` | Inspect, edit, or reset memories, sessions, and ALMA affect state |
+| **Health & Metrics** | `GET /health`, `GET /metrics`, `POST /metrics/reset` | Server status, `activeSubprofile` VRAM telemetry, provider checks, and latency metrics |
+| **Chat & LLM Registry** | `POST /chat`, `POST /chat/stream`, `GET /llm/status`, `POST /llm/catalog`, `POST /llm/local/discover`, `POST /llm/test`, `POST /llm/vram-profile` | Streaming chat, Connection Registry, local model discovery, and VRAM envelopes (`E0` / `E1-A`–`E1-D`–`E3`) |
+| **Memory & Affect** | `/core-memory`, `/persona-memory/{persona_id}`, `/memories`, `GET /memories/export`, `/affect`, `/sessions` | Inspect, edit, reset, or export (`MEMORY.md`, Obsidian `.zip`, Anki `.tsv`, JSON; `include_history`) memories, sessions, and ALMA affect state |
 | **Personas & Cards** | `GET /personas`, `POST /personas/import`, `GET /personas/{persona_id}`, `GET /personas/{persona_id}/export`, `GET /personas/{persona_id}/avatar`, `DELETE /personas/{persona_id}` | List, inspect, and import/export Character Cards V2/V3 (`.png`/`.charx`) |
 | **Voice, KWS & STT** | `WS /voice/ws`, `POST /tts`, `POST /voice/transcribe`, `GET /voice/status`, `POST /voice/ping`, `POST /voice/unload`, `GET /voice/models`, `POST /voice/turn-check`, `GET /voice/filler`, `POST /voice/filler/warm` | Full-duplex voice WebSocket, synthesis, multi-engine STT, KWS, turn detection, and scoped fillers |
-| **Model Hub** | `GET /voice/hub/catalog`, `POST /voice/hub/install/{item_id}`, `POST /voice/hub/repair/{item_id}`, `POST /voice/hub/cancel/{job_id}`, `DELETE /voice/hub/weights/{item_id}`, `GET /voice/hub/jobs/{job_id}/events` | Install, repair, cancel, monitor, and remove optional voice, STT, KWS, memory, avatar, and vision packs |
+| **Model Hub** | `GET /voice/hub/catalog`, `PUT /voice/hub/mirror`, `POST /voice/hub/install/{item_id}`, `POST /voice/hub/repair/{item_id}`, `POST /voice/hub/cancel/{job_id}`, `DELETE /voice/hub/weights/{item_id}`, `GET /voice/hub/jobs/{job_id}/events` | Install, repair, cancel, monitor, remove optional packs, and configure fail-closed `HF_ENDPOINT` mirror |
 | **Avatars (Sprites / Live2D / VRM)** | `/sprites/*`, `/avatars/live2d/*`, `/avatars/vrm/*`, `/assets/sprites/*`, `/assets/live2d/*`, `/assets/vrm/*`, `/assets/models/*` | Local sprite packs + `.depth.png` cache, sandboxed Live2D runtime/models, 3D VRM/VRMA assets, and lip-sync ONNX models |
 | **Vision & Kreuzberg Docs** | `GET /vision/status`, `POST /vision/local/models`, `POST /vision/local/test`, `GET /vision/active-window`, `POST /vision/extract-document` *(alias: `/vision/extract-pdf`)* | CPU screen/camera perception, local VLM checks, and Kreuzberg multi-format document extraction |
 | **Desktop Sensors & Setup** | `GET /sensors/context`, `POST /sensors/release-vram`, `GET /setup/status`, `PUT /setup/storage`, `GET /setup/backup`, `POST /setup/restore` | Music metadata, fullscreen game detection, VRAM release, storage config, and single-file `.zip` backup/restore |
@@ -135,11 +135,12 @@ Run from `server/` with `.venv` active:
 # Unit & integration tests
 python -m unittest discover -s tests -p "test_*.py"
 
-# Offline evaluation checks
+# Offline golden evaluation suites (13/13; add --no-save to skip report files)
 python scripts/run_evals.py --offline
 
 # Offline latency & health benchmark (writes reports to server/data/benchmarks/)
 python scripts/benchmark_amadeus.py --offline
+python scripts/benchmark_amadeus.py --offline --hardware-gate t1   # t1 | t2 | t5 | t6
 
 # Live end-to-end benchmark (real API key + optional Qwen3-TTS URL)
 python scripts/benchmark_amadeus.py --live --in-process --api-key "<KEY>" --qwen-url "https://<tunnel>.trycloudflare.com"
