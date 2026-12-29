@@ -1,4 +1,4 @@
-# OpenAmadeus Backend (`v0.9.0`)
+# OpenAmadeus Backend (`v0.9.1`)
 
 Python **FastAPI** backend for OpenAmadeus. It handles chat and SSE streaming, loopback full-duplex voice WebSockets (`WS /api/voice/ws`), single-file ACID memory and ALMA affect modeling, multi-provider LLM routing with voice/cognitive slot separation and VRAM envelopes (`E0`–`E3`), `sherpa-onnx` local speech (STT, KWS, Pocket TTS EN), `DuplexTurn Nano` turn detection, CPU screen/camera perception, Kreuzberg document extraction, Live2D/VRM/Sprite asset management, approval-gated MCP tools, desktop sensors, and the SHA-256 verified Model Hub.
 
@@ -58,7 +58,7 @@ Interactive API docs are available at `http://localhost:8000/docs`.
 
 - `server/requirements.txt` — Core CPU dev/runtime dependencies (no PyTorch).
 - `server/requirements-desktop.in` → `server/requirements-desktop.txt` — SHA-256 hash-pinned Python 3.12 desktop sidecar lockfile (`--require-hashes --no-deps`).
-- `server/requirements-vision-optin.txt` — Exact binary-only (`--only-binary :all:`) pins for opt-in local CPU vision packs (`rapidocr_ppocrv5`, `camera_local_telemetry`) installed on demand by Model Hub.
+- `server/requirements-vision-optin.in` → `server/requirements-vision-optin.txt` + `server/requirements-vision-mediapipe.txt` — Multi-arch Python 3.12 SHA-256 hash-pinned lockfiles (`--require-hashes --no-deps --only-binary :all:`, constrained to `requirements-desktop.txt`) for opt-in local CPU vision packs (`rapidocr_ppocrv5`, `camera_local_telemetry`) installed on demand by Model Hub.
 - `server/requirements-qwen-gpu.txt` — Optional isolated CUDA 12.8 (`cu128`, `transformers==5.15.1`) worker dependencies installed by Model Hub under `--index-strategy first-index`.
 - `server/requirements-qwen.txt` — Manual local Qwen3-TTS worker requirements; delegates core CUDA 12.8 pins to `-r requirements-qwen-gpu.txt` and adds `httpx` + `pycloudflared`.
 

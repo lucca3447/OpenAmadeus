@@ -14,7 +14,9 @@ from app.services.model_hub import (
     RAPIDOCR_PPOCRV5_ITEM_ID,
     _PINNED_OPTIN_PACKAGES,
     _QWEN_DOWNLOAD_SCRIPT,
+    _parse_hash_lockfile_pins,
     _resolve_hf_mirror_url,
+    get_vision_mediapipe_requirements_path,
     get_vision_optin_requirements_path,
     validate_hub_download_url,
     validate_weight_filename_safe,
@@ -24,6 +26,7 @@ from app.services.vram_profile import evaluate_vram_policy, vram_coordinator
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REQ_DESKTOP_TXT = REPO_ROOT / "server" / "requirements-desktop.txt"
 REQ_VISION_OPTIN_TXT = REPO_ROOT / "server" / "requirements-vision-optin.txt"
+REQ_VISION_MEDIAPIPE_TXT = REPO_ROOT / "server" / "requirements-vision-mediapipe.txt"
 REQ_QWEN_TXT = REPO_ROOT / "server" / "requirements-qwen.txt"
 
 
@@ -183,13 +186,35 @@ class TestSupplyChainAndVramV085(unittest.TestCase):
     def test_05_optin_vision_manifest_qwen_unification_and_download_guard(self) -> None:
         import ast
 
-        # Opt-in vision packages live in a Trivy/Dependabot-visible pinned manifest synced with model_hub
+        # Opt-in vision packages live in hash-pinned Trivy/Dependabot-visible lockfiles synced with model_hub & desktop
         self.assertEqual(get_vision_optin_requirements_path().resolve(), REQ_VISION_OPTIN_TXT.resolve())
+        self.assertEqual(get_vision_mediapipe_requirements_path().resolve(), REQ_VISION_MEDIAPIPE_TXT.resolve())
         optin_text = REQ_VISION_OPTIN_TXT.read_text(encoding="utf-8")
+        mp_text = REQ_VISION_MEDIAPIPE_TXT.read_text(encoding="utf-8")
         self.assertIn("--only-binary :all:", optin_text)
+        self.assertIn("--only-binary :all:", mp_text)
+
+        optin_pins = _parse_hash_lockfile_pins(REQ_VISION_OPTIN_TXT)
+        mp_pins = _parse_hash_lockfile_pins(REQ_VISION_MEDIAPIPE_TXT)
+        desktop_pins = _parse_hash_lockfile_pins(REQ_DESKTOP_TXT)
+
+        # Every package in both vision lockfiles must have SHA-256 hashes (strict --require-hashes format)
+        optin_hashes = [l.strip() for l in optin_text.splitlines() if l.strip().startswith("--hash=sha256:")]
+        mp_hashes = [l.strip() for l in mp_text.splitlines() if l.strip().startswith("--hash=sha256:")]
+        self.assertGreaterEqual(len(optin_hashes), len(optin_pins))
+        self.assertGreaterEqual(len(mp_hashes), 5)  # win_amd64/arm64 + manylinux x64/arm64 + macosx_arm64
+        self.assertNotIn("mediapipe", optin_pins)
+        self.assertNotIn("opencv-contrib-python", optin_pins)
+        self.assertEqual(list(mp_pins.keys()), ["mediapipe"])
+
+        # Shared packages between vision-optin and desktop sidecar must have zero version drift
+        for pkg, spec in optin_pins.items():
+            if pkg in desktop_pins:
+                self.assertEqual(spec, desktop_pins[pkg], f"Version drift vs requirements-desktop.txt for {pkg}")
+
         for pkg in ("rapidocr", "opencv-python-headless", "mediapipe", "absl-py", "flatbuffers", "certifi", "matplotlib"):
             self.assertIn(pkg, _PINNED_OPTIN_PACKAGES)
-            self.assertIn(_PINNED_OPTIN_PACKAGES[pkg], optin_text)
+            self.assertIn(_PINNED_OPTIN_PACKAGES[pkg], optin_text + "\n" + mp_text)
 
         # requirements-qwen.txt delegates to requirements-qwen-gpu.txt without duplicating transformers pin
         qwen_manual_lines = [

@@ -175,6 +175,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
 
   const [llmStatus, setLlmStatus] = useState<LlmStatusSnapshot | null>(null);
   const [vramSnapshot, setVramSnapshot] = useState<VramPolicySnapshot | null>(null);
+  const [vramError, setVramError] = useState<string | null>(null);
   const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
   const [showPresetPicker, setShowPresetPicker] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -419,13 +420,22 @@ export const CortexTab: React.FC<CortexTabProps> = ({
   const handleUpdateVram = (patch: Partial<LLMFallbackSettings>) => {
     const next = { ...llmSettings, ...patch };
     onSaveLlmSettings?.(next);
+    setVramError(null);
     BackendService.updateVramProfile({
       profile: next.vramProfile || 'auto',
       autoOffloadLocalTts: next.autoOffloadLocalTts !== false,
       autoOffloadLocalVision: next.autoOffloadLocalVision !== false,
-    }).then((res) => {
-      if (res?.vram) setVramSnapshot(res.vram);
-    });
+    })
+      .then((res) => {
+        if (res?.vram) {
+          setVramSnapshot(res.vram);
+        } else {
+          setVramError(t.cortexSec.vramSaveError);
+        }
+      })
+      .catch(() => {
+        setVramError(t.cortexSec.vramSaveError);
+      });
   };
 
   // Effective route preview (ordered enabled connections, or .env fallback if browser list is empty)
@@ -1378,17 +1388,16 @@ export const CortexTab: React.FC<CortexTabProps> = ({
         </div>
         <p className="text-[11px] text-zinc-400 font-sans">{t.cortexSec.vramGuardDesc}</p>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5">
           {(
             [
-              { id: 'auto', label: t.cortexSec.vramProfiles.auto },
-              { id: 'tier_6gb', label: t.cortexSec.vramProfiles.tier_6gb },
-              { id: 'tier_8gb', label: t.cortexSec.vramProfiles.tier_8gb, aliases: ['balanced_8gb'] },
-              { id: 'tier_12gb', label: t.cortexSec.vramProfiles.tier_12gb },
-              { id: 'tier_16gb', label: t.cortexSec.vramProfiles.tier_16gb, aliases: ['gpu_abundant'] },
-              { id: 'cloud_cpu', label: t.cortexSec.vramProfiles.cloud_cpu },
-              { id: 'manual', label: t.cortexSec.vramProfiles.manual },
-            ] as ReadonlyArray<{ id: VramProfileMode; label: string; aliases?: VramProfileMode[] }>
+              { id: 'auto', label: t.cortexSec.vramProfiles.auto, code: 'AUTO' },
+              { id: 'e1_a', label: t.cortexSec.vramProfiles.e1_a, code: 'E1-A' },
+              { id: 'e1_b', label: t.cortexSec.vramProfiles.e1_b, code: 'E1-B' },
+              { id: 'e1_c', label: t.cortexSec.vramProfiles.e1_c, code: 'E1-C' },
+              { id: 'e1_d', label: t.cortexSec.vramProfiles.e1_d, code: 'E1-D' },
+              { id: 'cloud_cpu', label: t.cortexSec.vramProfiles.cloud_cpu, aliases: ['e0'], code: 'E0' },
+            ] as ReadonlyArray<{ id: VramProfileMode; label: string; aliases?: VramProfileMode[]; code: string }>
           ).map((opt) => {
             const isSelected =
               activeVramProfile === opt.id || Boolean(opt.aliases?.includes(activeVramProfile));
@@ -1396,6 +1405,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
               <button
                 key={opt.id}
                 type="button"
+                title={opt.code}
                 aria-pressed={isSelected}
                 onClick={() => handleUpdateVram({ vramProfile: opt.id })}
                 className={`py-1.5 px-2 border text-center font-bold text-[10px] transition-all ${
@@ -1410,6 +1420,56 @@ export const CortexTab: React.FC<CortexTabProps> = ({
           })}
         </div>
 
+        <details
+          open={['tier_6gb', 'tier_8gb', 'balanced_8gb', 'tier_12gb', 'tier_16gb', 'gpu_abundant', 'manual'].includes(
+            activeVramProfile
+          )}
+          className="border border-amber-900/30 bg-black/35 px-2.5 py-1.5"
+        >
+          <summary className="cursor-pointer text-[10px] font-mono text-zinc-400 hover:text-amber-200 select-none">
+            {t.cortexSec.vramAdvancedSummary}
+          </summary>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-2">
+            {(
+              [
+                { id: 'tier_6gb', label: t.cortexSec.vramProfiles.tier_6gb },
+                { id: 'tier_8gb', label: t.cortexSec.vramProfiles.tier_8gb, aliases: ['balanced_8gb'] },
+                { id: 'tier_12gb', label: t.cortexSec.vramProfiles.tier_12gb },
+                { id: 'tier_16gb', label: t.cortexSec.vramProfiles.tier_16gb, aliases: ['gpu_abundant'] },
+                { id: 'manual', label: t.cortexSec.vramProfiles.manual },
+              ] as ReadonlyArray<{ id: VramProfileMode; label: string; aliases?: VramProfileMode[] }>
+            ).map((opt) => {
+              const isSelected =
+                activeVramProfile === opt.id || Boolean(opt.aliases?.includes(activeVramProfile));
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => handleUpdateVram({ vramProfile: opt.id })}
+                  className={`py-1.5 px-2 border text-center font-mono font-bold text-[10px] transition-all ${
+                    isSelected
+                      ? 'border-orange-400 bg-orange-500/20 text-amber-100'
+                      : 'border-amber-900/35 bg-black/45 text-zinc-400 hover:text-zinc-200 hover:border-amber-800/60'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </details>
+
+        {vramError && (
+          <div
+            role="alert"
+            className="px-2.5 py-1.5 border border-rose-500/50 bg-rose-950/35 text-[10px] font-mono text-rose-200 flex items-center gap-1.5"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span>{vramError}</span>
+          </div>
+        )}
+
         <div className="p-2.5 border border-amber-900/40 bg-black/55 space-y-2 text-[11px] font-sans">
           <p className="text-zinc-300 leading-snug">
             {(t.cortexSec.vramProfileDescs as Record<string, string>)[activeVramProfile]}
@@ -1418,7 +1478,19 @@ export const CortexTab: React.FC<CortexTabProps> = ({
             <div className="space-y-1.5 pt-1.5 border-t border-amber-900/25">
               <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-amber-200/90">
                 <span className="text-zinc-400">{t.cortexSec.vramLiveDecisionLabel}</span>
-                <span className="uppercase text-orange-300">{vramSnapshot.effective_profile}</span>
+                <span className="text-orange-300">
+                  {(t.cortexSec.vramDecisionLabels as Record<string, string>)[vramSnapshot.effective_profile] ||
+                    vramSnapshot.effective_profile}
+                </span>
+                {vramSnapshot.envelope && (
+                  <span
+                    title={`${vramSnapshot.envelope}${vramSnapshot.active_subprofile ? ` / ${vramSnapshot.active_subprofile}` : ''}`}
+                    className="px-1.5 py-0.5 border border-amber-500/45 bg-amber-950/35 text-amber-200"
+                  >
+                    {t.cortexSec.vramEnvelopeLabel}{' '}
+                    {vramSnapshot.active_subprofile || vramSnapshot.envelope}
+                  </span>
+                )}
                 {vramSnapshot.vram_tier && (
                   <span className="px-1.5 py-0.5 border border-orange-500/45 bg-orange-950/35 text-orange-200">
                     {(t.cortexSec.vramTierLabels as Record<string, string>)[vramSnapshot.vram_tier] ||
@@ -1432,6 +1504,35 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                 )}
                 <span className="text-zinc-300">• {vramReasonText}</span>
               </div>
+
+              {(vramSnapshot.desktop_reserve_mb || vramSnapshot.anti_sysmem_margin_mb) &&
+                vramSnapshot.envelope !== 'E0' && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono text-zinc-400">
+                    {typeof vramSnapshot.desktop_reserve_mb === 'number' && (
+                      <span>
+                        {t.cortexSec.vramDesktopReserveLabel}{' '}
+                        <strong className="text-amber-200">{vramSnapshot.desktop_reserve_mb} MB</strong>
+                      </span>
+                    )}
+                    {typeof vramSnapshot.anti_sysmem_margin_mb === 'number' && (
+                      <span>
+                        {t.cortexSec.vramAntiSysmemLabel}{' '}
+                        <strong className="text-emerald-300">{vramSnapshot.anti_sysmem_margin_mb} MB</strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+              {vramSnapshot.llamacpp_warnings && vramSnapshot.llamacpp_warnings.length > 0 && (
+                <div className="p-2 border border-amber-500/50 bg-amber-950/30 text-[10px] font-mono text-amber-200 space-y-0.5">
+                  <span className="font-bold text-amber-300 block">{t.cortexSec.vramLlamacppWarnLabel}</span>
+                  {vramSnapshot.llamacpp_warnings.map((warn, idx) => (
+                    <p key={idx} className="leading-snug text-amber-100/90">
+                      • {warn}
+                    </p>
+                  ))}
+                </div>
+              )}
 
               {vramSnapshot.coexistence_plan && (
                 <div className="space-y-1 text-[10px] font-mono text-zinc-300">
@@ -1471,16 +1572,21 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                 </div>
               )}
 
-              {vramSnapshot.kv_cache_flags && vramSnapshot.kv_cache_flags.length > 0 && (
-                <div className="space-y-1 pt-1 border-t border-amber-900/20">
-                  <span className="text-[10px] font-mono text-zinc-400 block">
-                    {t.cortexSec.vramKvCacheLabel}
-                  </span>
-                  <code className="block px-2 py-1 bg-black/80 border border-zinc-800 text-[10px] font-mono text-emerald-300 break-all select-text">
-                    {vramSnapshot.kv_cache_flags.join(' ')}
-                  </code>
-                </div>
-              )}
+              {!['E0', 'E1-B', 'E1-C', 'E1-D'].includes(vramSnapshot.active_subprofile || '') &&
+                ((vramSnapshot.llamacpp_flags && vramSnapshot.llamacpp_flags.length > 0) ||
+                  (vramSnapshot.kv_cache_flags && vramSnapshot.kv_cache_flags.length > 0)) && (
+                  <div className="space-y-1 pt-1 border-t border-amber-900/20">
+                    <span className="text-[10px] font-mono text-zinc-400 block">
+                      {t.cortexSec.vramKvCacheLabel}
+                    </span>
+                    <code className="block px-2 py-1 bg-black/80 border border-zinc-800 text-[10px] font-mono text-emerald-300 break-all select-text">
+                      {(vramSnapshot.llamacpp_flags && vramSnapshot.llamacpp_flags.length > 0
+                        ? vramSnapshot.llamacpp_flags
+                        : vramSnapshot.kv_cache_flags || []
+                      ).join(' ')}
+                    </code>
+                  </div>
+                )}
             </div>
           )}
         </div>

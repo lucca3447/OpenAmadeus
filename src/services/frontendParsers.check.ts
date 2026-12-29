@@ -62,6 +62,18 @@ assert.equal(
   normalizeForSpeech('**Thinking Process:**\n1. Plan reply\n\nOlá, mundo!', 'pt-BR'),
   'Olá, mundo!'
 );
+assert.equal(
+  normalizeForSpeech('thought\nThe user said hi.\n<!--emotion:smile--> Olá, operador!', 'pt-BR'),
+  'Olá, operador!'
+);
+assert.equal(
+  normalizeForSpeech('<|channel>thought\nInternal check.\n<channel|>Tudo certo por aqui.', 'pt-BR'),
+  'Tudo certo por aqui.'
+);
+assert.equal(
+  normalizeForSpeech('Raciocínio vazado.</thought><!--emotion:neutral--> Resposta visível.', 'pt-BR'),
+  'Resposta visível.'
+);
 assert.deepEqual(
   parseSseJsonBlock('event: thinking\ndata: {"event":"thinking","text":"passo 1"}'),
   { event: 'thinking', text: 'passo 1' }

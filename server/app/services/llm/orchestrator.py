@@ -22,7 +22,7 @@ from app.core.config import (
     VISION_PROACTIVE_HISTORY_TURNS,
     VISION_PROACTIVE_MAX_TOKENS,
 )
-from app.schemas.chat import ChatRequest, ChatResponse, ChatTruncateRequest, ChatTruncateResponse
+from app.schemas.chat import ChatRequest, ChatResponse, VisionImageAttachment, ChatTruncateRequest, ChatTruncateResponse
 from app.db.hybrid_search import PrefetchedRagBundle
 from app.db.memory_store import memory_store
 from app.services.persona_service import load_persona, resolve_persona_id
@@ -99,7 +99,11 @@ from app.services.vision.inspect_tool import (
     reset_turn_visual_context,
     set_turn_visual_context,
 )
+from app.services.vision.camera_worker import camera_telemetry_worker
+from app.services.vision.screen_worker import screen_perception_worker
 from app.services.vision.world_state import (
+    detect_explicit_camera_request,
+    detect_explicit_screen_request,
     detect_explicit_visual_request,
     world_state_buffer as session_perception_store,
 )
@@ -273,15 +277,53 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             "pomodoro_focus_start",
         )
         explicit_visual = (not is_system_event) and detect_explicit_visual_request(getattr(req, "message", ""))
+        explicit_camera = (not is_system_event) and detect_explicit_camera_request(getattr(req, "message", ""))
+        explicit_screen = (not is_system_event) and detect_explicit_screen_request(getattr(req, "message", ""))
+        req_force_refresh = bool(getattr(req, "forceVisualRefresh", False))
         force_refresh = (
-            bool(getattr(req, "forceVisualRefresh", False))
+            req_force_refresh
             or explicit_visual
             or (sys_ev == "vision_proactive" and not bool(getattr(req, "silentNoComment", True)))
         )
+
+        # On-demand 640x480 RAM camera frame for explicit camera turns or standalone camera Look-Now
+        raw_images = list(getattr(req, "images", None) or [])
+        has_cam_img = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "camera" for i in raw_images)
+        has_scr_img = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "screen" for i in raw_images)
+        vcfg = getattr(req, "visionConfig", None)
+        vmode = str(getattr(vcfg, "mode", "auto") or "auto") if vcfg else "auto"
+        cloud_consented = bool(getattr(vcfg, "cloudConsentGranted", False)) if vcfg else False
+        camera_pixels_allowed = (vmode == "local") or cloud_consented
+        standalone_camera_refresh = (
+            req_force_refresh
+            and not screen_perception_worker.enabled
+            and not has_scr_img
+            and not explicit_screen
+        )
+        if (
+            not is_system_event
+            and not has_cam_img
+            and camera_pixels_allowed
+            and camera_telemetry_worker.enabled
+            and not camera_telemetry_worker.paused
+            and (explicit_camera or standalone_camera_refresh)
+        ):
+            cam_jpeg = camera_telemetry_worker.get_latest_jpeg_bytes()
+            if cam_jpeg:
+                import base64
+                raw_images.append(
+                    VisionImageAttachment(
+                        data=base64.b64encode(cam_jpeg).decode("ascii"),
+                        mimeType="image/jpeg",
+                        source="camera",
+                        mediaResolution="high",
+                    )
+                )
+
         sid = (getattr(req, "sessionId", None) or "").strip()
         if not sid:
             # Stateless/sessionless request: never cross-contaminate across anonymous calls
-            images = list(getattr(req, "images", None) or [])
+            images = raw_images
             has_scr = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "screen" for i in images)
             has_cam = any((getattr(i, "source", None) or (i.get("source") if isinstance(i, dict) else "")) == "camera" for i in images)
             return {
@@ -295,16 +337,16 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 "camera_unchanged_turns": 0,
                 "closed_windows": [],
                 "window_changed": False,
-                "explicit_visual_turn": explicit_visual or bool(getattr(req, "forceVisualRefresh", False)),
+                "explicit_visual_turn": explicit_visual or req_force_refresh,
             }
         res = session_perception_store.evaluate_turn(
             sid,
-            list(getattr(req, "images", None) or []),
+            raw_images,
             active_window=safe_win,
             force_refresh=force_refresh,
             advance_turn=not is_system_event,
         )
-        res["explicit_visual_turn"] = explicit_visual or bool(getattr(req, "forceVisualRefresh", False))
+        res["explicit_visual_turn"] = explicit_visual or req_force_refresh
         return res
 
     def _resolve_vision_route(
@@ -442,9 +484,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         if camera_count:
             markers.append("[Visual(camera)]")
         if file_img_count:
-            markers.append("[Image]" if lang_code == "en" else ("[画像]" if lang_code == "ja" else "[Imagem]"))
+            markers.append(
+                "[Image]"
+                if lang_code == "en"
+                else ("[画像]" if lang_code == "ja" else ("[图片]" if lang_code == "zh" else "[Imagem]"))
+            )
         for att in processed_files:
-            prefix = "File" if lang_code == "en" else ("添付" if lang_code == "ja" else "Anexo")
+            prefix = (
+                "File"
+                if lang_code == "en"
+                else ("添付" if lang_code == "ja" else ("附件" if lang_code == "zh" else "Anexo"))
+            )
             markers.append(f"[{prefix}: {att['name']}]")
 
         return {
@@ -585,7 +635,15 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 base_msg = (
                     "Look at what I just shared with you."
                     if req_lang_code == "en"
-                    else ("今共有したものを見て。" if req_lang_code == "ja" else "Olhe o que acabei de compartilhar com você.")
+                    else (
+                        "今共有したものを見て。"
+                        if req_lang_code == "ja"
+                        else (
+                            "看看我刚发给你的内容。"
+                            if req_lang_code == "zh"
+                            else "Olhe o que acabei de compartilhar com você."
+                        )
+                    )
                 )
             effective_user_prompt = (
                 f"{base_msg}\n\n{visual_parts['prompt_suffix']}"
@@ -982,7 +1040,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             clean_text, tts_resp, emotion, pose, camera, lead_emotion, lead_pose, learned, affect_snapshot = await asyncio.to_thread(_run_offline)
             total_ms = (time.perf_counter() - t_start) * 1000.0
             recorded = metrics_registry.record_chat({
-                "status": "ok", "provider": "offline", "model": "Simulador Local (ChromaDB + SQLite)",
+                "status": "ok", "provider": "offline", "model": "Simulador Local (sqlite-vec + SQLite)",
                 "stream": False, "cold_start": False, "rag_ms": rag_ms, "model_discovery_ms": 0.0,
                 "llm_fallback_attempts": 0, "llm_ttft_ms": 0.0, "llm_first_sentence_ms": total_ms,
                 "llm_total_ms": 0.0, "total_ms": total_ms, "sentences_count": 1,
@@ -999,7 +1057,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 recalledMemories=recalled_ids,
                 sessionId=session_id,
                 learnedMemory=learned,
-                model="Simulador Local (ChromaDB + SQLite)",
+                model="Simulador Local (sqlite-vec + SQLite)",
                 metrics=recorded,
                 affectState=affect_snapshot,
             )

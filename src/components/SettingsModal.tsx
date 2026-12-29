@@ -366,7 +366,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ? t.voiceSec.testPhraseKokoro
           : voiceSettings.neuralVoice?.startsWith('ja-JP')
             ? 'こんにちは！神経接続および音声合成テスト完了。'
-            : t.voiceSec.testPhraseDefault;
+            : voiceSettings.neuralVoice?.startsWith('zh-CN')
+              ? '你好！神经连接与语音合成测试已完成。'
+              : t.voiceSec.testPhraseDefault;
 
     try {
       await SpeechService.speak(sampleText, {

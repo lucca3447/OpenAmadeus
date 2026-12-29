@@ -134,6 +134,7 @@ export interface VisionRequestConfigPayload {
   localModel?: string;
   dedicatedApiKey?: string;
   redactSecrets: boolean;
+  cloudConsentGranted?: boolean;
 }
 
 export interface FrameSourceCapabilities {

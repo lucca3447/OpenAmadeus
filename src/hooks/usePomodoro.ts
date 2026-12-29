@@ -117,12 +117,16 @@ export function usePomodoro({
             ? 'Focus block complete! Step away for a few minutes, stretch, and hydrate.'
             : snap.langOpts.lang === 'ja'
               ? '集中ブロックお疲れさま！少し目を休めて水分補給してね。'
-              : 'Bloco de foco concluído! Aproveite a pausa para beber água e descansar os olhos.'
+              : snap.langOpts.lang === 'zh'
+                ? '这一轮专注完成了！先离开屏幕几分钟，喝口水活动一下吧。'
+                : 'Bloco de foco concluído! Aproveite a pausa para beber água e descansar os olhos.'
           : snap.langOpts.lang === 'en'
             ? "Break's over — ready for the next focus block?"
             : snap.langOpts.lang === 'ja'
               ? '休憩終了だよ。次の集中ブロックを始めよう。'
-              : 'Pausa encerrada — hora de voltar para o próximo bloco de foco.';
+              : snap.langOpts.lang === 'zh'
+                ? '休息结束了，准备好开始下一轮专注了吗？'
+                : 'Pausa encerrada — hora de voltar para o próximo bloco de foco.';
 
       let text = fallbackText;
       let emotion: Emotion = transition === 'to_break' ? 'happy' : 'wink';

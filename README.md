@@ -1,4 +1,4 @@
-[![Version](https://img.shields.io/badge/version-0.9.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.1-blue.svg)](CHANGELOG.md)
 [![Releases](https://img.shields.io/github/v/release/lucca3447/OpenAmadeus?include_prereleases&label=releases&color=orange)](https://github.com/lucca3447/OpenAmadeus/releases)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![CI](https://github.com/lucca3447/OpenAmadeus/actions/workflows/ci.yml/badge.svg)](https://github.com/lucca3447/OpenAmadeus/actions/workflows/ci.yml)
@@ -13,16 +13,20 @@
 [![Docker](https://img.shields.io/badge/Docker-Optional_CPU-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
 <p align="center">
+  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文 (Beta)</a>
+</p>
+
+<p align="center">
   <img src="docs/brand/openamadeus-banner-crt.png" alt="OpenAmadeus — Analog CRT Identity" width="100%">
 </p>
 
 # OpenAmadeus Companion
 
-> **An open-source, non-commercial *Steins;Gate 0* fan tribute** that brings the **Amadeus System** to your desktop — a local-first, **trilingual (PT-BR / EN / JA)** voice-and-vision companion recreating **Makise Kurisu** with single-file ACID memory, emotional continuity, and a unified **0 GB neural VRAM** Avatar Studio.
+> **An open-source, non-commercial *Steins;Gate 0* fan tribute** that brings the **Amadeus System** to your desktop — a local-first, **multilingual (PT-BR / EN / JA / `zh-CN` Beta)** voice-and-vision companion recreating **Makise Kurisu** with single-file ACID memory, emotional continuity, and a unified **0 GB neural VRAM** Avatar Studio.
 
 <p align="center">
   <a href="https://www.openamadeus.tech/"><strong>openamadeus.tech</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>Download v0.9.0 (Releases)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>Download v0.9.1 (Releases)</strong></a> &nbsp;·&nbsp;
   <a href="https://discord.gg/8J985sacP"><strong>Discord</strong></a> &nbsp;·&nbsp;
   <a href="docs/AVATAR_STUDIO_GUIDE.md"><strong>Avatar Studio Guide</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md"><strong>Changelog</strong></a>
@@ -126,7 +130,7 @@ Read the full setup guide and clean **VRM 1.0 ARKit-52** recipe (`hinzka/52blend
 - **Authoritative Clock, Clean Boot State & Scoped Micro-Fillers:** Explicit `starting` sidecar boot state, authoritative per-turn local clock (`clientTimezone` + `tzdata`), and vocal micro-fillers scoped strictly to MCP tools, Kreuzberg extraction, and `inspect_visual_now HIGH`.
 - **MCP Tooling & `amadeus-mcp` Server:** Fail-closed JSON-RPC 2.0 client (`lab_notes`, allowlisted `web_media`) with atomic SQLite HITL approvals, plus an opt-in **`amadeus-mcp`** server (`mcp >= 2.3.0`) with a live SSE bridge to the desktop companion.
 - **Electron Desktop, Sensors & Pomodoro:** Windows `x64` NSIS app with managed Python 3.12 CPU sidecar, System Tray, Global PTT (`Ctrl+Shift+Space`), Floating Companion (`Ctrl+Shift+M`), fullscreen game auto-pause with VRAM release, music metadata sensor (SMTC / MPRIS / `media-control`), and built-in Pomodoro timer (`25/5`, `50/10`).
-- **Supply-Chain & Release Hardening:** Hash-pinned Python sidecar lockfile (`--require-hashes --no-deps`), binary-only opt-in vision manifest (`server/requirements-vision-optin.txt`), commit-pinned SHA-256 Model Hub downloads, SHA-40-pinned GitHub Actions, Trivy `HIGH,CRITICAL` SARIF gate + expiring `.trivyignore`, automated draft Windows releases with `SHA256SUMS.txt` + GitHub Build Provenance Attestation, and Electron `sandbox` / `contextIsolation` / `webSecurity` / `will-attach-webview` guards.
+- **Supply-Chain & Release Hardening:** Hash-pinned Python sidecar lockfile (`--require-hashes --no-deps`), multi-arch hash-pinned opt-in vision lockfiles (`server/requirements-vision-optin.txt` + `server/requirements-vision-mediapipe.txt`, `--require-hashes --no-deps --only-binary :all:`), commit-pinned SHA-256 Model Hub downloads, SHA-40-pinned GitHub Actions, Trivy `HIGH,CRITICAL` SARIF gate + expiring `.trivyignore`, automated draft Windows releases with `SHA256SUMS.txt` + GitHub Build Provenance Attestation, and Electron `sandbox` / `contextIsolation` / `webSecurity` / `will-attach-webview` guards.
 
 ---
 
@@ -256,7 +260,7 @@ Other desktop packaging commands:
 
 - `npm run start:electron` — builds `dist/` + `dist-electron/` and launches Electron locally.
 - `npm run dist:win:dir` — stages the portable hash-pinned Python 3.12 sidecar + `uv.exe` and builds an unpacked folder in `release/`.
-- `npm run dist:win` — builds the NSIS installer `release/OpenAmadeus-Setup-0.9.0-win-x64.exe`.
+- `npm run dist:win` — builds the NSIS installer `release/OpenAmadeus-Setup-0.9.1-win-x64.exe`.
 
 ### Option 2: Web Dev Mode (Frontend + FastAPI Separately)
 
@@ -482,7 +486,8 @@ All workflow actions are pinned to full **40-character commit SHAs**:
 
 - **[`.github/workflows/ci.yml`](.github/workflows/ci.yml):** `frontend` (Node 22 `typecheck`, `test:frontend`, `build`), `backend` (Python 3.12 `unittest` suite), and `docker` image build.
 - **[`.github/workflows/trivy.yml`](.github/workflows/trivy.yml):** Weekly and PR/push Trivy vulnerability & secret scan (`HIGH,CRITICAL`, uploads SARIF to GitHub Security).
-- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** Tag-triggered Windows NSIS installer build with Trivy gate, `SHA256SUMS.txt`, and **GitHub Build Provenance Attestation**.
+- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** Tag-triggered Windows NSIS installer build with Trivy gate, `SHA256SUMS.txt`, `latest.yml`/`.blockmap`, and **GitHub Build Provenance Attestation**.
+- **[`.github/workflows/winget.yml`](.github/workflows/winget.yml):** Published-release WinGet manifest automation (`vedantmgoyal9/winget-releaser`, SHA-40 pinned).
 
 ---
 
@@ -495,7 +500,7 @@ All workflow actions are pinned to full **40-character commit SHAs**:
 3. Run `npm run typecheck`, `npm run test:frontend`, and `python -m unittest discover -s server/tests -p "test_*.py"` before opening a PR.
 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
 
-For full guidelines, security reporting, and community standards, see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+For full guidelines, security reporting, privacy, code signing, and community standards, see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md), [CODE_SIGNING.md](CODE_SIGNING.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ### Credits & Third-Party References
 

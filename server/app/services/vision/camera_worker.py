@@ -32,8 +32,12 @@ logger = logging.getLogger(__name__)
 CAMERA_DEFAULT_HZ = 1.5
 CAMERA_IDLE_HZ = 0.5
 CAMERA_IDLE_AFTER_SEC = 10.0
+CAMERA_CAPTURE_WIDTH = 640
+CAMERA_CAPTURE_HEIGHT = 480
 CAMERA_FRAME_WIDTH = 320
 CAMERA_FRAME_HEIGHT = 240
+CAMERA_YUNET_SCORE_THRESHOLD = 0.55
+CAMERA_ABSENCE_MISS_FRAMES = 3
 CAMERA_STOP_JOIN_TIMEOUT_SEC = 1.5
 
 YUNET_REL_PATH = "camera_local_telemetry/face_detection_yunet_2023mar.onnx"
@@ -167,10 +171,12 @@ class CameraTelemetryWorker:
         self._paused: bool = False
         self._preview_enabled: bool = False
         self._camera_index: int = 0
+        self._latest_bgr: Optional[np.ndarray] = None
         self._latest_jpeg: Optional[bytes] = None
         self._latest_jpeg_at: float = 0.0
         self._last_error: Optional[str] = None
         self._frames_processed: int = 0
+        self._consecutive_misses: int = 0
         self._blink_history: Deque[float] = deque(maxlen=10)
 
     @property
@@ -198,10 +204,32 @@ class CameraTelemetryWorker:
         }
 
     def get_latest_jpeg_bytes(self) -> Optional[bytes]:
+        """Encodes a crisp on-demand 640x480 JPEG from the RAM BGR frame regardless of preview_enabled."""
         with self._lock:
             if not self._enabled or self._paused:
                 return None
-            return self._latest_jpeg
+            frame_copy = self._latest_bgr.copy() if self._latest_bgr is not None else None
+            fallback_jpeg = self._latest_jpeg
+        if frame_copy is not None:
+            rgb = np.ascontiguousarray(frame_copy[:, :, ::-1])
+            buf = io.BytesIO()
+            Image.fromarray(rgb, mode="RGB").save(buf, format="JPEG", quality=82)
+            return buf.getvalue()
+        return fallback_jpeg
+
+    def _handle_face_miss(self) -> bool:
+        """Applies absence hysteresis so transient YuNet misses don't immediately flip presence to away."""
+        self._consecutive_misses += 1
+        if self._consecutive_misses >= CAMERA_ABSENCE_MISS_FRAMES:
+            world_state_buffer.update_camera_telemetry(
+                active=True,
+                presence=False,
+                gaze_confidence=0.0,
+                posture="away",
+                affect_hint="neutral",
+            )
+            return True
+        return False
 
     def get_preview_jpeg_bytes(self) -> Optional[bytes]:
         """Returns the loopback opt-in thumbnail ONLY when previewEnabled is explicitly True."""
@@ -229,7 +257,9 @@ class CameraTelemetryWorker:
             self._paused = bool(paused)
             if self._paused:
                 with self._lock:
+                    self._latest_bgr = None
                     self._latest_jpeg = None
+                world_state_buffer.clear_camera_summary()
         if enabled is not None:
             want = bool(enabled)
             if want and not self._enabled:
@@ -261,21 +291,24 @@ class CameraTelemetryWorker:
         """Stops the camera thread and guarantees physical webcam handle release before returning."""
         with self._lock:
             self._enabled = False
+            self._latest_bgr = None
             self._latest_jpeg = None
+            self._consecutive_misses = 0
             self._stop_event.set()
             thr = self._thread
             self._thread = None
         if thr is not None and thr.is_alive():
             thr.join(timeout=max(0.2, float(timeout_sec)))
         world_state_buffer.update_camera_telemetry(active=False, presence=False)
+        world_state_buffer.clear_camera_summary()
 
     def _open_capture(self, cv2_mod: Any) -> Any:
         backends = [getattr(cv2_mod, "CAP_MSMF", 1400), getattr(cv2_mod, "CAP_DSHOW", 700), 0] if sys.platform == "win32" else [0]
         for be in backends:
             cap = cv2_mod.VideoCapture(self._camera_index, be) if be else cv2_mod.VideoCapture(self._camera_index)
             if cap is not None and cap.isOpened():
-                cap.set(cv2_mod.CAP_PROP_FRAME_WIDTH, CAMERA_FRAME_WIDTH)
-                cap.set(cv2_mod.CAP_PROP_FRAME_HEIGHT, CAMERA_FRAME_HEIGHT)
+                cap.set(cv2_mod.CAP_PROP_FRAME_WIDTH, CAMERA_CAPTURE_WIDTH)
+                cap.set(cv2_mod.CAP_PROP_FRAME_HEIGHT, CAMERA_CAPTURE_HEIGHT)
                 return cap
             if cap is not None:
                 try:
@@ -306,7 +339,7 @@ class CameraTelemetryWorker:
                 str(yunet_path),
                 "",
                 (CAMERA_FRAME_WIDTH, CAMERA_FRAME_HEIGHT),
-                0.75,
+                CAMERA_YUNET_SCORE_THRESHOLD,
                 0.3,
                 5,
             )
@@ -355,15 +388,29 @@ class CameraTelemetryWorker:
                     self._stop_event.wait(0.5)
                     continue
 
-                if bgr.shape[1] != CAMERA_FRAME_WIDTH or bgr.shape[0] != CAMERA_FRAME_HEIGHT:
-                    bgr = cv2.resize(bgr, (CAMERA_FRAME_WIDTH, CAMERA_FRAME_HEIGHT), interpolation=cv2.INTER_AREA)
+                if bgr.shape[1] > CAMERA_CAPTURE_WIDTH or bgr.shape[0] > CAMERA_CAPTURE_HEIGHT:
+                    capture_bgr = cv2.resize(
+                        bgr, (CAMERA_CAPTURE_WIDTH, CAMERA_CAPTURE_HEIGHT), interpolation=cv2.INTER_AREA
+                    )
+                else:
+                    capture_bgr = bgr
 
-                detector.setInputSize((bgr.shape[1], bgr.shape[0]))
-                _, faces = detector.detect(bgr)
+                with self._lock:
+                    self._latest_bgr = capture_bgr
+
+                if capture_bgr.shape[1] != CAMERA_FRAME_WIDTH or capture_bgr.shape[0] != CAMERA_FRAME_HEIGHT:
+                    small_bgr = cv2.resize(
+                        capture_bgr, (CAMERA_FRAME_WIDTH, CAMERA_FRAME_HEIGHT), interpolation=cv2.INTER_AREA
+                    )
+                else:
+                    small_bgr = capture_bgr
+
+                detector.setInputSize((small_bgr.shape[1], small_bgr.shape[0]))
+                _, faces = detector.detect(small_bgr)
                 self._frames_processed += 1
 
                 if self._preview_enabled:
-                    rgb_prev = bgr[:, :, ::-1]
+                    rgb_prev = small_bgr[:, :, ::-1]
                     buf = io.BytesIO()
                     Image.fromarray(rgb_prev, mode="RGB").save(buf, format="JPEG", quality=68)
                     with self._lock:
@@ -371,23 +418,18 @@ class CameraTelemetryWorker:
                         self._latest_jpeg_at = time.time()
 
                 if faces is None or len(faces) == 0:
-                    world_state_buffer.update_camera_telemetry(
-                        active=True,
-                        presence=False,
-                        gaze_confidence=0.0,
-                        posture="away",
-                        affect_hint="neutral",
-                    )
+                    self._handle_face_miss()
                 else:
+                    self._consecutive_misses = 0
                     last_face_at = time.monotonic()
                     fx, fy, fw, fh = (float(faces[0][0]), float(faces[0][1]), float(faces[0][2]), float(faces[0][3]))
                     bbox_norm = (
-                        (fx + fw * 0.5) / float(bgr.shape[1]),
-                        (fy + fh * 0.5) / float(bgr.shape[0]),
-                        fw / float(bgr.shape[1]),
-                        fh / float(bgr.shape[0]),
+                        (fx + fw * 0.5) / float(small_bgr.shape[1]),
+                        (fy + fh * 0.5) / float(small_bgr.shape[0]),
+                        fw / float(small_bgr.shape[1]),
+                        fh / float(small_bgr.shape[0]),
                     )
-                    rgb = np.ascontiguousarray(bgr[:, :, ::-1])
+                    rgb = np.ascontiguousarray(small_bgr[:, :, ::-1])
                     mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                     res = landmarker.detect(mp_img)
                     bs_map: Dict[str, float] = {}
@@ -422,8 +464,11 @@ class CameraTelemetryWorker:
                     pass
             with self._lock:
                 self._enabled = False
+                self._latest_bgr = None
                 self._latest_jpeg = None
+                self._consecutive_misses = 0
             world_state_buffer.update_camera_telemetry(active=False, presence=False)
+            world_state_buffer.clear_camera_summary()
 
 
 camera_telemetry_worker = CameraTelemetryWorker()

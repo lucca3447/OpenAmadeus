@@ -62,6 +62,8 @@ export const BACKEND_URL =
 
 export type BackendConnectionState = 'starting' | 'online' | 'offline';
 
+export type MemoryExportFormat = 'json' | 'markdown' | 'obsidian' | 'anki';
+
 export interface BackendHealth {
   status: string;
   system: string;
@@ -549,6 +551,9 @@ export interface ModelHubCatalogSnapshot {
   weights_dir: SetupDiskInfo;
   gpu?: ModelHubGpuInfo;
   uv_available: boolean;
+  hf_endpoint?: string | null;
+  hf_endpoint_source?: 'env' | 'env_invalid' | 'config' | 'default' | string;
+  sha256_enforced?: boolean;
 }
 
 export interface ModelHubJobEvent {
@@ -1417,7 +1422,7 @@ export class BackendService {
           ? { kind: 'error', message: backendRes.error }
           : isOfflineSim
             ? { kind: 'offline' }
-            : { kind: 'online', model: backendRes.model || 'ChromaDB + SQLite (Python)' },
+            : { kind: 'online', model: backendRes.model || 'sqlite-vec + SQLite (Python)' },
         isError: isHardError,
         streamError: !isHardError && trimmedErr ? trimmedErr : undefined,
         learnedMemory: backendRes.learnedMemory,
@@ -1476,6 +1481,33 @@ export class BackendService {
     if (!res.ok) throw new Error('Falha ao buscar memórias do servidor');
     const data: unknown = await res.json();
     return this.normalizeMemoryItems(Array.isArray(data) ? data : []);
+  }
+
+  /**
+   * Exports bitemporal memories as MEMORY.md, Obsidian .zip vault, Anki .tsv, or JSON
+   */
+  static async exportMemories(opts: {
+    format: MemoryExportFormat;
+    includeHistory?: boolean;
+    asOf?: number;
+    personaId?: string;
+  }): Promise<{ blob: Blob; filename: string }> {
+    const params = new URLSearchParams();
+    params.set('format', opts.format);
+    if (opts.includeHistory) params.set('include_history', 'true');
+    if (opts.asOf != null) params.set('as_of', String(opts.asOf));
+    if (opts.personaId) params.set('persona_id', opts.personaId);
+    const res = await fetch(`${BACKEND_URL}/api/memories/export?${params.toString()}`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Memory export failed (HTTP ${res.status})`);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/i);
+    const fallbackExt =
+      opts.format === 'markdown' ? 'md' : opts.format === 'obsidian' ? 'zip' : opts.format === 'anki' ? 'tsv' : 'json';
+    const filename = match?.[1] || `openamadeus_memories.${fallbackExt}`;
+    return { blob: await res.blob(), filename };
   }
 
   /**
@@ -2226,6 +2258,19 @@ export class BackendService {
       // ignore
     }
     return null;
+  }
+
+  static async updateModelHubMirror(hfEndpoint: string | null): Promise<ModelHubCatalogSnapshot> {
+    const res = await fetch(`${BACKEND_URL}/api/voice/hub/mirror`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+      body: JSON.stringify({ hfEndpoint }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Mirror update failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as ModelHubCatalogSnapshot;
   }
 
   static async installModelHubItem(itemId: string): Promise<{ job_id: string; item_id: string }> {

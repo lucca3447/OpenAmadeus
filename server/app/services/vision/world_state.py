@@ -20,9 +20,30 @@ from PIL import Image
 SCREEN_DHASH_THRESHOLD = 6
 CAMERA_DHASH_THRESHOLD = 11
 CLOSED_WINDOW_TTL_TURNS = 2
+CAMERA_SUMMARY_TTL_SEC = 90.0
+CAMERA_SUMMARY_MAX_TURNS = 3
 MAX_SESSIONS = 64
 
 _DATA_URL_PREFIX_RE = re.compile(r"^data:[^;]+;base64,", re.IGNORECASE)
+
+_EXPLICIT_CAMERA_RE = re.compile(
+    r"(?:\b(?:olha|olhe|olhar|v[eê]|veja|confere|confira|analisa|analise|mostra)\b.{0,24}"
+    r"\b(?:pra mim|para mim|minha cara|meu rosto|c[aâ]mera|webcam|minha m[aã]o|o que (?:eu )?(?:t[oô]|estou) segurando)\b"
+    r"|\b(?:t[aá] me vendo|est[aá] me vendo|consegue me ver|t[oô] bonito|estou bonito|como eu t[oô]|o que (?:eu )?(?:t[oô]|estou) segurando)\b"
+    r"|\b(?:look at me|can you see me|check the camera|on camera|what am i holding|what i'?m holding|how do i look)\b"
+    r"|カメラ(?:を)?見|私を見て|顔を見て|見えてる)",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_SCREEN_RE = re.compile(
+    r"(?:\b(?:olha|olhe|olhar|v[eê]|veja|confere|confira|analisa|analise|l[eê]|leia|revisa|revise)\b.{0,28}"
+    r"\b(?:tela|monitor|c[oó]digo|erro|terminal|bug|janela|site|p[aá]gina|print|post|meme|v[ií]deo|imagem)\b"
+    r"|\b(?:o que (?:est[aá]|t[aá]) na tela)\b"
+    r"|\b(?:look at|check|see|read|review|inspect)\b.{0,24}"
+    r"\b(?:my screen|the screen|this code|this error|my monitor|this window|this page)\b"
+    r"|画面(?:を)?見|スクリーン(?:を)?見)",
+    re.IGNORECASE,
+)
 
 _EXPLICIT_VISUAL_RE = re.compile(
     r"(?:\b(?:olha|olhe|olhar|v[eê]|veja|confere|confira|analisa|analise|l[eê]|leia|revisa|revise|mostra)\b.{0,28}"
@@ -89,6 +110,20 @@ def detect_explicit_visual_request(text: Optional[str]) -> bool:
     return bool(_EXPLICIT_VISUAL_RE.search(clean))
 
 
+def detect_explicit_camera_request(text: Optional[str]) -> bool:
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    return bool(_EXPLICIT_CAMERA_RE.search(clean))
+
+
+def detect_explicit_screen_request(text: Optional[str]) -> bool:
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    return bool(_EXPLICIT_SCREEN_RE.search(clean))
+
+
 def _sanitize_snippet(text: str, max_len: int = 180) -> str:
     clean = re.sub(r"<!--[\s\S]*?-->", " ", text or "")
     clean = re.sub(r"[\x00-\x1f\x7f\s]+", " ", clean).strip()
@@ -150,6 +185,8 @@ class _SessionWorldState:
     revision: int = 0
     last_dhash: Dict[str, int] = field(default_factory=dict)
     last_visual_summary: Dict[str, str] = field(default_factory=dict)
+    last_camera_summary_at: float = 0.0
+    camera_summary_turns: int = 0
     unchanged_turns: Dict[str, int] = field(default_factory=dict)
     last_window: str = ""
     closed_windows: List[Dict[str, Any]] = field(default_factory=list)
@@ -418,10 +455,40 @@ class WorldStateBuffer:
                     semantic_changed = True
 
             cam.updated_at = time.time()
+            if (not cam.active) or (not cam.presence) or cam.posture == "away":
+                for st in self._sessions.values():
+                    st.last_visual_summary.pop("camera", None)
+                    st.last_camera_summary_at = 0.0
+                    st.camera_summary_turns = 0
             if semantic_changed:
                 self._global_revision += 1
                 cam.revision = self._global_revision
             return semantic_changed, CameraTelemetry(**asdict(cam))
+
+    def record_camera_digest(self, session_id: str, digest: str) -> None:
+        clean = _sanitize_snippet(digest, 180)
+        if not clean:
+            return
+        with self._lock:
+            st = self._get_or_create(session_id)
+            st.last_visual_summary["camera"] = clean
+            st.last_camera_summary_at = time.time()
+            st.camera_summary_turns = 0
+            st.revision += 1
+
+    def clear_camera_summary(self, session_id: Optional[str] = None) -> None:
+        with self._lock:
+            if session_id is not None:
+                st = self._sessions.get((session_id or "_default").strip() or "_default")
+                if st is not None:
+                    st.last_visual_summary.pop("camera", None)
+                    st.last_camera_summary_at = 0.0
+                    st.camera_summary_turns = 0
+                return
+            for st in self._sessions.values():
+                st.last_visual_summary.pop("camera", None)
+                st.last_camera_summary_at = 0.0
+                st.camera_summary_turns = 0
 
     def get_camera_telemetry(self) -> Dict[str, Any]:
         with self._lock:
@@ -545,6 +612,23 @@ class WorldStateBuffer:
 
             cam_snap = asdict(self._camera) if self._camera.active else None
 
+            # Enforce short TTL / turn cap on cached camera summary
+            camera_summary = ""
+            if camera_status in ("static_cached", "telemetry_local") and st.last_visual_summary.get("camera"):
+                expired_time = (
+                    st.last_camera_summary_at > 0.0
+                    and (time.time() - st.last_camera_summary_at) > CAMERA_SUMMARY_TTL_SEC
+                )
+                expired_turns = st.camera_summary_turns >= CAMERA_SUMMARY_MAX_TURNS
+                if expired_time or expired_turns:
+                    st.last_visual_summary.pop("camera", None)
+                    st.last_camera_summary_at = 0.0
+                    st.camera_summary_turns = 0
+                else:
+                    camera_summary = st.last_visual_summary.get("camera", "")
+                    if advance_turn:
+                        st.camera_summary_turns += 1
+
             return {
                 "revision": st.revision + self._global_revision,
                 "kept_images": kept_images,
@@ -553,7 +637,7 @@ class WorldStateBuffer:
                 "screen_source": st.screen_digest.source if has_bg_screen else "",
                 "camera_status": camera_status,
                 "screen_summary": screen_summary,
-                "camera_summary": st.last_visual_summary.get("camera", "") if camera_status == "static_cached" else "",
+                "camera_summary": camera_summary,
                 "camera_telemetry": cam_snap,
                 "screen_unchanged_turns": int(st.unchanged_turns.get("screen", 0)),
                 "camera_unchanged_turns": int(st.unchanged_turns.get("camera", 0)),
@@ -591,6 +675,8 @@ class WorldStateBuffer:
                     st.last_visual_summary["screen"] = reply_clean[:180]
             if had_fresh_camera and has_visual_note:
                 st.last_visual_summary["camera"] = reply_clean[:180]
+                st.last_camera_summary_at = time.time()
+                st.camera_summary_turns = 0
 
     # --- Proactive 3-state topic cooldowns ---
 

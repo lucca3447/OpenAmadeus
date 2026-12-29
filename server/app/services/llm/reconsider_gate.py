@@ -35,7 +35,8 @@ _CJK_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af
 _SENSITIVE_OPENING_RE = re.compile(
     r"(?:\b(?:pode\s+falar|quero\s+falar|vamos\s+falar|me\s+lembre|pode\s+tocar\s+no\s+assunto|"
     r"we\s+can\s+talk\s+about|tell\s+me\s+about|feel\s+free\s+to\s+bring\s+up|you\s+can\s+mention)\b|"
-    r"話してもいい|話していい|触れていい|詳しく話そう)",
+    r"話してもいい|話していい|触れていい|詳しく話そう|"
+    r"可以聊|可以说|想聊聊|可以提|跟我说说|没关系你可以提)",
     re.IGNORECASE,
 )
 

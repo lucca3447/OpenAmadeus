@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 from contextlib import contextmanager
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.core.config import (
     DEFAULT_EMBEDDING_MODEL_ID,
@@ -1313,6 +1313,58 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             }
             for r in rows
         ]
+
+    def get_edges_for_memory_ids(
+        self,
+        memory_ids: Iterable[str],
+        *,
+        persona_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Batch-fetches memory_edges touching given IDs; when persona_id is set, filters out cross-persona edges."""
+        clean_ids = sorted({str(mid or "").strip() for mid in memory_ids if str(mid or "").strip()})
+        if not clean_ids:
+            return []
+        eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None
+        seen: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        chunk_size = 400
+        with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            for start in range(0, len(clean_ids), chunk_size):
+                chunk = clean_ids[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                if eff_pid is not None:
+                    rows = conn.execute(
+                        f"""
+                        SELECT e.src_id, e.dst_id, e.rel_type, e.weight, e.created_at
+                        FROM memory_edges e
+                        JOIN memories ms ON ms.id = e.src_id
+                        JOIN memories md ON md.id = e.dst_id
+                        WHERE (e.src_id IN ({placeholders}) OR e.dst_id IN ({placeholders}))
+                          AND COALESCE(ms.persona_id, 'amadeus_kurisu') = ?
+                          AND COALESCE(md.persona_id, 'amadeus_kurisu') = ?
+                        """,
+                        (*chunk, *chunk, eff_pid, eff_pid),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"""
+                        SELECT src_id, dst_id, rel_type, weight, created_at
+                        FROM memory_edges
+                        WHERE src_id IN ({placeholders}) OR dst_id IN ({placeholders})
+                        """,
+                        (*chunk, *chunk),
+                    ).fetchall()
+                for r in rows:
+                    key = (str(r["src_id"]), str(r["dst_id"]), str(r["rel_type"]))
+                    if key not in seen:
+                        seen[key] = {
+                            "srcId": key[0],
+                            "dstId": key[1],
+                            "relType": key[2],
+                            "weight": round(float(r["weight"] or 1.0), 4),
+                            "createdAt": float(r["created_at"] or 0.0),
+                        }
+        return [seen[k] for k in sorted(seen.keys())]
 
     def clear_learned_memories(self, persona_id: Optional[str] = None) -> int:
         eff_pid = resolve_persona_id(persona_id) if persona_id is not None else None

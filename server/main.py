@@ -56,7 +56,9 @@ async def csrf_origin_guard(request: Request, call_next):
             return JSONResponse(status_code=403, content={"detail": "Untrusted Origin blocked."})
         sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
         if sec_fetch_site and sec_fetch_site not in ("same-origin", "same-site", "none"):
-            return JSONResponse(status_code=403, content={"detail": "Cross-site mutation blocked."})
+            # Allow loopback cross-host (e.g. 127.0.0.1:5173 -> localhost:8000) only when Origin is explicitly whitelisted.
+            if not (origin and origin in allowed_origins):
+                return JSONResponse(status_code=403, content={"detail": "Cross-site mutation blocked."})
         path = request.url.path
         if any(path.startswith(p) for p in _CSRF_ACTION_PREFIXES):
             ctype = (request.headers.get("content-type") or "").strip().lower()

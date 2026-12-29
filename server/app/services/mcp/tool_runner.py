@@ -456,11 +456,11 @@ async def run_non_streaming_tool_loop(
                     raw_gemini_text = (raw_gemini_text or "").strip()
                     if include_tools and not step_tool_calls and raw_gemini_text:
                         step_tool_calls = extract_leaked_text_tool_calls(raw_gemini_text, registry)
-                    step_text = strip_leaked_text_tool_calls(raw_gemini_text)
-                    if not step_tool_calls and not step_text:
+                    step_text = strip_thinking_tags(strip_leaked_text_tool_calls(raw_gemini_text))
+                    if not step_tool_calls and (not step_text or is_scratchpad_or_reasoning(step_text)):
                         if not allow_fallback:
-                            raise GeminiError(502, f"[MODO FIXO GEMINI • {candidate}] Resposta vazia.")
-                        last_err = GeminiError(502, f"[GEMINI • {candidate}] Resposta vazia.")
+                            raise GeminiError(502, f"[MODO FIXO GEMINI • {candidate}] Resposta vazia ou raciocínio interno.")
+                        last_err = GeminiError(502, f"[GEMINI • {candidate}] Resposta vazia ou raciocínio interno.")
                         fallback_attempts += 1
                         continue
 

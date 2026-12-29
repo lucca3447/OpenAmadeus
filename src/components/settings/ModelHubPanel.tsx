@@ -2,13 +2,17 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   FolderOpen,
+  Globe,
   HardDrive,
   Loader2,
   Package,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Wrench,
   XCircle,
@@ -50,6 +54,10 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [mirrorExpanded, setMirrorExpanded] = useState(false);
+  const [mirrorInput, setMirrorInput] = useState('');
+  const [mirrorSaving, setMirrorSaving] = useState(false);
+  const [mirrorError, setMirrorError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const onCatalogUpdatedRef = useRef(onCatalogUpdated);
   onCatalogUpdatedRef.current = onCatalogUpdated;
@@ -82,6 +90,25 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       unsubCatalog();
     };
   }, [loadCatalog]);
+
+  useEffect(() => {
+    setMirrorInput(catalog?.hf_endpoint || '');
+  }, [catalog?.hf_endpoint]);
+
+  const handleSaveMirror = async (nextEndpoint: string | null) => {
+    setMirrorSaving(true);
+    setMirrorError(null);
+    try {
+      const cleaned = nextEndpoint && nextEndpoint.trim() ? nextEndpoint.trim() : null;
+      await modelHubMonitor.updateMirror(cleaned);
+    } catch (err: any) {
+      if (mountedRef.current) {
+        setMirrorError(err?.message || hub.stages.error);
+      }
+    } finally {
+      if (mountedRef.current) setMirrorSaving(false);
+    }
+  };
 
   const handleInstall = async (item: ModelHubItem, repair = false) => {
     setLocalError(null);
@@ -161,6 +188,126 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {catalog && (
+        <div className="border border-zinc-800 bg-zinc-950/90 text-[10px] font-mono">
+          <button
+            type="button"
+            onClick={() => {
+              setMirrorExpanded((v) => !v);
+              setMirrorError(null);
+            }}
+            aria-expanded={mirrorExpanded}
+            className="w-full flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-zinc-300 hover:text-amber-100"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Globe className="w-3 h-3 text-orange-400 shrink-0" />
+              <span className="text-amber-200/90 shrink-0">{hub.mirrorLabel}:</span>
+              <span className="truncate text-zinc-200">
+                {catalog.hf_endpoint_source === 'env_invalid'
+                  ? hub.mirrorEnvInvalidBadge
+                  : catalog.hf_endpoint || hub.mirrorOfficialLabel}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 shrink-0">
+              <span className="px-1.5 py-0.5 border border-emerald-500/40 bg-emerald-950/30 text-emerald-300 inline-flex items-center gap-1 text-[9px]">
+                <ShieldCheck className="w-2.5 h-2.5" />
+                <span>{hub.mirrorShaBadge}</span>
+              </span>
+              {mirrorExpanded ? (
+                <ChevronUp className="w-3 h-3 text-zinc-400" />
+              ) : (
+                <ChevronDown className="w-3 h-3 text-zinc-400" />
+              )}
+            </span>
+          </button>
+
+          {mirrorExpanded && (
+            <div className="px-2.5 pb-2.5 pt-1.5 border-t border-zinc-800/80 space-y-2 font-sans">
+              <p className="text-[10px] text-zinc-400 leading-snug">{hub.mirrorDesc}</p>
+
+              {(catalog.hf_endpoint_source === 'env' || catalog.hf_endpoint_source === 'env_invalid') && (
+                <div className="flex items-start gap-1.5 p-2 border border-amber-500/50 bg-amber-950/30 text-amber-200 text-[10px]">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    {catalog.hf_endpoint_source === 'env_invalid'
+                      ? hub.mirrorEnvInvalidNotice
+                      : hub.mirrorEnvLockedNotice}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                <button
+                  type="button"
+                  disabled={
+                    mirrorSaving ||
+                    catalog.hf_endpoint_source === 'env' ||
+                    catalog.hf_endpoint_source === 'env_invalid'
+                  }
+                  onClick={() => void handleSaveMirror(null)}
+                  className={`px-2 py-1 border text-[10px] transition-colors disabled:opacity-40 ${
+                    !catalog.hf_endpoint && catalog.hf_endpoint_source === 'default'
+                      ? 'border-orange-400 bg-orange-500/20 text-amber-100'
+                      : 'border-zinc-700 bg-black/70 text-zinc-300 hover:border-amber-700'
+                  }`}
+                >
+                  {hub.mirrorPresetOfficial}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    mirrorSaving ||
+                    catalog.hf_endpoint_source === 'env' ||
+                    catalog.hf_endpoint_source === 'env_invalid'
+                  }
+                  onClick={() => void handleSaveMirror('https://hf-mirror.com')}
+                  className={`px-2 py-1 border text-[10px] transition-colors disabled:opacity-40 ${
+                    catalog.hf_endpoint === 'https://hf-mirror.com'
+                      ? 'border-orange-400 bg-orange-500/20 text-amber-100'
+                      : 'border-zinc-700 bg-black/70 text-zinc-300 hover:border-amber-700'
+                  }`}
+                >
+                  {hub.mirrorPresetCn}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 font-mono">
+                <input
+                  type="url"
+                  value={mirrorInput}
+                  disabled={
+                    mirrorSaving ||
+                    catalog.hf_endpoint_source === 'env' ||
+                    catalog.hf_endpoint_source === 'env_invalid'
+                  }
+                  onChange={(e) => setMirrorInput(e.target.value)}
+                  placeholder={hub.mirrorPlaceholder}
+                  className="flex-1 min-w-0 px-2 py-1 bg-black/80 border border-zinc-700 text-[10px] text-amber-100 placeholder:text-zinc-500 focus:outline-none focus:border-orange-400 disabled:opacity-40"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    mirrorSaving ||
+                    catalog.hf_endpoint_source === 'env' ||
+                    catalog.hf_endpoint_source === 'env_invalid'
+                  }
+                  onClick={() => void handleSaveMirror(mirrorInput)}
+                  className="px-2.5 py-1 border border-orange-500/60 bg-orange-500/15 hover:bg-orange-500/25 text-amber-100 text-[10px] font-bold disabled:opacity-40"
+                >
+                  {mirrorSaving ? '...' : hub.mirrorSaveBtn}
+                </button>
+              </div>
+
+              {mirrorError && (
+                <div role="alert" className="text-[10px] text-rose-300 font-mono break-words">
+                  {mirrorError}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

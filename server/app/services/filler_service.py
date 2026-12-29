@@ -47,6 +47,11 @@ FILLER_PHRASES: Dict[str, List[str]] = {
         "えっと、確認するね...",
         "少し待ってて...",
     ],
+    "zh": [
+        "让我查一下...",
+        "嗯，稍等一下...",
+        "等我一秒...",
+    ],
 }
 
 
@@ -54,6 +59,8 @@ def normalize_filler_lang(lang: str) -> str:
     low = (lang or "pt").strip().lower()
     if low.startswith("ja"):
         return "ja"
+    if low.startswith("zh"):
+        return "zh"
     if low.startswith("en"):
         return "en"
     return "pt"

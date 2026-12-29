@@ -52,6 +52,7 @@ RECOMMENDED_KV_CACHE_FLAGS: Tuple[str, ...] = (
     "--kv-unified",
     "--cache-prompt",
     "--cache-reuse",
+    "256",
     "--flash-attn",
     "on",
     "-ctk",
@@ -193,6 +194,7 @@ def build_llamacpp_server_flags(
         "--kv-unified",
         "--cache-prompt",
         "--cache-reuse",
+        "256",
         "--flash-attn",
         "on",
         "-ctk",
@@ -200,6 +202,8 @@ def build_llamacpp_server_flags(
         "-ctv",
         kv_quant,
     ]
+    if vram_tier in ("6gb", "8gb"):
+        flags.extend(["-np", "1"])
     if cpu_vision_active:
         flags.append("--no-mmproj")
     return tuple(flags)
@@ -374,11 +378,48 @@ def evaluate_vram_policy(
         qwen_local_running=qwen_local_running,
     )
     plan = dict(VRAM_TIER_RECOMMENDATIONS.get(vram_tier, VRAM_TIER_RECOMMENDATIONS["cpu_only"]))
-    llamacpp_flags = build_llamacpp_server_flags(
-        local_llm_model,
-        cpu_vision_active=True,
-        vram_tier=vram_tier,
-    )
+    if req_profile == "cloud_cpu" or active_subprofile in ("E0", "E1-B", "E1-C", "E1-D"):
+        llamacpp_flags: Tuple[str, ...] = ()
+        kv_cache_flags: Tuple[str, ...] = ()
+        if active_subprofile == "E1-D":
+            plan = {
+                "llm": ["Cloud LLM (Groq/Gemini/OpenAI)"],
+                "tts": "kokoro_cpu",
+                "continuous_perception": "cpu_0gb_vram",
+                "coexistence": False,
+                "kv_cache_quant": None,
+            }
+        elif active_subprofile == "E1-B":
+            plan = {
+                "llm": ["Cloud LLM (Groq/Gemini/OpenAI)"],
+                "tts": "qwen3_local_gpu",
+                "continuous_perception": "cpu_0gb_vram",
+                "coexistence": False,
+                "kv_cache_quant": None,
+            }
+        elif active_subprofile == "E1-C":
+            plan = {
+                "llm": ["Cloud LLM (Groq/Gemini/OpenAI)", "Local VLM (on-demand)"],
+                "tts": "kokoro_cpu",
+                "continuous_perception": "cpu_0gb_vram",
+                "coexistence": False,
+                "kv_cache_quant": None,
+            }
+        else:
+            plan = {
+                "llm": ["Cloud LLM (Groq/Gemini/OpenAI)", "VisionPsy2-850M (CPU)"],
+                "tts": "kokoro_cpu",
+                "continuous_perception": "cpu_0gb_vram",
+                "coexistence": False,
+                "kv_cache_quant": None,
+            }
+    else:
+        llamacpp_flags = build_llamacpp_server_flags(
+            local_llm_model,
+            cpu_vision_active=True,
+            vram_tier=vram_tier,
+        )
+        kv_cache_flags = RECOMMENDED_KV_CACHE_FLAGS
     check_env = os.environ if env is None else env
     _, raw_warnings = sanitize_llamacpp_env(check_env, local_llm_model)
     llamacpp_warnings = tuple(raw_warnings)
@@ -420,7 +461,7 @@ def evaluate_vram_policy(
             vram_tier=vram_tier,
             continuous_perception_vram_mb=0,
             coexistence_plan=plan,
-            kv_cache_flags=RECOMMENDED_KV_CACHE_FLAGS,
+            kv_cache_flags=kv_cache_flags,
             envelope=envelope,
             active_subprofile=active_subprofile,
             available_subprofiles=subprofiles_copy,
@@ -513,7 +554,7 @@ def evaluate_vram_policy(
         vram_tier=vram_tier,
         continuous_perception_vram_mb=0,
         coexistence_plan=plan,
-        kv_cache_flags=RECOMMENDED_KV_CACHE_FLAGS,
+        kv_cache_flags=kv_cache_flags,
         envelope=envelope,
         active_subprofile=active_subprofile,
         available_subprofiles=subprofiles_copy,

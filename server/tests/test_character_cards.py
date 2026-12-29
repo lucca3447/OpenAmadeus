@@ -480,10 +480,11 @@ class TestCharacterCards(unittest.TestCase):
             self.assertEqual(r_get.status_code, 200, r_get.text)
             doc = r_get.json()
             self.assertIn("systemPrompts", doc)
-            for lang in ("en", "pt", "ja"):
+            for lang in ("en", "pt", "ja", "zh"):
                 self.assertIn(lang, doc["systemPrompts"])
                 self.assertIn("<!--emotion:", doc["systemPrompts"][lang])
             self.assertIn("pt", doc.get("descriptions") or {})
+            self.assertIn("zh", doc.get("descriptions") or {})
             fw = next(e for e in doc.get("lorebook") or [] if "Nakabachi" in e["title"] or "Paterna" in e["title"])
             self.assertEqual(fw.get("cooldownTurns"), 40)
             self.assertEqual(fw.get("minRapportTier"), 3)

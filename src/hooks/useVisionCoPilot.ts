@@ -271,7 +271,9 @@ export function useVisionCoPilot({
                 ? 'Hourly Co-Pilot limit reached'
                 : snap.langOpts.lang === 'ja'
                   ? '1時間の上限に到達しました'
-                  : 'Limite horário do Co-Pilot atingido',
+                  : snap.langOpts.lang === 'zh'
+                    ? '已达到每小时协同上限'
+                    : 'Limite horário do Co-Pilot atingido',
           });
           return;
         }
@@ -290,7 +292,9 @@ export function useVisionCoPilot({
                 ? 'Privacy pause (sensitive window)'
                 : snap.langOpts.lang === 'ja'
                   ? 'プライバシー保護で一時停止中'
-                  : 'Pausa de privacidade (janela sensível)',
+                  : snap.langOpts.lang === 'zh'
+                    ? '隐私保护已暂停（敏感窗口）'
+                    : 'Pausa de privacidade (janela sensível)',
           });
           return;
         }

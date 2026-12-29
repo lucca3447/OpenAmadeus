@@ -702,6 +702,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isBackendOnline) return;
     let active = true;
+    void BackendService.getAffectState(uiLang, activePersonaId).then((next) => {
+      if (active && mountedRef.current && next) setAffectState(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isBackendOnline, uiLang, activePersonaId]);
+
+  useEffect(() => {
+    if (!isBackendOnline) return;
+    let active = true;
     let unsub: (() => void) | null = null;
 
     const connectIfEnabled = (enabled: boolean) => {

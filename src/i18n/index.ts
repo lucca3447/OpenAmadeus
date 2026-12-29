@@ -1,19 +1,22 @@
-import { AppLanguage, Emotion } from '../types/amadeus';
-import { PT_UI_TEXT } from './pt';
-import { EN_UI_TEXT } from './en';
-import { JA_UI_TEXT } from './ja';
+import type { AppLanguage, Emotion } from '../types/amadeus.ts';
+import { PT_UI_TEXT } from './pt.ts';
+import { EN_UI_TEXT } from './en.ts';
+import { JA_UI_TEXT } from './ja.ts';
+import { ZH_UI_TEXT } from './zh.ts';
 
 export function normalizeAppLang(lang?: string): AppLanguage {
   const l = (lang || 'pt').toLowerCase().trim();
   if (l.startsWith('en')) return 'en';
   if (l.startsWith('ja') || l.startsWith('jp')) return 'ja';
+  if (l.startsWith('zh') || l.startsWith('cn')) return 'zh';
   return 'pt';
 }
 
-export function getBcp47Lang(lang?: string): 'pt-BR' | 'en-US' | 'ja-JP' {
+export function getBcp47Lang(lang?: string): 'pt-BR' | 'en-US' | 'ja-JP' | 'zh-CN' {
   const code = normalizeAppLang(lang);
   if (code === 'en') return 'en-US';
   if (code === 'ja') return 'ja-JP';
+  if (code === 'zh') return 'zh-CN';
   return 'pt-BR';
 }
 
@@ -90,12 +93,37 @@ export const EMOTION_LABELS: Record<AppLanguage, Record<Emotion, string>> = {
     puzzled: '困惑',
     desperate: '切迫',
   },
+  zh: {
+    neutral: '平静 / 专注',
+    happy: '开心 / 欢笑',
+    smile: '微笑',
+    wink: '眨眼',
+    annoyed: '恼火 / 烦躁',
+    stern: '严肃 / 坚定',
+    serious: '认真',
+    blushing: '脸红 / 害羞',
+    flustered: '慌乱 / 局促',
+    tsundere: '傲娇 / 嘴硬',
+    thinking: '思考中',
+    analytical: '理性分析',
+    worried: '担忧',
+    sad: '失落 / 忧郁',
+    holding_back_tears: '强忍泪水',
+    surprised: '惊讶',
+    disdain: '无奈 / 嘲讽',
+    smug: '得意 / 自信',
+    look_side: '移开视线',
+    eyes_closed: '闭目沉思',
+    puzzled: '困惑',
+    desperate: '焦急',
+  },
 };
 
 export const UI_TEXT = {
   pt: PT_UI_TEXT,
   en: EN_UI_TEXT,
   ja: JA_UI_TEXT,
+  zh: ZH_UI_TEXT,
 } as const;
 
 export function getUiText(lang?: string) {

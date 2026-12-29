@@ -567,8 +567,9 @@ export function useVision({
       localModel: s.engineMode === 'local' ? s.localModel : undefined,
       dedicatedApiKey: s.engineMode === 'dedicated_cloud' ? s.dedicatedCloudKey.trim() || undefined : undefined,
       redactSecrets: s.redactSecrets,
+      cloudConsentGranted: needsCloudConsent(s) === null,
     };
-  }, []);
+  }, [needsCloudConsent]);
 
   /**
    * Captures live frames (when active & unpaused) + queued attachments for the outgoing turn.
@@ -612,15 +613,21 @@ export function useVision({
 
       const allImages = [...queuedImages, ...liveFrames].slice(0, MAX_PENDING_IMAGES);
       const hasAnyVisual = allImages.length > 0 || queuedText.length > 0;
+      const sidecarScreenActive = !isPaused && screenActive && screenOwner === 'sidecar_native';
+      const sidecarCameraActive = !isPaused && cameraActive && cameraOwner === 'sidecar_local';
+      const anySidecarActive = sidecarScreenActive || sidecarCameraActive;
+      const explicitSidecarCamera =
+        sidecarCameraActive &&
+        (voiceTrigger.wantCamera || (wasArmed && !sidecarScreenActive && !voiceTrigger.wantScreen));
 
-      if (!hasAnyVisual && !snap.activeWindowContextEnabled) {
+      if (!hasAnyVisual && !snap.activeWindowContextEnabled && !anySidecarActive) {
         return { uiAttachments: [] };
       }
 
-      if (hasAnyVisual && needsCloudConsent(snap)) {
+      if ((hasAnyVisual || explicitSidecarCamera) && needsCloudConsent(snap)) {
         setPendingConsent({
           provider: needsCloudConsent(snap)!,
-          actionLabel: allImages[0]?.source || 'file',
+          actionLabel: explicitSidecarCamera ? 'camera' : (allImages[0]?.source || 'file'),
         });
         return { uiAttachments: [], blockedByConsent: true };
       }
@@ -672,7 +679,7 @@ export function useVision({
 
       return {
         visionOpts:
-          imagesPayload.length > 0 || textPayload.length > 0 || activeWindowTitle
+          imagesPayload.length > 0 || textPayload.length > 0 || activeWindowTitle || anySidecarActive
             ? {
                 images: imagesPayload,
                 textAttachments: textPayload,
@@ -687,6 +694,7 @@ export function useVision({
     [
       buildVisionRequestConfig,
       cameraActive,
+      cameraOwner,
       clearPendingAttachments,
       frameSource,
       isPaused,
@@ -694,6 +702,7 @@ export function useVision({
       pendingImages,
       pendingTextFiles,
       screenActive,
+      screenOwner,
     ]
   );
 

@@ -22,10 +22,15 @@ from app.db.hybrid_search import _extract_cjk_terms, _extract_fts_terms
 from app.db.memory_store import memory_store
 from app.schemas.cognitive import DriftAuditResult, SleepTimeConsolidation
 from app.services.affect_engine import apply_consolidation_rapport
-from app.services.llm.background import complete_background, get_active_bg_target_count
+from app.services.llm.background import (
+    complete_background,
+    get_active_bg_target_count,
+    has_cloud_bg_target,
+)
 from app.services.llm.registry import _sanitize_error_message
 from app.services.metrics import metrics_registry
 from app.services.persona_service import load_persona, resolve_persona_id
+from app.services.vram_profile import vram_coordinator
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +41,8 @@ _SYCOPHANCY_RE = re.compile(
     r"(?:\b(?:voc[êe]\s+tem\s+toda\s+raz[ãa]o|concordo\s+plenamente|com\s+certeza\s+absoluta|"
     r"voc[êe]\s+est[áa]\s+sempre\s+cert[oa]|como\s+quiser|pe[çc]o\s+mil\s+desculpas|"
     r"you(?:'re|\s+are)\s+(?:absolutely|completely|totally)\s+right|i\s+completely\s+agree|"
-    r"whatever\s+you\s+say|i\s+am\s+so\s+sorry)\b|おっしゃる通り|完全に同意|仰る通り)",
+    r"whatever\s+you\s+say|i\s+am\s+so\s+sorry)\b|おっしゃる通り|完全に同意|仰る通り|"
+    r"你说得完全对|完全同意|您说得太对了|都听你的|非常抱歉)",
     re.IGNORECASE,
 )
 
@@ -246,6 +252,16 @@ class CognitiveWorker:
     def _is_circuit_open(self) -> bool:
         return time.monotonic() < self._circuit_open_until
 
+    def _should_defer_for_single_slot_local_llm(self, reason: str) -> bool:
+        """Defers non-hangup background LLM jobs while single-slot E1-A local LLM is active (prevents KV eviction & 30s stalls)."""
+        if reason in ("hangup", "shutdown"):
+            return False
+        dec = vram_coordinator.evaluate()
+        if not (dec.local_llm_active and dec.active_subprofile == "E1-A"):
+            return False
+        # Cloud background providers do not contend with the local -np 1 llama-server slot.
+        return not has_cloud_bg_target()
+
     def _circuit_cooldown_remaining_sec(self) -> Optional[float]:
         rem = self._circuit_open_until - time.monotonic()
         return round(rem, 1) if rem > 0 else None
@@ -401,7 +417,10 @@ class CognitiveWorker:
 
         audit_res: Optional[DriftAuditResult] = None
         provider_used = "deterministic_local"
-        should_try_bg = (self._complete_fn is not complete_background) or (get_active_bg_target_count() > 0)
+        should_try_bg = (
+            not self._should_defer_for_single_slot_local_llm("drift_audit")
+            and ((self._complete_fn is not complete_background) or (get_active_bg_target_count() > 0))
+        )
         if should_try_bg and not self._is_circuit_open():
             prompt = _build_drift_audit_prompt(dialogue, pid)
             bg_res = await self._complete_fn(
@@ -493,6 +512,21 @@ class CognitiveWorker:
 
     async def process_session(self, session_id: str, reason: str = "hangup") -> Dict[str, Any]:
         """Runs idempotent sleep-time consolidation for one session without blocking the event loop."""
+        if self._should_defer_for_single_slot_local_llm(reason):
+            self._record_last_outcome(
+                status="deferred",
+                provider="local_e1a_deferred",
+                error_code="single_slot_local_llm_active",
+                error="Deferred while single-slot E1-A local LLM is active; will consolidate when idle or on hangup.",
+            )
+            return self._metrics.record_cognitive_job(
+                {
+                    "session_id": session_id,
+                    "reason": reason,
+                    "status": "deferred",
+                    "provider": "local_e1a_deferred",
+                }
+            )
         if reason != "hangup" and self._is_circuit_open():
             self._record_last_outcome(
                 status="noop",
@@ -776,7 +810,7 @@ class CognitiveWorker:
         )
 
     async def run_idle_sweep_once(self) -> int:
-        if self._is_circuit_open():
+        if self._is_circuit_open() or self._should_defer_for_single_slot_local_llm("idle"):
             return 0
         idle_sec = self._idle_seconds if self._idle_seconds is not None else get_cognitive_idle_sec()
 

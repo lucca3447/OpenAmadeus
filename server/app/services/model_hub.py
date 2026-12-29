@@ -771,19 +771,16 @@ def _resolve_hf_mirror_url(url: str, *, expected_sha256: Optional[str]) -> Tuple
     """Rewrites huggingface.co URLs to optional HF_ENDPOINT mirror ONLY with HTTPS + SSRF + mandatory SHA-256."""
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower().rstrip(".")
-    mirror_raw = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
+    env_mirror = (os.environ.get("HF_ENDPOINT") or "").strip()
+    mirror_raw = env_mirror if env_mirror else (config.get_hf_endpoint() or "")
     if not mirror_raw or host not in ("huggingface.co", "hf.co"):
         return url, None
 
     if not (expected_sha256 or "").strip():
         raise ValueError("HF_ENDPOINT mirror requires a pinned SHA-256 hash (fail-closed ADR-08 policy).")
-    if not mirror_raw.lower().startswith("https://"):
-        raise ValueError("HF_ENDPOINT mirror must use https://.")
-    ok, safe_mirror = validate_ssrf_url(mirror_raw, allow_http_local=False, allow_local_bridge=False)
-    if not ok:
-        raise ValueError(f"HF_ENDPOINT blocked by SSRF policy: {safe_mirror}")
+    safe_mirror = config.validate_hf_mirror_endpoint(mirror_raw)
     mirror_host = (urlparse(safe_mirror).hostname or "").lower().rstrip(".")
-    rewritten = f"{safe_mirror.rstrip('/')}{parsed.path}"
+    rewritten = f"{safe_mirror}{parsed.path}"
     if parsed.query:
         rewritten = f"{rewritten}?{parsed.query}"
     return rewritten, mirror_host
@@ -1178,12 +1175,17 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
                 }
         items.append(entry)
 
+    hf_endpoint, hf_endpoint_source = config.get_hf_endpoint_info()
+
     return {
         "items": items,
         "recommended_voice_tier": recommended_tier,
         "weights_dir": weights_disk,
         "gpu": gpu,
         "uv_available": bool(probe.get("uv_available")),
+        "hf_endpoint": hf_endpoint,
+        "hf_endpoint_source": hf_endpoint_source,
+        "sha256_enforced": True,
     }
 
 
@@ -1581,23 +1583,41 @@ def get_vision_optin_requirements_path() -> Path:
     return config.SERVER_DIR / "requirements-vision-optin.txt"
 
 
-def _load_pinned_optin_packages(manifest_path: Optional[Path] = None) -> Dict[str, str]:
-    """Loads exact opt-in vision package pins from server/requirements-vision-optin.txt (single source of truth for Trivy/Dependabot)."""
-    path = manifest_path or get_vision_optin_requirements_path()
+def get_vision_mediapipe_requirements_path() -> Path:
+    return config.SERVER_DIR / "requirements-vision-mediapipe.txt"
+
+
+def _parse_hash_lockfile_pins(path: Path) -> Dict[str, str]:
+    """Parses exact pkg==ver entries from a --require-hashes lockfile (ignores comments, options, and --hash lines)."""
     pins: Dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
+        line = raw.split("#", 1)[0].strip().rstrip("\\").strip()
         if not line or line.startswith("-"):
             continue
-        if "==" not in line:
+        spec = line.split(";", 1)[0].strip()
+        if "==" not in spec:
             raise ValueError(f"Unpinned entry in {path.name}: {line!r}")
-        pkg_name = line.split("==", 1)[0].strip().lower()
-        pins[pkg_name] = line
+        pkg_name = spec.split("==", 1)[0].strip().lower()
+        pins[pkg_name] = spec
     return pins
 
 
-# Exact pinned versions for runtime opt-in pip packs (installed with --only-binary :all: to block sdist setup.py).
-# shortcut: opt-in vision wheels are pinned by exact version + binary-only; move to --require-hashes lockfile once multi-arch wheel hashes are generated in CI.
+def _load_pinned_optin_packages(manifest_path: Optional[Path] = None) -> Dict[str, str]:
+    """Loads exact opt-in vision package pins from the hash-pinned vision lockfiles (single source of truth for Trivy/Dependabot)."""
+    if manifest_path is not None:
+        return _parse_hash_lockfile_pins(manifest_path)
+    pins = _parse_hash_lockfile_pins(get_vision_optin_requirements_path())
+    pins.update(_parse_hash_lockfile_pins(get_vision_mediapipe_requirements_path()))
+    return pins
+
+
+# Hash-pinned opt-in vision lockfiles (multi-arch Python 3.12 SHA-256 wheels; installed with --require-hashes --no-deps --only-binary :all:).
+_VISION_CORE_PINNED_NAMES: frozenset[str] = frozenset(
+    _parse_hash_lockfile_pins(get_vision_optin_requirements_path()).keys()
+)
+_VISION_MEDIAPIPE_PINNED_NAMES: frozenset[str] = frozenset(
+    _parse_hash_lockfile_pins(get_vision_mediapipe_requirements_path()).keys()
+)
 _PINNED_OPTIN_PACKAGES: Dict[str, str] = _load_pinned_optin_packages()
 
 
@@ -1615,21 +1635,49 @@ def _missing_pip_packages(packages: Tuple[str, ...]) -> Tuple[str, ...]:
 def _install_packages(python_exe: str, packages: Tuple[str, ...], *, no_deps: bool = False) -> None:
     if not packages:
         return
-    resolved_specs = tuple(_PINNED_OPTIN_PACKAGES.get(p.strip().lower(), p) for p in packages)
     uv_bin = find_uv_executable()
     env = _sanitized_subprocess_env()
-    extra_flags = ["--only-binary", ":all:"]
-    if no_deps:
-        extra_flags.append("--no-deps")
-    if uv_bin:
-        cmd = [uv_bin, "pip", "install", "--python", python_exe, *extra_flags, *resolved_specs]
-    else:
-        cmd = [python_exe, "-m", "pip", "install", *extra_flags, *resolved_specs]
 
-    res = subprocess.run(cmd, capture_output=True, text=True, env=env, creationflags=_CREATE_NO_WINDOW)
-    if res.returncode != 0:
-        err_tail = (res.stderr or res.stdout or "").strip()[-400:]
-        raise RuntimeError(f"Failed to install dependencies ({', '.join(resolved_specs)}): {err_tail}")
+    def _run_install(extra_flags: List[str], label: str) -> None:
+        if uv_bin:
+            cmd = [uv_bin, "pip", "install", "--python", python_exe, *extra_flags]
+        else:
+            cmd = [python_exe, "-m", "pip", "install", *extra_flags]
+        res = subprocess.run(cmd, capture_output=True, text=True, env=env, creationflags=_CREATE_NO_WINDOW)
+        if res.returncode != 0:
+            err_tail = (res.stderr or res.stdout or "").strip()[-400:]
+            raise RuntimeError(f"Failed to install dependencies ({label}): {err_tail}")
+
+    vision_core_pkgs: List[str] = []
+    vision_mediapipe_pkgs: List[str] = []
+    other_pkgs: List[str] = []
+    for pkg in packages:
+        base = re.split(r"[=<>!~]", pkg, maxsplit=1)[0].strip().lower()
+        if base in _VISION_MEDIAPIPE_PINNED_NAMES:
+            vision_mediapipe_pkgs.append(pkg)
+        elif base in _VISION_CORE_PINNED_NAMES:
+            vision_core_pkgs.append(pkg)
+        else:
+            other_pkgs.append(pkg)
+
+    if vision_core_pkgs:
+        req_path = get_vision_optin_requirements_path()
+        _run_install(
+            ["--require-hashes", "--no-deps", "--only-binary", ":all:", "-r", str(req_path)],
+            ", ".join(vision_core_pkgs),
+        )
+    if vision_mediapipe_pkgs:
+        mp_path = get_vision_mediapipe_requirements_path()
+        _run_install(
+            ["--require-hashes", "--no-deps", "--only-binary", ":all:", "-r", str(mp_path)],
+            ", ".join(vision_mediapipe_pkgs),
+        )
+    if other_pkgs:
+        extra_flags = ["--only-binary", ":all:"]
+        if no_deps:
+            extra_flags.append("--no-deps")
+        extra_flags.extend(other_pkgs)
+        _run_install(extra_flags, ", ".join(other_pkgs))
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> None:
@@ -2012,6 +2060,8 @@ def _install_qwen_gpu_job(job: HubJob, item: HubCatalogItem, repair: bool = Fals
             dl_env["HF_HOME"] = str(weights_dir / ".hf_cache")
             dl_env.pop("HF_HUB_OFFLINE", None)
             dl_env.pop("TRANSFORMERS_OFFLINE", None)
+            # ADR-08: Qwen HF Hub download relies on remote LFS metadata (not locally pinned SHA-256), so disallow custom mirrors here.
+            dl_env.pop("HF_ENDPOINT", None)
             rc, tail = _run_cancellable_subprocess(
                 [str(venv_py), "-u", "-c", _QWEN_DOWNLOAD_SCRIPT, model_id, str(weights_dir), qwen_revision],
                 env=dl_env,

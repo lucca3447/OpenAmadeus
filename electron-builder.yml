@@ -41,6 +41,7 @@ extraResources:
       - main.py
       - requirements-qwen-gpu.txt
       - requirements-vision-optin.txt
+      - requirements-vision-mediapipe.txt
       - mcp_servers.example.json
       - app/**/*.py
       - personas/*.json
@@ -91,3 +92,9 @@ nsis:
   installerIcon: build-resources/icon.ico
   uninstallerIcon: build-resources/icon.ico
   installerHeaderIcon: build-resources/icon.ico
+
+publish:
+  - provider: github
+    owner: lucca3447
+    repo: OpenAmadeus
+    releaseType: draft

@@ -168,9 +168,11 @@ export class MicCaptureController {
 
     const readyHint = this.sttLang.startsWith('ja')
       ? 'はい、聞いてるよ…'
-      : this.sttLang.startsWith('en')
-        ? `Listening (${ev.rawPhrase || ev.keyword})...`
-        : `Ouvindo você (${ev.rawPhrase || ev.keyword})...`;
+      : this.sttLang.startsWith('zh')
+        ? `正在聆听（${ev.rawPhrase || ev.keyword}）...`
+        : this.sttLang.startsWith('en')
+          ? `Listening (${ev.rawPhrase || ev.keyword})...`
+          : `Ouvindo você (${ev.rawPhrase || ev.keyword})...`;
     this.onInterimCb?.(readyHint);
 
     // If user is already mid-utterance ("Amadeus, what time is it?"), immediately promote buffered
@@ -204,7 +206,13 @@ export class MicCaptureController {
     const prevSpeakerphone = this.speakerphoneMode;
     if (config.lang) {
       const l = config.lang.toLowerCase();
-      this.sttLang = l.startsWith('ja') ? 'ja-JP' : l.startsWith('en') ? 'en-US' : 'pt-BR';
+      this.sttLang = l.startsWith('ja')
+        ? 'ja-JP'
+        : l.startsWith('zh')
+          ? 'zh-CN'
+          : l.startsWith('en')
+            ? 'en-US'
+            : 'pt-BR';
       if (this.recognition) {
         this.recognition.lang = this.sttLang;
       }
@@ -316,9 +324,11 @@ export class MicCaptureController {
     if (!hit.matched) {
       const standbyHint = this.sttLang.startsWith('ja')
         ? `待機中 (「${this.wakeWordPhrases[0]}」と呼んでください)`
-        : this.sttLang.startsWith('en')
-          ? `Wake word standby (say "${this.wakeWordPhrases[0]}")`
-          : `Standby: diga "${this.wakeWordPhrases[0]}"...`;
+        : this.sttLang.startsWith('zh')
+          ? `待机中（请说出“${this.wakeWordPhrases[0]}”）`
+          : this.sttLang.startsWith('en')
+            ? `Wake word standby (say "${this.wakeWordPhrases[0]}")`
+            : `Standby: diga "${this.wakeWordPhrases[0]}"...`;
       this.onInterimCb?.(standbyHint);
       window.setTimeout(() => this.onInterimCb?.(''), 1400);
       return;
@@ -330,9 +340,11 @@ export class MicCaptureController {
     } else {
       const readyHint = this.sttLang.startsWith('ja')
         ? 'はい、聞いてるよ…'
-        : this.sttLang.startsWith('en')
-          ? 'Listening...'
-          : 'Ouvindo você...';
+        : this.sttLang.startsWith('zh')
+          ? '在听，请说…'
+          : this.sttLang.startsWith('en')
+            ? 'Listening...'
+            : 'Ouvindo você...';
       this.onInterimCb?.(readyHint);
       window.setTimeout(() => this.onInterimCb?.(''), 1800);
     }
@@ -633,9 +645,11 @@ export class MicCaptureController {
     const interimLabel =
       whisperLang === 'ja'
         ? '音声を文字起こし中 (Whisper Local)...'
-        : whisperLang === 'en'
-          ? 'Transcribing speech (Local Whisper)...'
-          : 'Transcrevendo fala (Whisper Local)...';
+        : whisperLang === 'zh'
+          ? '正在转写语音 (本地 Whisper)...'
+          : whisperLang === 'en'
+            ? 'Transcribing speech (Local Whisper)...'
+            : 'Transcrevendo fala (Whisper Local)...';
     this.onInterimCb?.(interimLabel);
     try {
       const tStt0 = performance.now();
@@ -670,7 +684,13 @@ export class MicCaptureController {
 
   private async transcribeWithGroq(audioBlob: Blob): Promise<void> {
     const key = this.getEffectiveGroqKey();
-    const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+    const whisperLang = this.sttLang.startsWith('ja')
+      ? 'ja'
+      : this.sttLang.startsWith('zh')
+        ? 'zh'
+        : this.sttLang.startsWith('en')
+          ? 'en'
+          : 'pt';
     const useLocal = this.localSttAvailable && (this.preferLocalStt || !key);
 
     if (useLocal) {
@@ -689,9 +709,11 @@ export class MicCaptureController {
     const groqLabel =
       whisperLang === 'ja'
         ? '音声を文字起こし中 (Whisper Turbo)...'
-        : whisperLang === 'en'
-          ? 'Transcribing speech (Whisper Turbo)...'
-          : 'Transcrevendo fala (Whisper Turbo)...';
+        : whisperLang === 'zh'
+          ? '正在转写语音 (Whisper Turbo)...'
+          : whisperLang === 'en'
+            ? 'Transcribing speech (Whisper Turbo)...'
+            : 'Transcrevendo fala (Whisper Turbo)...';
     this.onInterimCb?.(groqLabel);
     let failoverToLocal = false;
     try {
@@ -702,8 +724,10 @@ export class MicCaptureController {
           : 'webm';
       const domainPrompt =
         whisperLang === 'ja'
-          ? 'Amadeus, 牧瀬紅莉栖, Steins;Gate, Silero VAD, ChromaDB, OBS, Discord, VS Code, Ollama.'
-          : 'Amadeus, Makise Kurisu, Steins;Gate, Silero VAD, ChromaDB, OBS, Discord, CapCut, VS Code, Ollama.';
+          ? 'Amadeus, 牧瀬紅莉栖, Steins;Gate, Silero VAD, sqlite-vec, OBS, Discord, VS Code, Ollama.'
+          : whisperLang === 'zh'
+            ? 'Amadeus, OpenAmadeus, 牧濑红莉栖, 命运石之门, Steins;Gate, Silero VAD, Kokoro, sqlite-vec, VS Code, Ollama.'
+            : 'Amadeus, Makise Kurisu, Steins;Gate, Silero VAD, sqlite-vec, OBS, Discord, CapCut, VS Code, Ollama.';
       const formData = new FormData();
       formData.append('file', audioBlob, `speech.${ext}`);
       formData.append('model', 'whisper-large-v3-turbo');
@@ -838,7 +862,13 @@ export class MicCaptureController {
           sampleCount,
         })
       ) {
-        const whisperLang = this.sttLang.startsWith('ja') ? 'ja' : this.sttLang.startsWith('en') ? 'en' : 'pt';
+        const whisperLang = this.sttLang.startsWith('ja')
+          ? 'ja'
+          : this.sttLang.startsWith('zh')
+            ? 'zh'
+            : this.sttLang.startsWith('en')
+              ? 'en'
+              : 'pt';
         if (canCommitWs && this.duplexBridge) {
           const seq = activeDuplexSeq;
           const wakeGated = this.isWakeWordGatedNow();
@@ -1025,9 +1055,11 @@ export class MicCaptureController {
             if (this.usingGroqRecorder) {
               const capLabel = this.sttLang.startsWith('ja')
                 ? '音声を収音中...'
-                : this.sttLang.startsWith('en')
-                  ? 'Listening to your voice...'
-                  : 'Captando sua fala...';
+                : this.sttLang.startsWith('zh')
+                  ? '正在收音...'
+                  : this.sttLang.startsWith('en')
+                    ? 'Listening to your voice...'
+                    : 'Captando sua fala...';
               this.onInterimCb?.(capLabel);
             }
           }

@@ -84,6 +84,7 @@ class VisionRequestConfig(BaseModel):
     localModel: Optional[str] = Field(default=None, max_length=128)
     dedicatedApiKey: Optional[str] = Field(default=None, max_length=256)
     redactSecrets: bool = True
+    cloudConsentGranted: Optional[bool] = None
 
 
 ReasoningLevel = Literal["auto", "off", "low", "medium", "high"]

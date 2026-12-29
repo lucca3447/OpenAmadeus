@@ -567,12 +567,17 @@ async def complete_chat(
                 timeout_sec=req_timeout,
                 base_url=target.base_url if target is not None else None,
             )
-            raw_reply = (raw_reply or "").strip()
-            if not raw_reply:
+            raw_reply = strip_thinking_tags(raw_reply if isinstance(raw_reply, str) else "")
+            if silent_no_comment and is_no_comment_reply(raw_reply):
+                clear_model_cooldown(candidate_model)
+                model_cache[cache_fp] = candidate_model
+                llm_ms = (time.perf_counter() - t0) * 1000.0
+                return "[NO_COMMENT]", candidate_model, candidate_model, fallback_attempts, llm_ms
+            if not raw_reply or is_scratchpad_or_reasoning(raw_reply):
                 if not allow_fallback:
-                    raise GeminiError(502, f"[MODO FIXO GEMINI • {candidate_model}] Resposta vazia.")
+                    raise GeminiError(502, f"[MODO FIXO GEMINI • {candidate_model}] Resposta vazia ou raciocínio interno sem diálogo.")
                 mark_model_cooldown(candidate_model)
-                last_err = GeminiError(502, f"[GEMINI • {candidate_model}] Resposta vazia.")
+                last_err = GeminiError(502, f"[GEMINI • {candidate_model}] Resposta vazia ou raciocínio interno.")
                 fallback_attempts += 1
                 _hop(f"{candidate_model}:empty")
                 continue

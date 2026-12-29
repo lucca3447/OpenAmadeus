@@ -1,4 +1,4 @@
-"""Trilingual (PT / EN / JA) HITL tool approval prompt & resolution copy builders."""
+"""Multilingual (PT / EN / JA / ZH) HITL tool approval prompt & resolution copy builders."""
 
 import re
 from typing import Any, Dict, List, Tuple
@@ -27,7 +27,9 @@ def _describe_open_media_target(args: Dict[str, Any], lang: str = "pt") -> Tuple
     url = str(args.get("url") or "").strip()
     raw_src = str(args.get("source") or "").strip().lower()
     src_key = raw_src if raw_src in _SOURCE_LABELS else detect_media_source(url)
-    platform = _SOURCE_LABELS.get(src_key) or ("navegador" if lang == "pt" else ("ブラウザ" if lang == "ja" else "browser"))
+    platform = _SOURCE_LABELS.get(src_key) or (
+        "navegador" if lang == "pt" else ("ブラウザ" if lang == "ja" else ("浏览器" if lang == "zh" else "browser"))
+    )
     return title, platform
 
 
@@ -42,6 +44,8 @@ def _describe_approval_action(record: Dict[str, Any], lang: str = "pt") -> str:
             return f'the note "{clean_fn}"'
         if lc == "ja":
             return f'ノート「{clean_fn}」'
+        if lc == "zh":
+            return f'笔记“{clean_fn}”'
         return f'a nota "{clean_fn}"'
     if mcp_name == "open_media_url":
         title, platform = _describe_open_media_target(args, lc)
@@ -50,16 +54,20 @@ def _describe_approval_action(record: Dict[str, Any], lang: str = "pt") -> str:
                 return f'"{title}" on {platform}'
             if lc == "ja":
                 return f'{platform}の「{title}」'
+            if lc == "zh":
+                return f'{platform} 上的“{title}”'
             return f'"{title}" no {platform}'
         if lc == "en":
             return f"the {platform} link"
         if lc == "ja":
             return f"{platform}のリンク"
+        if lc == "zh":
+            return f"{platform} 链接"
         return f"o link do {platform}"
     human = mcp_name.replace("_", " ").strip()
     if human:
         return human
-    return {"en": "this action", "ja": "この操作"}.get(lc, "esta ação")
+    return {"en": "this action", "ja": "この操作", "zh": "此操作"}.get(lc, "esta ação")
 
 
 def build_approval_prompt_reply(
@@ -82,6 +90,8 @@ def build_approval_prompt_reply(
                 text = f'I have the note "{clean_fn}" ready to save — please confirm below before I write it.'
             elif lc == "ja":
                 text = ja_text
+            elif lc == "zh":
+                text = f'我已准备好保存笔记“{clean_fn}”，写入前请先在下方确认。'
             else:
                 text = f'Preparei a nota "{clean_fn}" para gravação, mas preciso da sua confirmação aqui embaixo antes de salvar.'
         elif mcp_name == "open_media_url":
@@ -94,6 +104,9 @@ def build_approval_prompt_reply(
                 text = f"I found {target} — confirm below if you want me to open it in your browser."
             elif lc == "ja":
                 text = ja_text
+            elif lc == "zh":
+                target = f'{platform} 上的“{title}”' if title else f"这个 {platform} 链接"
+                text = f"我找到了{target}——如果要我在浏览器中打开，请在下方确认。"
             else:
                 target = f'"{title}" no {platform}' if title else f"esse link no {platform}"
                 text = f"Encontrei {target} — confirme aqui embaixo se quiser que eu abra no navegador."
@@ -105,6 +118,8 @@ def build_approval_prompt_reply(
                 text = f"I need your confirmation below before I run {desc}."
             elif lc == "ja":
                 text = ja_text
+            elif lc == "zh":
+                text = f"执行“{desc}”之前，请先在下方确认。"
             else:
                 text = f"Preciso da sua confirmação aqui embaixo antes de executar {desc}."
     else:
@@ -115,6 +130,9 @@ def build_approval_prompt_reply(
             text = f"I prepared these actions ({descs}), and I need your confirmation below before running them."
         elif lc == "ja":
             text = ja_text
+        elif lc == "zh":
+            descs_zh = "、".join(_describe_approval_action(a, "zh") for a in pending_approvals)
+            text = f"我准备了以下操作（{descs_zh}），执行前请先在下方确认。"
         else:
             text = f"Separei essas ações ({descs}) e preciso da sua confirmação aqui embaixo antes de executar."
 
@@ -156,6 +174,13 @@ def build_approval_resolution_reply(
                 msg = "Understood — I cancelled the operation and didn't change anything."
         elif lc == "ja":
             msg = ja_msg
+        elif lc == "zh":
+            if is_note:
+                msg = f'好的，已取消保存笔记“{clean_fn}”，未做任何修改。'
+            elif is_media:
+                msg = "好的，暂不打开该链接。"
+            else:
+                msg = "好的，已取消该操作，未做任何修改。"
         else:
             if is_note:
                 msg = f'Certo, cancelei a gravação da nota "{clean_fn}" — nada foi alterado.'
@@ -183,6 +208,14 @@ def build_approval_resolution_reply(
                 msg = f"Done — {desc_en} completed successfully."
         elif lc == "ja":
             msg = ja_msg
+        elif lc == "zh":
+            desc_zh = _describe_approval_action(record, "zh")
+            if is_note:
+                msg = f'完成，已帮你保存笔记“{clean_fn}”。'
+            elif is_media:
+                msg = f'好了，已在浏览器中打开“{media_title}”。' if media_title else "好了，已在浏览器中打开该链接。"
+            else:
+                msg = f"完成，已成功执行{desc_zh}。"
         else:
             desc_pt = _describe_approval_action(record, "pt")
             if is_note:
@@ -210,6 +243,14 @@ def build_approval_resolution_reply(
             msg = f"I tried to run {desc_en}, but an error occurred."
     elif lc == "ja":
         msg = ja_msg
+    elif lc == "zh":
+        desc_zh = _describe_approval_action(record, "zh")
+        if is_note:
+            msg = f'尝试保存笔记“{clean_fn}”时发生了错误。'
+        elif is_media:
+            msg = f'尝试打开“{media_title}”失败，无法在浏览器中启动。' if media_title else "无法在浏览器中打开该链接。"
+        else:
+            msg = f"尝试执行{desc_zh}时发生了错误。"
     else:
         desc_pt = _describe_approval_action(record, "pt")
         if is_note:

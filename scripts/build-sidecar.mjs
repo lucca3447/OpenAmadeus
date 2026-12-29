@@ -45,27 +45,40 @@ function runOrThrow(cmd, args, opts = {}) {
   return res;
 }
 
+function makeCleanPythonEnv() {
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.VIRTUAL_ENV;
+  delete cleanEnv.CONDA_PREFIX;
+  delete cleanEnv.PYTHONPATH;
+  delete cleanEnv.PYTHONHOME;
+  cleanEnv.PYTHONDONTWRITEBYTECODE = '1';
+  return cleanEnv;
+}
+
 function findOrInstallStandalonePython() {
   const override = (process.env.AMADEUS_STANDALONE_PYTHON_DIR || '').trim();
   if (override && fs.existsSync(path.join(override, 'python.exe'))) {
     return override;
   }
 
-  let res = spawnSync('uv', ['python', 'find', '--managed-python', PYTHON_VERSION], {
+  const cleanEnv = makeCleanPythonEnv();
+  const findArgs = ['python', 'find', '--managed-python', '--no-project', '--system', PYTHON_VERSION];
+  let res = spawnSync('uv', findArgs, {
     cwd: REPO_ROOT,
     encoding: 'utf8',
+    env: cleanEnv,
   });
 
   if (res.status !== 0 || !res.stdout?.trim()) {
     console.log(`[build-sidecar] Installing managed standalone CPython ${PYTHON_VERSION} via uv...`);
-    runOrThrow('uv', ['python', 'install', PYTHON_VERSION]);
-    res = runOrThrow('uv', ['python', 'find', '--managed-python', PYTHON_VERSION], { capture: true });
+    runOrThrow('uv', ['python', 'install', PYTHON_VERSION], { env: cleanEnv });
+    res = runOrThrow('uv', findArgs, { capture: true, env: cleanEnv });
   }
 
   const pyExe = res.stdout.trim().split(/\r?\n/)[0].trim();
   const pyDir = path.dirname(pyExe);
-  if (!fs.existsSync(path.join(pyDir, 'python.exe'))) {
-    throw new Error(`Standalone Python directory invalid: ${pyDir}`);
+  if (!fs.existsSync(path.join(pyDir, 'python.exe')) || !fs.existsSync(path.join(pyDir, 'Lib', 'os.py'))) {
+    throw new Error(`Standalone Python directory invalid (expected CPython root with Lib/os.py): ${pyDir}`);
   }
   return pyDir;
 }
@@ -246,10 +259,7 @@ function main() {
   rmIfExists(path.join(STAGE_PYTHON_DIR, 'Lib', 'EXTERNALLY-MANAGED'));
 
   console.log(`[build-sidecar] Installing desktop requirements via uv...`);
-  const cleanEnv = { ...process.env };
-  delete cleanEnv.PYTHONPATH;
-  delete cleanEnv.PYTHONHOME;
-  cleanEnv.PYTHONDONTWRITEBYTECODE = '1';
+  const cleanEnv = makeCleanPythonEnv();
 
   runOrThrow(
     'uv',

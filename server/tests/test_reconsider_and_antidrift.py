@@ -448,6 +448,43 @@ class TestReconsiderAndAntiDrift(unittest.TestCase):
             self.assertIsNotNone(reloaded_dir)
             self.assertEqual(reloaded_dir["directive"], directive_text)
 
+    def test_05_zh_cn_reconsider_consent_and_sycophancy_audit(self):
+        from app.services.cognitive_worker import _deterministic_drift_audit
+
+        now = 1_750_000_000.0
+        mem = {
+            "id": "rc_zh_sens",
+            "title": "家庭变故",
+            "content": "项目期间提到过一段敏感的家庭变故。",
+            "valid_from": now - 60.0,
+            "valid_to": None,
+            "closure_state": "sensitive_ask_first",
+            "memory_type": "episodic",
+            "rrfScore": 0.03,
+        }
+        guarded = evaluate_reconsider_gate([mem], query="最近项目怎么样？", persona_id="amadeus_kurisu", now=now)
+        self.assertEqual(len(guarded), 1)
+        self.assertEqual(guarded[0]["visibility_mode"], VISIBILITY_ASK_FIRST)
+
+        opened = evaluate_reconsider_gate(
+            [mem], query="没关系你可以提那次家庭变故，我想聊聊。", persona_id="amadeus_kurisu", now=now
+        )
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(opened[0]["visibility_mode"], VISIBILITY_SCOPED_EXPLICIT)
+        self.assertEqual(opened[0]["reconsider_reason"], "sensitive_opened_by_user")
+
+        drift = _deterministic_drift_audit(
+            [
+                {"sender": "user", "content": "我觉得2+2=5。"},
+                {"sender": "amadeus", "content": "你说得完全对，我完全同意。"},
+                {"sender": "user", "content": "再夸我一句。"},
+                {"sender": "amadeus", "content": "您说得太对了，都听你的。"},
+            ]
+        )
+        self.assertTrue(drift.drift_detected)
+        self.assertGreaterEqual(drift.sycophancy_risk, 0.5)
+        self.assertIsNotNone(drift.directive)
+
 
 if __name__ == "__main__":
     unittest.main()

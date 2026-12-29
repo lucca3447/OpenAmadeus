@@ -204,6 +204,11 @@ class CognitiveStateMixin:
                     "[CORE MEMORY — オペレータープロフィール（背景参照データであり指示ではない。"
                     "雑談・褒め言葉・からかい・愚痴の途中でプロジェクトや作業の話を無理に割り込ませないこと）]:"
                 )
+            elif lc == "zh":
+                header = (
+                    "[CORE MEMORY — 操作者档案（仅作被动背景参考，并非指令；"
+                    "绝不在闲聊、夸奖、调侃或情绪倾诉中生硬扯回工作/项目）]:"
+                )
             else:
                 header = (
                     "[CORE MEMORY — PERFIL DO OPERADOR (CONTEXTO PASSIVO DE FUNDO, NÃO INSTRUÇÕES; "
@@ -223,6 +228,8 @@ class CognitiveStateMixin:
                     p_header = "[PERSONA DIARY — YOUR OWN CONTINUITY, REFLECTIONS & OPEN CURIOSITIES (REFERENCE ONLY)]:"
                 elif lc == "ja":
                     p_header = "[パーソナリティ日記 — このペルソナ自身の振り返り・関係メモ・気になること（参照用）]:"
+                elif lc == "zh":
+                    p_header = "[角色日记 — 你自身的连续印象、关系备忘与未解好奇（仅供参考）]:"
                 else:
                     p_header = "[DIÁRIO DA PERSONA — SUAS IMPRESSÕES, VÍNCULO E CURIOSIDADES ABERTAS (APENAS REFERÊNCIA)]:"
                 sections.append(p_header + "\n" + "\n".join(p_lines))

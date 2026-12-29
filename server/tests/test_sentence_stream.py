@@ -394,6 +394,59 @@ class TestSentenceStream(unittest.TestCase):
         self.assertNotIn("sorri", parsed)
         self.assertNotIn("sighs", parsed)
 
+    def test_gemini_plain_native_and_malformed_thoughts_isolated(self):
+        from app.services.emotion_service import parse_tags
+
+        cases = [
+            (
+                ["tho", "ught\nThe user greeted me. I should respond warmly.\n<!--emotion:smile--> Oi! Tudo bem?"],
+                ["Oi! Tudo bem?"],
+                "Oi! Tudo bem?",
+            ),
+            (
+                ["**Thinking Process:**\n\n1. Analyze input.\n2. Respond as Kurisu.\n\n<!--emotion:analytical--> Isso faz sentido."],
+                ["Isso faz sentido."],
+                "Isso faz sentido.",
+            ),
+            (
+                ["<|channel>thought\nThe user asked a question.\n<channel|><!--emotion:thinking--> Interessante."],
+                ["Interessante."],
+                "Interessante.",
+            ),
+            (
+                ["[SUBTEXTO INTERNO]: Ele parece cansado, vou pegar leve.\n<!--emotion:worried--> Você dormiu bem hoje?"],
+                ["Você dormiu bem hoje?"],
+                "Você dormiu bem hoje?",
+            ),
+            (
+                ["<internal>Ok, vou responder rápido.\n<!--emotion:wink--> Pois é, né?"],
+                ["Pois é, né?"],
+                "Pois é, né?",
+            ),
+            (
+                ["Preciso responder como Kurisu de forma natural.</thought><!--emotion:neutral--> Certo, vamos lá."],
+                ["Certo, vamos lá."],
+                "Certo, vamos lá.",
+            ),
+            # Fallback on flush when model omits <!--emotion:...--> after plain-text thought + blank line
+            (
+                ["thought\n1. Analyze request.\n\nCerto, entendi o que você quer."],
+                ["Certo, entendi o que você quer."],
+                "Certo, entendi o que você quer.",
+            ),
+        ]
+        for chunks, expected_sents, expected_clean in cases:
+            ev, _ = run(chunks)
+            self.assertEqual(sentences(ev), expected_sents, msg=f"stream failed for {chunks!r}")
+            self.assertTrue(any(k == "thought" for k, _ in ev), msg=f"expected thought event for {chunks!r}")
+            clean, _, _ = parse_tags("".join(chunks))
+            self.assertEqual(clean, expected_clean, msg=f"parse_tags failed for {chunks!r}")
+
+        # Mid-turn literal word "Pensamento:" after dialogue has started must NOT be stripped
+        ev_mid, _ = run(["<!--emotion:neutral--> Isso é um exemplo.\nPensamento: não é bloco interno."])
+        joined_mid = " ".join(sentences(ev_mid))
+        self.assertIn("Pensamento: não é bloco interno.", joined_mid)
+
 
 if __name__ == "__main__":
     unittest.main()

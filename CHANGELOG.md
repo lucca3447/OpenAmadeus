@@ -2,6 +2,30 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.9.1] - 2026-12-28
+
+### Added
+- **Simplified Chinese (`zh-CN`) Beta Pack:** Full Simplified Chinese UI (`src/i18n/zh.ts` with parity verification in `i18n.check.ts`), native Chinese persona prompts/language profiles loaded directly from disk (zero DB migration), multilingual backend support across memory/ALMA/ZifaMem/Reconsider/HITL copy, hybrid `zh-CN` subtitles + canonical JA Qwen3-TTS audio routing, and [README.zh-CN.md](README.zh-CN.md).
+- **Bitemporal Memory Export (`MEMORY.md`, Obsidian `.zip` Vault & Anki `.tsv`):** Added `GET /api/memories/export` supporting Markdown (`MEMORY.md`), persona-isolated Obsidian vault `.zip` (individual notes + `INDEX.md` + cross-persona SQL edge isolation), Anki `.tsv` (closed facts excluded), and JSON, with an `include_history` toggle in Memory Inspector.
+- **VRAM Sub-Profile UX (`E0` / `E1-A`–`E1-D`) & 3-Layer `HF_ENDPOINT` Mirror Support:** Added human-readable VRAM policy guidance and collapsible manual overrides in `CortexTab`, `activeSubprofile` telemetry in `/api/health`, and fail-closed `HF_ENDPOINT` mirror validation across write, read (`env_invalid` surfacing), and SHA-256-enforced Model Hub downloads (ADR-08).
+- **Desktop Distribution (`electron-updater` Opt-In & Hardened Winget Workflow):** Added opt-in `electron-updater` (`autoDownload=false`, `autoInstallOnAppQuit=false`) with automatic fallback to the GitHub Release page + `SHA256SUMS.txt` when pre-SignPath signature checks fail, plus an isolated SHA-40-pinned `.github/workflows/winget.yml` workflow.
+- **SignPath Compliance Docs & Offline Benchmark/Eval Gates:** Added [CODE_SIGNING.md](CODE_SIGNING.md) and [PRIVACY.md](PRIVACY.md), expanded `server/scripts/benchmark_amadeus.py` and `run_evals.py` with isolated offline RAG, 25k-node CSR/PPR, `DuplexTurn Nano`, `/api/voice/ws` duplex, and `--hardware-gate {t1,t2,t5,t6}` hardware validation suites (validated on RTX 3050 6 GB).
+
+### Changed
+- **Hardware Calibration & UX/UI Polish:** Deferred background `cognitive_worker` consolidation during single-slot `E1-A` (`-np 1`) sessions without cloud targets, added `--cache-reuse 256` and `-np 1` to `6gb`/`8gb` KV-cache flags, added `task.n_tokens`/`cached n_tokens` parsing and Windows dGPU LUID filtering in benchmark probes, and unified `sqlite-vec` terminology across UI and tests.
+- **Release Version Sync:** Aligned `package.json`, `package-lock.json`, `server/pyproject.toml`, `APP_VERSION` (`server/app/core/config.py`), `server/app/services/turn_detector.py`, `electron/preload.ts`, `README.md`, `README.zh-CN.md`, and `server/README.md` to `0.9.1`.
+
+### Fixed
+- **Thought/Scratchpad Isolation:** Stripped and isolated Gemini/Gemma native, malformed, orphan-closing, and plain-text thought preambles across streaming and non-streaming paths (`sentence_stream.py`, `emotion_service.py`, `gemini.py`, `providers.py`, `codecs.py`, `frontendParsers.ts`), sending `includeThoughts: false` when reasoning is `off` with HTTP 400 downgrade fallback.
+- **On-Demand Camera Capture & Visual Inspection:** Enabled on-demand 640×480 RAM JPEG capture without active preview, added face-absence hysteresis, enforced backend cloud consent with short digest TTL in `inspect_tool.py`/`world_state.py`, and fixed VLM tuple unpacking/default model handling.
+- **Windows SMTC Media Sensor & Loopback CSRF Guard:** Stabilized Windows SMTC detection with UTF-8 PowerShell execution, multi-session scanning, and transient timeout grace (`media_sensor.py`), and tightened loopback CSRF checks in `server/main.py` (`test_csrf_guard.py`).
+
+### Security
+- **Multi-Arch Hash-Pinned Vision Opt-In Lockfiles:** Replaced bare version pins with multi-arch Python 3.12 SHA-256 lockfiles (`server/requirements-vision-optin.in` → `server/requirements-vision-optin.txt` constrained to `server/requirements-desktop.txt` for zero ABI/version drift, plus isolated `server/requirements-vision-mediapipe.txt` for `mediapipe==1.5.0` due to its `flatbuffers~=25.9` / `opencv-contrib-python` conflict), enforced by `model_hub.py` via `--require-hashes --no-deps --only-binary :all:` without altering non-vision installs, and packaged via `electron-builder.yml`.
+- **Documented Supply-Chain Carry-Overs:**
+  - `pillow==13.0.0` (`CVE-2026-137940`, MEDIUM ~5.7 in unused `PIL.ImageMath`, Dependabot #40): `pillow==13.1.0` is not yet published on PyPI as of `2026-12-28` (expected ~`2027-01-02`); carried over to a post-release patch / `v0.9.5` without adding an unnecessary `.trivyignore` entry (outside the `HIGH,CRITICAL` Trivy gate).
+  - `transformers==5.15.1` in `server/requirements-qwen-gpu.txt` (`CVE-2026-145808` / `GHSA-p9cj-vqc4-6qf6`, `.trivyignore` `exp:2027-03-01`): `faster-qwen3-tts==0.5.4` / `qwen-tts-hf==0.1.1.post1` have no upstream release compatible with `transformers>=5.25.0` (`MimiConfig.rope_theta`); carried over to `v0.9.5` (the vulnerable `transformers serve` CLI path is unused).
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

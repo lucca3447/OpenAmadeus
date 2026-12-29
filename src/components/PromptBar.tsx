@@ -202,15 +202,19 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 >
                   {(() => {
                     const list = modelOptions && modelOptions.length > 0 ? modelOptions : MODEL_OPTIONS;
+                    const formatLabel = (opt: ModelOption) => {
+                      const base = opt.id === 'offline' ? t.providerOffline : opt.label;
+                      return 'isDecommissioned' in opt && opt.isDecommissioned
+                        ? `${t.modelDecommissionedBadge} ${base}`
+                        : base;
+                    };
                     const groupNames = Array.from(
                       new Set(list.map((m) => m.connectionLabel).filter(Boolean))
                     ) as string[];
                     if (groupNames.length <= 1) {
                       return list.map((opt) => (
                         <option key={`${opt.connectionId || ''}:${opt.id}`} value={opt.id}>
-                          {'isDecommissioned' in opt && opt.isDecommissioned
-                            ? `${t.modelDecommissionedBadge} ${opt.label}`
-                            : opt.label}
+                          {formatLabel(opt)}
                         </option>
                       ));
                     }
@@ -220,7 +224,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                           .filter((m) => m.connectionLabel === group)
                           .map((opt) => (
                             <option key={`${opt.connectionId || ''}:${opt.id}`} value={opt.id}>
-                              {opt.label}
+                              {formatLabel(opt)}
                             </option>
                           ))}
                       </optgroup>
@@ -229,7 +233,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                       .filter((m) => !m.connectionLabel)
                       .map((opt) => (
                         <option key={opt.id} value={opt.id}>
-                          {opt.label}
+                          {formatLabel(opt)}
                         </option>
                       ));
                     return [...grouped, ...ungrouped];
@@ -425,7 +429,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   className="h-8 px-2.5 sm:px-3 rounded-full bg-gradient-to-b from-rose-900/80 to-black border border-rose-500/60 text-rose-200 hover:text-white hover:border-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.3)] transition-all flex items-center gap-1.5"
                 >
                   <PhoneOff className="w-3.5 h-3.5 text-rose-400" />
-                  <span className="hidden sm:inline engraved-serif text-[11px] font-bold tracking-widest">CANCEL</span>
+                  <span className="hidden sm:inline engraved-serif text-[11px] font-bold tracking-widest">{t.endCallBtn}</span>
                 </button>
               )}
             </div>

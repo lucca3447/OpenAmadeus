@@ -255,6 +255,35 @@ class TestLLMProvidersAndVision(unittest.IsolatedAsyncioTestCase):
         finally:
             clear_gemini_model_cache()
 
+    async def test_gemini_complete_chat_strips_thoughts_and_falls_back_on_scratchpad(self):
+        from unittest.mock import AsyncMock, patch
+        from app.services.llm.gemini import clear_gemini_model_cache
+        from app.services.llm.providers import complete_chat
+
+        clear_gemini_model_cache()
+        cache = {}
+        side_effects = [
+            ("thought\nThe user asked a question. I need to respond as Makise Kurisu.", []),
+            ("thought\nQuick check.\n<!--emotion:smile--> Resposta limpa do candidato 2.", []),
+        ]
+        async with httpx.AsyncClient() as client:
+            with patch("app.services.llm.providers.gemini_complete_turn", new=AsyncMock(side_effect=side_effects)):
+                raw_reply, used, _sel, fallbacks, _ms = await complete_chat(
+                    client,
+                    "gemini",
+                    "AIza_test_key_strip",
+                    "sys",
+                    [],
+                    "oi",
+                    ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
+                    True,
+                    cache,
+                )
+        self.assertEqual(used, "gemini-2.5-flash-lite")
+        self.assertEqual(fallbacks, 1)
+        self.assertIn("Resposta limpa do candidato 2.", raw_reply)
+        self.assertNotIn("Quick check", raw_reply)
+
 
 if __name__ == "__main__":
     unittest.main()

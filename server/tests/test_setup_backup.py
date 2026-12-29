@@ -299,6 +299,42 @@ class TestBackupRestoreAndEndpoints(unittest.TestCase):
                 self.assertEqual(restore_res.json()["status"], "ok")
                 self.assertIn("amadeus.db", restore_res.json()["restored"])
 
+    def test_restore_strips_unsafe_hf_endpoint_and_keeps_valid_weights_dir(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = Path(tmp)
+            db_path, cfg_path, _store = self._create_sample_env(tmp_path)
+            safe_weights = tmp_path / "safe_weights"
+            safe_weights.mkdir(parents=True, exist_ok=True)
+
+            with patch.object(config, "DATA_DIR", tmp_path), \
+                 patch.object(config, "SQLITE_PATH", db_path), \
+                 patch.object(config, "STORAGE_CONFIG_PATH", cfg_path):
+                # Backup with valid weights_dir + unsafe http hf_endpoint -> strips hf_endpoint, keeps weights_dir
+                buf_bad = io.BytesIO()
+                with zipfile.ZipFile(buf_bad, "w") as zf:
+                    zf.write(db_path, arcname="amadeus.db")
+                    zf.writestr(
+                        "storage_config.json",
+                        json.dumps({"weights_dir": str(safe_weights), "hf_endpoint": "http://127.0.0.1:8080"}),
+                    )
+                out_bad = setup_ep._restore_backup_zip_bytes(buf_bad.getvalue(), store=None)
+                self.assertIn("storage_config.json", out_bad["restored"])
+                saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["weights_dir"], str(safe_weights.resolve()))
+                self.assertNotIn("hf_endpoint", saved)
+
+                # Backup with valid https hf_endpoint -> normalized and preserved
+                buf_ok = io.BytesIO()
+                with zipfile.ZipFile(buf_ok, "w") as zf:
+                    zf.write(db_path, arcname="amadeus.db")
+                    zf.writestr(
+                        "storage_config.json",
+                        json.dumps({"weights_dir": str(safe_weights), "hf_endpoint": "https://hf-mirror.com/"}),
+                    )
+                setup_ep._restore_backup_zip_bytes(buf_ok.getvalue(), store=None)
+                saved_ok = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_ok["hf_endpoint"], "https://hf-mirror.com")
+
 
 if __name__ == "__main__":
     unittest.main()

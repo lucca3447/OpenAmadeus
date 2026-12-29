@@ -8,15 +8,30 @@ from typing import Any, AsyncGenerator, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 
+from app.core import config
 from app.services import model_hub
 
 router = APIRouter()
 
 
+class HubMirrorUpdateRequest(BaseModel):
+    hfEndpoint: Optional[str] = None
+
+
 @router.get("/voice/hub/catalog")
 async def get_voice_hub_catalog(force: bool = Query(default=False)) -> Dict[str, Any]:
     return await asyncio.to_thread(model_hub.get_hub_catalog, force)
+
+
+@router.put("/voice/hub/mirror")
+async def update_voice_hub_mirror(req: HubMirrorUpdateRequest) -> Dict[str, Any]:
+    try:
+        await asyncio.to_thread(config.set_hf_endpoint, req.hfEndpoint)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await asyncio.to_thread(model_hub.get_hub_catalog, False)
 
 
 @router.post("/voice/hub/install/{item_id}")

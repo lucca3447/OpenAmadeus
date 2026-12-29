@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import httpx
 
 from app.schemas.tools import ToolSpec
+from app.services.emotion_service import strip_thinking_tags
 from app.services.llm.codecs import gemini_complete_turn, openai_complete_turn
 from app.services.llm.targets import ProviderTarget, build_cloud_target, build_local_target
 from app.services.vision.native_capture import native_screen_capture
@@ -48,6 +49,7 @@ class TurnVisualContext:
     auto_offload_local_vision: Optional[bool] = None
     screen_enabled_override: Optional[bool] = None
     camera_enabled_override: Optional[bool] = None
+    cloud_consent_granted: Optional[bool] = None
     lang: str = "pt"
 
 
@@ -82,6 +84,7 @@ def build_turn_visual_context(
         dedicated_api_key=str(getattr(vcfg, "dedicatedApiKey", "") or "").strip() if vcfg else "",
         vram_profile=getattr(lcfg, "vramProfile", None) if lcfg else None,
         auto_offload_local_vision=getattr(lcfg, "autoOffloadLocalVision", None) if lcfg else None,
+        cloud_consent_granted=getattr(vcfg, "cloudConsentGranted", None) if vcfg else None,
         lang=str(getattr(req, "lang", "pt") or "pt").strip().lower()[:2],
     )
 
@@ -147,7 +150,7 @@ async def _synthesize_frame_with_vlm(
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=6.0)) as client:
             if target.codec == "gemini":
-                model = target.pinned_model or "gemini-2.5-flash"
+                model = target.default_model or "gemini-2.5-flash"
                 contents = [
                     {
                         "role": "user",
@@ -160,18 +163,22 @@ async def _synthesize_frame_with_vlm(
                         ],
                     }
                 ]
-                res = await gemini_complete_turn(
+                raw_text, _ = await gemini_complete_turn(
                     client,
-                    target,
+                    target.api_key,
                     model,
                     "You are a concise visual perception sensor.",
                     contents,
                     temperature=0.2,
-                    max_output_tokens=180,
+                    max_output_tokens=256,
+                    enable_reasoning=False,
+                    reasoning_level="off",
+                    provider=target.provider or "gemini",
+                    base_url=target.base_url,
                 )
-                text = str(res.text or "").strip()
+                text = strip_thinking_tags(raw_text or "").strip()
             else:
-                model = target.pinned_model or "gpt-4o-mini"
+                model = target.default_model or "gpt-4o-mini"
                 detail = "high" if resolution == "high" else "auto"
                 messages = [
                     {"role": "system", "content": "You are a concise visual perception sensor."},
@@ -186,15 +193,17 @@ async def _synthesize_frame_with_vlm(
                         ],
                     },
                 ]
-                res = await openai_complete_turn(
+                raw_text, _ = await openai_complete_turn(
                     client,
                     target,
                     model,
                     messages,
                     temperature=0.2,
-                    max_output_tokens=180,
+                    max_tokens=256,
+                    enable_reasoning=False,
+                    reasoning_level="off",
                 )
-                text = str(res.text or "").strip()
+                text = strip_thinking_tags(raw_text or "").strip()
         if not text:
             return None
         clean, _ = redact_secrets(text)
@@ -339,17 +348,22 @@ async def handle_inspect_visual_now(arguments: Dict[str, Any]) -> Dict[str, Any]
     if cam_jpeg:
         target, vlm_route = _resolve_inspect_vlm_target(ctx)
         if target is not None:
-            vlm_digest = (
-                await _synthesize_frame_with_vlm(
-                    target,
-                    cam_jpeg,
-                    channel="camera",
-                    focus=focus,
-                    resolution=resolution,
-                    lang=ctx.lang if ctx else "pt",
+            if (not target.is_local) and not (ctx is not None and ctx.cloud_consent_granted is True):
+                vlm_route = "telemetry_only:cloud_consent_required"
+            else:
+                vlm_digest = (
+                    await _synthesize_frame_with_vlm(
+                        target,
+                        cam_jpeg,
+                        channel="camera",
+                        focus=focus,
+                        resolution=resolution,
+                        lang=ctx.lang if ctx else "pt",
+                    )
+                    or ""
                 )
-                or ""
-            )
+                if vlm_digest:
+                    world_state_buffer.record_camera_digest(sid, vlm_digest)
 
     summary = (
         f"[camera:{resolution}:{vlm_route}] presence={cam_tel.get('presence')} "

@@ -4,26 +4,28 @@
 OpenAmadeus Companion — Unified Latency & Functioning Benchmark Suite
 =====================================================================
 Modes:
-  --offline : Deterministic local suite (zero API cost). Tests /api/health,
-              ChromaDB RAG latency & hit rate, offline /api/chat & /api/chat/stream,
-              trilingual/canonical JP SentenceStream integrity, and /api/metrics.
+  --offline : Deterministic local suite (zero API cost). Tests /api/health
+              (sqlite-vec vectorCount & VRAM hardware envelope), isolated RAG
+              latency & hit rate (with explicit memory_type), CSR/PPR 25k-node
+              latency, DuplexTurn Nano CPU ONNX latency, /api/voice/ws loopback
+              handshake + PCM + barge_in, VRAM E0/E1-A..D envelope policies,
+              offline /api/chat & /api/chat/stream, SentenceStream, and /api/metrics.
   --live    : End-to-end live benchmark against a running backend (or --in-process ASGI)
-              plus optional remote/local Qwen3-TTS worker (--qwen-url). Measures:
-              - Cold vs. Warm LLM latency breakdown (RAG, Model Discovery, Fallbacks,
-                TTFT, 1st Sentence, Total) across PT/EN/JA + canonicalVoice
-              - TTS streaming & WAV latency (Ping, Handshake, TTFB/TTFA, Total, Speed x)
-                and DSP acoustic anomalies (active speech, gaps, F0 pitch, tail RMS)
-              - Barge-in / mid-stream abort resilience
-              - Exports JSON + Markdown reports to server/data/benchmarks/
+              plus optional remote/local Qwen3-TTS worker (--qwen-url), GPU memory
+              snapshot delta (Dedicated/Shared), and llama-server KV-cache log audit.
 """
 import argparse
 from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
     try:
@@ -40,9 +42,15 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import httpx
+import numpy as np
 from app.services.metrics import percentile
 from compare_local_remote import evaluate_single_result, get_audio_info
 
+GOLDEN_DATASET_PATH = SERVER_DIR / "evals" / "golden_dataset.json"
+KURISU_PERSONA_PATH = SERVER_DIR / "personas" / "kurisu.json"
+_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+# Fallback probes if golden_dataset.json is unavailable
 RAG_PROBES = [
     ("Como funciona a sua pesquisa de digitalizar memórias no Amadeus?", "mem_01"),
     ("Como é trabalhar com a Maho Hiyajo e o Professor Leskinen?", "mem_02"),
@@ -51,6 +59,17 @@ RAG_PROBES = [
     ("O que é o computador retrô IBN 5100?", "mem_19"),
     ("O que é o fenômeno Reading Steiner?", "mem_20"),
 ]
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+_CACHE_N_RE = re.compile(r'"?cache_n"?\s*[:=]\s*(\d+)', re.IGNORECASE)
+_PROMPT_N_RE = re.compile(r'"?prompt_n"?\s*[:=]\s*(\d+)', re.IGNORECASE)
+_KV_REUSED_RE = re.compile(r"kv\s+cache\s+reused\s+(\d+)\s+tokens?", re.IGNORECASE)
+_N_PAST_RE = re.compile(r"\bn_past\s*=\s*(\d+)", re.IGNORECASE)
+_N_EVAL_RE = re.compile(r"\bn_eval\s*=\s*(\d+)", re.IGNORECASE)
+_TASK_NEW_PROMPT_RE = re.compile(r"\btask\s+(\d+)\s*\|\s*new\s+prompt\b.*?\btask\.n_tokens\s*=\s*(\d+)", re.IGNORECASE)
+_TASK_CACHED_N_RE = re.compile(r"\btask\s+(\d+)\s*\|\s*cached\s+n_tokens\s*=\s*(\d+)", re.IGNORECASE)
+
+T1_SHARED_GPU_JITTER_TOLERANCE_MB = 2.0
 
 LIVE_LLM_TURNS = [
     {"label": "1_cold_pt", "lang": "pt", "canonical": False, "message": "Kurisu, explique em duas frases curtas o que é o sistema Amadeus."},
@@ -166,12 +185,585 @@ def _cleanup_sessions(memory_store: Any, created_ids: List[str]) -> None:
         conn.commit()
 
 
-def run_offline_suite(runs: int = 3) -> Dict[str, Any]:
+def _probe_windows_shared_gpu_mb() -> Optional[float]:
+    """Best-effort WDDM Shared GPU Memory reading for the discrete GPU LUID (Dedicated Usage > 0)."""
+    if sys.platform != "win32":
+        return None
+    ps_cmd = (
+        "$ded = (Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples; "
+        "$shr = (Get-Counter '\\GPU Adapter Memory(*)\\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples; "
+        "if (-not $shr) { exit 0 }; "
+        "$best = $ded | Where-Object { $_.CookedValue -gt 0 } | Sort-Object CookedValue -Descending | Select-Object -First 1; "
+        "if ($best) { "
+        "  $m = $shr | Where-Object { $_.InstanceName -eq $best.InstanceName } | Select-Object -First 1; "
+        "  if ($m) { Write-Output $m.CookedValue; exit 0 } "
+        "}; "
+        "($shr | Measure-Object -Property CookedValue -Sum).Sum"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        raw = (res.stdout or "").strip()
+        if res.returncode == 0 and raw:
+            return round(float(raw) / (1024.0 * 1024.0), 1)
+    except Exception:
+        pass
+    return None
+
+
+def probe_gpu_memory_snapshot(*, include_shared: bool = True) -> Dict[str, Any]:
+    """Captures dedicated VRAM via nvidia-smi and optional Windows WDDM Shared GPU Memory."""
+    snap: Dict[str, Any] = {
+        "available": False,
+        "name": None,
+        "vram_total_mb": None,
+        "vram_used_mb": None,
+        "vram_free_mb": None,
+        "gpu_util_pct": None,
+        "driver_version": None,
+        "shared_gpu_mb": _probe_windows_shared_gpu_mb() if include_shared else None,
+    }
+    if not shutil.which("nvidia-smi"):
+        return snap
+    try:
+        res = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,driver_version",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            first_line = res.stdout.strip().splitlines()[0]
+            parts = [p.strip() for p in first_line.split(",")]
+            if len(parts) >= 6:
+                snap["available"] = True
+                snap["name"] = parts[0]
+                snap["vram_total_mb"] = int(float(parts[1]))
+                snap["vram_used_mb"] = int(float(parts[2]))
+                snap["vram_free_mb"] = int(float(parts[3]))
+                try:
+                    snap["gpu_util_pct"] = int(float(parts[4]))
+                except ValueError:
+                    snap["gpu_util_pct"] = None
+                snap["driver_version"] = parts[5]
+    except Exception:
+        pass
+    return snap
+
+
+def compute_gpu_memory_delta(
+    before: Optional[Dict[str, Any]],
+    after: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Computes Dedicated VRAM and Shared GPU Memory deltas between two snapshots."""
+    b = before or {}
+    a = after or {}
+    ded_delta: Optional[int] = None
+    if isinstance(b.get("vram_used_mb"), (int, float)) and isinstance(a.get("vram_used_mb"), (int, float)):
+        ded_delta = int(a["vram_used_mb"]) - int(b["vram_used_mb"])
+    shared_delta: Optional[float] = None
+    if isinstance(b.get("shared_gpu_mb"), (int, float)) and isinstance(a.get("shared_gpu_mb"), (int, float)):
+        shared_delta = round(float(a["shared_gpu_mb"]) - float(b["shared_gpu_mb"]), 1)
+    return {
+        "available": bool(b.get("available") or a.get("available")),
+        "gpu_name": a.get("name") or b.get("name"),
+        "before_used_mb": b.get("vram_used_mb"),
+        "after_used_mb": a.get("vram_used_mb"),
+        "dedicated_vram_delta_mb": ded_delta,
+        "before_shared_mb": b.get("shared_gpu_mb"),
+        "after_shared_mb": a.get("shared_gpu_mb"),
+        "shared_gpu_delta_mb": shared_delta,
+    }
+
+
+def parse_llamacpp_log(log_text: str) -> Dict[str, Any]:
+    """Audits llama-server logs for strict KV reprocess warnings and prefix reuse (legacy + llama-server 1.1.1-dev)."""
+    from app.services.vram_profile import detect_llamacpp_kv_reprocess
+
+    clean_text = _ANSI_ESCAPE_RE.sub("", log_text or "")
+    lines = clean_text.splitlines()
+    reprocess_lines: List[str] = []
+    total_cached = 0
+    total_prompt = 0
+    turns_with_stats = 0
+
+    # Track llama-server 1.1.1-dev per-task lines (first cached n_tokens per task = pre-turn cache hit)
+    task_order: List[str] = []
+    task_total_tokens: Dict[str, int] = {}
+    task_first_cached: Dict[str, int] = {}
+
+    for line in lines:
+        if detect_llamacpp_kv_reprocess(line):
+            reprocess_lines.append(line.strip()[:200])
+
+        m_new = _TASK_NEW_PROMPT_RE.search(line)
+        if m_new:
+            tid, ntok = m_new.group(1), int(m_new.group(2))
+            if tid not in task_total_tokens:
+                task_order.append(tid)
+            task_total_tokens[tid] = ntok
+            continue
+
+        m_tcached = _TASK_CACHED_N_RE.search(line)
+        if m_tcached:
+            tid, ctok = m_tcached.group(1), int(m_tcached.group(2))
+            if tid not in task_first_cached:
+                task_first_cached[tid] = ctok
+            continue
+
+        m_cache = _CACHE_N_RE.search(line)
+        m_prompt = _PROMPT_N_RE.search(line)
+        if m_cache and m_prompt:
+            c_val = int(m_cache.group(1))
+            p_val = int(m_prompt.group(1))
+            if c_val + p_val > 0:
+                total_cached += c_val
+                total_prompt += p_val
+                turns_with_stats += 1
+            continue
+
+        m_past = _N_PAST_RE.search(line)
+        m_eval = _N_EVAL_RE.search(line)
+        if m_past and m_eval:
+            c_val = int(m_past.group(1))
+            p_val = int(m_eval.group(1))
+            if c_val + p_val > 0:
+                total_cached += c_val
+                total_prompt += p_val
+                turns_with_stats += 1
+            continue
+
+        m_reused = _KV_REUSED_RE.search(line)
+        if m_reused:
+            total_cached += int(m_reused.group(1))
+            turns_with_stats += 1
+
+    zone1_prefix_reuse_ratio: Optional[float] = None
+    zone1_baseline_tokens: Optional[int] = None
+
+    # Prefer per-task llama-server 1.1.1-dev stats when present (they capture every turn accurately).
+    task_pairs = [
+        (task_first_cached[tid], task_total_tokens[tid])
+        for tid in task_order
+        if tid in task_first_cached and task_total_tokens[tid] > 0
+    ]
+    if task_pairs:
+        # Skip initial cold turn when multiple tasks exist
+        warm_pairs = task_pairs[1:] if len(task_pairs) > 1 else task_pairs
+        total_cached = sum(c for c, _t in warm_pairs)
+        total_prompt = sum(max(0, t - c) for c, t in warm_pairs)
+        turns_with_stats = len(warm_pairs)
+
+        # Zone 1 static prefix baseline: first warm cached prefix (or max if first warm was evicted)
+        warm_cached_nonzero = [c for c, _t in warm_pairs if c > 0]
+        if warm_cached_nonzero:
+            # First warm turn with meaningful prefix establishes Zone 1 size; fallback to median
+            baseline = warm_cached_nonzero[0]
+            if baseline < 64 and len(warm_cached_nonzero) > 1:
+                baseline = sorted(warm_cached_nonzero)[len(warm_cached_nonzero) // 2]
+            if baseline > 0:
+                zone1_baseline_tokens = baseline
+                z1_ratios = [
+                    min(c, min(baseline, t)) / float(min(baseline, t))
+                    for c, t in warm_pairs
+                    if min(baseline, t) > 0
+                ]
+                if z1_ratios:
+                    zone1_prefix_reuse_ratio = round(sum(z1_ratios) / float(len(z1_ratios)), 4)
+
+    denom = total_cached + total_prompt
+    prefix_reuse_ratio: Optional[float] = None
+    if denom > 0 and total_prompt > 0:
+        prefix_reuse_ratio = round(total_cached / float(denom), 4)
+    elif total_cached > 0 and total_prompt == 0 and turns_with_stats > 0:
+        prefix_reuse_ratio = 1.0
+
+    effective_reuse = zone1_prefix_reuse_ratio if zone1_prefix_reuse_ratio is not None else prefix_reuse_ratio
+    kv_reprocess_count = len(reprocess_lines)
+    passed = kv_reprocess_count == 0 and (effective_reuse is None or effective_reuse >= 0.95)
+    return {
+        "pass": passed,
+        "kv_reprocess_count": kv_reprocess_count,
+        "reprocess_samples": reprocess_lines[:5],
+        "turns_with_kv_stats": turns_with_stats,
+        "total_cached_tokens": total_cached,
+        "total_prompt_tokens": total_prompt,
+        "prefix_reuse_ratio": prefix_reuse_ratio,
+        "zone1_prefix_reuse_ratio": zone1_prefix_reuse_ratio,
+        "zone1_baseline_tokens": zone1_baseline_tokens,
+    }
+
+
+def evaluate_hardware_gate(
+    gate: str,
+    *,
+    checks: Dict[str, Any],
+    gpu_delta: Optional[Dict[str, Any]] = None,
+    llamacpp_audit: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Evaluates optional T1/T2/T5/T6 hardware gate summaries from benchmark artifacts."""
+    g = (gate or "").strip().lower()
+    if g == "t1":
+        delta = gpu_delta or {}
+        shared_delta = delta.get("shared_gpu_delta_mb")
+        vram_ok = bool((checks.get("vram_envelopes") or {}).get("pass", True))
+        shared_ok = shared_delta is None or shared_delta <= T1_SHARED_GPU_JITTER_TOLERANCE_MB
+        return {
+            "gate": "t1",
+            "pass": vram_ok and shared_ok,
+            "gpu_delta": delta,
+            "shared_gpu_zero_growth": shared_ok,
+            "shared_gpu_jitter_tolerance_mb": T1_SHARED_GPU_JITTER_TOLERANCE_MB,
+            "vram_envelopes_pass": vram_ok,
+        }
+    if g == "t2":
+        ws_ok = bool((checks.get("voice_ws_duplex") or {}).get("pass", False))
+        barge_live = checks.get("barge_in_abort")
+        live_ok = True if barge_live is None else bool(barge_live.get("pass"))
+        return {
+            "gate": "t2",
+            "pass": ws_ok and live_ok,
+            "voice_ws_duplex_pass": ws_ok,
+            "barge_in_abort_pass": None if barge_live is None else bool(barge_live.get("pass")),
+        }
+    if g == "t5":
+        ppr = checks.get("csr_ppr_ms") or {}
+        rag = checks.get("rag") or {}
+        ppr_ok = bool(ppr.get("pass", False))
+        rag_ok = bool(rag.get("pass", False))
+        return {
+            "gate": "t5",
+            "pass": ppr_ok and rag_ok,
+            "csr_ppr_p95_ms": (ppr.get("latency_ms") or {}).get("p95"),
+            "rag_hit_rate": rag.get("hit_rate"),
+        }
+    if g == "t6":
+        if llamacpp_audit is None:
+            return {
+                "gate": "t6",
+                "pass": True,
+                "skipped": True,
+                "reason": "no_llamacpp_log_provided",
+            }
+        return {
+            "gate": "t6",
+            "pass": bool(llamacpp_audit.get("pass")),
+            "skipped": False,
+            **llamacpp_audit,
+        }
+    return {"gate": g, "pass": False, "error": f"unknown_gate:{g}"}
+
+
+def _bench_isolated_rag(embedding_fn: Any, warmup_ms: float) -> Dict[str, Any]:
+    """Runs RAG probes against an isolated temp MemoryStore seeded with explicit memory_type."""
+    from app.core.config import MEMORY_MAX_DISTANCE
+    from app.db.memory_store import MemoryStore
+
+    with tempfile.TemporaryDirectory(prefix="amadeus_bench_rag_", ignore_cleanup_errors=True) as tmp_dir:
+        store = MemoryStore(
+            sqlite_path=Path(tmp_dir) / "bench_rag.db",
+            chroma_dir=None,
+            embedding_fn=embedding_fn,
+        )
+        kurisu_data = json.loads(KURISU_PERSONA_PATH.read_text(encoding="utf-8"))
+        store.seed_canonical_memories(kurisu_data["memories"])
+
+        probes: List[Tuple[str, str]] = []
+        if GOLDEN_DATASET_PATH.is_file():
+            dataset = json.loads(GOLDEN_DATASET_PATH.read_text(encoding="utf-8"))
+            learned_id_map: Dict[str, str] = {}
+            for item in dataset.get("seeded_learned_memories", []):
+                saved = store.add_memory(
+                    category=item.get("category", "user"),
+                    title=item["title"],
+                    content=item["content"],
+                    emotional_weight=item.get("emotional_weight", "Factual"),
+                    source="learned",
+                    memory_type=item.get("memory_type", "semantic"),
+                )
+                learned_id_map[item["key"]] = saved["id"]
+            for case in dataset.get("rag_positive", []):
+                exp_id = learned_id_map.get(case["expected_id"], case["expected_id"])
+                probes.append((case["query"], exp_id))
+        else:
+            probes = list(RAG_PROBES)
+
+        store._embed_cache.clear()
+        cold_query_ms: List[float] = []
+        hits = 0
+        for query, expected_id in probes:
+            t0 = time.perf_counter()
+            matches = store.search_memories(
+                query, max_kurisu=2, max_learned=2, max_distance=MEMORY_MAX_DISTANCE
+            )
+            cold_query_ms.append((time.perf_counter() - t0) * 1000.0)
+            if matches and matches[0]["id"] == expected_id:
+                hits += 1
+
+        cached_ms: List[float] = []
+        for query, _expected_id in probes:
+            t0 = time.perf_counter()
+            store.search_memories(
+                query, max_kurisu=2, max_learned=2, max_distance=MEMORY_MAX_DISTANCE
+            )
+            cached_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        n_probes = max(1, len(probes))
+        return {
+            "pass": hits >= max(1, n_probes - 1),
+            "isolated": True,
+            "probes_count": len(probes),
+            "top1_hits": f"{hits}/{len(probes)}",
+            "hit_rate": round(hits / n_probes, 3),
+            "onnx_warmup_ms": warmup_ms,
+            "rag_cold_query_ms": _summary_stats(cold_query_ms),
+            "rag_cached_ms": _summary_stats(cached_ms),
+            "latency_ms": _summary_stats(cold_query_ms),
+        }
+
+
+def _bench_csr_ppr(
+    *,
+    num_nodes: int = 25_000,
+    runs: int = 10,
+    p95_budget_ms: float = 25.0,
+) -> Dict[str, Any]:
+    """Benchmarks in-memory CSR Personalized PageRank latency and probability mass conservation."""
+    from app.core.config import PPR_DAMPING, PPR_ITERATIONS
+    from app.db.memory_graph import build_csr_snapshot_from_edges
+
+    n_nodes = max(100, int(num_nodes))
+    n_edges = n_nodes * 3
+    rng = np.random.default_rng(42)
+    node_ids = [f"m_{i}" for i in range(n_nodes)]
+    active_src = rng.integers(0, max(1, int(n_nodes * 0.9)), size=n_edges)
+    dst = rng.integers(0, n_nodes, size=n_edges)
+    edges = [(node_ids[int(s)], node_ids[int(d)], 1.0) for s, d in zip(active_src, dst) if s != d]
+
+    t_build = time.perf_counter()
+    snap = build_csr_snapshot_from_edges(node_ids, edges, persona_key="bench_csr")
+    build_ms = round((time.perf_counter() - t_build) * 1000.0, 1)
+
+    full_scores = snap.personalized_pagerank(
+        {"m_0": 0.7, "m_1": 0.3},
+        damping=PPR_DAMPING,
+        iterations=PPR_ITERATIONS,
+        top_k=n_nodes,
+    )
+    mass_sum = round(float(sum(full_scores.values())), 4)
+    mass_ok = abs(mass_sum - 1.0) <= 0.02
+
+    # Warmup + timed runs
+    snap.personalized_pagerank({"m_0": 0.6, "m_10": 0.4}, damping=PPR_DAMPING, iterations=PPR_ITERATIONS, top_k=12)
+    lat_ms: List[float] = []
+    n_iters = max(5, int(runs))
+    for i in range(n_iters):
+        seeds = {f"m_{i % n_nodes}": 0.6, f"m_{(i + 17) % n_nodes}": 0.4}
+        t0 = time.perf_counter()
+        res = snap.personalized_pagerank(seeds, damping=PPR_DAMPING, iterations=PPR_ITERATIONS, top_k=12)
+        lat_ms.append((time.perf_counter() - t0) * 1000.0)
+        if not res:
+            mass_ok = False
+
+    stats = _summary_stats(lat_ms)
+    p95 = stats.get("p95")
+    passed = mass_ok and (p95 is not None and p95 < p95_budget_ms)
+    return {
+        "pass": passed,
+        "num_nodes": n_nodes,
+        "num_edges": len(edges),
+        "build_ms": build_ms,
+        "mass_sum": mass_sum,
+        "p95_budget_ms": p95_budget_ms,
+        "latency_ms": stats,
+    }
+
+
+def _bench_duplex_turn_nano(*, runs: int = 3) -> Dict[str, Any]:
+    """Benchmarks CPU INT8 SmartTurnDetector / DuplexTurn Nano latency (or deterministic skip)."""
+    from app.services.turn_detector import SAMPLE_RATE, smart_turn_detector
+
+    if not smart_turn_detector.is_model_ready():
+        return {
+            "pass": True,
+            "skipped": True,
+            "reason": "duplex_turn_model_not_downloaded",
+            "backend": smart_turn_detector.active_backend_name(),
+            "latency_ms": None,
+        }
+
+    # Deterministic 1.5s synthetic 16 kHz speech-like envelope with trailing silence
+    t_speech = np.linspace(0.0, 1.0, SAMPLE_RATE, dtype=np.float32)
+    speech = (0.35 * np.sin(2.0 * np.pi * 220.0 * t_speech)).astype(np.float32)
+    tail_silence = np.zeros(SAMPLE_RATE // 2, dtype=np.float32)
+    wav = np.concatenate([speech, tail_silence])
+
+    # Warmup
+    warm = smart_turn_detector.predict(wav)
+    lat_ms: List[float] = []
+    last_pred = warm
+    for _ in range(max(3, runs)):
+        pred = smart_turn_detector.predict(wav)
+        lat_ms.append(float(pred.latency_ms))
+        last_pred = pred
+
+    ok_backend = last_pred.backend in ("duplex_turn_nano_onnx", "smart_turn_onnx")
+    ok_prob = 0.0 <= float(last_pred.probability) <= 1.0
+    return {
+        "pass": ok_backend and ok_prob,
+        "skipped": False,
+        "backend": last_pred.backend,
+        "probability": last_pred.probability,
+        "complete": last_pred.complete,
+        "latency_ms": _summary_stats(lat_ms),
+    }
+
+
+def _bench_voice_ws_duplex(app: Any) -> Dict[str, Any]:
+    """Exercises /api/voice/ws loopback handshake, PCM16LE frame, and barge_in cancellation."""
+    from fastapi.testclient import TestClient
+    from app.services.vision.world_state import world_state_buffer
+
+    pcm = (np.sin(np.linspace(0, 60, 8000)) * 8000).astype("<i2").tobytes()  # 500 ms @ 16 kHz (16,000 B)
+    world_state_buffer.clear()
+    t_total0 = time.perf_counter()
+    handshake_ms: Optional[float] = None
+    barge_in_ms: Optional[float] = None
+    cfg_ok = False
+    busy_after_pcm = False
+    barge_ok = False
+    released_after_barge = False
+    err_msg: Optional[str] = None
+
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000)) as ws_client:
+            with ws_client.websocket_connect("/api/voice/ws") as ws:
+                t_hs = time.perf_counter()
+                ws.send_json({"type": "session.config", "sessionId": "bench_ws_duplex", "lang": "pt"})
+                cfg = ws.receive_json()
+                handshake_ms = round((time.perf_counter() - t_hs) * 1000.0, 2)
+                cfg_ok = cfg.get("type") == "session.configured"
+
+                ws.send_json({"type": "vad.speech", "turnSeq": 1})
+                ws.send_bytes(pcm)
+                busy_after_pcm = world_state_buffer.is_voice_busy()
+
+                t_bi = time.perf_counter()
+                ws.send_json({"type": "barge_in", "turnSeq": 1})
+                ack = ws.receive_json()
+                barge_in_ms = round((time.perf_counter() - t_bi) * 1000.0, 2)
+                barge_ok = ack.get("type") in ("turn.cancelled", "turn.truncated") and bool(ack.get("ok"))
+                released_after_barge = not world_state_buffer.is_voice_busy()
+    except Exception as exc:
+        err_msg = str(exc)[:200]
+    finally:
+        # Guarantee voice_busy never leaks even on mid-flight failure
+        world_state_buffer.clear()
+
+    total_ms = round((time.perf_counter() - t_total0) * 1000.0, 2)
+    passed = cfg_ok and busy_after_pcm and barge_ok and released_after_barge and err_msg is None
+    return {
+        "pass": passed,
+        "handshake_ms": handshake_ms,
+        "barge_in_ms": barge_in_ms,
+        "total_ms": total_ms,
+        "busy_after_pcm": busy_after_pcm,
+        "released_after_barge": released_after_barge,
+        "error": err_msg,
+    }
+
+
+def _bench_vram_envelopes() -> Dict[str, Any]:
+    """Validates E0/E1-A..D VRAM policies, 6 GB reserves, Qwen3.5 CUDA graph guard, and KV reprocess detection."""
+    from app.services.vram_profile import (
+        ANTI_SYSMEM_MARGIN_MB,
+        DESKTOP_VRM_RESERVE_MB,
+        ENVELOPE_SUBPROFILES,
+        build_llamacpp_server_flags,
+        detect_llamacpp_kv_reprocess,
+        evaluate_vram_policy,
+        sanitize_llamacpp_env,
+    )
+
+    reserves_ok = (
+        DESKTOP_VRM_RESERVE_MB == 973
+        and ANTI_SYSMEM_MARGIN_MB == 666
+        and all(
+            ENVELOPE_SUBPROFILES[k]["desktop_reserve_mb"] == DESKTOP_VRM_RESERVE_MB
+            and ENVELOPE_SUBPROFILES[k]["expected_free_margin_mb"] >= ANTI_SYSMEM_MARGIN_MB
+            for k in ("E1-A", "E1-B", "E1-C", "E1-D")
+        )
+    )
+
+    gpu_6gb = {"available": True, "name": "RTX 3050 6GB", "vram_total_mb": 6144, "vram_free_mb": 5100}
+    d_e0 = evaluate_vram_policy(profile="e0", gpu=gpu_6gb, local_llm_active=False)
+    d_e1a = evaluate_vram_policy(profile="e1_a", gpu=gpu_6gb, local_llm_active=True, local_llm_model="qwen3.5-4b")
+    d_e1b = evaluate_vram_policy(profile="e1_b", gpu=gpu_6gb, local_llm_active=False)
+    d_e1c = evaluate_vram_policy(profile="e1_c", gpu=gpu_6gb, local_llm_active=False)
+    d_e1d = evaluate_vram_policy(profile="e1_d", gpu=gpu_6gb, local_llm_active=False)
+
+    subprofiles_ok = (
+        d_e0.envelope == "E0" and d_e0.active_subprofile == "E0" and not d_e0.allow_local_qwen_tts and not d_e0.allow_local_vision
+        and d_e1a.active_subprofile == "E1-A" and not d_e1a.allow_local_qwen_tts and not d_e1a.allow_local_vision
+        and d_e1b.active_subprofile == "E1-B" and d_e1b.allow_local_qwen_tts and not d_e1b.allow_local_vision
+        and d_e1c.active_subprofile == "E1-C" and not d_e1c.allow_local_qwen_tts and d_e1c.allow_local_vision
+        and d_e1d.active_subprofile == "E1-D" and not d_e1d.allow_local_qwen_tts and not d_e1d.allow_local_vision
+    )
+
+    orig_env = {"GGML_CUDA_GRAPH_OPT": "1"}
+    sanitized_qwen, warn_qwen = sanitize_llamacpp_env(orig_env, "Qwen3.5-4B-Q4_K_M")
+    sanitized_other, warn_other = sanitize_llamacpp_env(orig_env, "llama3.1:8b")
+    cuda_guard_ok = (
+        orig_env["GGML_CUDA_GRAPH_OPT"] == "1"
+        and sanitized_qwen.get("GGML_CUDA_GRAPH_OPT") == "0"
+        and len(warn_qwen) == 1
+        and sanitized_other.get("GGML_CUDA_GRAPH_OPT") == "1"
+        and len(warn_other) == 0
+    )
+
+    flags_6gb = build_llamacpp_server_flags("Qwen3.5-4B", cpu_vision_active=True, vram_tier="6gb")
+    flags_ok = "--no-mmproj" in flags_6gb and "q8_0" in flags_6gb and "--cache-prompt" in flags_6gb
+    kv_detect_ok = (
+        detect_llamacpp_kv_reprocess("WARN slot 0: Forcing Full Prompt Re-Processing due to prefix shift")
+        and not detect_llamacpp_kv_reprocess("slot 0: kv cache reused 512 tokens")
+    )
+
+    return {
+        "pass": reserves_ok and subprofiles_ok and cuda_guard_ok and flags_ok and kv_detect_ok,
+        "desktop_reserve_mb": DESKTOP_VRM_RESERVE_MB,
+        "anti_sysmem_margin_mb": ANTI_SYSMEM_MARGIN_MB,
+        "reserves_ok": reserves_ok,
+        "subprofiles_ok": subprofiles_ok,
+        "cuda_guard_ok": cuda_guard_ok,
+        "flags_ok": flags_ok,
+        "kv_detect_ok": kv_detect_ok,
+    }
+
+
+def run_offline_suite(
+    runs: int = 3,
+    *,
+    ppr_nodes: int = 25_000,
+    ppr_p95_budget_ms: float = 25.0,
+    hardware_gate: Optional[str] = None,
+    llamacpp_log: Optional[Path] = None,
+) -> Dict[str, Any]:
     from fastapi.testclient import TestClient
     from main import app
     from app.db.memory_store import memory_store
     from app.services.llm.sentence_stream import SentenceStream
     from app.services.metrics import metrics_registry
+    from app.services.vram_profile import vram_coordinator
 
     created_sessions: List[str] = []
     report: Dict[str, Any] = {
@@ -184,7 +776,7 @@ def run_offline_suite(runs: int = 3) -> Dict[str, Any]:
         metrics_registry.reset()
         warmup_ms = memory_store.warmup_embeddings()
         try:
-            # 1. Health latency
+            # 1. Health latency & hardware envelope telemetry
             health_ms: List[float] = []
             health_data = {}
             for _ in range(runs):
@@ -193,42 +785,40 @@ def run_offline_suite(runs: int = 3) -> Dict[str, Any]:
                 health_ms.append((time.perf_counter() - t0) * 1000.0)
                 assert res.status_code == 200
                 health_data = res.json()
+            vram_snap = vram_coordinator.snapshot()
+            vec_count = health_data.get("vectorCount", health_data.get("chromaCount"))
             report["checks"]["health"] = {
                 "pass": health_data.get("status") == "online",
                 "latency_ms": _summary_stats(health_ms),
-                "chromaCount": health_data.get("chromaCount"),
+                "vectorCount": vec_count,
+                "chromaCount": vec_count,
                 "exemplarsCount": health_data.get("exemplarsCount"),
                 "totalMemories": health_data.get("totalMemories"),
+                "hardware_envelope": vram_snap.get("envelope"),
+                "effective_profile": vram_snap.get("effective_profile") or health_data.get("vramProfile"),
+                "active_subprofile": vram_snap.get("active_subprofile"),
             }
 
-            # 2. RAG retrieval speed & top-1 hit rate (explicit cache miss vs LRU cache hit)
-            memory_store._embed_cache.clear()
-            cold_query_ms: List[float] = []
-            hits = 0
-            for query, expected_id in RAG_PROBES:
-                t0 = time.perf_counter()
-                matches = memory_store.search_memories(query, max_kurisu=2, max_learned=2)
-                cold_query_ms.append((time.perf_counter() - t0) * 1000.0)
-                if matches and matches[0]["id"] == expected_id:
-                    hits += 1
+            # 2. Isolated RAG retrieval speed & top-1 hit rate (explicit memory_type, zero dev DB coupling)
+            report["checks"]["rag"] = _bench_isolated_rag(memory_store.embedding_fn, warmup_ms)
 
-            cached_ms: List[float] = []
-            for query, _expected_id in RAG_PROBES:
-                t0 = time.perf_counter()
-                memory_store.search_memories(query, max_kurisu=2, max_learned=2)
-                cached_ms.append((time.perf_counter() - t0) * 1000.0)
+            # 3. CSR/PPR in-memory graph latency (25k nodes default)
+            report["checks"]["csr_ppr_ms"] = _bench_csr_ppr(
+                num_nodes=ppr_nodes,
+                runs=max(10, runs * 3),
+                p95_budget_ms=ppr_p95_budget_ms,
+            )
 
-            report["checks"]["rag"] = {
-                "pass": hits >= max(1, len(RAG_PROBES) - 1),
-                "top1_hits": f"{hits}/{len(RAG_PROBES)}",
-                "hit_rate": round(hits / len(RAG_PROBES), 3),
-                "onnx_warmup_ms": warmup_ms,
-                "rag_cold_query_ms": _summary_stats(cold_query_ms),
-                "rag_cached_ms": _summary_stats(cached_ms),
-                "latency_ms": _summary_stats(cold_query_ms),
-            }
+            # 4. DuplexTurn Nano / SmartTurn CPU INT8 latency (or deterministic skip if not downloaded)
+            report["checks"]["duplex_turn_nano_ms"] = _bench_duplex_turn_nano(runs=runs)
 
-            # 3. Offline /api/chat and /api/chat/stream contract & latency (unique uncached utterances per run)
+            # 5. /api/voice/ws loopback handshake + PCM + barge_in
+            report["checks"]["voice_ws_duplex"] = _bench_voice_ws_duplex(app)
+
+            # 6. VRAM E0 / E1-A..D envelopes + Qwen3.5 CUDA graph guard + KV reprocess detector
+            report["checks"]["vram_envelopes"] = _bench_vram_envelopes()
+
+            # 7. Offline /api/chat and /api/chat/stream contract & latency (unique uncached utterances per run)
             chat_ms: List[float] = []
             stream_ms: List[float] = []
             stream_ok = True
@@ -262,7 +852,7 @@ def run_offline_suite(runs: int = 3) -> Dict[str, Any]:
                 "stream_ms": _summary_stats(stream_ms),
             }
 
-            # 4. SentenceStream trilingual + canonical JP check
+            # 8. SentenceStream trilingual + canonical JP check
             splitter = SentenceStream()
             sample = (
                 "<!--emotion:annoyed,pose:crossed_arms--> "
@@ -280,7 +870,7 @@ def run_offline_suite(runs: int = 3) -> Dict[str, Any]:
                 "sentences": sent_count,
             }
 
-            # 5. /api/metrics endpoint check
+            # 9. /api/metrics endpoint check
             m_snap = client.get("/api/metrics").json()
             report["checks"]["metrics_api"] = {
                 "pass": m_snap["counters"]["chat_total"] == runs * 2 and m_snap["chat"]["total_ms"]["p50"] is not None,
@@ -290,6 +880,18 @@ def run_offline_suite(runs: int = 3) -> Dict[str, Any]:
             }
         finally:
             _cleanup_sessions(memory_store, created_sessions)
+
+    if hardware_gate:
+        llamacpp_audit = (
+            parse_llamacpp_log(llamacpp_log.read_text(encoding="utf-8", errors="ignore"))
+            if llamacpp_log and llamacpp_log.is_file()
+            else None
+        )
+        report["hardware_gate"] = evaluate_hardware_gate(
+            hardware_gate,
+            checks=report["checks"],
+            llamacpp_audit=llamacpp_audit,
+        )
 
     return report
 
@@ -301,10 +903,13 @@ def run_live_suite(
     in_process: bool = False,
     skip_llm: bool = False,
     skip_tts: bool = False,
+    hardware_gate: Optional[str] = None,
+    llamacpp_log: Optional[Path] = None,
 ) -> Dict[str, Any]:
     created_sessions: List[str] = []
     memory_store_ref = None
     ctx_manager = None
+    gpu_before = probe_gpu_memory_snapshot()
 
     if in_process:
         from fastapi.testclient import TestClient
@@ -344,11 +949,14 @@ def run_live_suite(
             p_res = client.post(f"{url_prefix}/api/voice/ping", json={"remoteUrl": qwen_url}, timeout=10.0)
             qwen_ping = p_res.json() if p_res.status_code == 200 else {"status": "error", "error": f"HTTP {p_res.status_code}"}
 
+        vec_count = health_json.get("vectorCount", health_json.get("chromaCount"))
         report["checks"]["subsystems"] = {
             "pass": h_res.status_code == 200 and (qwen_ping is None or qwen_ping.get("status") == "ready"),
             "health_ms": health_ms,
             "system": health_json.get("system"),
-            "chromaCount": health_json.get("chromaCount"),
+            "vectorCount": vec_count,
+            "chromaCount": vec_count,
+            "effective_profile": health_json.get("vramProfile"),
             "qwen_ping": qwen_ping,
         }
 
@@ -536,6 +1144,23 @@ def run_live_suite(
         elif not in_process:
             client.close()
 
+    gpu_after = probe_gpu_memory_snapshot()
+    report["gpu_memory_delta"] = compute_gpu_memory_delta(gpu_before, gpu_after)
+    llamacpp_audit = (
+        parse_llamacpp_log(llamacpp_log.read_text(encoding="utf-8", errors="ignore"))
+        if llamacpp_log and llamacpp_log.is_file()
+        else None
+    )
+    if llamacpp_audit is not None:
+        report["llamacpp_kv_audit"] = llamacpp_audit
+    if hardware_gate:
+        report["hardware_gate"] = evaluate_hardware_gate(
+            hardware_gate,
+            checks=report["checks"],
+            gpu_delta=report["gpu_memory_delta"],
+            llamacpp_audit=llamacpp_audit,
+        )
+
     return report
 
 
@@ -563,18 +1188,69 @@ def format_markdown(report: Dict[str, Any]) -> str:
         lines.append("|---|---|---:|---:|")
         if "health" in checks:
             h = checks["health"]
-            lines.append(f"| `/api/health` | {h.get('chromaCount')} vec / {h.get('exemplarsCount')} ex | {h['latency_ms']['p50']} | {h['latency_ms']['p95']} |")
+            vec_cnt = h.get("vectorCount", h.get("chromaCount"))
+            env_tag = h.get("hardware_envelope") or "-"
+            prof_tag = h.get("effective_profile") or "-"
+            lines.append(
+                f"| `/api/health` | {vec_cnt} vec / {h.get('exemplarsCount')} ex ({env_tag}/{prof_tag}) | {h['latency_ms']['p50']} | {h['latency_ms']['p95']} |"
+            )
         if "rag" in checks:
             r = checks["rag"]
             cold_stats = r.get("rag_cold_query_ms") or r["latency_ms"]
-            lines.append(f"| RAG Uncached Query (cache miss) | {r['top1_hits']} ({int(r['hit_rate']*100)}%) | {cold_stats['p50']} | {cold_stats['p95']} |")
+            lines.append(f"| RAG Uncached Query (isolated) | {r['top1_hits']} ({int(r['hit_rate']*100)}%) | {cold_stats['p50']} | {cold_stats['p95']} |")
             if r.get("rag_cached_ms"):
                 c_stats = r["rag_cached_ms"]
                 lines.append(f"| RAG Cached Query (LRU hit) | {r['top1_hits']} ({int(r['hit_rate']*100)}%) | {c_stats['p50']} | {c_stats['p95']} |")
+        if "csr_ppr_ms" in checks:
+            p = checks["csr_ppr_ms"]
+            lines.append(
+                f"| CSR/PPR Graph ({p.get('num_nodes')} nodes) | mass={p.get('mass_sum')} (budget <{p.get('p95_budget_ms')}ms) | {p['latency_ms']['p50']} | {p['latency_ms']['p95']} |"
+            )
+        if "duplex_turn_nano_ms" in checks:
+            d = checks["duplex_turn_nano_ms"]
+            if d.get("skipped"):
+                lines.append(f"| DuplexTurn Nano CPU INT8 | skipped ({d.get('reason')}) | - | - |")
+            else:
+                lines.append(
+                    f"| DuplexTurn Nano CPU INT8 | {d.get('backend')} (p={d.get('probability')}) | {d['latency_ms']['p50']} | {d['latency_ms']['p95']} |"
+                )
+        if "voice_ws_duplex" in checks:
+            v = checks["voice_ws_duplex"]
+            lines.append(
+                f"| `/api/voice/ws` Loopback | hs={v.get('handshake_ms')}ms, barge_in={v.get('barge_in_ms')}ms | {v.get('total_ms')} | - |"
+            )
+        if "vram_envelopes" in checks:
+            ve = checks["vram_envelopes"]
+            lines.append(
+                f"| VRAM Envelopes (E0/E1-A..D) | reserve={ve.get('desktop_reserve_mb')}MB / margin={ve.get('anti_sysmem_margin_mb')}MB | - | - |"
+            )
         if "chat_offline" in checks:
             c = checks["chat_offline"]
             lines.append(f"| `/api/chat` (offline) | - | {c['chat_ms']['p50']} | {c['chat_ms']['p95']} |")
             lines.append(f"| `/api/chat/stream` (offline) | - | {c['stream_ms']['p50']} | {c['stream_ms']['p95']} |")
+        lines.append("")
+
+    if report.get("gpu_memory_delta"):
+        gd = report["gpu_memory_delta"]
+        lines.append("## GPU Memory Snapshot Delta")
+        lines.append(
+            f"- **GPU:** `{gd.get('gpu_name') or 'unavailable'}` | **Dedicated delta:** `{gd.get('dedicated_vram_delta_mb')} MB` "
+            f"| **Shared GPU delta:** `{gd.get('shared_gpu_delta_mb')} MB`"
+        )
+        lines.append("")
+
+    if report.get("hardware_gate"):
+        hg = report["hardware_gate"]
+        status = "SKIPPED" if hg.get("skipped") else ("PASS" if hg.get("pass") else "FAIL")
+        lines.append(f"## Hardware Gate (`{str(hg.get('gate', '')).upper()}` — {status})")
+        if hg.get("reason"):
+            lines.append(f"- **Reason:** `{hg['reason']}`")
+        if "kv_reprocess_count" in hg:
+            z1 = hg.get("zone1_prefix_reuse_ratio")
+            z1_str = f" | **Zone 1 Reuse Ratio:** `{z1}`" if z1 is not None else ""
+            lines.append(
+                f"- **KV Reprocess Count:** `{hg['kv_reprocess_count']}` | **Prefix Reuse Ratio:** `{hg.get('prefix_reuse_ratio')}`{z1_str}"
+            )
         lines.append("")
 
     if "subsystems" in checks:
@@ -643,7 +1319,7 @@ def print_console_report(report: Dict[str, Any]) -> None:
     print(format_markdown(report))
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="OpenAmadeus Unified Latency & Functioning Benchmark Suite")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="Run deterministic offline benchmark (default)")
@@ -655,8 +1331,12 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=3, help="Iterations for --offline latency percentiles")
     parser.add_argument("--skip-llm", action="store_true", help="Skip LLM turns in --live mode")
     parser.add_argument("--skip-tts", action="store_true", help="Skip TTS cases in --live mode")
-    args = parser.parse_args()
+    parser.add_argument("--hardware-gate", choices=("t1", "t2", "t5", "t6"), default=None, help="Optional hardware gate summary (t1/t2/t5/t6)")
+    parser.add_argument("--llamacpp-log", type=str, default=None, help="Optional llama-server log path for T6 KV-cache audit")
+    parser.add_argument("--no-save", action="store_true", help="Do not write JSON/MD reports under server/data/benchmarks")
+    args = parser.parse_args(argv)
 
+    llamacpp_log_path = Path(args.llamacpp_log) if args.llamacpp_log else None
     if args.live:
         report = run_live_suite(
             base_url=args.base_url,
@@ -665,16 +1345,25 @@ def main() -> int:
             in_process=args.in_process,
             skip_llm=args.skip_llm,
             skip_tts=args.skip_tts,
+            hardware_gate=args.hardware_gate,
+            llamacpp_log=llamacpp_log_path,
         )
     else:
-        report = run_offline_suite(runs=max(1, args.runs))
+        report = run_offline_suite(
+            runs=max(1, args.runs),
+            hardware_gate=args.hardware_gate,
+            llamacpp_log=llamacpp_log_path,
+        )
 
     print_console_report(report)
-    json_path, md_path = save_report(report)
-    print(f"\n[SAVED] JSON: {json_path}")
-    print(f"[SAVED] MD:   {md_path}")
+    if not args.no_save:
+        json_path, md_path = save_report(report)
+        print(f"\n[SAVED] JSON: {json_path}")
+        print(f"[SAVED] MD:   {md_path}")
 
     all_passed = all(c.get("pass") for c in report.get("checks", {}).values())
+    if report.get("hardware_gate") is not None:
+        all_passed = all_passed and bool(report["hardware_gate"].get("pass"))
     return 0 if all_passed else 1
 
 

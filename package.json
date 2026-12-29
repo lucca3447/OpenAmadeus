@@ -2,7 +2,7 @@
   "name": "openamadeus-companion",
   "description": "OpenAmadeus Companion: Real-time multimodal neural companion runtime (open-source fan tribute)",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.9.1",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "main": "dist-electron/main.js",
@@ -16,9 +16,9 @@
     "build:icon": "npm run build:electron && node scripts/generate-app-icon.mjs",
     "build:sidecar": "node scripts/build-sidecar.mjs",
     "dist:win:dir": "npm run build && npm run build:electron && npm run build:icon && npm run build:sidecar && electron-builder --win --x64 --dir",
-    "dist:win": "npm run build && npm run build:electron && npm run build:icon && npm run build:sidecar && electron-builder --win nsis --x64",
+    "dist:win": "npm run build && npm run build:electron && npm run build:icon && npm run build:sidecar && electron-builder --win nsis --x64 --publish never",
     "preview": "vite preview",
-    "test:frontend": "node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts && node --experimental-strip-types src/services/speech/playedAudioLedger.check.ts && node --experimental-strip-types src/services/speech/fillerPolicy.check.ts && node --experimental-strip-types src/services/speech/wakeWord.check.ts && node --experimental-strip-types src/services/speech/lipsync2dDriver.check.ts && node --experimental-strip-types src/services/speech/voiceDuplexClient.check.ts && node --experimental-strip-types src/services/speech/audioClockSync.check.ts && node --experimental-strip-types src/services/avatar/avatarBehaviorEngine.check.ts && node --experimental-strip-types src/services/avatar/speechToFaceDrivers.check.ts && node --experimental-strip-types src/services/avatar/vrmHelpers.check.ts && node --experimental-strip-types src/services/avatar/live2d/live2dHelpers.check.ts && node --experimental-strip-types src/services/living25dShader.check.ts && node --experimental-strip-types src/services/pomodoro.check.ts && node --experimental-strip-types src/services/llmCatalog.check.ts && node --experimental-strip-types src/services/sessionCache.check.ts && node --experimental-strip-types src/services/vision/frameDiff.check.ts && node --experimental-strip-types src/services/vision/voiceTrigger.check.ts && node --experimental-strip-types src/services/vision/secretRedactor.check.ts && node --experimental-strip-types src/services/vision/captureOwnership.check.ts && node --experimental-strip-types src/services/systemDoctor.check.ts && node --experimental-strip-types src/services/modelHub.check.ts && node --experimental-strip-types src/services/spriteCatalog.check.ts && node --experimental-strip-types src/services/companionAlphaMask.check.ts && node --experimental-strip-types electron/sidecarConfig.check.ts && node --experimental-strip-types electron/updateChecker.check.ts && node --experimental-strip-types electron/trayIcon.check.ts",
+    "test:frontend": "node --experimental-strip-types src/i18n/i18n.check.ts && node --experimental-strip-types src/services/vadGate.check.ts && node --experimental-strip-types src/services/frontendParsers.check.ts && node --experimental-strip-types src/services/speech/pcmCaptureBuffer.check.ts && node --experimental-strip-types src/services/speech/playedAudioLedger.check.ts && node --experimental-strip-types src/services/speech/fillerPolicy.check.ts && node --experimental-strip-types src/services/speech/wakeWord.check.ts && node --experimental-strip-types src/services/speech/lipsync2dDriver.check.ts && node --experimental-strip-types src/services/speech/voiceDuplexClient.check.ts && node --experimental-strip-types src/services/speech/audioClockSync.check.ts && node --experimental-strip-types src/services/avatar/avatarBehaviorEngine.check.ts && node --experimental-strip-types src/services/avatar/speechToFaceDrivers.check.ts && node --experimental-strip-types src/services/avatar/vrmHelpers.check.ts && node --experimental-strip-types src/services/avatar/live2d/live2dHelpers.check.ts && node --experimental-strip-types src/services/living25dShader.check.ts && node --experimental-strip-types src/services/pomodoro.check.ts && node --experimental-strip-types src/services/llmCatalog.check.ts && node --experimental-strip-types src/services/sessionCache.check.ts && node --experimental-strip-types src/services/vision/frameDiff.check.ts && node --experimental-strip-types src/services/vision/voiceTrigger.check.ts && node --experimental-strip-types src/services/vision/secretRedactor.check.ts && node --experimental-strip-types src/services/vision/captureOwnership.check.ts && node --experimental-strip-types src/services/systemDoctor.check.ts && node --experimental-strip-types src/services/modelHub.check.ts && node --experimental-strip-types src/services/spriteCatalog.check.ts && node --experimental-strip-types src/services/companionAlphaMask.check.ts && node --experimental-strip-types electron/sidecarConfig.check.ts && node --experimental-strip-types electron/updateChecker.check.ts && node --experimental-strip-types electron/trayIcon.check.ts",
     "postinstall": "node scripts/copy-vad-assets.mjs"
   },
   "dependencies": {
@@ -26,6 +26,7 @@
     "@pixiv/three-vrm": "^3.7.0",
     "@pixiv/three-vrm-animation": "^3.7.0",
     "@ricky0123/vad-web": "^0.0.31",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

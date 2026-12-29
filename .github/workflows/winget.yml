@@ -1,0 +1,45 @@
+name: Publish to WinGet
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag to publish (e.g. v0.9.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-winget:
+    name: Submit WinGet Manifest PR
+    runs-on: ubuntu-24.04
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.draft && !github.event.release.prerelease)
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Verify WINGET_TOKEN secret is configured
+        id: token_check
+        shell: bash
+        run: |
+          if [ -z "${WINGET_TOKEN}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping WinGet submission: secrets.WINGET_TOKEN is not configured yet (requires initial package manifest in microsoft/winget-pkgs and classic PAT with public_repo scope)."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish release to microsoft/winget-pkgs
+        if: steps.token_check.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: OpenAmadeus.OpenAmadeus
+          release-tag: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.event.release.tag_name }}
+          installers-regex: 'OpenAmadeus-Setup-.*-win-x64\.exe$'
+          max-versions-to-keep: 5
+          token: ${{ secrets.WINGET_TOKEN }}

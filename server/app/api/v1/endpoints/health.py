@@ -34,6 +34,7 @@ def health():
         )
     )
     vector_count = memory_store.get_vector_count()
+    vram_snap = vram_coordinator.snapshot()
     return {
         "status": "online",
         "system": f"AMADEUS OS v{APP_VERSION}",
@@ -52,7 +53,8 @@ def health():
         "configuredKeyCounts": key_counts,
         "localLlmConfigured": local_configured,
         "activeLlmProvider": active_llm_provider,
-        "vramProfile": vram_coordinator.snapshot()["effective_profile"],
+        "vramProfile": vram_snap["effective_profile"],
+        "activeSubprofile": vram_snap["active_subprofile"],
         "cognitiveWorker": cognitive_worker.health_snapshot(),
         "uptimeSeconds": round(time.time() - metrics_registry.started_at, 1),
     }

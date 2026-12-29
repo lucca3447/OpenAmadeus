@@ -49,6 +49,7 @@ _DOMAIN_PROMPTS: Dict[str, str] = {
     "pt": "Amadeus, Makise Kurisu, Steins;Gate, Okabe, Silero, ChromaDB.",
     "en": "Amadeus, Makise Kurisu, Steins;Gate, Okabe, Silero, ChromaDB.",
     "ja": "Amadeus, 牧瀬紅莉栖, Steins;Gate, 岡部, Silero, ChromaDB.",
+    "zh": "Amadeus, OpenAmadeus, 牧濑红莉栖, 命运石之门, Steins;Gate, 冈部, Silero VAD, Kokoro, sqlite-vec, Ollama, VS Code.",
 }
 
 _HALLUCINATION_RE = re.compile(

@@ -162,6 +162,107 @@ class TestInspectVisualTool(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("<visual_awareness_contract>", sp)
                 self.assertNotIn("<!--remember:", sp)
 
+    async def test_07_synthesize_frame_with_vlm_unpacks_tuples_uses_default_model_and_strips_thoughts(self) -> None:
+        from dataclasses import replace
+        from app.services.vision.inspect_tool import _synthesize_frame_with_vlm
+
+        gem_target = replace(build_cloud_target("AIzaSyFakeKeyForTesting1234567890"), default_model="gemini-2.5-flash")
+        with patch(
+            "app.services.vision.inspect_tool.gemini_complete_turn",
+            new=AsyncMock(return_value=("thought\nInternal check.\n\nOperador segurando uma caneca preta.", [])),
+        ) as mock_gem:
+            out_gem = await _synthesize_frame_with_vlm(
+                gem_target,
+                b"\xff\xd8\xff\xe0fake",
+                channel="camera",
+                focus="object held",
+                resolution="high",
+                lang="pt",
+            )
+        self.assertEqual(out_gem, "Operador segurando uma caneca preta.")
+        args, kwargs = mock_gem.call_args
+        self.assertEqual(args[1], "AIzaSyFakeKeyForTesting1234567890")
+        self.assertEqual(args[2], "gemini-2.5-flash")
+        self.assertEqual(kwargs.get("reasoning_level"), "off")
+
+        oa_target = build_local_target("http://127.0.0.1:11434/v1", default_model="qwen3-vl:4b")
+        with patch(
+            "app.services.vision.inspect_tool.openai_complete_turn",
+            new=AsyncMock(return_value=("<think>check</think>Terminal exibindo erro de sintaxe.", [])),
+        ) as mock_oa:
+            out_oa = await _synthesize_frame_with_vlm(
+                oa_target,
+                b"\xff\xd8\xff\xe0fake",
+                channel="screen",
+                focus="terminal",
+                resolution="high",
+                lang="pt",
+            )
+        self.assertEqual(out_oa, "Terminal exibindo erro de sintaxe.")
+        oa_args, oa_kwargs = mock_oa.call_args
+        self.assertEqual(oa_args[2], "qwen3-vl:4b")
+        self.assertEqual(oa_kwargs.get("reasoning_level"), "off")
+
+    async def test_08_camera_inspect_enforces_backend_cloud_consent_and_records_digest_ttl(self) -> None:
+        from dataclasses import replace
+        cloud_t = replace(build_cloud_target("AIzaSyFakeKeyForTesting1234567890"), default_model="gemini-2.5-flash")
+
+        # 1. Without cloud consent -> backend blocks cloud VLM and returns telemetry_only:cloud_consent_required
+        tok_no = set_turn_visual_context(
+            TurnVisualContext(
+                session_id="s_cam_consent",
+                targets=(cloud_t,),
+                vision_mode="auto",
+                camera_enabled_override=True,
+                cloud_consent_granted=False,
+                lang="pt",
+            )
+        )
+        try:
+            with (
+                patch("app.services.vision.inspect_tool._get_camera_on_demand_frame", return_value=b"\xff\xd8\xff\xe0ok"),
+                patch("app.services.vision.inspect_tool._synthesize_frame_with_vlm", new_callable=AsyncMock) as mock_vlm,
+            ):
+                res_no = await handle_inspect_visual_now({"channel": "camera", "focus": "caneca"})
+            self.assertFalse(res_no["isError"])
+            self.assertIn("cloud_consent_required", res_no["text"])
+            mock_vlm.assert_not_called()
+        finally:
+            reset_turn_visual_context(tok_no)
+
+        # 2. With cloud consent -> VLM runs and persists camera_summary into world_state_buffer (cleared on away)
+        world_state_buffer.update_camera_telemetry(active=True, presence=True, posture="upright")
+        tok_yes = set_turn_visual_context(
+            TurnVisualContext(
+                session_id="s_cam_consent",
+                targets=(cloud_t,),
+                vision_mode="auto",
+                camera_enabled_override=True,
+                cloud_consent_granted=True,
+                lang="pt",
+            )
+        )
+        try:
+            with (
+                patch("app.services.vision.inspect_tool._get_camera_on_demand_frame", return_value=b"\xff\xd8\xff\xe0ok"),
+                patch(
+                    "app.services.vision.inspect_tool._synthesize_frame_with_vlm",
+                    new_callable=AsyncMock,
+                    return_value="Operador segurando um controle branco.",
+                ),
+            ):
+                res_yes = await handle_inspect_visual_now({"channel": "camera", "focus": "objeto"})
+            self.assertIn("controle branco", res_yes["text"])
+            turn1 = world_state_buffer.evaluate_turn("s_cam_consent", [])
+            self.assertEqual(turn1["camera_summary"], "Operador segurando um controle branco.")
+
+            # Going away immediately clears camera_summary
+            world_state_buffer.update_camera_telemetry(active=True, presence=False, posture="away")
+            turn2 = world_state_buffer.evaluate_turn("s_cam_consent", [])
+            self.assertEqual(turn2["camera_summary"], "")
+        finally:
+            reset_turn_visual_context(tok_yes)
+
 
 if __name__ == "__main__":
     unittest.main()
