@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, VRMUtils, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 import {
   createVRMAnimationClip,
   VRMAnimationLoaderPlugin,
@@ -10,11 +10,12 @@ import {
 import { Box, Camera, Loader2, Repeat, RotateCcw, Upload } from 'lucide-react';
 import { getUiText } from '../i18n';
 import { AvatarBehaviorEngine } from '../services/avatar/avatarBehaviorEngine';
+import { SecondOrderDynamics } from '../services/avatar/secondOrderDynamics';
 import { createExternalMouthSpeechFrame } from '../services/avatar/speechToFaceDriver';
 import { SpringBoneStabilizer } from '../services/avatar/springBoneStabilizer';
 import {
+  arbitrateVrmExpressionWeights,
   detectVrmExpressionCapability,
-  resolveVrmExpressionWeights,
   type VrmExpressionCapability,
 } from '../services/avatar/vrmExpressionMapper';
 import {
@@ -28,6 +29,7 @@ import {
   type ManagedVrmHandle,
 } from '../services/avatar/vrmLifecycleManager';
 import {
+  computeAdditiveBreathingDeltas,
   computeAdditiveHeadDelta,
   computeIdleHumanoidPose,
   guardVrmaUpperArmZ,
@@ -528,7 +530,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     let lastRenderMs = lastFrameMs;
     let lastActivityMs = lastFrameMs;
     let elapsedSec = 0;
-    let smoothedBodyYaw = 0;
+    const bodyYawDyn = new SecondOrderDynamics(2.6, 0.92, 0);
     const camTarget = new THREE.Vector3(0, 1.36, 0);
     const desiredCamPos = new THREE.Vector3(0, 1.38, 1.52);
     const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -660,7 +662,21 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             headNode.quaternion.multiply(tmpQuat);
           }
 
-          if (!hasActiveVrma) {
+          if (hasActiveVrma) {
+            // Layer 1: keep ALMA breathing alive additively on torso & shoulders even during active .vrma clips
+            const breathDeltas = computeAdditiveBreathingDeltas(metaVer, behaviorFrame.posture.breath, true);
+            const applyBreathBone = (boneName: VRMHumanBoneName, delta: { x: number; y: number; z: number }) => {
+              const node = h.getNormalizedBoneNode(boneName);
+              if (!node) return;
+              tmpEuler.set(delta.x, delta.y, delta.z, 'YXZ');
+              tmpQuat.setFromEuler(tmpEuler);
+              node.quaternion.multiply(tmpQuat);
+            };
+            applyBreathBone('spine', breathDeltas.spine);
+            applyBreathBone('chest', breathDeltas.chest);
+            applyBreathBone('leftShoulder', breathDeltas.leftShoulder);
+            applyBreathBone('rightShoulder', breathDeltas.rightShoulder);
+          } else {
             if (neckNode) {
               const dNeck = computeAdditiveHeadDelta(metaVer, behaviorFrame.head, 0.32);
               tmpEuler.set(dNeck.x, dNeck.y, dNeck.z, 'YXZ');
@@ -681,28 +697,19 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           }
         }
 
-        // 3. Expressions (ARKit-52 / 5 Visemes + calibrated VRoid presets + Blinks) & LookAt
+        // 3. Layer 5: T4 Facial Arbitration (ARKit-52 / 5 Visemes + VRoid presets + Blinks + Soft Ducking) & LookAt
         const cap = capabilityRef.current;
         let eyelidLoad = 0;
         let mandibleLoad = 0;
         if (vrm.expressionManager && cap) {
-          const weights = resolveVrmExpressionWeights(behaviorFrame, cap);
+          const { weights, metrics } = arbitrateVrmExpressionWeights(behaviorFrame, cap);
           const allNames = allExpressionNamesRef.current;
           for (let i = 0; i < allNames.length; i++) {
             const name = allNames[i];
             vrm.expressionManager.setValue(name, weights[name] ?? 0);
           }
-          eyelidLoad = Math.max(
-            behaviorFrame.eyes.blinkLeft,
-            behaviorFrame.eyes.blinkRight,
-            weights.blink ?? 0,
-            weights.blinkLeft ?? 0,
-            weights.blinkRight ?? 0,
-          );
-          mandibleLoad = Math.max(
-            weights.jawOpen ?? 0,
-            (weights.aa ?? 0) + (weights.oh ?? 0),
-          );
+          eyelidLoad = metrics.maxEyelidLoad;
+          mandibleLoad = metrics.mandibleLoad;
         }
         if (vrm.lookAt && lookAtTargetRef.current) {
           const headY = landmarksRef.current.head?.y ?? 1.46;
@@ -713,10 +720,10 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           );
         }
 
-        // Azimuth lock at 0: apply subtle pointer parallax to bodyYaw (preserving baseYaw from rotateVRM0)
+        // Azimuth lock at 0: apply subtle pointer parallax to bodyYaw via Layer 2 SecondOrderDynamics
         const lerpAlpha = 1 - Math.exp(-dtSec * 6.0);
         const targetBodyYaw = clampRange(pointerRef.current.x * 0.12, -0.14, 0.14);
-        smoothedBodyYaw += (targetBodyYaw - smoothedBodyYaw) * lerpAlpha;
+        const smoothedBodyYaw = bodyYawDyn.step(dtSec, targetBodyYaw);
         vrm.scene.rotation.y = baseYawRef.current + smoothedBodyYaw;
 
         // 4. Fixed 60 Hz sub-stepped VRM frame update LAST (exact VRMCore + VRM order)
@@ -893,8 +900,6 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       .loadAsync(activeModelUrl)
       .then(async (gltf) => {
         if (cancelled) {
-          disposeVrmHandle(null, null, null, null);
-          const { VRMUtils } = await import('@pixiv/three-vrm');
           VRMUtils.deepDispose(gltf.scene);
           return;
         }

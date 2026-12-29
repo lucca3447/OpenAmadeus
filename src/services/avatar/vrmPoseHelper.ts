@@ -245,6 +245,32 @@ export function computeAdditiveHeadDelta(
   );
 }
 
+export interface AdditiveBreathingDeltas {
+  spine: BoneEulerTuple;
+  chest: BoneEulerTuple;
+  leftShoulder: BoneEulerTuple;
+  rightShoulder: BoneEulerTuple;
+}
+
+/**
+ * Computes Layer 1 additive ALMA breathing bone deltas (sign-corrected for VRM 0.x & 1.0)
+ * designed to layer cleanly via quaternion multiplication even while a `.vrma` clip is active.
+ */
+export function computeAdditiveBreathingDeltas(
+  metaVersion: string | null | undefined,
+  breathSignal: number,
+  hasActiveVrma = false,
+): AdditiveBreathingDeltas {
+  const b = clampRange(breathSignal, -1, 1);
+  const scale = hasActiveVrma ? 0.75 : 1.0;
+  return {
+    spine: toVrmBoneEuler(b * 0.011 * scale, 0, 0, metaVersion),
+    chest: toVrmBoneEuler(b * 0.014 * scale, 0, 0, metaVersion),
+    leftShoulder: toVrmBoneEuler(0, 0, b * 0.016 * scale, metaVersion),
+    rightShoulder: toVrmBoneEuler(0, 0, -b * 0.016 * scale, metaVersion),
+  };
+}
+
 /**
  * Infers whether a user-imported `.vrma` clip should loop continuously or play once and hold.
  * Static poses (duration <= 0.2s) and gesture/emote names default to `'once'` so they don't loop awkwardly.

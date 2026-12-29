@@ -1,5 +1,6 @@
 import type { CanonicalEmotion, Emotion } from '../../types/amadeus';
 import { normalizeEmotion } from '../spriteCatalog.ts';
+import { SecondOrderDynamics } from './secondOrderDynamics.ts';
 import { filterSpeechArkitBlendshapes } from './speechToFaceFilters.ts';
 import {
   ARKIT_52_NAMES,
@@ -190,9 +191,28 @@ export function clampVisemeSum(visemes: VrmVisemeMap, maxSum = 1.0): VrmVisemeMa
   };
 }
 
+/** Emotional mouth channels attenuated via soft ducking (1 - 0.65 * speech_activity) during active speech. */
+export const EMOTIONAL_MOUTH_ARKIT_KEYS: readonly ArkitBlendshapeName[] = [
+  'mouthSmileLeft',
+  'mouthSmileRight',
+  'mouthFrownLeft',
+  'mouthFrownRight',
+  'mouthPucker',
+  'mouthPressLeft',
+  'mouthPressRight',
+  'mouthDimpleLeft',
+  'mouthDimpleRight',
+  'mouthShrugUpper',
+  'mouthShrugLower',
+  'mouthRollUpper',
+  'mouthRollLower',
+];
+
 /**
- * Enforces mandibular exclusivity: never stack emotional `jawOpen` on top of speech `jawOpen` or `aa`/`oh` visemes.
- * When speech owns the jaw, speech jaw takes precedence and `aa`/`oh` visemes are capped so jaw + viseme never double-open.
+ * Enforces mandibular exclusivity and emotional mouth soft ducking:
+ * - Soft-ducks emotional ARKit mouth channels by `1 - 0.65 * speech_activity` before speech articulation merges
+ * - Never stacks emotional `jawOpen` on top of speech `jawOpen` or `aa`/`oh` visemes
+ * - Clamps viseme sum <= 1.0 and caps `aa`/`oh` alongside speech `jawOpen`
  */
 export function enforceMandibularExclusivity(
   blendshapes: ArkitBlendshapeMap,
@@ -207,6 +227,19 @@ export function enforceMandibularExclusivity(
   const filteredSpeechArkit = filterSpeechArkitBlendshapes(speechFrame.arkit);
   const speechArkitJaw = filteredSpeechArkit?.jawOpen;
   const visemeJawProxy = Math.max(visemes.aa, visemes.oh * 0.85, visemes.ee * 0.45, visemes.ih * 0.35);
+  const visemeTotal = visemes.aa + visemes.ih + visemes.ou + visemes.ee + visemes.oh;
+  const speechActivity = clamp01(
+    Math.max(speechFrame.amplitude, visemeTotal, typeof speechArkitJaw === 'number' ? speechArkitJaw : 0),
+  );
+
+  // Soft-duck emotional mouth channels before merging lower-face speech articulation
+  if (speechActivity > 0.01) {
+    const emoMouthScale = 1 - 0.65 * speechActivity;
+    for (let i = 0; i < EMOTIONAL_MOUTH_ARKIT_KEYS.length; i++) {
+      const key = EMOTIONAL_MOUTH_ARKIT_KEYS[i];
+      out[key] = clamp01(out[key] * emoMouthScale);
+    }
+  }
 
   // Merge non-jaw lower-face ARKit channels from speech driver additively with clamp
   if (filteredSpeechArkit) {
@@ -238,14 +271,19 @@ export function enforceMandibularExclusivity(
 }
 
 /**
- * Layer 1: Continuous Affect -> ARKit-52 blender.
- * Combines 24x4 PAD+Rapport Mood Floor with intensity-scaled reactive emotion peaks.
+ * Layer 1 + Layer 2: Continuous Affect -> ARKit-52 blender.
+ * Combines 24x4 PAD+Rapport Mood Floor with intensity-scaled reactive emotion peaks,
+ * smoothed by pole-clamped Second-Order Dynamics for FPS-invariant transitions.
  */
 export class PadToArkitBlender {
-  private smoothed: ArkitBlendshapeMap = createZeroArkitBlendshapes();
+  private readonly dynamics: SecondOrderDynamics[] = ARKIT_52_NAMES.map(
+    () => new SecondOrderDynamics(3.2, 0.95, 0),
+  );
 
   reset(): void {
-    this.smoothed = createZeroArkitBlendshapes();
+    for (let i = 0; i < this.dynamics.length; i++) {
+      this.dynamics[i].reset(0);
+    }
   }
 
   step(
@@ -301,21 +339,13 @@ export class PadToArkitBlender {
       }
     }
 
-    // 4. Exponential attack (faster) / release (smoother) damping
-    const attackAlpha = 1 - Math.exp(-dt * 12);
-    const releaseAlpha = 1 - Math.exp(-dt * 6.5);
+    // 4. Layer 2: Pole-clamped Second-Order Dynamics (FPS-invariant settling across 30/60/120 FPS)
     const next = createZeroArkitBlendshapes();
-
     for (let i = 0; i < ARKIT_52_NAMES.length; i++) {
       const key = ARKIT_52_NAMES[i];
-      const prevVal = this.smoothed[key];
-      const targetVal = target[key];
-      const alpha = targetVal >= prevVal ? attackAlpha : releaseAlpha;
-      const blended = prevVal + (targetVal - prevVal) * alpha;
-      next[key] = clamp01(blended);
+      next[key] = clamp01(this.dynamics[i].step(dt, target[key]));
     }
 
-    this.smoothed = next;
-    return { ...next };
+    return next;
   }
 }
