@@ -126,7 +126,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filtrar registros..."
+            placeholder={t.searchPlaceholder}
             className="w-full bg-black/85 border border-amber-900/60 focus:border-orange-400 rounded-full pl-8 pr-3 py-1.5 text-xs text-amber-100 placeholder-zinc-500 focus:outline-none transition-colors font-sans shadow-inner"
           />
         </div>
@@ -177,12 +177,15 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden pr-1 py-0.5 text-left focus:outline-none"
                 >
                   <MessageSquare
-                    className={`w-3.5 h-3.5 shrink-0 ${
+                    className={`w-3.5 h-3.5 shrink-0 self-start mt-0.5 ${
                       isActive ? 'text-orange-400' : 'text-zinc-600 group-hover:text-orange-400/70'
                     }`}
                   />
-                  <div className="overflow-hidden">
-                    <p className="truncate text-xs font-sans font-medium">
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <p
+                      className="line-clamp-2 break-words leading-snug text-xs font-sans font-medium"
+                      title={session.summary || t.defaultTitle}
+                    >
                       {session.summary || t.defaultTitle}
                     </p>
                     <div className="flex items-center gap-2 text-[10px] text-zinc-500 mt-0.5 font-mono">

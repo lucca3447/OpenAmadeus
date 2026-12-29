@@ -24,7 +24,7 @@ const store = new Map<string, string>();
   },
 };
 
-const { SessionCache } = await import('./sessionCache.ts');
+const { SessionCache, formatSessionPreview } = await import('./sessionCache.ts');
 
 const mkMsg = (id: string, content: string): ChatMessage => ({
   id,
@@ -64,5 +64,14 @@ assert.deepEqual(
   SessionCache.getSessionLogs('amadeus_real').map((s) => s.id),
   ['sess_real_1']
 );
+
+// 3. Session preview collapses newlines and trims at word boundary instead of mid-word
+assert.equal(formatSessionPreview('  Oi\n\nKurisu   tudo bem?  '), 'Oi Kurisu tudo bem?');
+const longText =
+  'Vamos revisar a arquitetura do palco 3D VRM e a alocacao dinamica de VRAM na placa de video local';
+const preview = formatSessionPreview(longText, 72);
+assert.ok(preview.endsWith('…'));
+assert.ok(preview.length <= 73);
+assert.equal(preview.includes('alocaca…'), false);
 
 console.log('sessionCache.check.ts: OK');

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
 import { OpenAmadeusMark } from './OpenAmadeusBrand';
 import {
@@ -8,6 +8,7 @@ import {
   Cpu,
   Layers,
   Mic,
+  Package,
   Sliders,
   Shield,
   Eye,
@@ -44,7 +45,10 @@ import { VoiceTab } from './settings/VoiceTab';
 import { WhisperTab } from './settings/WhisperTab';
 import { VisionTab } from './settings/VisionTab';
 import { DisplayTab } from './settings/DisplayTab';
+import { ModelHubPanel } from './settings/ModelHubPanel';
 import { SystemTab } from './settings/SystemTab';
+import { modelHubMonitor } from '../services/modelHubMonitor';
+import type { ModelHubFilter } from '../services/modelHub';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -96,6 +100,7 @@ const CAPSULE_SECTIONS: { id: SettingsSectionId; label: string; icon: React.FC<{
   { id: 'whisper', label: 'WHISPER', icon: Mic },
   { id: 'vision', label: 'VISION', icon: Eye },
   { id: 'display', label: 'DISPLAY', icon: Sliders },
+  { id: 'models', label: 'MODEL HUB', icon: Package },
   { id: 'system', label: 'SYSTEM', icon: Shield },
 ];
 
@@ -147,6 +152,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const currentUiLang = normalizeAppLang(uiLang || lang);
   const currentConvLang = normalizeAppLang(voiceSettings.lang || lang);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection);
+  const [modelHubFilter, setModelHubFilter] = useState<ModelHubFilter>('all');
+  const handleOpenModelHub = useCallback((filter: ModelHubFilter = 'all') => {
+    setModelHubFilter(filter);
+    setActiveSection('models');
+  }, []);
   const [tempSttKey, setTempSttKey] = useState<string>(
     () => voiceSettings.separateGroqSttKey || localStorage.getItem('amadeus_groq_stt_key') || ''
   );
@@ -242,6 +252,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       void handleRunDiagnostics(false);
     }
   }, [isOpen, activeSection]);
+
+  useEffect(() => {
+    if (isOpen) {
+      // Keep shared modelHubMonitor warm so Voice/Whisper/Vision/Display read installed status without embedding ModelHubPanel
+      void modelHubMonitor.refreshCatalog(false, { silent: true });
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (bodyScrollRef.current) {
@@ -557,7 +574,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 effectiveServerProvider={effectiveServerProvider}
                 llmSettings={llmSettings}
                 onSaveLlmSettings={onSaveLlmSettings}
-                onOpenStorage={() => setActiveSection('system')}
+                onOpenModelHub={handleOpenModelHub}
               />
             )}
 
@@ -578,7 +595,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 handleTestVoice={handleTestVoice}
                 isTestingVoice={isTestingVoice}
                 voiceTestError={voiceTestError}
-                onOpenStorage={() => setActiveSection('system')}
+                onOpenModelHub={handleOpenModelHub}
               />
             )}
 
@@ -591,7 +608,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 isMainKeyGroq={isMainKeyGroq}
                 tempSttKey={tempSttKey}
                 setTempSttKey={setTempSttKey}
-                onOpenStorage={() => setActiveSection('system')}
+                onOpenModelHub={handleOpenModelHub}
               />
             )}
 
@@ -600,7 +617,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 visionSettings={visionSettings}
                 onSaveVisionSettings={(patch) => onSaveVisionSettings?.(patch)}
                 onRevokeCloudConsents={() => onRevokeCloudConsents?.()}
-                onOpenStorage={() => setActiveSection('system')}
+                onOpenModelHub={handleOpenModelHub}
                 onVisionStatusUpdated={onVisionStatusUpdated}
                 lang={currentUiLang}
               />
@@ -624,6 +641,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onSpritesUpdated={onSpritesUpdated}
                 onVrmUpdated={onVrmUpdated}
                 onLive2DUpdated={onLive2DUpdated}
+                onOpenModelHub={handleOpenModelHub}
+              />
+            )}
+
+            {activeSection === 'models' && (
+              <ModelHubPanel
+                t={t}
+                filter={modelHubFilter}
+                onFilterChange={setModelHubFilter}
                 onOpenStorage={() => setActiveSection('system')}
               />
             )}

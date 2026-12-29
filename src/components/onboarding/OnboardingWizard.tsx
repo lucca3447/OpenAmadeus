@@ -22,7 +22,7 @@ import {
 } from '../../services/llmCatalog';
 import { BackendService, type SpritesStatusSnapshot } from '../../services/backendService';
 import type { AppLanguage, PersonaSummary, VoiceSettings } from '../../types/amadeus';
-import { ModelHubPanel } from '../settings/ModelHubPanel';
+import { ModelHubShortcut } from '../settings/ModelHubPanel';
 import { SpritesSection } from '../settings/SpritesSection';
 
 interface OnboardingWizardProps {
@@ -39,6 +39,7 @@ interface OnboardingWizardProps {
   activePersonaId: string;
   onSelectPersona: (id: string) => void;
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
+  onOpenModelHub?: () => void;
 }
 
 export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
@@ -55,6 +56,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   activePersonaId,
   onSelectPersona,
   onSpritesUpdated,
+  onOpenModelHub,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const mountedRef = useRef(true);
@@ -322,7 +324,19 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           {step === 2 && (
             <div className="space-y-4">
               <p className="text-xs text-zinc-300 font-sans leading-relaxed">{t.step3Desc}</p>
-              <ModelHubPanel t={ui.settingsModal} filter="all" />
+              <ModelHubShortcut
+                t={ui.settingsModal}
+                filter="all"
+                onOpenModelHub={
+                  onOpenModelHub
+                    ? () => {
+                        handleFinish();
+                        onOpenModelHub();
+                      }
+                    : undefined
+                }
+              />
+              <p className="text-[11px] font-mono text-zinc-400">{t.modelHubLaterHint}</p>
             </div>
           )}
 

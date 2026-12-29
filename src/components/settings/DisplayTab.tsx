@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, ExternalLink } from 'lucide-react';
 import { getUiText } from '../../i18n';
 import type {
@@ -9,8 +9,10 @@ import type {
 } from '../../services/backendService';
 import type { SpeechToFaceDriverPreference } from '../../services/avatar/types';
 import type { AvatarRendererKind } from '../../types/avatar';
+import { modelHubMonitor } from '../../services/modelHubMonitor';
+import type { ModelHubFilter } from '../../services/modelHub';
 import { EngravedToggleRow } from './EngravedToggleRow';
-import { ModelHubPanel } from './ModelHubPanel';
+import { ModelHubShortcut } from './ModelHubPanel';
 import { SpritesSection } from './SpritesSection';
 import { VrmAssetsPanel } from './VrmAssetsPanel';
 import { Live2DAssetsPanel } from './Live2DAssetsPanel';
@@ -41,7 +43,7 @@ interface DisplayTabProps {
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
   onVrmUpdated?: (status: VrmAssetsStatusSnapshot) => void;
   onLive2DUpdated?: (status: Live2DStatusSnapshot) => void;
-  onOpenStorage?: () => void;
+  onOpenModelHub?: (filter: ModelHubFilter) => void;
 }
 
 export const DisplayTab: React.FC<DisplayTabProps> = ({
@@ -61,7 +63,7 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   onSpritesUpdated,
   onVrmUpdated,
   onLive2DUpdated,
-  onOpenStorage,
+  onOpenModelHub,
 }) => {
   const ds = t.displaySec;
   const [spritesRefreshSignal, setSpritesRefreshSignal] = useState(0);
@@ -115,6 +117,13 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
       setSpritesRefreshSignal((n) => n + 1);
     }
   }, []);
+
+  useEffect(() => {
+    const initial = modelHubMonitor.getState().catalog;
+    if (initial) handleAvatarCatalogUpdated(initial);
+    const unsub = modelHubMonitor.onCatalogUpdated(handleAvatarCatalogUpdated);
+    return unsub;
+  }, [handleAvatarCatalogUpdated]);
 
   const isSpriteStage = avatarRenderer === 'sprite_25d' || avatarRenderer === 'sprite_2d';
   const isFaceDriverStage = avatarRenderer === 'vrm_3d' || avatarRenderer === 'live2d';
@@ -348,12 +357,11 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
         </div>
       </details>
 
-      {/* Avatar Tier Model Hub (callable-lipsync Tiny, lipsync-2d & Depth-Anything-V2 Small, 0 GB VRAM) */}
-      <ModelHubPanel
+      {/* Shortcut to unified Model Hub tab (Avatar tier) */}
+      <ModelHubShortcut
         t={t}
         filter="avatar"
-        onOpenStorage={onOpenStorage}
-        onCatalogUpdated={handleAvatarCatalogUpdated}
+        onOpenModelHub={onOpenModelHub}
       />
 
       {/* General Display & Framing Preferences */}

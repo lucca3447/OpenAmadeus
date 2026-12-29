@@ -28,14 +28,16 @@ import {
 } from '../../services/vision/types';
 import { getUiText } from '../../i18n';
 import { EngravedToggleRow } from './EngravedToggleRow';
-import { ModelHubPanel } from './ModelHubPanel';
+import { ModelHubShortcut } from './ModelHubPanel';
 import { PlasmaMeter } from './PlasmaMeter';
+import { modelHubMonitor } from '../../services/modelHubMonitor';
+import type { ModelHubFilter } from '../../services/modelHub';
 
 interface VisionTabProps {
   visionSettings: VisionSettings;
   onSaveVisionSettings: (patch: Partial<VisionSettings>) => void;
   onRevokeCloudConsents: () => void;
-  onOpenStorage?: () => void;
+  onOpenModelHub?: (filter: ModelHubFilter) => void;
   onVisionStatusUpdated?: (status: VisionStatusSnapshot) => void;
   lang?: string;
 }
@@ -44,7 +46,7 @@ export const VisionTab: React.FC<VisionTabProps> = ({
   visionSettings,
   onSaveVisionSettings,
   onRevokeCloudConsents,
-  onOpenStorage,
+  onOpenModelHub,
   onVisionStatusUpdated,
   lang,
 }) => {
@@ -75,8 +77,19 @@ export const VisionTab: React.FC<VisionTabProps> = ({
     onVisionStatusUpdatedRef.current?.(st);
   }, []);
 
-  const handleVisionCatalogUpdated = useCallback(() => {
-    void refreshVisionStatus();
+  useEffect(() => {
+    const unsubCatalog = modelHubMonitor.onCatalogUpdated(() => {
+      void refreshVisionStatus();
+    });
+    const unsubVision = modelHubMonitor.onVisionStatusRefreshed((st) => {
+      if (!mountedRef.current) return;
+      setVisionStatus(st);
+      onVisionStatusUpdatedRef.current?.(st);
+    });
+    return () => {
+      unsubCatalog();
+      unsubVision();
+    };
   }, [refreshVisionStatus]);
 
   const handleDetectLocal = async () => {
@@ -325,11 +338,10 @@ export const VisionTab: React.FC<VisionTabProps> = ({
           </div>
         )}
 
-        <ModelHubPanel
+        <ModelHubShortcut
           t={settingsT}
           filter="vision"
-          onOpenStorage={onOpenStorage}
-          onCatalogUpdated={handleVisionCatalogUpdated}
+          onOpenModelHub={onOpenModelHub}
         />
       </div>
 

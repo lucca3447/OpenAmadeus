@@ -1115,6 +1115,11 @@ export const App: React.FC = () => {
       <IncomingCallScreen
         lang={uiLang}
         persona={persona}
+        isFirstRun={isOnboardingOpen}
+        onChangeUiLang={(code) => {
+          handleSelectUiLang(code);
+          handleSelectConvLang(code);
+        }}
         onAccept={handleAcceptCall}
         onDecline={() => setCallState('disconnected')}
         scanlines={scanlines}
@@ -1574,6 +1579,7 @@ export const App: React.FC = () => {
           activePersonaId={activePersonaId}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
           onSpritesUpdated={handleSpritesUpdated}
+          onOpenModelHub={() => handleOpenSettingsWithSection('models')}
         />
       )}
 
