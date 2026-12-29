@@ -133,7 +133,18 @@ export const SystemTab: React.FC<SystemTabProps> = ({
   }, [diagHealth?.status]);
 
   const desktopBridge = typeof window !== 'undefined' ? window.amadeusDesktop : undefined;
+  const [systemSubTab, setSystemSubTab] = useState<'general' | 'telemetry'>('general');
   const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
+  const doctorAlertCount = setupStatus?.doctor
+    ? setupStatus.doctor.filter((chk) => chk.status !== 'ok').length
+    : 0;
+  const healthVerMatch = diagHealth?.system?.match(/v(\d+\.\d+\.\d+[^\s]*)/i);
+  const currentAppVersion =
+    updateState?.currentVersion ||
+    desktopBridge?.appVersion ||
+    healthVerMatch?.[1] ||
+    (typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '0.0.0');
+  const RELEASES_URL = 'https://github.com/lucca3447/OpenAmadeus/releases';
 
   useEffect(() => {
     if (!desktopBridge?.getUpdateState || !desktopBridge?.onUpdateState) return;
@@ -367,7 +378,50 @@ export const SystemTab: React.FC<SystemTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Hardware Probe, Portable Storage, System Doctor & Backup/Restore */}
+      {/* Sub-view Switcher: User Actions & Maintenance vs Telemetry & Debug */}
+      <div
+        role="tablist"
+        aria-label={t.systemSec.subTabsAria}
+        className="flex flex-wrap items-center gap-2 border-b border-amber-900/45 pb-2.5 font-mono text-[11px]"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={systemSubTab === 'general'}
+          onClick={() => setSystemSubTab('general')}
+          className={`px-3 py-1.5 border inline-flex items-center gap-1.5 transition-colors ${
+            systemSubTab === 'general'
+              ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+              : 'border-amber-900/45 bg-black/55 text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+          <span>{t.systemSec.subTabGeneral}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={systemSubTab === 'telemetry'}
+          onClick={() => setSystemSubTab('telemetry')}
+          className={`px-3 py-1.5 border inline-flex items-center gap-1.5 transition-colors ${
+            systemSubTab === 'telemetry'
+              ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+              : 'border-amber-900/45 bg-black/55 text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Activity className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+          <span>{t.systemSec.subTabTelemetry}</span>
+          {doctorAlertCount > 0 && (
+            <span className="px-1.5 py-0.2 border border-amber-500/60 bg-amber-950/50 text-amber-300 text-[9px] font-bold">
+              {doctorAlertCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {systemSubTab === 'general' && (
+        <>
+      {/* Hardware Probe, Portable Storage & Backup/Restore */}
       <div className="p-4 border border-amber-900/60 bg-black/75 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -472,13 +526,13 @@ export const SystemTab: React.FC<SystemTabProps> = ({
         {setupStatus ? (
           <>
             {/* Hardware Probe Summary */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10px] font-mono">
-              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[10px] font-mono">
+              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5 min-w-0">
                 <div className="text-zinc-500 flex items-center gap-1">
-                  <Cpu className="w-3 h-3 text-orange-400" />
+                  <Cpu className="w-3 h-3 text-orange-400 shrink-0" />
                   <span>{t.systemSec.hardwareOsCpuLabel}</span>
                 </div>
-                <div className="text-amber-100 font-bold truncate">
+                <div className="text-amber-100 font-bold break-words leading-snug">
                   {setupStatus.os} {setupStatus.arch} • {setupStatus.cpu_cores}C
                 </div>
                 <div className="text-zinc-400">
@@ -486,14 +540,17 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                 </div>
               </div>
 
-              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5">
+              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5 min-w-0">
                 <div className="text-zinc-500 flex items-center gap-1">
-                  <HardDrive className="w-3 h-3 text-orange-400" />
+                  <HardDrive className="w-3 h-3 text-orange-400 shrink-0" />
                   <span>{t.systemSec.hardwareGpuLabel}</span>
                 </div>
                 {setupStatus.gpu.available ? (
                   <>
-                    <div className="text-emerald-300 font-bold truncate" title={setupStatus.gpu.name || ''}>
+                    <div
+                      className="text-emerald-300 font-bold break-words leading-snug"
+                      title={setupStatus.gpu.name || ''}
+                    >
                       {setupStatus.gpu.name}
                     </div>
                     <div className="text-zinc-400">
@@ -506,54 +563,32 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                 )}
               </div>
 
-              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5">
+              <div className="p-2 bg-zinc-950/90 border border-zinc-800 space-y-0.5 min-w-0">
                 <div className="text-zinc-500">{t.systemSec.hardwareRecommendedTierLabel}</div>
-                <div className="text-orange-300 font-bold">
+                <div className="text-orange-300 font-bold break-words leading-snug">
                   {formatVoiceTierLabel(setupStatus.recommended_voice_tier, doctorStrings)}
                 </div>
-                <div className="text-zinc-400 truncate">
+                <div className="text-zinc-400 break-words">
                   LLM: {setupStatus.server_llm_provider} • uv: {setupStatus.uv_available ? 'OK' : '—'}
                 </div>
               </div>
             </div>
 
-            {/* System Doctor Checks */}
-            {setupStatus.doctor.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] font-mono">
-                {setupStatus.doctor.map((chk) => {
-                  const detail = formatDoctorCheckDetail(chk, doctorStrings);
-                  return (
-                    <div
-                      key={chk.id}
-                      className="px-2.5 py-1.5 border border-zinc-800 bg-zinc-950/80 flex items-center gap-2"
-                    >
-                      {chk.status === 'ok' ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <AlertTriangle
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            chk.status === 'error' ? 'text-rose-400' : 'text-amber-400'
-                          }`}
-                        />
-                      )}
-                      <span className="text-zinc-300 truncate flex-1" title={detail}>
-                        <strong className="text-amber-200 uppercase mr-1">
-                          {formatDoctorCheckLabel(chk.id, doctorStrings)}:
-                        </strong>
-                        {detail}
-                      </span>
-                      {chk.code === 'gpu_runtime_drift' && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveSection('voice')}
-                          className="px-2 py-0.5 border border-amber-500/60 bg-amber-950/40 text-amber-200 hover:text-white hover:border-orange-400 shrink-0"
-                        >
-                          {t.systemSec.doctorRepairActionBtn}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+            {doctorAlertCount > 0 && (
+              <div className="px-2.5 py-1.5 border border-amber-500/45 bg-amber-950/25 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-amber-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>
+                    {t.systemSec.doctorAlertsBanner.replace('{count}', String(doctorAlertCount))}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSystemSubTab('telemetry')}
+                  className="text-orange-300 hover:text-white underline shrink-0"
+                >
+                  {t.systemSec.doctorOpenTelemetryBtn}
+                </button>
               </div>
             )}
 
@@ -614,6 +649,387 @@ export const SystemTab: React.FC<SystemTabProps> = ({
           </p>
         )}
       </div>
+
+      {/* User Controls: Desktop Sensors & External MCP Server */}
+      {llmSettings && onSaveLlmSettings && (
+        <div className="p-4 border border-amber-900/50 bg-black/70 space-y-3 text-[10px] font-mono">
+          <div className="flex items-center gap-2 border-b border-amber-900/35 pb-2">
+            <Zap className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <h3 className="engraved-serif text-xs font-bold text-amber-100">
+              {t.systemSec.integrationsHeading}
+            </h3>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-amber-200/90 font-bold">
+                {t.systemSec.mcpAutoOpenLabel}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  className="engraved-toggle"
+                  data-active={Boolean(llmSettings.allowAutoOpenMedia)}
+                  onClick={() =>
+                    onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: true })
+                  }
+                >
+                  ON
+                </button>
+                <span className="text-zinc-600 font-serif">/</span>
+                <button
+                  type="button"
+                  className="engraved-toggle"
+                  data-active={!llmSettings.allowAutoOpenMedia}
+                  onClick={() =>
+                    onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: false })
+                  }
+                >
+                  OFF
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+              {t.systemSec.mcpAutoOpenDesc}
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-zinc-800/70 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-amber-200/90 font-bold">
+                {t.systemSec.autoPauseGamesLabel}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  className="engraved-toggle"
+                  data-active={llmSettings.autoPauseGames !== false}
+                  onClick={() =>
+                    onSaveLlmSettings({ ...llmSettings, autoPauseGames: true })
+                  }
+                >
+                  ON
+                </button>
+                <span className="text-zinc-600 font-serif">/</span>
+                <button
+                  type="button"
+                  className="engraved-toggle"
+                  data-active={llmSettings.autoPauseGames === false}
+                  onClick={() =>
+                    onSaveLlmSettings({ ...llmSettings, autoPauseGames: false })
+                  }
+                >
+                  OFF
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+              {t.systemSec.autoPauseGamesDesc}
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-zinc-800/70 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-amber-200/90 font-bold">
+                {t.systemSec.musicSensorLabel}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  className="engraved-toggle"
+                  data-active={llmSettings.musicSensorEnabled !== false}
+                  onClick={() =>
+                    onSaveLlmSettings({ ...llmSettings, musicSensorEnabled: true })
+                  }
+                >
+                  ON
+                </button>
+                <span className="text-zinc-600 font-serif">/</span>
+                <button
+                  type="button"
+                  className="engraved-toggle"
+                  data-active={llmSettings.musicSensorEnabled === false}
+                  onClick={() =>
+                    onSaveLlmSettings({ ...llmSettings, musicSensorEnabled: false })
+                  }
+                >
+                  OFF
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+              {t.systemSec.musicSensorDesc}
+            </p>
+          </div>
+
+          {/* External amadeus-mcp Server (Opt-in, stdio, mcp >= 2.3.0) */}
+          <div className="pt-2 border-t border-zinc-800/70 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-amber-200/90 font-bold">
+                {t.systemSec.mcpServerTitle}
+                {mcpSrvSdkVer ? ` · mcp ${mcpSrvSdkVer}` : ''}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={mcpSrvSaving || !mcpSrvCfg}
+                  className="engraved-toggle"
+                  data-active={Boolean(mcpSrvCfg?.enabled)}
+                  onClick={() => void handleUpdateMcpServer({ enabled: true })}
+                >
+                  ON
+                </button>
+                <span className="text-zinc-600 font-serif">/</span>
+                <button
+                  type="button"
+                  disabled={mcpSrvSaving || !mcpSrvCfg}
+                  className="engraved-toggle"
+                  data-active={!mcpSrvCfg?.enabled}
+                  onClick={() => void handleUpdateMcpServer({ enabled: false })}
+                >
+                  OFF
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+              {t.systemSec.mcpServerDesc}
+            </p>
+            {mcpSrvCfg?.enabled && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] text-zinc-300 font-mono">
+                    {t.systemSec.mcpServerSpeakAlertLabel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={mcpSrvSaving}
+                    className="engraved-toggle"
+                    data-active={Boolean(mcpSrvCfg.allow_speak_alert)}
+                    onClick={() =>
+                      void handleUpdateMcpServer({ allow_speak_alert: !mcpSrvCfg.allow_speak_alert })
+                    }
+                  >
+                    {mcpSrvCfg.allow_speak_alert ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => void handleCopyMcpSnippet(e)}
+                  disabled={!mcpSrvSnippet}
+                  className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1"
+                >
+                  {mcpSnippetCopied ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      <span className="text-emerald-300">{t.systemSec.mcpServerCopiedBtn}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3 text-orange-400" />
+                      <span>{t.systemSec.mcpServerCopySnippetBtn}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+            {mcpSrvCfg?.enabled && mcpSrvSnippet && (
+              <pre className="p-2 bg-zinc-950/90 border border-zinc-800 text-[10px] font-mono text-amber-100/90 overflow-x-auto select-all leading-relaxed">
+                {mcpSrvSnippet}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Version & Updates (Electron opt-in updater OR Web/self-hosted current version + Releases link) */}
+      <div className="border border-amber-900/45 bg-black/65 p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Download className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <h3 className="engraved-serif text-xs font-bold text-amber-100">
+              {desktopBridge?.checkForUpdatesNow
+                ? t.systemSec.desktopUpdatesHeading
+                : t.systemSec.webVersionHeading}
+            </h3>
+            <span className="px-1.5 py-0.5 border border-amber-900/50 bg-zinc-950 text-[10px] font-mono text-amber-200 font-bold">
+              v{currentAppVersion}
+            </span>
+            {!desktopBridge?.checkForUpdatesNow && (
+              <span className="px-1.5 py-0.5 border border-sky-500/40 bg-sky-950/35 text-[9px] font-mono text-sky-300 uppercase">
+                {t.systemSec.webRuntimeBadge}
+              </span>
+            )}
+          </div>
+
+          {desktopBridge?.checkForUpdatesNow ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={updateState?.status === 'checking' || updateState?.status === 'downloading'}
+                onClick={() => void handleCheckDesktopUpdates()}
+                className="px-2.5 py-1 border border-amber-900/60 bg-black/80 hover:border-orange-400 text-[10px] font-mono text-amber-100 disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
+              >
+                {updateState?.status === 'checking' && <Loader2 className="w-3 h-3 animate-spin text-orange-400" />}
+                <span>
+                  {updateState?.status === 'checking'
+                    ? t.systemSec.desktopUpdatesChecking
+                    : t.systemSec.desktopUpdatesCheckBtn}
+                </span>
+              </button>
+
+              {updateState?.status === 'available' && updateState.canAutoInstall && (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadDesktopUpdate()}
+                  className="px-2.5 py-1 border border-orange-500/70 bg-orange-500/20 hover:bg-orange-500/30 text-[10px] font-mono font-bold text-amber-100 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3 h-3 text-orange-300" />
+                  <span>{t.systemSec.desktopUpdatesDownloadBtn}</span>
+                </button>
+              )}
+
+              {updateState?.status === 'downloaded' && (
+                <button
+                  type="button"
+                  onClick={handleInstallDesktopUpdate}
+                  className="px-2.5 py-1 border border-emerald-500/70 bg-emerald-600/25 hover:bg-emerald-600/35 text-[10px] font-mono font-bold text-emerald-100 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <CheckCircle2 className="w-3 h-3 text-emerald-300" />
+                  <span>{t.systemSec.desktopUpdatesInstallBtn}</span>
+                </button>
+              )}
+
+              {updateState?.releaseUrl && (updateState.available || updateState.status === 'fallback_manual') && (
+                <button
+                  type="button"
+                  onClick={handleOpenUpdateRelease}
+                  className="px-2.5 py-1 border border-zinc-700 bg-zinc-900/90 hover:border-orange-400/70 text-[10px] font-mono text-zinc-200 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <ExternalLink className="w-3 h-3 text-orange-400" />
+                  <span>{t.systemSec.desktopUpdatesOpenReleaseBtn}</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <a
+              href={RELEASES_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-100 hover:text-white inline-flex items-center gap-1.5 transition-colors"
+            >
+              <ExternalLink className="w-3 h-3 text-orange-400" />
+              <span>{t.systemSec.desktopUpdatesOpenReleaseBtn}</span>
+            </a>
+          )}
+        </div>
+
+        <p className="text-[11px] text-zinc-400 font-sans">
+          {desktopBridge?.checkForUpdatesNow
+            ? t.systemSec.desktopUpdatesDesc
+            : t.systemSec.webVersionDesc}
+        </p>
+
+        {desktopBridge?.checkForUpdatesNow && updateState && updateState.status !== 'idle' && (
+          <div className="p-2 border border-amber-900/35 bg-zinc-950/75 text-[10px] font-mono space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {updateState.status === 'up_to_date' && (
+                <span className="text-emerald-300 inline-flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" />
+                  {t.systemSec.desktopUpdatesUpToDate}
+                </span>
+              )}
+              {(updateState.status === 'available' || updateState.status === 'fallback_manual') &&
+                updateState.latestVersion && (
+                  <span className="text-amber-200 font-bold">
+                    {t.systemSec.desktopUpdatesAvailable.replace('{version}', updateState.latestVersion)}
+                  </span>
+                )}
+              {updateState.status === 'downloading' && (
+                <span className="text-sky-300 inline-flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  {t.systemSec.desktopUpdatesDownloading.replace(
+                    '{percent}',
+                    String(updateState.downloadPercent ?? 0),
+                  )}
+                </span>
+              )}
+              {updateState.status === 'error' && (
+                <span className="text-rose-300 inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3" />
+                  {updateState.message || 'Update check failed'}
+                </span>
+              )}
+            </div>
+
+            {updateState.status === 'downloading' && (
+              <div className="w-full h-1.5 bg-zinc-900 border border-zinc-800 overflow-hidden">
+                <div
+                  className="h-full bg-orange-400 transition-all"
+                  style={{ width: `${Math.max(0, Math.min(100, updateState.downloadPercent ?? 0))}%` }}
+                />
+              </div>
+            )}
+
+            {updateState.status === 'fallback_manual' && (
+              <p className="text-amber-300/90 font-sans text-[11px]">
+                {updateState.message || t.systemSec.desktopUpdatesFallbackHint}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+        </>
+      )}
+
+      {systemSubTab === 'telemetry' && (
+        <>
+      {/* System Doctor Checks */}
+      {setupStatus && setupStatus.doctor.length > 0 && (
+        <div className="p-4 border border-amber-900/50 bg-black/75 space-y-2.5">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-orange-400 shrink-0" />
+            <h3 className="engraved-serif text-xs font-bold text-amber-100">
+              {t.systemSec.doctorChecksHeading}
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] font-mono">
+            {setupStatus.doctor.map((chk) => {
+              const detail = formatDoctorCheckDetail(chk, doctorStrings);
+              return (
+                <div
+                  key={chk.id}
+                  className="px-2.5 py-1.5 border border-zinc-800 bg-zinc-950/80 flex items-center gap-2"
+                >
+                  {chk.status === 'ok' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        chk.status === 'error' ? 'text-rose-400' : 'text-amber-400'
+                      }`}
+                    />
+                  )}
+                  <span className="text-zinc-300 truncate flex-1" title={detail}>
+                    <strong className="text-amber-200 uppercase mr-1">
+                      {formatDoctorCheckLabel(chk.id, doctorStrings)}:
+                    </strong>
+                    {detail}
+                  </span>
+                  {chk.code === 'gpu_runtime_drift' && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('models')}
+                      className="px-2 py-0.5 border border-amber-500/60 bg-amber-950/40 text-amber-200 hover:text-white hover:border-orange-400 shrink-0"
+                    >
+                      {t.systemSec.doctorRepairActionBtn}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Live Latency Telemetry & Diagnostics */}
       <div className="p-4 border border-orange-500/40 bg-black/75 space-y-3">
@@ -841,187 +1257,6 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                 )}
               </div>
             </details>
-
-            {llmSettings && onSaveLlmSettings && (
-              <div className="pt-2 mt-1 border-t border-zinc-800/80 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] text-amber-200/90 font-bold">
-                    {t.systemSec.mcpAutoOpenLabel}
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={Boolean(llmSettings.allowAutoOpenMedia)}
-                      onClick={() =>
-                        onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: true })
-                      }
-                    >
-                      ON
-                    </button>
-                    <span className="text-zinc-600 font-serif">/</span>
-                    <button
-                      type="button"
-                      className="engraved-toggle"
-                      data-active={!llmSettings.allowAutoOpenMedia}
-                      onClick={() =>
-                        onSaveLlmSettings({ ...llmSettings, allowAutoOpenMedia: false })
-                      }
-                    >
-                      OFF
-                    </button>
-                  </div>
-                </div>
-                <p className="text-[10px] text-zinc-400 font-sans leading-snug">
-                  {t.systemSec.mcpAutoOpenDesc}
-                </p>
-
-                <div className="pt-2 mt-2 border-t border-zinc-800/70 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] text-amber-200/90 font-bold">
-                      {t.systemSec.autoPauseGamesLabel}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.autoPauseGames !== false}
-                        onClick={() =>
-                          onSaveLlmSettings({ ...llmSettings, autoPauseGames: true })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.autoPauseGames === false}
-                        onClick={() =>
-                          onSaveLlmSettings({ ...llmSettings, autoPauseGames: false })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[10px] text-zinc-400 font-sans leading-snug">
-                    {t.systemSec.autoPauseGamesDesc}
-                  </p>
-                </div>
-
-                <div className="pt-2 mt-2 border-t border-zinc-800/70 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] text-amber-200/90 font-bold">
-                      {t.systemSec.musicSensorLabel}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.musicSensorEnabled !== false}
-                        onClick={() =>
-                          onSaveLlmSettings({ ...llmSettings, musicSensorEnabled: true })
-                        }
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        className="engraved-toggle"
-                        data-active={llmSettings.musicSensorEnabled === false}
-                        onClick={() =>
-                          onSaveLlmSettings({ ...llmSettings, musicSensorEnabled: false })
-                        }
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[10px] text-zinc-400 font-sans leading-snug">
-                    {t.systemSec.musicSensorDesc}
-                  </p>
-                </div>
-
-                {/* External amadeus-mcp Server (Opt-in, stdio, mcp >= 2.3.0) */}
-                <div className="pt-2 mt-2 border-t border-zinc-800/70 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] text-amber-200/90 font-bold">
-                      {t.systemSec.mcpServerTitle}
-                      {mcpSrvSdkVer ? ` · mcp ${mcpSrvSdkVer}` : ''}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={mcpSrvSaving || !mcpSrvCfg}
-                        className="engraved-toggle"
-                        data-active={Boolean(mcpSrvCfg?.enabled)}
-                        onClick={() => void handleUpdateMcpServer({ enabled: true })}
-                      >
-                        ON
-                      </button>
-                      <span className="text-zinc-600 font-serif">/</span>
-                      <button
-                        type="button"
-                        disabled={mcpSrvSaving || !mcpSrvCfg}
-                        className="engraved-toggle"
-                        data-active={!mcpSrvCfg?.enabled}
-                        onClick={() => void handleUpdateMcpServer({ enabled: false })}
-                      >
-                        OFF
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[10px] text-zinc-400 font-sans leading-snug">
-                    {t.systemSec.mcpServerDesc}
-                  </p>
-                  {mcpSrvCfg?.enabled && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] text-zinc-300 font-mono">
-                          {t.systemSec.mcpServerSpeakAlertLabel}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={mcpSrvSaving}
-                          className="engraved-toggle"
-                          data-active={Boolean(mcpSrvCfg.allow_speak_alert)}
-                          onClick={() =>
-                            void handleUpdateMcpServer({ allow_speak_alert: !mcpSrvCfg.allow_speak_alert })
-                          }
-                        >
-                          {mcpSrvCfg.allow_speak_alert ? 'ON' : 'OFF'}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleCopyMcpSnippet(e)}
-                        disabled={!mcpSrvSnippet}
-                        className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-200 hover:text-white inline-flex items-center gap-1"
-                      >
-                        {mcpSnippetCopied ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-400" />
-                            <span className="text-emerald-300">{t.systemSec.mcpServerCopiedBtn}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3 text-orange-400" />
-                            <span>{t.systemSec.mcpServerCopySnippetBtn}</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )}
-                  {mcpSrvCfg?.enabled && mcpSrvSnippet && (
-                    <pre className="p-2 bg-zinc-950/90 border border-zinc-800 text-[10px] font-mono text-amber-100/90 overflow-x-auto select-all leading-relaxed">
-                      {mcpSrvSnippet}
-                    </pre>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
 
           {backendMetrics?.turn_taking && (
@@ -1103,123 +1338,6 @@ export const SystemTab: React.FC<SystemTabProps> = ({
         </div>
       </div>
 
-      {/* Desktop Updates (Electron Desktop only; opt-in download with GitHub Release fallback) */}
-      {desktopBridge?.checkForUpdatesNow && (
-        <div className="border border-amber-900/45 bg-black/65 p-4 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Download className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-              <h3 className="engraved-serif text-xs font-bold text-amber-100">
-                {t.systemSec.desktopUpdatesHeading}
-              </h3>
-              <span className="px-1.5 py-0.5 border border-amber-900/50 bg-zinc-950 text-[10px] font-mono text-zinc-300">
-                v{updateState?.currentVersion || desktopBridge.appVersion || '0.0.0'}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={updateState?.status === 'checking' || updateState?.status === 'downloading'}
-                onClick={() => void handleCheckDesktopUpdates()}
-                className="px-2.5 py-1 border border-amber-900/60 bg-black/80 hover:border-orange-400 text-[10px] font-mono text-amber-100 disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
-              >
-                {updateState?.status === 'checking' && <Loader2 className="w-3 h-3 animate-spin text-orange-400" />}
-                <span>
-                  {updateState?.status === 'checking'
-                    ? t.systemSec.desktopUpdatesChecking
-                    : t.systemSec.desktopUpdatesCheckBtn}
-                </span>
-              </button>
-
-              {updateState?.status === 'available' && updateState.canAutoInstall && (
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadDesktopUpdate()}
-                  className="px-2.5 py-1 border border-orange-500/70 bg-orange-500/20 hover:bg-orange-500/30 text-[10px] font-mono font-bold text-amber-100 inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <Download className="w-3 h-3 text-orange-300" />
-                  <span>{t.systemSec.desktopUpdatesDownloadBtn}</span>
-                </button>
-              )}
-
-              {updateState?.status === 'downloaded' && (
-                <button
-                  type="button"
-                  onClick={handleInstallDesktopUpdate}
-                  className="px-2.5 py-1 border border-emerald-500/70 bg-emerald-600/25 hover:bg-emerald-600/35 text-[10px] font-mono font-bold text-emerald-100 inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <CheckCircle2 className="w-3 h-3 text-emerald-300" />
-                  <span>{t.systemSec.desktopUpdatesInstallBtn}</span>
-                </button>
-              )}
-
-              {updateState?.releaseUrl && (updateState.available || updateState.status === 'fallback_manual') && (
-                <button
-                  type="button"
-                  onClick={handleOpenUpdateRelease}
-                  className="px-2.5 py-1 border border-zinc-700 bg-zinc-900/90 hover:border-orange-400/70 text-[10px] font-mono text-zinc-200 inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <ExternalLink className="w-3 h-3 text-orange-400" />
-                  <span>{t.systemSec.desktopUpdatesOpenReleaseBtn}</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <p className="text-[11px] text-zinc-400 font-sans">{t.systemSec.desktopUpdatesDesc}</p>
-
-          {updateState && updateState.status !== 'idle' && (
-            <div className="p-2 border border-amber-900/35 bg-zinc-950/75 text-[10px] font-mono space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                {updateState.status === 'up_to_date' && (
-                  <span className="text-emerald-300 inline-flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3" />
-                    {t.systemSec.desktopUpdatesUpToDate}
-                  </span>
-                )}
-                {(updateState.status === 'available' || updateState.status === 'fallback_manual') &&
-                  updateState.latestVersion && (
-                    <span className="text-amber-200 font-bold">
-                      {t.systemSec.desktopUpdatesAvailable.replace('{version}', updateState.latestVersion)}
-                    </span>
-                  )}
-                {updateState.status === 'downloading' && (
-                  <span className="text-sky-300 inline-flex items-center gap-1">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    {t.systemSec.desktopUpdatesDownloading.replace(
-                      '{percent}',
-                      String(updateState.downloadPercent ?? 0),
-                    )}
-                  </span>
-                )}
-                {updateState.status === 'error' && (
-                  <span className="text-rose-300 inline-flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3" />
-                    {updateState.message || 'Update check failed'}
-                  </span>
-                )}
-              </div>
-
-              {updateState.status === 'downloading' && (
-                <div className="w-full h-1.5 bg-zinc-900 border border-zinc-800 overflow-hidden">
-                  <div
-                    className="h-full bg-orange-400 transition-all"
-                    style={{ width: `${Math.max(0, Math.min(100, updateState.downloadPercent ?? 0))}%` }}
-                  />
-                </div>
-              )}
-
-              {updateState.status === 'fallback_manual' && (
-                <p className="text-amber-300/90 font-sans text-[11px]">
-                  {updateState.message || t.systemSec.desktopUpdatesFallbackHint}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Live Desktop Logs Stream (visible only inside Electron shell) */}
       <DesktopLogViewer t={t} />
 
@@ -1292,6 +1410,8 @@ export const SystemTab: React.FC<SystemTabProps> = ({
           </div>
         ))}
       </div>
+        </>
+      )}
     </div>
   );
 };

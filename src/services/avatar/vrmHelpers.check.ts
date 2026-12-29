@@ -16,6 +16,7 @@ import {
   getVrmAxisSign,
   guardVrmaUpperArmZ,
   inferVrmaLoopMode,
+  isNonHumanoidVrmaTrackName,
 } from './vrmPoseHelper.ts';
 import {
   classifyVrmTouchZone,
@@ -124,11 +125,21 @@ assert.equal(idleVrm0.leftLowerArm.y, idleVrm1.leftLowerArm.y, 'Arm Y bend forwa
 // Upper arms lowered (~75-77 deg) while keeping safe ~12-15 deg coat clearance (< pi/2 - 0.2)
 assert.ok(idleVrm1.leftUpperArm.z <= -1.28 && idleVrm1.leftUpperArm.z >= -1.40);
 assert.ok(idleVrm0.leftUpperArm.z >= 1.28 && idleVrm0.leftUpperArm.z <= 1.40);
-// Subtle asymmetry (left & right arms not 100% mirrored)
+// Subtle asymmetry (left & right arms not 100% mirrored) & relaxed elbows/wrists/fingers (no soldier/claw)
 assert.notEqual(Math.abs(idleVrm1.leftUpperArm.z), Math.abs(idleVrm1.rightUpperArm.z));
-// Natural finger curl: opposite Z signs on VRM 0.x vs VRM 1.0, cascaded index < little
+assert.ok(Math.abs(idleVrm1.leftLowerArm.y) >= 0.36 && Math.abs(idleVrm1.rightLowerArm.y) >= 0.34, 'Elbows must have relaxed flexion');
+assert.ok(Math.abs(idleVrm1.leftHand.x) >= 0.15 && Math.abs(idleVrm1.rightHand.x) >= 0.15, 'Wrists must have natural pronation');
+// Natural finger curl: opposite Z signs on VRM 0.x vs VRM 1.0, cascaded index < little, no claw over-flexion
 assert.equal(idleVrm0.leftIndexProximal.z, -idleVrm1.leftIndexProximal.z);
 assert.ok(Math.abs(idleVrm1.leftLittleIntermediate.z) > Math.abs(idleVrm1.leftIndexIntermediate.z));
+assert.ok(
+  Math.abs(idleVrm1.leftLittleProximal.z) + Math.abs(idleVrm1.leftLittleIntermediate.z) + Math.abs(idleVrm1.leftLittleDistal.z) <= 0.75,
+  'Relaxed little finger total curl must stay soft (no claw hand)',
+);
+// Non-humanoid VRMA track filter strips expressions/lookAt while keeping humanoid body bones
+assert.equal(isNonHumanoidVrmaTrackName('VRMExpression_happy.weight'), true);
+assert.equal(isNonHumanoidVrmaTrackName('Face.morphTargetInfluences'), true);
+assert.equal(isNonHumanoidVrmaTrackName('Normalized_leftUpperArm.quaternion'), false);
 // Activity state variation (thinking raises right forearm slightly vs idle)
 const thinkingPose = computeIdleHumanoidPose('1', 'default', 0, 'thinking', 1.0, 0);
 assert.ok(thinkingPose.rightLowerArm.y > idleVrm1.rightLowerArm.y + 0.15);

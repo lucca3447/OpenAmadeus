@@ -10,31 +10,55 @@ import {
 import { Box, Camera, Loader2, Repeat, RotateCcw, Upload } from 'lucide-react';
 import { getUiText } from '../i18n';
 import { AvatarBehaviorEngine } from '../services/avatar/avatarBehaviorEngine';
+import { SecondOrderDynamics } from '../services/avatar/secondOrderDynamics';
 import { createExternalMouthSpeechFrame } from '../services/avatar/speechToFaceDriver';
+import { OpenAniMotionClient } from '../services/avatar/openAniClient';
 import {
+  OpenAniRetargeter,
+  type OpenAniVrmBoneName,
+} from '../services/avatar/openAniRetargeter';
+import { SpringBoneStabilizer } from '../services/avatar/springBoneStabilizer';
+import {
+  arbitrateVrmExpressionWeights,
   detectVrmExpressionCapability,
-  resolveVrmExpressionWeights,
   type VrmExpressionCapability,
 } from '../services/avatar/vrmExpressionMapper';
-import { computeHukeUniformState } from '../services/avatar/vrmHukeConfig';
+import {
+  computeHukeUniformState,
+  resolveDefaultVrmHukeEnabled,
+} from '../services/avatar/vrmHukeConfig';
 import { applyHukeShaderToVrm, type HukeShaderController } from '../services/avatar/vrmHukeShader';
 import {
+  disposeVrmHandle,
+  prepareLoadedVrm,
+  type ManagedVrmHandle,
+} from '../services/avatar/vrmLifecycleManager';
+import {
+  computeAdditiveBreathingDeltas,
   computeAdditiveHeadDelta,
   computeIdleHumanoidPose,
   guardVrmaUpperArmZ,
   inferVrmaLoopMode,
+  isNonHumanoidVrmaTrackName,
   toVrmBoneEuler,
   type ProceduralVrmBoneName,
   type VrmaLoopMode,
 } from '../services/avatar/vrmPoseHelper';
-import type { AvatarActivityState } from '../services/avatar/types';
+import {
+  VRMA_DEFAULT_CROSSFADE_SEC,
+  VrmaStateMachine,
+  type VrmaClipDescriptor,
+} from '../services/avatar/vrmaStateMachine';
+import { clampRange, type AvatarActivityState } from '../services/avatar/types';
 import {
   classifyVrmTouchZone,
   computeVrmCameraFraming,
   computeVrmTargetFps,
   FLOATING_HOVER_RAYCAST_THROTTLE_MS,
+  VRM_CAMERA_FOV_DEG,
   type VrmBoneLandmarks,
 } from '../services/avatar/vrmRaycastZones';
+import { isVrmTelemetryEnabled, VrmTelemetryCollector } from '../services/avatar/vrmTelemetry';
 import { BACKEND_URL, BackendService, type VrmAssetsStatusSnapshot } from '../services/backendService';
 import { SpeechService } from '../services/speechService';
 import type { CameraFraming, CameraMode, CharacterPose } from '../types/amadeus';
@@ -42,8 +66,18 @@ import type { AvatarStageProps } from '../types/avatar';
 import { OpenAmadeusMark } from './OpenAmadeusBrand';
 
 const CAMERA_CYCLE: CameraMode[] = ['auto', 'closeup', 'medium', 'full'];
-const VRMA_CROSSFADE_SEC = 0.5;
+const VRMA_CROSSFADE_SEC = VRMA_DEFAULT_CROSSFADE_SEC;
+const VRMA_AUTO_MODE_STORAGE_KEY = 'amadeus_vrma_auto_mode';
+const VRMA_AUTO_MODE_EVENT = 'amadeus:vrma-mode-changed';
 const DEG2RAD = Math.PI / 180;
+
+function readVrmaAutoMode(): boolean {
+  try {
+    return localStorage.getItem(VRMA_AUTO_MODE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 function extractBoneLandmarks(vrm: VRM): VrmBoneLandmarks {
   const readBone = (name: VRMHumanBoneName): THREE.Vector3 | null => {
@@ -66,7 +100,7 @@ function extractBoneLandmarks(vrm: VRM): VrmBoneLandmarks {
   };
 }
 
-/** Applies natural procedural idle pose (arms, wrists, fingers, subtle torso asymmetry) with smooth slerp. */
+/** Applies natural procedural idle pose (hips, arms, wrists, fingers, subtle torso asymmetry) with smooth slerp. */
 function applyProceduralPoseSlerp(
   vrm: VRM,
   metaVersion: string,
@@ -79,17 +113,19 @@ function applyProceduralPoseSlerp(
   boneQuatCache: Map<ProceduralVrmBoneName, THREE.Quaternion>,
   tmpEuler: THREE.Euler,
   tmpQuat: THREE.Quaternion,
+  blendOntoExisting = 1.0,
 ): void {
   const h = vrm.humanoid;
   if (!h) return;
-  const resetZero = (bone: VRMHumanBoneName) => {
-    const node = h.getNormalizedBoneNode(bone);
-    if (node) node.quaternion.identity();
-  };
-  resetZero('hips');
-  resetZero('upperChest');
-  resetZero('neck');
-  resetZero('head');
+  if (blendOntoExisting >= 0.999) {
+    const resetZero = (bone: VRMHumanBoneName) => {
+      const node = h.getNormalizedBoneNode(bone);
+      if (node) node.quaternion.identity();
+    };
+    resetZero('upperChest');
+    resetZero('neck');
+    resetZero('head');
+  }
 
   const targets = computeIdleHumanoidPose(
     metaVersion,
@@ -114,7 +150,11 @@ function applyProceduralPoseSlerp(
     } else {
       current.slerp(tmpQuat, slerpAlpha);
     }
-    node.quaternion.copy(current);
+    if (blendOntoExisting >= 0.999) {
+      node.quaternion.copy(current);
+    } else if (blendOntoExisting > 0.001) {
+      node.quaternion.slerp(current, blendOntoExisting);
+    }
   }
 }
 
@@ -147,8 +187,10 @@ function applyVrmaRuntimeGuards(
   }
 }
 
-/** Keeps .vrma root hips centered on stage (preserves vertical bounce, prevents horizontal walk-off). */
+/** Strips non-body tracks (expressions/lookAt) and keeps .vrma root hips centered on X/Z. */
 function stabilizeVrmaClipRoot(clip: THREE.AnimationClip, vrm: VRM): void {
+  clip.tracks = clip.tracks.filter((track) => !isNonHumanoidVrmaTrackName(track.name));
+
   const hipsNode = vrm.humanoid?.getNormalizedBoneNode('hips');
   if (!hipsNode) return;
   const posTrackName = `${hipsNode.name}.position`;
@@ -190,6 +232,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   mouthState: externalMouthState,
   memoryPulse = 0,
   scanlines = false,
+  vrmHukeStyle,
+  experimentalNeuralMotion = false,
   variant = 'workbench',
   onHitTestRegister,
   className = '',
@@ -206,16 +250,21 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   const [loadingModel, setLoadingModel] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
-  const [modelMeta, setModelMeta] = useState<{ spec: string; arkit: boolean; name: string } | null>(null);
+  const [modelMeta, setModelMeta] = useState<{
+    spec: string;
+    arkit: boolean;
+    arkitCount?: number;
+    name: string;
+  } | null>(null);
   const [vrmaLoopMode, setVrmaLoopMode] = useState<VrmaLoopMode>('once');
   const [vrmaReplayNonce, setVrmaReplayNonce] = useState(0);
 
   const [uncontrolledCameraMode, setUncontrolledCameraMode] = useState<CameraMode>(() => {
     try {
       const saved = localStorage.getItem('amadeus_default_camera');
-      return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'auto';
+      return saved === 'closeup' || saved === 'medium' || saved === 'full' ? saved : 'medium';
     } catch {
-      return 'auto';
+      return 'medium';
     }
   });
   const cameraMode = controlledCameraMode ?? uncontrolledCameraMode;
@@ -227,12 +276,17 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         ? 'medium'
         : (cameraProp || 'medium');
 
+  const effectiveHukeEnabled =
+    typeof vrmHukeStyle === 'boolean' ? vrmHukeStyle : resolveDefaultVrmHukeEnabled(personaId);
+
   // Imperative refs consumed inside the 60/24/0 FPS rAF loop (zero React re-render churn)
   const latestPropsRef = useRef({
     emotion,
     pose,
     activeFraming,
     personaId,
+    hukeEnabled: effectiveHukeEnabled,
+    experimentalNeuralMotion,
     isSpeaking,
     isListening,
     isProcessing,
@@ -249,6 +303,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     pose,
     activeFraming,
     personaId,
+    hukeEnabled: effectiveHukeEnabled,
+    experimentalNeuralMotion,
     isSpeaking,
     isListening,
     isProcessing,
@@ -265,22 +321,54 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   if (!behaviorEngineRef.current) {
     behaviorEngineRef.current = new AvatarBehaviorEngine({ seed: 1048596 });
   }
+  const vrmaStateMachineRef = useRef<VrmaStateMachine | null>(null);
+  if (!vrmaStateMachineRef.current) {
+    vrmaStateMachineRef.current = new VrmaStateMachine({
+      crossfadeSec: VRMA_CROSSFADE_SEC,
+      seed: 1048596,
+    });
+  }
+  const springStabilizerRef = useRef<SpringBoneStabilizer | null>(null);
+  if (!springStabilizerRef.current) {
+    springStabilizerRef.current = new SpringBoneStabilizer();
+  }
+  const telemetryRef = useRef<VrmTelemetryCollector | null>(null);
+  if (!telemetryRef.current) {
+    telemetryRef.current = new VrmTelemetryCollector(isVrmTelemetryEnabled());
+  }
+  const openAniRetargeterRef = useRef<OpenAniRetargeter | null>(null);
+  if (!openAniRetargeterRef.current) {
+    openAniRetargeterRef.current = new OpenAniRetargeter();
+  }
+  const openAniClientRef = useRef<OpenAniMotionClient | null>(null);
 
   const pointerRef = useRef({ x: 0, y: 0, activeUntilMs: 0 });
   const glitchUntilMsRef = useRef(0);
+  const managedVrmRef = useRef<ManagedVrmHandle | null>(null);
   const vrmRef = useRef<VRM | null>(null);
+  const baseYawRef = useRef<number>(0);
   const metaVersionRef = useRef<string>('1');
   const capabilityRef = useRef<VrmExpressionCapability | null>(null);
   const allExpressionNamesRef = useRef<string[]>([]);
   const hukeRef = useRef<HukeShaderController | null>(null);
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
   const activeActionRef = useRef<THREE.AnimationAction | null>(null);
-  const vrmaLoopModeRef = useRef<VrmaLoopMode>('once');
+  const activeClipIdRef = useRef<string | null>(null);
+  const desiredClipIdRef = useRef<string | null>(null);
+  const vrmaClipCacheRef = useRef<Map<string, THREE.AnimationClip>>(new Map());
+  const vrmaLoadingIdsRef = useRef<Set<string>>(new Set());
+  const vrmaBlendWeightRef = useRef<number>(0);
+  const pinnedAnimIdRef = useRef<string | null>(null);
+  const vrmaAutoModeRef = useRef<boolean>(readVrmaAutoMode());
+  const vrmaLoopModeRef = useRef<VrmaLoopMode>('loop');
   const proceduralQuatCacheRef = useRef<Map<ProceduralVrmBoneName, THREE.Quaternion>>(new Map());
+  const cameraSnapPendingRef = useRef<boolean>(true);
+  const prevSpeakingRef = useRef<boolean>(false);
   const landmarksRef = useRef<VrmBoneLandmarks>({});
   const raycastMeshesRef = useRef<THREE.Object3D[]>([]);
   const worldBoxRef = useRef<THREE.Box3>(new THREE.Box3());
   const cameraObjRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const lookAtTargetRef = useRef<THREE.Object3D | null>(null);
 
@@ -293,7 +381,51 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   useEffect(() => {
     if (!bargeInNonce) return;
     glitchUntilMsRef.current = performance.now() + 220;
+    openAniClientRef.current?.cancel(bargeInNonce);
+    openAniRetargeterRef.current?.reset(true);
   }, [bargeInNonce]);
+
+  // Experimental opt-in OpenANI-1 loopback motion WebSocket (off-by-default in v0.9.5; disabled on FloatingCompanion mirror)
+  useEffect(() => {
+    if (!experimentalNeuralMotion || externalMouthState !== undefined) {
+      openAniClientRef.current?.dispose();
+      openAniClientRef.current = null;
+      openAniRetargeterRef.current?.reset(true);
+      return;
+    }
+    const retargeter = openAniRetargeterRef.current!;
+    const client = new OpenAniMotionClient((packet) => {
+      retargeter.pushPacket(packet);
+    });
+    openAniClientRef.current = client;
+    client.setEnabled(true);
+
+    const unsubPcm = SpeechService.addPcmScheduleListener((pcm, sr, startSec) => {
+      client.pushScheduledPcm(pcm, sr, startSec);
+    });
+    const unsubReset = SpeechService.addStreamResetListener(() => {
+      client.cancel(latestPropsRef.current.bargeInNonce);
+      retargeter.reset(false);
+    });
+
+    return () => {
+      unsubPcm();
+      unsubReset();
+      client.dispose();
+      if (openAniClientRef.current === client) {
+        openAniClientRef.current = null;
+      }
+      retargeter.reset(true);
+    };
+  }, [experimentalNeuralMotion, externalMouthState]);
+
+  // Flush trailing short PCM window (< 160 ms) when speech ends under experimental OpenANI-1
+  useEffect(() => {
+    if (prevSpeakingRef.current && !isSpeaking) {
+      openAniClientRef.current?.flushTail();
+    }
+    prevSpeakingRef.current = isSpeaking;
+  }, [isSpeaking]);
 
   // Fetch active VRM / VRMA configuration from backend DATA_DIR store
   useEffect(() => {
@@ -306,14 +438,141 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     };
   }, [vrmRevision]);
 
+  // Sync imported .vrma library into VrmaStateMachine (respecting persisted slot_tag, manual pinned clip & Procedural Idle)
+  useEffect(() => {
+    const descriptors: VrmaClipDescriptor[] = (vrmStatus?.animations || []).map((a) => ({
+      id: a.id,
+      displayName: a.display_name,
+      url: `${BACKEND_URL}${a.url}`,
+      tag: a.slot_tag ?? null,
+    }));
+    vrmaStateMachineRef.current?.setClips(descriptors);
+    pinnedAnimIdRef.current = vrmStatus?.active_animation_id ?? null;
+    vrmaAutoModeRef.current = readVrmaAutoMode();
+  }, [vrmStatus]);
+
+  useEffect(() => {
+    const onModeChanged = () => {
+      vrmaAutoModeRef.current = readVrmaAutoMode();
+    };
+    window.addEventListener(VRMA_AUTO_MODE_EVENT, onModeChanged);
+    return () => window.removeEventListener(VRMA_AUTO_MODE_EVENT, onModeChanged);
+  }, []);
+
   const activeModelUrl = vrmStatus?.active_model_url
     ? `${BACKEND_URL}${vrmStatus.active_model_url}`
     : null;
   const activeAnimUrl = vrmStatus?.active_animation_url
     ? `${BACKEND_URL}${vrmStatus.active_animation_url}`
     : null;
-  const activeAnimDisplayName =
-    vrmStatus?.animations.find((a) => a.id === vrmStatus.active_animation_id)?.display_name || '';
+
+  /** Seeds procedural slerp cache from current normalized humanoid bones to prevent 1-frame popping when leaving .vrma. */
+  const seedProceduralCacheFromCurrentVrm = (vrm: VRM) => {
+    const h = vrm.humanoid;
+    if (!h) return;
+    const sampleTargets = computeIdleHumanoidPose(metaVersionRef.current, latestPropsRef.current.pose, 0, 'idle', 0, 0);
+    const boneNames = Object.keys(sampleTargets) as ProceduralVrmBoneName[];
+    for (let i = 0; i < boneNames.length; i++) {
+      const name = boneNames[i];
+      const node = h.getNormalizedBoneNode(name);
+      if (node) {
+        proceduralQuatCacheRef.current.set(name, node.quaternion.clone());
+      }
+    }
+  };
+
+  /** Activates a cached or freshly loaded THREE.AnimationClip with 0.45 s crossFadeFrom (never popping). */
+  const activateVrmaClip = (
+    clipDesc: VrmaClipDescriptor,
+    clip: THREE.AnimationClip,
+    crossfadeSec: number,
+    isPinned: boolean,
+    forceReplay = false,
+  ) => {
+    const vrm = vrmRef.current;
+    const mixer = mixerRef.current;
+    if (!vrm || !mixer) return;
+    if (!forceReplay && desiredClipIdRef.current !== clipDesc.id) return;
+
+    const prevAction = activeActionRef.current;
+    if (!forceReplay && activeClipIdRef.current === clipDesc.id && prevAction) {
+      return;
+    }
+
+    const mode: VrmaLoopMode = isPinned
+      ? inferVrmaLoopMode(clipDesc.displayName, clip.duration)
+      : 'loop';
+    vrmaLoopModeRef.current = mode;
+    setVrmaLoopMode(mode);
+
+    const nextAction = mixer.clipAction(clip);
+    nextAction.reset();
+    nextAction.setEffectiveTimeScale(1);
+    nextAction.setEffectiveWeight(1);
+    if (mode === 'loop') {
+      nextAction.clampWhenFinished = false;
+      nextAction.setLoop(THREE.LoopRepeat, Infinity);
+    } else {
+      nextAction.setLoop(THREE.LoopOnce, 1);
+      nextAction.clampWhenFinished = true;
+    }
+    nextAction.play();
+
+    if (prevAction && prevAction !== nextAction) {
+      nextAction.crossFadeFrom(prevAction, crossfadeSec, false);
+    } else if (!prevAction) {
+      nextAction.fadeIn(crossfadeSec);
+    }
+    activeActionRef.current = nextAction;
+    activeClipIdRef.current = clipDesc.id;
+  };
+
+  const requestVrmaClipTransition = (
+    clipDesc: VrmaClipDescriptor,
+    crossfadeSec: number,
+    isPinned: boolean,
+    forceReplay = false,
+  ) => {
+    const vrm = vrmRef.current;
+    if (!vrm || !mixerRef.current) return;
+    desiredClipIdRef.current = clipDesc.id;
+
+    const cached = vrmaClipCacheRef.current.get(clipDesc.id);
+    if (cached) {
+      activateVrmaClip(clipDesc, cached, crossfadeSec, isPinned, forceReplay);
+      return;
+    }
+    if (vrmaLoadingIdsRef.current.has(clipDesc.id)) return;
+
+    vrmaLoadingIdsRef.current.add(clipDesc.id);
+    const targetVrm = vrm;
+    const loader = new GLTFLoader();
+    loader.crossOrigin = 'anonymous';
+    loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
+
+    loader
+      .loadAsync(clipDesc.url)
+      .then((gltf) => {
+        vrmaLoadingIdsRef.current.delete(clipDesc.id);
+        if (vrmRef.current !== targetVrm || !mixerRef.current) return;
+        const vrmAnimations = gltf.userData.vrmAnimations as VRMAnimation[] | undefined;
+        const firstAnim = vrmAnimations?.[0];
+        if (!firstAnim) return;
+
+        const clip = createVRMAnimationClip(firstAnim, targetVrm);
+        stabilizeVrmaClipRoot(clip, targetVrm);
+        vrmaClipCacheRef.current.set(clipDesc.id, clip);
+        activateVrmaClip(clipDesc, clip, crossfadeSec, isPinned, forceReplay);
+      })
+      .catch((err) => {
+        vrmaLoadingIdsRef.current.delete(clipDesc.id);
+        console.warn('[VrmAvatarStage] Failed loading .vrma clip:', err);
+      });
+  };
+  const requestVrmaClipTransitionRef = useRef(requestVrmaClipTransition);
+  requestVrmaClipTransitionRef.current = requestVrmaClipTransition;
+  const seedProceduralCacheRef = useRef(seedProceduralCacheFromCurrentVrm);
+  seedProceduralCacheRef.current = seedProceduralCacheFromCurrentVrm;
 
   const handleCycleCamera = () => {
     const nextIdx = (CAMERA_CYCLE.indexOf(cameraMode) + 1) % CAMERA_CYCLE.length;
@@ -367,15 +626,16 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.0;
     renderer.setClearColor(0x000000, 0);
+    rendererRef.current = renderer;
 
     const scene = new THREE.Scene();
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 25);
-    camera.position.set(0, 1.38, 1.28);
+    const camera = new THREE.PerspectiveCamera(VRM_CAMERA_FOV_DEG, 1, 0.1, 25);
+    camera.position.set(0, 1.38, 1.52);
     cameraObjRef.current = camera;
 
     const lookAtTarget = new THREE.Object3D();
@@ -383,17 +643,46 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     scene.add(lookAtTarget);
     lookAtTargetRef.current = lookAtTarget;
 
-    // Steins;Gate Huke lighting: warm key, subtle cool fill, amber/cyan rim directional accents
-    const keyLight = new THREE.DirectionalLight(0xfff1e0, 1.35);
-    keyLight.position.set(1.2, 2.2, 2.0);
+    // Neutral MToon spec default: NoToneMapping + DirectionalLight(0xffffff, Math.PI)
+    // + light neutral ambient (0.25) so non-MToon MeshStandardMaterial accessories stay legible.
+    const keyLight = new THREE.DirectionalLight(0xffffff, Math.PI);
+    keyLight.position.set(1.0, 2.0, 2.0);
     scene.add(keyLight);
 
-    const rimCyanLight = new THREE.DirectionalLight(0x7dd3fc, 0.55);
+    const rimCyanLight = new THREE.DirectionalLight(0x7dd3fc, 0);
     rimCyanLight.position.set(-1.8, 1.5, -1.6);
     scene.add(rimCyanLight);
 
-    const ambientLight = new THREE.AmbientLight(0xd4d4d8, 0.58);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.25);
     scene.add(ambientLight);
+
+    let appliedHukeLighting: boolean | null = null;
+    const syncLightingPreset = (hukeOn: boolean) => {
+      if (appliedHukeLighting === hukeOn) return;
+      appliedHukeLighting = hukeOn;
+      if (hukeOn) {
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.02;
+        keyLight.color.setHex(0xfff1e0);
+        keyLight.intensity = 1.35;
+        keyLight.position.set(1.2, 2.2, 2.0);
+        rimCyanLight.intensity = 0.55;
+        ambientLight.color.setHex(0xd4d4d8);
+        ambientLight.intensity = 0.58;
+      } else {
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        keyLight.color.setHex(0xffffff);
+        keyLight.intensity = Math.PI;
+        keyLight.position.set(1.0, 2.0, 2.0);
+        rimCyanLight.intensity = 0;
+        ambientLight.color.setHex(0xffffff);
+        ambientLight.intensity = 0.25;
+      }
+    };
+    syncLightingPreset(latestPropsRef.current.hukeEnabled);
+
+    const detachTelemetry = telemetryRef.current!.attachToWindow();
 
     const resize = () => {
       const w = Math.max(1, container.clientWidth);
@@ -470,8 +759,9 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     let lastRenderMs = lastFrameMs;
     let lastActivityMs = lastFrameMs;
     let elapsedSec = 0;
+    const bodyYawDyn = new SecondOrderDynamics(2.6, 0.92, 0);
     const camTarget = new THREE.Vector3(0, 1.36, 0);
-    const desiredCamPos = new THREE.Vector3(0, 1.38, 1.28);
+    const desiredCamPos = new THREE.Vector3(0, 1.38, 1.52);
     const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     const tmpQuat = new THREE.Quaternion();
 
@@ -508,10 +798,13 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         return;
       }
 
+      const rawFrameMs = nowMs - lastRenderMs;
       const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
       lastRenderMs = nowMs;
       elapsedSec += dtSec;
+
+      syncLightingPreset(props.hukeEnabled);
 
       const vrm = vrmRef.current;
       if (vrm) {
@@ -558,14 +851,64 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           lastActivityMs = nowMs;
         }
 
-        const hasActiveVrma = Boolean(mixerRef.current && activeActionRef.current);
+        // Step VrmaStateMachine (0 GB VRAM: idle pool + conversation states + transparent procedural fallback)
+        const smStep = vrmaStateMachineRef.current!.step(
+          {
+            activityState: behaviorFrame.state,
+            pose: props.pose,
+            emotion: props.emotion,
+            affect: props.affectState,
+            pinnedClipId: pinnedAnimIdRef.current,
+            autoEnabled: vrmaAutoModeRef.current,
+          },
+          dtSec,
+        );
+
+        if (smStep.clip) {
+          if (desiredClipIdRef.current !== smStep.clip.id || !activeActionRef.current) {
+            requestVrmaClipTransitionRef.current(
+              smStep.clip,
+              smStep.crossfadeSec,
+              smStep.mode === 'pinned_vrma',
+            );
+          }
+        } else if (desiredClipIdRef.current !== null || activeActionRef.current) {
+          desiredClipIdRef.current = null;
+          if (activeActionRef.current && vrmaBlendWeightRef.current > 0.05) {
+            seedProceduralCacheRef.current(vrm);
+            activeActionRef.current.fadeOut(smStep.crossfadeSec);
+          }
+        }
+
+        const hasLoadedAction = Boolean(mixerRef.current && activeActionRef.current);
+        const wantsVrma = Boolean(smStep.clip && hasLoadedAction);
+        const rampRate = dtSec / Math.max(0.15, smStep.crossfadeSec);
+        if (wantsVrma) {
+          vrmaBlendWeightRef.current = Math.min(1, vrmaBlendWeightRef.current + rampRate);
+        } else {
+          vrmaBlendWeightRef.current = Math.max(0, vrmaBlendWeightRef.current - rampRate);
+          if (vrmaBlendWeightRef.current <= 0.001 && activeActionRef.current) {
+            mixerRef.current?.stopAllAction();
+            activeActionRef.current = null;
+            activeClipIdRef.current = null;
+          }
+        }
+
+        const vrmaBlend = vrmaBlendWeightRef.current;
+        const hasActiveVrma = hasLoadedAction && vrmaBlend > 0.001;
+        const audioNowSec = SpeechService.getAudioCurrentTime();
+        const openAniSample =
+          props.experimentalNeuralMotion && !hasActiveVrma
+            ? openAniRetargeterRef.current!.sample(audioNowSec * 1000, dtSec, metaVer === '0' ? '0' : '1')
+            : null;
 
         // === STRICT rAF ORDER (1 -> 2 -> 3 -> 4) ===
-        // 1. AnimationMixer (.vrma) + root/abduction guards OR smooth slerped natural procedural idle
+        // 1. AnimationMixer (.vrma) + root/abduction guards, smoothly blended with procedural fallback (zero popping)
         if (hasActiveVrma) {
           mixerRef.current!.update(dtSec);
           applyVrmaRuntimeGuards(vrm, metaVer, tmpEuler);
-        } else {
+        }
+        if (vrmaBlend < 0.999) {
           const poseSlerpAlpha = 1 - Math.exp(-dtSec * 5.5);
           applyProceduralPoseSlerp(
             vrm,
@@ -579,18 +922,47 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             proceduralQuatCacheRef.current,
             tmpEuler,
             tmpQuat,
+            1 - vrmaBlend,
           );
+          // Blend experimental opt-in OpenANI-1 neural body motion smoothly over procedural base
+          if (openAniSample && openAniSample.blendWeight > 0.005 && vrm.humanoid) {
+            const w = openAniSample.blendWeight * (1 - vrmaBlend);
+            const boneEntries = Object.entries(openAniSample.boneQuaternions) as Array<
+              [OpenAniVrmBoneName, [number, number, number, number]]
+            >;
+            for (let i = 0; i < boneEntries.length; i++) {
+              const [boneName, q] = boneEntries[i];
+              const node = vrm.humanoid.getNormalizedBoneNode(boneName);
+              if (!node) continue;
+              tmpQuat.set(q[0], q[1], q[2], q[3]);
+              if (w >= 0.995) {
+                node.quaternion.copy(tmpQuat);
+              } else {
+                node.quaternion.slerp(tmpQuat, w);
+              }
+            }
+            // Apply pelvis-locked (< 2 cm) & auto-grounded (Y=0) hip offset
+            const hipsNode = vrm.humanoid.getNormalizedBoneNode('hips');
+            const restHips = vrm.humanoid.normalizedRestPose?.hips?.position;
+            if (hipsNode && restHips) {
+              hipsNode.position.set(
+                restHips[0] + openAniSample.hipsOffset[0] * w,
+                restHips[1] + openAniSample.hipsOffset[1] * w,
+                restHips[2] + openAniSample.hipsOffset[2] * w,
+              );
+            }
+          }
         }
 
         // 2. Additive AvatarBehaviorEngine humanoid bone offsets via sign-corrected quaternions
-        //    When a .vrma clip is driving the body, only layer gentle head gaze so arms/shoulders never self-clip.
+        //    Keep Layer 1 ALMA breathing + gaze/head offsets alive additively on top of .vrma clips.
         const h = vrm.humanoid;
         if (h) {
           const headNode = h.getNormalizedBoneNode('head');
           const neckNode = h.getNormalizedBoneNode('neck');
           const spineNode = h.getNormalizedBoneNode('chest') ?? h.getNormalizedBoneNode('spine');
 
-          const headScale = hasActiveVrma ? 0.35 : 0.68;
+          const headScale = 0.68 - 0.33 * vrmaBlend;
           if (headNode) {
             const dHead = computeAdditiveHeadDelta(metaVer, behaviorFrame.head, headScale);
             tmpEuler.set(dHead.x, dHead.y, dHead.z, 'YXZ');
@@ -598,17 +970,31 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             headNode.quaternion.multiply(tmpQuat);
           }
 
-          if (!hasActiveVrma) {
+          if (vrmaBlend >= 0.5) {
+            // Layer 1: keep ALMA breathing alive additively on torso & shoulders during active .vrma clips
+            const breathDeltas = computeAdditiveBreathingDeltas(metaVer, behaviorFrame.posture.breath, true);
+            const applyBreathBone = (boneName: VRMHumanBoneName, delta: { x: number; y: number; z: number }) => {
+              const node = h.getNormalizedBoneNode(boneName);
+              if (!node) return;
+              tmpEuler.set(delta.x, delta.y, delta.z, 'YXZ');
+              tmpQuat.setFromEuler(tmpEuler);
+              node.quaternion.multiply(tmpQuat);
+            };
+            applyBreathBone('spine', breathDeltas.spine);
+            applyBreathBone('chest', breathDeltas.chest);
+            applyBreathBone('leftShoulder', breathDeltas.leftShoulder);
+            applyBreathBone('rightShoulder', breathDeltas.rightShoulder);
+          } else {
             if (neckNode) {
-              const dNeck = computeAdditiveHeadDelta(metaVer, behaviorFrame.head, 0.32);
+              const dNeck = computeAdditiveHeadDelta(metaVer, behaviorFrame.head, 0.32 * (1 - vrmaBlend));
               tmpEuler.set(dNeck.x, dNeck.y, dNeck.z, 'YXZ');
               tmpQuat.setFromEuler(tmpEuler);
               neckNode.quaternion.multiply(tmpQuat);
             }
             if (spineNode) {
               const dSpine = toVrmBoneEuler(
-                behaviorFrame.posture.spinePitchDeg * DEG2RAD,
-                behaviorFrame.posture.spineYawDeg * DEG2RAD,
+                behaviorFrame.posture.spinePitchDeg * DEG2RAD * (1 - vrmaBlend),
+                behaviorFrame.posture.spineYawDeg * DEG2RAD * (1 - vrmaBlend),
                 0,
                 metaVer,
               );
@@ -619,15 +1005,31 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           }
         }
 
-        // 3. Expressions (ARKit-52 / 5 Visemes + calibrated VRoid presets + Blinks) & LookAt
+        // 3. Layer 5: T4 Facial Arbitration (ARKit-52 / 5 Visemes + VRoid presets + Blinks + Soft Ducking) & LookAt
+        // Route OpenANI-1 named ARKit-52 speech/face channels through FacialArbitrator (keeping eyes/blinks on EyesAliveController)
+        if (openAniSample && openAniSample.active && openAniSample.blendWeight > 0.01) {
+          const fw = openAniSample.blendWeight;
+          for (const [k, val] of Object.entries(openAniSample.arkit52)) {
+            if (k.startsWith('eyeBlink') || k.startsWith('eyeLook')) continue;
+            const key = k as keyof typeof behaviorFrame.blendshapes;
+            if (typeof val === 'number' && key in behaviorFrame.blendshapes) {
+              behaviorFrame.blendshapes[key] =
+                behaviorFrame.blendshapes[key] * (1 - fw) + val * fw;
+            }
+          }
+        }
         const cap = capabilityRef.current;
+        let eyelidLoad = 0;
+        let mandibleLoad = 0;
         if (vrm.expressionManager && cap) {
-          const weights = resolveVrmExpressionWeights(behaviorFrame, cap);
+          const { weights, metrics } = arbitrateVrmExpressionWeights(behaviorFrame, cap);
           const allNames = allExpressionNamesRef.current;
           for (let i = 0; i < allNames.length; i++) {
             const name = allNames[i];
             vrm.expressionManager.setValue(name, weights[name] ?? 0);
           }
+          eyelidLoad = metrics.maxEyelidLoad;
+          mandibleLoad = metrics.mandibleLoad;
         }
         if (vrm.lookAt && lookAtTargetRef.current) {
           const headY = landmarksRef.current.head?.y ?? 1.46;
@@ -638,32 +1040,49 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           );
         }
 
-        // 4. vrm.update(dt) LAST (updates SpringBones, LookAt, ExpressionManager, MToon)
-        vrm.update(dtSec);
+        // Azimuth lock at 0: apply subtle pointer parallax to bodyYaw via Layer 2 SecondOrderDynamics
+        const lerpAlpha = 1 - Math.exp(-dtSec * 6.0);
+        const targetBodyYaw = clampRange(pointerRef.current.x * 0.12, -0.14, 0.14);
+        const smoothedBodyYaw = bodyYawDyn.step(dtSec, targetBodyYaw);
+        vrm.scene.rotation.y = baseYawRef.current + smoothedBodyYaw;
 
-        // Smooth camera framing lerp
+        // 4. Fixed 60 Hz sub-stepped VRM frame update LAST (exact VRMCore + VRM order)
+        const springPlan = springStabilizerRef.current!.stepVrmFrame(
+          vrm,
+          dtSec,
+          elapsedSec,
+          behaviorFrame.posture.hairSway,
+        );
+
+        // Smooth camera framing lerp (or immediate snap on model load; fixed FOV 30 deg, azimuth locked at X = 0)
         const camPose = computeVrmCameraFraming(
           props.activeFraming,
           landmarksRef.current,
           props.isFloating,
         );
         desiredCamPos.set(
-          pointerRef.current.x * 0.035,
-          camPose.cameraY + pointerRef.current.y * 0.02,
+          0,
+          camPose.cameraY + pointerRef.current.y * 0.015,
           camPose.distance,
         );
-        const lerpAlpha = 1 - Math.exp(-dtSec * 6.0);
-        camera.position.lerp(desiredCamPos, lerpAlpha);
-        camTarget.y += (camPose.targetY - camTarget.y) * lerpAlpha;
-        if (Math.abs(camera.fov - camPose.fov) > 0.05) {
-          camera.fov += (camPose.fov - camera.fov) * lerpAlpha;
+        if (cameraSnapPendingRef.current) {
+          camera.position.copy(desiredCamPos);
+          camTarget.set(0, camPose.targetY, 0);
+          cameraSnapPendingRef.current = false;
+        } else {
+          camera.position.lerp(desiredCamPos, lerpAlpha);
+          camTarget.y += (camPose.targetY - camTarget.y) * lerpAlpha;
+        }
+        if (Math.abs(camera.fov - VRM_CAMERA_FOV_DEG) > 0.01) {
+          camera.fov = VRM_CAMERA_FOV_DEG;
           camera.updateProjectionMatrix();
         }
         camera.lookAt(camTarget);
 
-        // Update Huke NPR uniforms
+        // Update Huke NPR uniforms (instant live toggle via uHukeEnabled)
         if (hukeRef.current) {
           const hukeState = computeHukeUniformState({
+            enabled: props.hukeEnabled,
             personaId: props.personaId,
             isThinking: props.isThinking,
             isGlitching: isGlitchingNow,
@@ -674,6 +1093,54 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
 
         renderer.render(scene, camera);
+
+        // Lightweight dev/test telemetry snapshot for T3/T4 hardware gate automation
+        if (telemetryRef.current!.isEnabled()) {
+          let pelvisDriftCm = openAniSample ? openAniSample.pelvisDriftCm : 0;
+          const hipsNode = vrm.humanoid?.getNormalizedBoneNode('hips');
+          const restHips = vrm.humanoid?.normalizedRestPose?.hips?.position;
+          if (hipsNode && restHips) {
+            const dx = hipsNode.position.x - restHips[0];
+            const dz = hipsNode.position.z - restHips[2];
+            pelvisDriftCm = Math.max(pelvisDriftCm, Math.hypot(dx, dz) * 100);
+          }
+
+          let audioContextDeltaMs: number | null = null;
+          if (
+            speechFrame &&
+            speechFrame.source !== 'external' &&
+            speechFrame.source !== 'silent' &&
+            Number.isFinite(speechFrame.timeSec) &&
+            speechFrame.timeSec > 0
+          ) {
+            const audioNowSec = SpeechService.getAudioCurrentTime();
+            if (audioNowSec > 0) {
+              audioContextDeltaMs = (audioNowSec - speechFrame.timeSec) * 1000;
+            }
+          }
+
+          const activeMotionEngine = hasActiveVrma
+            ? 'vrma_state_machine'
+            : openAniSample && openAniSample.blendWeight > 0.05
+              ? 'openani_experimental'
+              : 'procedural_6l';
+
+          telemetryRef.current!.recordFrame({
+            rawFrameMs,
+            targetFps,
+            geometries: renderer.info.memory.geometries,
+            textures: renderer.info.memory.textures,
+            pelvisDriftCm,
+            eyelidLoad,
+            mandibleLoad,
+            audioContextDeltaMs,
+            springSubsteps: springPlan.steps,
+            hukeEnabled: props.hukeEnabled,
+            motionEngine: activeMotionEngine,
+            activeVrmaState: hasActiveVrma ? smStep.resolvedState : null,
+            activeVrmaClipId: hasActiveVrma ? activeClipIdRef.current : null,
+          });
+        }
       } else {
         renderer.clear();
       }
@@ -695,6 +1162,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
       } else {
         lastActivityMs = performance.now();
+        springStabilizerRef.current?.handleVisibilityResume(vrmRef.current);
         scheduleLoop();
       }
     };
@@ -704,6 +1172,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
     return () => {
       disposed = true;
+      detachTelemetry();
       onHitTestRegister?.(null);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
@@ -711,18 +1180,21 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
-      hukeRef.current?.dispose();
+      disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
+      managedVrmRef.current = null;
+      vrmRef.current = null;
       hukeRef.current = null;
-      mixerRef.current?.stopAllAction();
       mixerRef.current = null;
       activeActionRef.current = null;
-      if (vrmRef.current) {
-        scene.remove(vrmRef.current.scene);
-        VRMUtils.deepDispose(vrmRef.current.scene);
-        vrmRef.current = null;
-      }
+      activeClipIdRef.current = null;
+      desiredClipIdRef.current = null;
+      vrmaBlendWeightRef.current = 0;
+      vrmaClipCacheRef.current.clear();
+      vrmaLoadingIdsRef.current.clear();
+      springStabilizerRef.current?.clear();
       raycastMeshesRef.current = [];
       allExpressionNamesRef.current = [];
+      rendererRef.current = null;
       renderer.dispose();
     };
   }, [onHitTestRegister]);
@@ -733,20 +1205,24 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     if (!scene) return;
 
     const cleanupCurrent = () => {
-      hukeRef.current?.dispose();
+      disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
+      managedVrmRef.current = null;
+      vrmRef.current = null;
+      baseYawRef.current = 0;
       hukeRef.current = null;
-      mixerRef.current?.stopAllAction();
       mixerRef.current = null;
       activeActionRef.current = null;
-      if (vrmRef.current) {
-        scene.remove(vrmRef.current.scene);
-        VRMUtils.deepDispose(vrmRef.current.scene);
-        vrmRef.current = null;
-      }
+      activeClipIdRef.current = null;
+      desiredClipIdRef.current = null;
+      vrmaBlendWeightRef.current = 0;
+      vrmaClipCacheRef.current.clear();
+      vrmaLoadingIdsRef.current.clear();
+      springStabilizerRef.current?.clear();
       capabilityRef.current = null;
       allExpressionNamesRef.current = [];
       raycastMeshesRef.current = [];
       worldBoxRef.current.makeEmpty();
+      telemetryRef.current?.setModelMeta(null, false, latestPropsRef.current.hukeEnabled);
       setModelMeta(null);
     };
 
@@ -767,37 +1243,31 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
     loader
       .loadAsync(activeModelUrl)
-      .then((gltf) => {
+      .then(async (gltf) => {
         if (cancelled) {
           VRMUtils.deepDispose(gltf.scene);
           return;
         }
-        const vrm = gltf.userData.vrm as VRM | undefined;
-        if (!vrm) {
-          VRMUtils.deepDispose(gltf.scene);
-          throw new Error('Loaded file does not contain a valid VRM payload.');
-        }
 
         cleanupCurrent();
 
-        // 1. Safe VRMUtils optimizations BEFORE Huke shader patch
-        //    (Skip combineSkeletons so VRoid SpringBone colliders and coat skinning stay intact)
-        try {
-          VRMUtils.combineMorphs(vrm);
-        } catch {
-          // Safe fallback if morph targets are already merged
-        }
-        VRMUtils.rotateVRM0(vrm);
-
-        const metaVersion =
-          (vrm.meta as { metaVersion?: string } | undefined)?.metaVersion === '1' ? '1' : '0';
-        metaVersionRef.current = metaVersion;
-
-        vrm.scene.traverse((obj) => {
-          obj.frustumCulled = false;
+        const handle = await prepareLoadedVrm(gltf, {
+          scene,
+          camera: cameraObjRef.current!,
+          renderer: rendererRef.current,
+          lookAtTarget: lookAtTargetRef.current,
         });
 
-        scene.add(vrm.scene);
+        if (cancelled) {
+          disposeVrmHandle(scene, handle, null, null);
+          return;
+        }
+
+        const { vrm, metaVersion, baseYaw, meshes, expressionNames } = handle;
+        managedVrmRef.current = handle;
+        metaVersionRef.current = metaVersion;
+        baseYawRef.current = baseYaw;
+
         proceduralQuatCacheRef.current.clear();
         vrm.humanoid?.resetNormalizedPose();
         applyProceduralPoseSlerp(
@@ -815,51 +1285,59 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         );
         vrm.update(0);
         vrm.springBoneManager?.reset();
+        springStabilizerRef.current?.captureBaselines(vrm);
         vrm.scene.updateMatrixWorld(true);
 
-        // 2. Attach LookAt target & compute humanoid landmarks + Box3
-        if (vrm.lookAt && lookAtTargetRef.current) {
-          vrm.lookAt.target = lookAtTargetRef.current;
-        }
         const landmarks = extractBoneLandmarks(vrm);
         landmarksRef.current = landmarks;
-
-        const meshes: THREE.Object3D[] = [];
-        vrm.scene.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) meshes.push(obj);
-        });
         raycastMeshesRef.current = meshes;
         worldBoxRef.current.setFromObject(vrm.scene).expandByScalar(0.06);
 
-        // 3. Detect VRM 0.x vs 1.0 & ARKit-52 vs 5-viseme capability
-        const exprNames = vrm.expressionManager
-          ? vrm.expressionManager.expressions.map((e) => e.expressionName)
-          : [];
-        allExpressionNamesRef.current = exprNames;
-        const cap = detectVrmExpressionCapability(exprNames);
+        allExpressionNamesRef.current = expressionNames;
+        const cap = detectVrmExpressionCapability(expressionNames);
         capabilityRef.current = cap;
 
-        // 4. Apply Huke NPR Shader AFTER VRMUtils
+        // Apply Huke NPR Shader controller AFTER VRMUtils (supports instant neutral/Huke toggle)
         const camPose = computeVrmCameraFraming(
           latestPropsRef.current.activeFraming,
           landmarks,
           latestPropsRef.current.isFloating,
         );
+        // Immediate camera snap to resolved framing (MEDIUM by default) right after VRM load
+        if (cameraObjRef.current) {
+          cameraObjRef.current.position.set(0, camPose.cameraY, camPose.distance);
+          cameraObjRef.current.fov = VRM_CAMERA_FOV_DEG;
+          cameraObjRef.current.updateProjectionMatrix();
+          cameraObjRef.current.lookAt(0, camPose.targetY, 0);
+        }
+        cameraSnapPendingRef.current = true;
         const hukeState = computeHukeUniformState({
+          enabled: latestPropsRef.current.hukeEnabled,
           personaId: latestPropsRef.current.personaId,
           timeSec: 0,
         });
         hukeRef.current = applyHukeShaderToVrm(vrm, hukeState, camPose.distance);
 
-        // 5. Initialize AnimationMixer for .vrma clips
+        vrmaClipCacheRef.current.clear();
+        vrmaLoadingIdsRef.current.clear();
+        activeClipIdRef.current = null;
+        desiredClipIdRef.current = null;
+        vrmaBlendWeightRef.current = 0;
+        vrmaStateMachineRef.current?.reset(1048596);
         mixerRef.current = new THREE.AnimationMixer(vrm.scene);
         vrmRef.current = vrm;
+        telemetryRef.current?.setModelMeta(
+          metaVersion,
+          cap.hasArkit,
+          latestPropsRef.current.hukeEnabled,
+        );
 
         const spec = metaVersion === '1' ? 'VRM 1.0' : 'VRM 0.x';
         const activeEntry = vrmStatus?.models.find((m) => m.id === vrmStatus.active_model_id);
         setModelMeta({
           spec,
           arkit: cap.hasArkit,
+          arkitCount: activeEntry?.inspection?.arkit52.matched_count,
           name: activeEntry?.display_name || personaName,
         });
         setLoadingModel(false);
@@ -875,76 +1353,22 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     };
   }, [activeModelUrl]);
 
-  // Load & crossfade (0.5 s) active .vrma animation clip
+  // Replay manually pinned .vrma clip when the user clicks the replay button
   useEffect(() => {
-    const vrm = vrmRef.current;
-    const mixer = mixerRef.current;
-    if (!vrm || !mixer) return;
-
-    if (!activeAnimUrl) {
-      if (activeActionRef.current) {
-        activeActionRef.current.fadeOut(VRMA_CROSSFADE_SEC);
-        activeActionRef.current = null;
-      }
-      mixer.stopAllAction();
-      proceduralQuatCacheRef.current.clear();
-      vrm.humanoid?.resetNormalizedPose();
-      vrm.springBoneManager?.reset();
-      return;
-    }
-
-    let cancelled = false;
-    const loader = new GLTFLoader();
-    loader.crossOrigin = 'anonymous';
-    loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
-
-    loader
-      .loadAsync(activeAnimUrl)
-      .then((gltf) => {
-        if (cancelled || !vrmRef.current || !mixerRef.current) return;
-        const vrmAnimations = gltf.userData.vrmAnimations as VRMAnimation[] | undefined;
-        const firstAnim = vrmAnimations?.[0];
-        if (!firstAnim) return;
-
-        const clip = createVRMAnimationClip(firstAnim, vrmRef.current);
-        stabilizeVrmaClipRoot(clip, vrmRef.current);
-
-        const inferredMode = inferVrmaLoopMode(activeAnimDisplayName, clip.duration);
-        vrmaLoopModeRef.current = inferredMode;
-        setVrmaLoopMode(inferredMode);
-
-        // Reset residual normalized pose before crossfade if coming from procedural idle
-        if (!activeActionRef.current) {
-          vrmRef.current.humanoid?.resetNormalizedPose();
-        }
-
-        const nextAction = mixerRef.current.clipAction(clip);
-        nextAction.reset();
-        if (inferredMode === 'loop') {
-          nextAction.clampWhenFinished = false;
-          nextAction.setLoop(THREE.LoopRepeat, Infinity);
-        } else {
-          nextAction.setLoop(THREE.LoopOnce, 1);
-          nextAction.clampWhenFinished = true;
-        }
-        nextAction.fadeIn(VRMA_CROSSFADE_SEC);
-        nextAction.play();
-
-        if (activeActionRef.current && activeActionRef.current !== nextAction) {
-          activeActionRef.current.fadeOut(VRMA_CROSSFADE_SEC);
-        }
-        activeActionRef.current = nextAction;
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          console.warn('[VrmAvatarStage] Failed loading .vrma clip:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeAnimUrl, activeAnimDisplayName, modelMeta, vrmaReplayNonce]);
+    if (!vrmaReplayNonce || !pinnedAnimIdRef.current || !vrmStatus) return;
+    const pinned = vrmStatus.animations.find((a) => a.id === pinnedAnimIdRef.current);
+    if (!pinned) return;
+    requestVrmaClipTransitionRef.current(
+      {
+        id: pinned.id,
+        displayName: pinned.display_name,
+        url: `${BACKEND_URL}${pinned.url}`,
+      },
+      VRMA_CROSSFADE_SEC,
+      true,
+      true,
+    );
+  }, [vrmaReplayNonce, vrmStatus]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1042,7 +1466,12 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
         {modelMeta && (
           <span className="px-2 py-1 bg-black/75 border border-amber-900/60 text-[9px] font-mono text-amber-200/90 uppercase tracking-wider">
-            {modelMeta.spec} · {modelMeta.arkit ? 'ARKit-52' : '5 Visemes'}
+            {modelMeta.spec} ·{' '}
+            {modelMeta.arkit
+              ? typeof modelMeta.arkitCount === 'number'
+                ? `ARKit-52 (${modelMeta.arkitCount}/52)`
+                : 'ARKit-52'
+              : '5 Visemes'}
           </span>
         )}
 

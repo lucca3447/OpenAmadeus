@@ -70,6 +70,71 @@ _TASK_NEW_PROMPT_RE = re.compile(r"\btask\s+(\d+)\s*\|\s*new\s+prompt\b.*?\btask
 _TASK_CACHED_N_RE = re.compile(r"\btask\s+(\d+)\s*\|\s*cached\s+n_tokens\s*=\s*(\d+)", re.IGNORECASE)
 
 T1_SHARED_GPU_JITTER_TOLERANCE_MB = 2.0
+T1_MIN_FPS = 58.0
+T1_MAX_JANK_RATIO = 0.01
+T1_MAX_RAM_GB = 13.5
+
+T3_MIN_ALT_TAB_CYCLES = 10
+T3_MIN_ALT_TAB_DURATION_S = 5.0
+T3_MIN_VRM_SWAPS = 5
+T3_VRMA_REQUIRED_STATES = ("idle", "listening", "thinking", "speaking")
+T3_VRMA_CROSSFADE_MIN_SEC = 0.40
+T3_VRMA_CROSSFADE_MAX_SEC = 0.50
+T3_MAX_PELVIS_DRIFT_CM = 2.0
+T3_MAX_SUBSTEP_DT_SEC = 0.05
+
+T4_MAX_EYELID_LOAD = 1.0
+T4_MAX_MANDIBLE_LOAD = 1.0
+T4_MAX_AUDIO_SYNC_DELTA_MS = 50.0
+T4_MAX_GENTLE_SMILE_EYELID_LOAD = 0.45
+T4_REQUIRED_SCENARIOS = ("happy_blink_aa_gaze", "surprised_oh", "gentle_smile")
+# Mirrors DEFAULT_ARKIT_SAFETY_CAPS in src/services/avatar/facialArbitrator.ts
+T4_ARKIT_SAFETY_CAPS: Dict[str, float] = {
+    "eyeBlinkLeft": 1.0,
+    "eyeBlinkRight": 1.0,
+    "eyeSquintLeft": 0.42,
+    "eyeSquintRight": 0.42,
+    "eyeWideLeft": 0.78,
+    "eyeWideRight": 0.78,
+    "browDownLeft": 0.70,
+    "browDownRight": 0.70,
+    "browInnerUp": 0.75,
+    "browOuterUpLeft": 0.65,
+    "browOuterUpRight": 0.65,
+    "cheekPuff": 0.50,
+    "cheekSquintLeft": 0.42,
+    "cheekSquintRight": 0.42,
+    "noseSneerLeft": 0.45,
+    "noseSneerRight": 0.45,
+    "jawOpen": 0.85,
+    "jawForward": 0.45,
+    "jawLeft": 0.45,
+    "jawRight": 0.45,
+    "mouthClose": 0.70,
+    "mouthDimpleLeft": 0.60,
+    "mouthDimpleRight": 0.60,
+    "mouthFrownLeft": 0.55,
+    "mouthFrownRight": 0.55,
+    "mouthFunnel": 0.65,
+    "mouthLeft": 0.55,
+    "mouthRight": 0.55,
+    "mouthLowerDownLeft": 0.60,
+    "mouthLowerDownRight": 0.60,
+    "mouthPressLeft": 0.60,
+    "mouthPressRight": 0.60,
+    "mouthPucker": 0.65,
+    "mouthRollLower": 0.55,
+    "mouthRollUpper": 0.55,
+    "mouthShrugLower": 0.60,
+    "mouthShrugUpper": 0.60,
+    "mouthSmileLeft": 0.72,
+    "mouthSmileRight": 0.72,
+    "mouthStretchLeft": 0.55,
+    "mouthStretchRight": 0.55,
+    "mouthUpperUpLeft": 0.60,
+    "mouthUpperUpRight": 0.60,
+    "tongueOut": 0.60,
+}
 
 LIVE_LLM_TURNS = [
     {"label": "1_cold_pt", "lang": "pt", "canonical": False, "message": "Kurisu, explique em duas frases curtas o que é o sistema Amadeus."},
@@ -404,27 +469,326 @@ def parse_llamacpp_log(log_text: str) -> Dict[str, Any]:
     }
 
 
+def _as_float(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if np.isfinite(f) else None
+
+
+def parse_vrm_telemetry(raw: Any) -> Dict[str, Any]:
+    """Parses a VRM telemetry JSON string, file path, or dict (direct VrmTelemetrySnapshot or T3/T4 capture)."""
+    if isinstance(raw, Path):
+        data = json.loads(raw.read_text(encoding="utf-8", errors="ignore"))
+    elif isinstance(raw, str):
+        data = json.loads(raw)
+    elif isinstance(raw, dict):
+        data = raw
+    else:
+        raise ValueError("vrm_telemetry_must_be_json_object")
+
+    if not isinstance(data, dict):
+        raise ValueError("vrm_telemetry_root_must_be_object")
+    return data
+
+
+def _evaluate_t3_gate(
+    vrm_telemetry: Optional[Dict[str, Any]],
+    *,
+    motion_profile: str = "default",
+) -> Dict[str, Any]:
+    """Evaluates T3: Alt-Tab 5s x10 shock, 5 VRM swaps (zero memory leak), continuous .vrma cycle, conditional pelvis-lock."""
+    if vrm_telemetry is None:
+        return {
+            "gate": "t3",
+            "pass": True,
+            "skipped": True,
+            "reason": "no_vrm_telemetry_provided",
+            "motion_profile": motion_profile,
+        }
+
+    failures: List[str] = []
+    t = vrm_telemetry
+
+    # 1. Alt-Tab / minimization shock (5s x 10 during active speech)
+    alt_tab = t.get("altTab") if isinstance(t.get("altTab"), dict) else {}
+    alt_cycles = alt_tab.get("cycles", t.get("altTabCycles"))
+    alt_dur_s = _as_float(alt_tab.get("durationSec", t.get("altTabDurationSec")))
+    max_dt_s = _as_float(alt_tab.get("maxSubstepDtSec", t.get("maxSubstepDtSec")))
+    tunneling = bool(alt_tab.get("hairTunnelingDetected", t.get("hairTunnelingDetected", False)))
+    alt_tab_ok = (
+        isinstance(alt_cycles, int)
+        and alt_cycles >= T3_MIN_ALT_TAB_CYCLES
+        and (alt_dur_s is None or alt_dur_s >= T3_MIN_ALT_TAB_DURATION_S)
+        and (max_dt_s is None or max_dt_s <= T3_MAX_SUBSTEP_DT_SEC + 1e-6)
+        and not tunneling
+    )
+    if not alt_tab_ok:
+        failures.append(
+            f"alt_tab_shock(cycles={alt_cycles},dur_s={alt_dur_s},max_dt_s={max_dt_s},tunneling={tunneling})"
+        )
+
+    # 2. 5 .vrm swaps with zero renderer.info.memory leak
+    swaps = t.get("vrmSwaps")
+    swap_count = 0
+    memory_leak = False
+    geo_delta: Optional[int] = None
+    tex_delta: Optional[int] = None
+    if isinstance(swaps, list):
+        swap_count = len(swaps)
+        if swap_count >= 2:
+            first_mem = swaps[0].get("memory") if isinstance(swaps[0], dict) and isinstance(swaps[0].get("memory"), dict) else swaps[0]
+            last_mem = swaps[-1].get("memory") if isinstance(swaps[-1], dict) and isinstance(swaps[-1].get("memory"), dict) else swaps[-1]
+            if isinstance(first_mem, dict) and isinstance(last_mem, dict):
+                g0, g1 = first_mem.get("geometries"), last_mem.get("geometries")
+                t0, t1 = first_mem.get("textures"), last_mem.get("textures")
+                if isinstance(g0, (int, float)) and isinstance(g1, (int, float)):
+                    geo_delta = int(g1) - int(g0)
+                if isinstance(t0, (int, float)) and isinstance(t1, (int, float)):
+                    tex_delta = int(t1) - int(t0)
+    elif isinstance(swaps, dict):
+        swap_count = int(swaps.get("count") or 0)
+        before_m = swaps.get("before") or {}
+        after_m = swaps.get("after") or {}
+        if isinstance(before_m, dict) and isinstance(after_m, dict):
+            g0, g1 = before_m.get("geometries"), after_m.get("geometries")
+            t0, t1 = before_m.get("textures"), after_m.get("textures")
+            if isinstance(g0, (int, float)) and isinstance(g1, (int, float)):
+                geo_delta = int(g1) - int(g0)
+            if isinstance(t0, (int, float)) and isinstance(t1, (int, float)):
+                tex_delta = int(t1) - int(t0)
+
+    if (geo_delta is not None and geo_delta > 0) or (tex_delta is not None and tex_delta > 0):
+        memory_leak = True
+    vrm_swaps_ok = swap_count >= T3_MIN_VRM_SWAPS and not memory_leak and geo_delta is not None and tex_delta is not None
+    if not vrm_swaps_ok:
+        failures.append(f"vrm_swaps(count={swap_count},geo_delta={geo_delta},tex_delta={tex_delta})")
+
+    # 3. Continuous .vrma state cycle (idle <-> listening <-> thinking <-> speaking, crossfade 0.40-0.50s)
+    vrma = t.get("vrmaCycle") if isinstance(t.get("vrmaCycle"), dict) else {}
+    visited_raw = vrma.get("visitedStates", t.get("visitedVrmaStates"))
+    visited_states = [str(s).strip().lower() for s in visited_raw] if isinstance(visited_raw, list) else []
+    missing_states = [s for s in T3_VRMA_REQUIRED_STATES if s not in visited_states]
+    crossfade_s = _as_float(vrma.get("crossfadeSec", t.get("crossfadeSec")))
+    popping = bool(vrma.get("poppingOrDriftDetected", t.get("poppingOrDriftDetected", False)))
+    crossfade_ok = (
+        crossfade_s is not None
+        and T3_VRMA_CROSSFADE_MIN_SEC - 1e-6 <= crossfade_s <= T3_VRMA_CROSSFADE_MAX_SEC + 1e-6
+    )
+    vrma_cycle_ok = len(missing_states) == 0 and crossfade_ok and not popping
+    if not vrma_cycle_ok:
+        failures.append(
+            f"vrma_cycle(missing={missing_states},crossfade_s={crossfade_s},popping={popping})"
+        )
+
+    # 4. Conditional pelvis-lock < 2 cm ONLY when experimental OpenANI-1 is active
+    engine = str(t.get("motionEngine") or "").strip().lower()
+    pelvis_enforced = motion_profile == "openani_experimental" or engine == "openani_experimental"
+    max_pelvis_cm = _as_float(t.get("maxPelvisDriftCm", t.get("pelvisDriftCm")))
+    pelvis_ok = True
+    if pelvis_enforced:
+        pelvis_ok = max_pelvis_cm is not None and max_pelvis_cm < T3_MAX_PELVIS_DRIFT_CM
+        if not pelvis_ok:
+            failures.append(f"openani_pelvis_lock(max_cm={max_pelvis_cm})")
+
+    return {
+        "gate": "t3",
+        "pass": len(failures) == 0,
+        "skipped": False,
+        "motion_profile": "openani_experimental" if pelvis_enforced else "vrma_procedural_6l",
+        "alt_tab_cycles": alt_cycles,
+        "alt_tab_ok": alt_tab_ok,
+        "vrm_swap_count": swap_count,
+        "memory_geometries_delta": geo_delta,
+        "memory_textures_delta": tex_delta,
+        "vrm_swaps_ok": vrm_swaps_ok,
+        "vrma_missing_states": missing_states,
+        "vrma_crossfade_sec": crossfade_s,
+        "vrma_cycle_ok": vrma_cycle_ok,
+        "pelvis_lock_enforced": pelvis_enforced,
+        "max_pelvis_drift_cm": max_pelvis_cm,
+        "pelvis_lock_ok": pelvis_ok,
+        "failures": failures,
+    }
+
+
+def _evaluate_t4_gate(vrm_telemetry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Evaluates T4: VRM 0.0 (ARKIT-52) & VRM 1.0 extreme facial arbitration, ARKit caps, #1839 outline, AudioContext <= +-50ms."""
+    if vrm_telemetry is None:
+        return {
+            "gate": "t4",
+            "pass": True,
+            "skipped": True,
+            "reason": "no_vrm_telemetry_provided",
+        }
+
+    failures: List[str] = []
+    t = vrm_telemetry
+    entries: List[Dict[str, Any]] = []
+    raw_models = t.get("models")
+    if isinstance(raw_models, list) and raw_models:
+        entries = [m for m in raw_models if isinstance(m, dict)]
+    else:
+        entries = [t]
+
+    meta_versions: List[str] = []
+    has_vrm0_arkit = False
+    has_vrm1 = False
+    worst_eyelid = 0.0
+    worst_mandible = 0.0
+    worst_audio_delta_ms = 0.0
+    outline_1839_clean = True
+    arkit_cap_violations: List[str] = []
+    gentle_smile_ok = True
+    missing_scenarios: List[str] = []
+
+    for idx, item in enumerate(entries):
+        label = str(item.get("label") or f"model_{idx}")
+        mv = str(item.get("metaVersion") or "").strip()
+        if mv:
+            meta_versions.append(mv)
+            if mv == "0" and bool(item.get("hasArkit")):
+                has_vrm0_arkit = True
+            if mv == "1":
+                has_vrm1 = True
+
+        eyelid = _as_float(item.get("peakEyelidLoad", item.get("eyelidLoad")))
+        mandible = _as_float(item.get("peakMandibleLoad", item.get("mandibleLoad")))
+        audio_ms = _as_float(item.get("maxAbsAudioContextDeltaMs"))
+        if audio_ms is None:
+            raw_delta = _as_float(item.get("audioContextDeltaMs"))
+            audio_ms = abs(raw_delta) if raw_delta is not None else None
+
+        if eyelid is None or eyelid > T4_MAX_EYELID_LOAD + 1e-4:
+            failures.append(f"{label}:peak_eyelid_load={eyelid}")
+        if eyelid is not None:
+            worst_eyelid = max(worst_eyelid, eyelid)
+
+        if mandible is None or mandible > T4_MAX_MANDIBLE_LOAD + 1e-4:
+            failures.append(f"{label}:peak_mandible_load={mandible}")
+        if mandible is not None:
+            worst_mandible = max(worst_mandible, mandible)
+
+        if audio_ms is None or audio_ms > T4_MAX_AUDIO_SYNC_DELTA_MS + 1e-4:
+            failures.append(f"{label}:audio_sync_delta_ms={audio_ms}")
+        if audio_ms is not None:
+            worst_audio_delta_ms = max(worst_audio_delta_ms, audio_ms)
+
+        if bool(item.get("outlineArtifact1839", False)):
+            outline_1839_clean = False
+            failures.append(f"{label}:outline_1839_black_fill")
+
+        if item.get("arkitCapsRespected") is False:
+            arkit_cap_violations.append(f"{label}:arkitCapsRespected=False")
+
+        peaks = item.get("arkitChannelPeaks")
+        if isinstance(peaks, dict):
+            for ch, raw_v in peaks.items():
+                cap = T4_ARKIT_SAFETY_CAPS.get(ch)
+                val = _as_float(raw_v)
+                if cap is not None and val is not None and val > cap + 1e-4:
+                    arkit_cap_violations.append(f"{label}:{ch}={val:.3f}>{cap:.2f}")
+
+        # Extreme scenarios & GENTLE SMILE non-sleepy eyelid check
+        scenarios = item.get("scenarios")
+        if isinstance(scenarios, dict):
+            for req_sc in T4_REQUIRED_SCENARIOS:
+                if req_sc not in scenarios:
+                    missing_scenarios.append(f"{label}:{req_sc}")
+            gs = scenarios.get("gentle_smile")
+            if isinstance(gs, dict):
+                gs_eye = _as_float(gs.get("peakEyelidLoad", gs.get("eyelidLoad")))
+                if bool(gs.get("sleepyEyelids", False)) or (
+                    gs_eye is not None and gs_eye > T4_MAX_GENTLE_SMILE_EYELID_LOAD + 1e-4
+                ):
+                    gentle_smile_ok = False
+                    failures.append(f"{label}:gentle_smile_sleepy(eyelid={gs_eye})")
+        else:
+            gs_eye = _as_float(item.get("gentleSmileEyelidLoad"))
+            if bool(item.get("sleepyEyelids", False)) or (
+                gs_eye is not None and gs_eye > T4_MAX_GENTLE_SMILE_EYELID_LOAD + 1e-4
+            ):
+                gentle_smile_ok = False
+                failures.append(f"{label}:gentle_smile_sleepy(eyelid={gs_eye})")
+
+    if isinstance(raw_models, list) and raw_models:
+        if not has_vrm0_arkit:
+            failures.append("missing_vrm0_arkit52_model")
+        if not has_vrm1:
+            failures.append("missing_vrm1_model")
+
+    if arkit_cap_violations:
+        failures.extend(arkit_cap_violations)
+    if missing_scenarios:
+        failures.append(f"missing_scenarios={missing_scenarios}")
+
+    return {
+        "gate": "t4",
+        "pass": len(failures) == 0,
+        "skipped": False,
+        "meta_versions": meta_versions,
+        "has_vrm0_arkit52": has_vrm0_arkit,
+        "has_vrm1": has_vrm1,
+        "peak_eyelid_load": round(worst_eyelid, 4),
+        "peak_mandible_load": round(worst_mandible, 4),
+        "arkit_caps_ok": len(arkit_cap_violations) == 0,
+        "arkit_cap_violations": arkit_cap_violations,
+        "outline_1839_clean": outline_1839_clean,
+        "max_abs_audio_sync_delta_ms": round(worst_audio_delta_ms, 2),
+        "gentle_smile_ok": gentle_smile_ok,
+        "failures": failures,
+    }
+
+
 def evaluate_hardware_gate(
     gate: str,
     *,
     checks: Dict[str, Any],
     gpu_delta: Optional[Dict[str, Any]] = None,
     llamacpp_audit: Optional[Dict[str, Any]] = None,
+    vrm_telemetry: Optional[Dict[str, Any]] = None,
+    motion_profile: str = "default",
 ) -> Dict[str, Any]:
-    """Evaluates optional T1/T2/T5/T6 hardware gate summaries from benchmark artifacts."""
+    """Evaluates optional T1/T2/T3/T4/T5/T6 hardware gate summaries from benchmark artifacts."""
     g = (gate or "").strip().lower()
     if g == "t1":
         delta = gpu_delta or {}
         shared_delta = delta.get("shared_gpu_delta_mb")
         vram_ok = bool((checks.get("vram_envelopes") or {}).get("pass", True))
         shared_ok = shared_delta is None or shared_delta <= T1_SHARED_GPU_JITTER_TOLERANCE_MB
+        is_exp_openani = motion_profile == "openani_experimental"
+        fps_ok = True
+        jank_ok = True
+        ram_ok = True
+        fps_val: Optional[float] = None
+        jank_ratio: Optional[float] = None
+        ram_peak_gb: Optional[float] = None
+        if isinstance(vrm_telemetry, dict):
+            fps_val = _as_float(vrm_telemetry.get("fps"))
+            jank_ratio = _as_float(vrm_telemetry.get("jankRatio"))
+            ram_peak_gb = _as_float(vrm_telemetry.get("ramPeakGb"))
+            if fps_val is not None:
+                fps_ok = fps_val >= T1_MIN_FPS
+            if jank_ratio is not None:
+                jank_ok = jank_ratio < T1_MAX_JANK_RATIO
+            if ram_peak_gb is not None:
+                ram_ok = ram_peak_gb < T1_MAX_RAM_GB
         return {
             "gate": "t1",
-            "pass": vram_ok and shared_ok,
+            "pass": vram_ok and shared_ok and fps_ok and jank_ok and ram_ok,
+            "motion_profile": "openani_experimental" if is_exp_openani else "vrma_procedural_6l",
+            "extra_neural_vram_mb": 154 if is_exp_openani else 0,
             "gpu_delta": delta,
             "shared_gpu_zero_growth": shared_ok,
             "shared_gpu_jitter_tolerance_mb": T1_SHARED_GPU_JITTER_TOLERANCE_MB,
             "vram_envelopes_pass": vram_ok,
+            "fps": fps_val,
+            "jank_ratio": jank_ratio,
+            "ram_peak_gb": ram_peak_gb,
+            "vrm_perf_ok": fps_ok and jank_ok and ram_ok,
         }
     if g == "t2":
         ws_ok = bool((checks.get("voice_ws_duplex") or {}).get("pass", False))
@@ -436,6 +800,10 @@ def evaluate_hardware_gate(
             "voice_ws_duplex_pass": ws_ok,
             "barge_in_abort_pass": None if barge_live is None else bool(barge_live.get("pass")),
         }
+    if g == "t3":
+        return _evaluate_t3_gate(vrm_telemetry, motion_profile=motion_profile)
+    if g == "t4":
+        return _evaluate_t4_gate(vrm_telemetry)
     if g == "t5":
         ppr = checks.get("csr_ppr_ms") or {}
         rag = checks.get("rag") or {}
@@ -738,15 +1106,46 @@ def _bench_vram_envelopes() -> Dict[str, Any]:
         and not detect_llamacpp_kv_reprocess("slot 0: kv cache reused 512 tokens")
     )
 
+    # v0.9.5 default motion policy: .vrma + Procedural 6L (0 MB extra neural VRAM); OpenANI-1 opt-in only
+    d_default_motion = evaluate_vram_policy(
+        profile="auto",
+        gpu=gpu_6gb,
+        local_llm_active=False,
+        qwen_mode="remote",
+    )
+    d_exp_gpu = evaluate_vram_policy(
+        profile="auto",
+        gpu=gpu_6gb,
+        local_llm_active=False,
+        qwen_mode="remote",
+        openani_mode="auto",
+    )
+    d_exp_game = evaluate_vram_policy(
+        profile="e1_d",
+        gpu=gpu_6gb,
+        local_llm_active=False,
+        openani_mode="auto",
+    )
+    motion_policy_ok = (
+        d_default_motion.openani_mode == "off"
+        and d_default_motion.openani_device == "disabled"
+        and d_exp_gpu.openani_device == "gpu"
+        and d_exp_gpu.local_neural_committed_mb == 0
+        and d_exp_game.openani_device == "cpu"
+    )
+
     return {
-        "pass": reserves_ok and subprofiles_ok and cuda_guard_ok and flags_ok and kv_detect_ok,
+        "pass": reserves_ok and subprofiles_ok and cuda_guard_ok and flags_ok and kv_detect_ok and motion_policy_ok,
         "desktop_reserve_mb": DESKTOP_VRM_RESERVE_MB,
         "anti_sysmem_margin_mb": ANTI_SYSMEM_MARGIN_MB,
+        "default_motion_engine": "vrma_procedural_6l",
+        "default_extra_neural_vram_mb": 0,
         "reserves_ok": reserves_ok,
         "subprofiles_ok": subprofiles_ok,
         "cuda_guard_ok": cuda_guard_ok,
         "flags_ok": flags_ok,
         "kv_detect_ok": kv_detect_ok,
+        "motion_policy_ok": motion_policy_ok,
     }
 
 
@@ -757,6 +1156,8 @@ def run_offline_suite(
     ppr_p95_budget_ms: float = 25.0,
     hardware_gate: Optional[str] = None,
     llamacpp_log: Optional[Path] = None,
+    vrm_telemetry: Optional[Path] = None,
+    motion_profile: str = "default",
 ) -> Dict[str, Any]:
     from fastapi.testclient import TestClient
     from main import app
@@ -887,10 +1288,17 @@ def run_offline_suite(
             if llamacpp_log and llamacpp_log.is_file()
             else None
         )
+        vrm_tel_data = (
+            parse_vrm_telemetry(vrm_telemetry)
+            if vrm_telemetry and vrm_telemetry.is_file()
+            else None
+        )
         report["hardware_gate"] = evaluate_hardware_gate(
             hardware_gate,
             checks=report["checks"],
             llamacpp_audit=llamacpp_audit,
+            vrm_telemetry=vrm_tel_data,
+            motion_profile=motion_profile,
         )
 
     return report
@@ -905,6 +1313,8 @@ def run_live_suite(
     skip_tts: bool = False,
     hardware_gate: Optional[str] = None,
     llamacpp_log: Optional[Path] = None,
+    vrm_telemetry: Optional[Path] = None,
+    motion_profile: str = "default",
 ) -> Dict[str, Any]:
     created_sessions: List[str] = []
     memory_store_ref = None
@@ -1153,12 +1563,19 @@ def run_live_suite(
     )
     if llamacpp_audit is not None:
         report["llamacpp_kv_audit"] = llamacpp_audit
+    vrm_tel_data = (
+        parse_vrm_telemetry(vrm_telemetry)
+        if vrm_telemetry and vrm_telemetry.is_file()
+        else None
+    )
     if hardware_gate:
         report["hardware_gate"] = evaluate_hardware_gate(
             hardware_gate,
             checks=report["checks"],
             gpu_delta=report["gpu_memory_delta"],
             llamacpp_audit=llamacpp_audit,
+            vrm_telemetry=vrm_tel_data,
+            motion_profile=motion_profile,
         )
 
     return report
@@ -1245,6 +1662,24 @@ def format_markdown(report: Dict[str, Any]) -> str:
         lines.append(f"## Hardware Gate (`{str(hg.get('gate', '')).upper()}` — {status})")
         if hg.get("reason"):
             lines.append(f"- **Reason:** `{hg['reason']}`")
+        if hg.get("motion_profile"):
+            extra_mb = hg.get("extra_neural_vram_mb")
+            extra_str = f" | **Extra Neural VRAM:** `{extra_mb} MB`" if extra_mb is not None else ""
+            lines.append(f"- **Motion Profile:** `{hg['motion_profile']}`{extra_str}")
+        if hg.get("gate") == "t3" and not hg.get("skipped"):
+            lines.append(
+                f"- **Alt-Tab Cycles:** `{hg.get('alt_tab_cycles')}` | **VRM Swaps:** `{hg.get('vrm_swap_count')}` "
+                f"(geo Δ=`{hg.get('memory_geometries_delta')}`, tex Δ=`{hg.get('memory_textures_delta')}`) "
+                f"| **VRMA Crossfade:** `{hg.get('vrma_crossfade_sec')}s` | **Pelvis Drift:** `{hg.get('max_pelvis_drift_cm')} cm` (enforced=`{hg.get('pelvis_lock_enforced')}`)"
+            )
+        if hg.get("gate") == "t4" and not hg.get("skipped"):
+            lines.append(
+                f"- **VRM Versions:** `{hg.get('meta_versions')}` | **Peak Eyelid:** `{hg.get('peak_eyelid_load')}` "
+                f"| **Peak Mandible:** `{hg.get('peak_mandible_load')}` | **ARKit Caps OK:** `{hg.get('arkit_caps_ok')}` "
+                f"| **Outline #1839 Clean:** `{hg.get('outline_1839_clean')}` | **Audio Sync Δ:** `{hg.get('max_abs_audio_sync_delta_ms')} ms`"
+            )
+        if hg.get("failures"):
+            lines.append(f"- **Failures:** `{', '.join(hg['failures'])}`")
         if "kv_reprocess_count" in hg:
             z1 = hg.get("zone1_prefix_reuse_ratio")
             z1_str = f" | **Zone 1 Reuse Ratio:** `{z1}`" if z1 is not None else ""
@@ -1331,12 +1766,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--runs", type=int, default=3, help="Iterations for --offline latency percentiles")
     parser.add_argument("--skip-llm", action="store_true", help="Skip LLM turns in --live mode")
     parser.add_argument("--skip-tts", action="store_true", help="Skip TTS cases in --live mode")
-    parser.add_argument("--hardware-gate", choices=("t1", "t2", "t5", "t6"), default=None, help="Optional hardware gate summary (t1/t2/t5/t6)")
+    parser.add_argument(
+        "--hardware-gate",
+        choices=("t1", "t2", "t3", "t4", "t5", "t6"),
+        default=None,
+        help="Optional hardware gate summary (t1/t2/t3/t4/t5/t6)",
+    )
     parser.add_argument("--llamacpp-log", type=str, default=None, help="Optional llama-server log path for T6 KV-cache audit")
+    parser.add_argument("--vrm-telemetry", type=str, default=None, help="Optional VRM telemetry JSON path for T1/T3/T4 gates")
+    parser.add_argument(
+        "--motion-profile",
+        choices=("default", "openani_experimental"),
+        default="default",
+        help="3D motion engine profile for T1/T3 ('default'=.vrma+Procedural 6L at 0 MB extra VRAM; 'openani_experimental'=opt-in OpenANI-1)",
+    )
     parser.add_argument("--no-save", action="store_true", help="Do not write JSON/MD reports under server/data/benchmarks")
     args = parser.parse_args(argv)
 
     llamacpp_log_path = Path(args.llamacpp_log) if args.llamacpp_log else None
+    vrm_telemetry_path = Path(args.vrm_telemetry) if args.vrm_telemetry else None
     if args.live:
         report = run_live_suite(
             base_url=args.base_url,
@@ -1347,12 +1795,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             skip_tts=args.skip_tts,
             hardware_gate=args.hardware_gate,
             llamacpp_log=llamacpp_log_path,
+            vrm_telemetry=vrm_telemetry_path,
+            motion_profile=args.motion_profile,
         )
     else:
         report = run_offline_suite(
             runs=max(1, args.runs),
             hardware_gate=args.hardware_gate,
             llamacpp_log=llamacpp_log_path,
+            vrm_telemetry=vrm_telemetry_path,
+            motion_profile=args.motion_profile,
         )
 
     print_console_report(report)

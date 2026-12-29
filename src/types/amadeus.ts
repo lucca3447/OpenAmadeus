@@ -35,7 +35,7 @@ export type AppLanguage = 'pt' | 'en' | 'ja' | 'zh';
 export type MicMode = 'ptt' | 'hands_free';
 export type SttKeyMode = 'unified' | 'separate';
 export type TtsFallbackEngine = 'qwen_local' | 'pocket' | 'kokoro' | 'edge_rvc' | 'web_speech';
-export type SettingsSectionId = 'cortex' | 'voice' | 'whisper' | 'vision' | 'display' | 'system';
+export type SettingsSectionId = 'cortex' | 'voice' | 'whisper' | 'vision' | 'display' | 'models' | 'system';
 
 export type IdleInitiativeMode = 'off' | 'silent' | 'voice';
 export type AutonomousEventType =
@@ -47,6 +47,8 @@ export type AutonomousEventType =
   | 'pomodoro_focus_start';
 
 export type LlmInferenceMode = 'auto' | 'cloud' | 'local' | 'openai_compat';
+export type OpenAniMode = 'auto' | 'cpu' | 'off';
+
 export type VramProfileMode =
   | 'auto'
   | 'tier_6gb'
@@ -140,6 +142,7 @@ export interface LLMFallbackSettings {
   vramProfile?: VramProfileMode;
   autoOffloadLocalTts?: boolean;
   autoOffloadLocalVision?: boolean;
+  openAniMode?: OpenAniMode;
 }
 
 export type MemorySource = 'canonical' | 'learned' | 'custom' | 'mcp_external';

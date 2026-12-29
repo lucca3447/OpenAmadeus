@@ -1,0 +1,9 @@
+OpenANI-1
+Copyright (c) 2026 OpenANImates contributors
+
+This model and inference code are part of the OpenANI-1 and OpenANImates projects.
+
+Under Section 4(d) of the Apache License, Version 2.0, any derivative work,
+fine-tuned or distilled model, redistribution, or application incorporating
+OpenANI-1 weights or code MUST retain this NOTICE and clearly attribute the
+original OpenANI-1 weights and the OpenANImates project.

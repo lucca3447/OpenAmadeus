@@ -272,6 +272,14 @@ export interface VramPolicySnapshot {
   anti_sysmem_margin_mb?: number;
   llamacpp_flags?: string[];
   llamacpp_warnings?: string[];
+  openani_mode?: 'auto' | 'cpu' | 'off' | string;
+  openani_device?: 'gpu' | 'cpu' | 'disabled' | string;
+  openani_locked_device?: 'gpu' | 'cpu' | null;
+  openani_reason_code?: string;
+  effective_free_vram_mb?: number;
+  local_neural_committed_mb?: number;
+  tts_is_remote?: boolean;
+  motion_profile_alias?: string | null;
 }
 
 export interface LlmStatusSnapshot {
@@ -723,7 +731,8 @@ export class BackendService {
 
     const probe = (async (): Promise<BackendHealth | null> => {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      // Must exceed backend nvidia-smi probe cap (2.5s) so GPU wake-up never fakes an offline backend
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
       try {
         const res = await fetch(`${BACKEND_URL}/api/health`, {
           signal: controller.signal,
@@ -1440,8 +1449,10 @@ export class BackendService {
       };
     } catch (err: any) {
       const errMsg = err?.message || String(err);
-      const isHttpError = typeof errMsg === 'string' && errMsg.startsWith('[Backend ');
-      if (!isHttpError) {
+      const isBackendAppError =
+        err?.name === 'StreamTimeoutError' ||
+        (typeof errMsg === 'string' && /^\[Backend(?:\s+\d+|\])/.test(errMsg));
+      if (!isBackendAppError) {
         this.isAvailable = false;
         this.cachedHealth = null;
         this.lastCheckTime = Date.now();
@@ -2675,6 +2686,10 @@ export class BackendService {
     profile?: import('../types/amadeus').VramProfileMode;
     autoOffloadLocalTts?: boolean;
     autoOffloadLocalVision?: boolean;
+    openAniMode?: import('../types/amadeus').OpenAniMode;
+    ttsEngine?: string;
+    qwenMode?: string;
+    qwenRemoteUrl?: string;
   }): Promise<{ ok: boolean; unloadedLocalQwen: boolean; vram: VramPolicySnapshot } | null> {
     try {
       const res = await fetch(`${BACKEND_URL}/api/llm/vram-profile`, {
@@ -2752,6 +2767,35 @@ export class BackendService {
       throw new Error(data?.detail || `Failed deleting VRM asset (HTTP ${res.status})`);
     }
     return (await res.json()) as VrmAssetsStatusSnapshot;
+  }
+
+  static async setVrmaClipTag(
+    assetId: string,
+    slotTag: VrmaSlotTagOption,
+  ): Promise<VrmAssetsStatusSnapshot> {
+    const res = await fetch(
+      `${BACKEND_URL}/api/avatars/vrm/animations/${encodeURIComponent(assetId)}/tag`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Amadeus-Request': '1' },
+        body: JSON.stringify({ slot_tag: slotTag === 'auto' ? null : slotTag }),
+      },
+    );
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(data?.detail || `Failed updating VRMA slot tag (HTTP ${res.status})`);
+    }
+    return (await res.json()) as VrmAssetsStatusSnapshot;
+  }
+
+  static async getVrmMotionStatus(): Promise<VrmMotionStatusSnapshot | null> {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/avatars/vrm/motion/status`);
+      if (res.ok) return (await res.json()) as VrmMotionStatusSnapshot;
+    } catch {
+      // ignore offline
+    }
+    return null;
   }
 
   static async getLive2DStatus(): Promise<Live2DStatusSnapshot | null> {
@@ -2885,6 +2929,65 @@ export class BackendService {
   }
 }
 
+export type VrmaSlotTag =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'happy'
+  | 'tsundere'
+  | 'crossed_arms';
+
+export type VrmaSlotTagOption = 'auto' | VrmaSlotTag;
+
+export interface VrmLicenseMetadata {
+  title: string | null;
+  authors: string[];
+  version: string | null;
+  license_name: string | null;
+  license_url: string | null;
+  commercial_usage: string | null;
+  credit_notation: string | null;
+  redistribution: string | null;
+  modification: string | null;
+  avatar_permission: string | null;
+}
+
+export interface VrmArkit52Report {
+  matched_count: number;
+  total: number;
+  has_arkit: boolean;
+  missing_keys: string[];
+}
+
+export interface VrmBudgetReport {
+  triangles: number;
+  materials: number;
+  spring_bones: number;
+  triangles_status: 'ok' | 'warn';
+  materials_status: 'ok' | 'warn';
+  spring_bones_status: 'ok' | 'warn';
+  overall_status: 'ok' | 'warn';
+}
+
+export interface VrmModelInspection {
+  spec_version: '0.0' | '1.0' | 'unknown' | string;
+  license: VrmLicenseMetadata;
+  arkit52: VrmArkit52Report;
+  budget: VrmBudgetReport;
+}
+
+export interface VrmMotionStatusSnapshot {
+  installed: boolean;
+  running: boolean;
+  mode: 'off' | 'auto' | 'cpu' | string;
+  recommended_device: 'gpu' | 'cpu' | 'disabled' | string;
+  locked_device: 'gpu' | 'cpu' | null;
+  reason_code: string;
+  fps: number;
+  has_face: boolean;
+}
+
 export interface VrmAssetItem {
   id: string;
   kind: 'models' | 'animations';
@@ -2893,6 +2996,8 @@ export interface VrmAssetItem {
   bytes: number;
   updated_at: number;
   url: string;
+  inspection?: VrmModelInspection | null;
+  slot_tag?: VrmaSlotTag | null;
 }
 
 export interface VrmAssetsStatusSnapshot {

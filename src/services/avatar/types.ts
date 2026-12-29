@@ -216,6 +216,10 @@ export interface BehaviorEyesState {
   blinkRight: number;
   isBlinking: boolean;
   lidSaccade: number;
+  /** Optional gaze-coupled upper-eyelid droop when looking down (0..0.28). */
+  lidDroop?: number;
+  /** Optional flag indicating deliberate wink state (suppresses spontaneous blinks). */
+  isWinking?: boolean;
 }
 
 export interface BehaviorHeadState {
@@ -227,6 +231,8 @@ export interface BehaviorHeadState {
 export interface BehaviorPostureState {
   breath: number;
   breathHz: number;
+  /** Optional respiratory rate in breaths per minute (ALMA calibration: 18.9 BPM at A=+0.22). */
+  breathBpm?: number;
   shoulderRollDeg: number;
   spinePitchDeg: number;
   spineYawDeg: number;

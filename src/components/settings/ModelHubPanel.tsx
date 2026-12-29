@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -36,16 +37,100 @@ import { getUiText } from '../../i18n';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
+const MODEL_HUB_FILTER_ORDER: ReadonlyArray<ModelHubFilter> = [
+  'all',
+  'tts',
+  'stt',
+  'avatar',
+  'vision',
+  'memory',
+];
+
 interface ModelHubPanelProps {
   t: SettingsUi;
   filter: ModelHubFilter;
+  onFilterChange?: (next: ModelHubFilter) => void;
   onOpenStorage?: () => void;
   onCatalogUpdated?: (catalog: ModelHubCatalogSnapshot) => void;
 }
 
+export interface ModelHubShortcutProps {
+  t: SettingsUi;
+  filter: ModelHubFilter;
+  onOpenModelHub?: (filter: ModelHubFilter) => void;
+}
+
+export const ModelHubShortcut: React.FC<ModelHubShortcutProps> = ({
+  t,
+  filter,
+  onOpenModelHub,
+}) => {
+  const hub = t.modelHub;
+  const [monitorState, setMonitorState] = useState<ModelHubMonitorState>(() =>
+    modelHubMonitor.getState(),
+  );
+
+  useEffect(() => {
+    const unsub = modelHubMonitor.subscribe((next) => setMonitorState(next));
+    return unsub;
+  }, []);
+
+  const items = monitorState.catalog ? filterHubItems(monitorState.catalog.items, filter) : [];
+  const installedCount = items.filter((i) => i.installed).length;
+  const repairCount = items.filter((i) => i.needs_repair && !i.installed).length;
+  const activeJob = items
+    .map((i) => monitorState.jobsByItemId[i.id])
+    .find((j) => j && !j.done);
+  const categoryLabel =
+    (hub.categoryLabels as Record<string, string> | undefined)?.[filter] || filter.toUpperCase();
+
+  return (
+    <div className="px-3 py-2 border border-amber-900/50 bg-black/55 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <Package className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+        <span className="text-amber-100 font-bold truncate">{hub.title}</span>
+        <span className="px-1.5 py-0.5 border border-amber-900/50 bg-zinc-950 text-[9px] text-orange-300 uppercase">
+          {categoryLabel}
+        </span>
+        {monitorState.catalog && items.length > 0 && (
+          <span className="text-[10px] text-zinc-400">
+            {hub.shortcutCountLabel
+              .replace('{installed}', String(installedCount))
+              .replace('{total}', String(items.length))}
+          </span>
+        )}
+        {activeJob && (
+          <span className="inline-flex items-center gap-1 text-[10px] text-sky-300">
+            <Loader2 className="w-3 h-3 animate-spin" />
+            <span>{Math.round(activeJob.percent || 0)}%</span>
+          </span>
+        )}
+        {!activeJob && repairCount > 0 && (
+          <span className="inline-flex items-center gap-1 text-[10px] text-amber-300">
+            <Wrench className="w-3 h-3" />
+            <span>{hub.repairNeededBadge}</span>
+          </span>
+        )}
+      </div>
+
+      {onOpenModelHub && (
+        <button
+          type="button"
+          onClick={() => onOpenModelHub(filter)}
+          className="px-2.5 py-1 border border-orange-500/55 bg-orange-500/15 hover:bg-orange-500/25 text-[10px] font-mono font-bold text-amber-100 inline-flex items-center gap-1 transition-colors shrink-0"
+        >
+          <span>{hub.openHubBtn}</span>
+          <ArrowRight className="w-3 h-3 text-orange-400" />
+        </button>
+      )}
+    </div>
+  );
+};
+
 export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   t,
   filter,
+  onFilterChange,
   onOpenStorage,
   onCatalogUpdated,
 }) => {
@@ -166,6 +251,43 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           <span>{hub.refreshBtn}</span>
         </button>
       </div>
+
+      {onFilterChange && (
+        <div
+          role="tablist"
+          aria-label={hub.categoryFilterAria}
+          className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]"
+        >
+          {MODEL_HUB_FILTER_ORDER.map((cat) => {
+            const selected = filter === cat;
+            const catItems = catalog ? filterHubItems(catalog.items, cat) : [];
+            const catInstalled = catItems.filter((i) => i.installed).length;
+            const catLabel =
+              (hub.categoryLabels as Record<string, string> | undefined)?.[cat] || cat.toUpperCase();
+            return (
+              <button
+                key={cat}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => onFilterChange(cat)}
+                className={`px-2.5 py-1 border transition-colors inline-flex items-center gap-1.5 ${
+                  selected
+                    ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+                    : 'border-amber-900/45 bg-black/55 text-zinc-400 hover:text-zinc-200 hover:border-amber-700/60'
+                }`}
+              >
+                <span>{catLabel}</span>
+                {catalog && catItems.length > 0 && (
+                  <span className={selected ? 'text-orange-300' : 'text-zinc-500'}>
+                    {catInstalled}/{catItems.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {catalog?.weights_dir?.path && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-zinc-950/90 border border-zinc-800 text-[10px] font-mono text-zinc-400">

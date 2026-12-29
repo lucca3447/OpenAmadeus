@@ -7,6 +7,17 @@ const STORAGE_PERSONA_KEY = 'amadeus_persona_id';
 const DEFAULT_PERSONA_ID = 'amadeus_kurisu';
 const MAX_LOCAL_SESSION_MESSAGES = 80;
 
+/** Normalizes whitespace and trims session preview text on a word boundary when possible. */
+export function formatSessionPreview(raw: string, maxLen = 72): string {
+  const clean = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen).trimEnd();
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.55) ? slice.slice(0, lastSpace).trimEnd() : slice;
+  return `${cut}…`;
+}
+
 function normalizePersonaId(personaId?: string | null): string {
   const clean = (personaId || '').trim();
   if (!clean || clean === 'kurisu') return DEFAULT_PERSONA_ID;
@@ -105,10 +116,8 @@ export class SessionCache {
 
       const userMsg = messages.find((m) => m.sender === 'user');
       const summary = userMsg
-        ? userMsg.content.length > 55
-          ? userMsg.content.slice(0, 55) + '...'
-          : userMsg.content
-        : existingSession?.summary || messages[0]?.content.slice(0, 50) || 'Nova conversa com Kurisu';
+        ? formatSessionPreview(userMsg.content, 72)
+        : existingSession?.summary || formatSessionPreview(messages[0]?.content || '', 72) || 'Nova conversa com Kurisu';
 
       const lastMsgTs = messages[messages.length - 1]?.timestamp;
       const startedAt = existingSession?.startedAt || messages[0]?.timestamp || Date.now();

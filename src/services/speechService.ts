@@ -16,7 +16,12 @@ import {
   encodePcm16Wav,
 } from './speechDsp';
 import { BACKEND_URL } from './backendService';
-import { SpeechAudioEngine, type SpeechFrameCallback } from './speech/audioEngine';
+import {
+  SpeechAudioEngine,
+  type PcmScheduleCallback,
+  type SpeechFrameCallback,
+  type StreamResetCallback,
+} from './speech/audioEngine';
 import { MicCaptureController, type VoiceDuplexMicBridge } from './speech/micCapture';
 import { PlayedAudioLedger, type PlayedAudioSnapshot } from './speech/playedAudioLedger';
 import { SpeechPlaybackController } from './speech/playbackController';
@@ -242,8 +247,24 @@ export class SpeechService {
     return audioEngine.getLatestSpeechFrame();
   }
 
+  static getAudioCurrentTime(): number {
+    return audioEngine.getCurrentTime();
+  }
+
   static addSpeechFrameListener(cb: SpeechFrameCallback): () => void {
     return audioEngine.addSpeechFrameListener(cb);
+  }
+
+  static addPcmScheduleListener(cb: PcmScheduleCallback): () => void {
+    return audioEngine.addPcmScheduleListener(cb);
+  }
+
+  static hasPcmScheduleListeners(): boolean {
+    return audioEngine.hasPcmScheduleListeners();
+  }
+
+  static addStreamResetListener(cb: StreamResetCallback): () => void {
+    return audioEngine.addStreamResetListener(cb);
   }
 
   static speak(text: string, options: SpeakOptions = {}): Promise<void> {

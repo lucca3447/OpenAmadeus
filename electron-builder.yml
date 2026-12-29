@@ -40,16 +40,21 @@ extraResources:
       - run_sidecar.py
       - main.py
       - requirements-qwen-gpu.txt
+      - requirements-openani-cu128.txt
+      - requirements-openani-cpu.txt
       - requirements-vision-optin.txt
       - requirements-vision-mediapipe.txt
       - mcp_servers.example.json
       - app/**/*.py
+      - app/services/openani_vendor/LICENSE
+      - app/services/openani_vendor/NOTICE
       - personas/*.json
       - training/exemplars_amadeus_kurisu.jsonl
       - training/exemplars_makise_kurisu.jsonl
       - training/exemplars_amadeus_real.jsonl
       - scripts/mcp_lab_notes_server.py
       - scripts/mcp_web_media_server.py
+      - scripts/openani_producer.py
       - "!**/.venv*/**"
       - "!**/venv/**"
       - "!**/rvc_env/**"

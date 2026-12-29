@@ -18,6 +18,8 @@ import { BACKEND_URL } from '../backendService';
 import type { LipSyncCallback } from './types';
 
 export type SpeechFrameCallback = (frame: SpeechToFaceFrame | null) => void;
+export type PcmScheduleCallback = (pcm: Float32Array, sampleRate: number, startTimeSec: number) => void;
+export type StreamResetCallback = () => void;
 
 export interface AudioGraphNodes {
   ctx: AudioContext;
@@ -45,6 +47,8 @@ export class SpeechAudioEngine {
 
   private lipSyncListeners: Set<LipSyncCallback> = new Set();
   private speechFrameListeners: Set<SpeechFrameCallback> = new Set();
+  private pcmScheduleListeners: Set<PcmScheduleCallback> = new Set();
+  private streamResetListeners: Set<StreamResetCallback> = new Set();
   private lipSyncAnimFrame: number | null = null;
   private lipSyncTimer: number | null = null;
   private lipSyncVisibilityCleanup: (() => void) | null = null;
@@ -108,6 +112,24 @@ export class SpeechAudioEngine {
     };
   }
 
+  addPcmScheduleListener(cb: PcmScheduleCallback): () => void {
+    this.pcmScheduleListeners.add(cb);
+    return () => {
+      this.pcmScheduleListeners.delete(cb);
+    };
+  }
+
+  hasPcmScheduleListeners(): boolean {
+    return this.pcmScheduleListeners.size > 0;
+  }
+
+  addStreamResetListener(cb: StreamResetCallback): () => void {
+    this.streamResetListeners.add(cb);
+    return () => {
+      this.streamResetListeners.delete(cb);
+    };
+  }
+
   private emitSpeechFrame(frame: SpeechToFaceFrame | null): void {
     this.latestSpeechFrame = frame;
     if (this.speechFrameListeners.size === 0) return;
@@ -124,12 +146,26 @@ export class SpeechAudioEngine {
 
   pushLipSyncPcm(pcm: Float32Array, sampleRate: number, startTimeSec: number): void {
     this.speechToFaceRegistry.pushPcm(pcm, sampleRate, startTimeSec);
+    if (this.pcmScheduleListeners.size > 0) {
+      this.pcmScheduleListeners.forEach((cb) => {
+        try {
+          cb(pcm, sampleRate, startTimeSec);
+        } catch {}
+      });
+    }
   }
 
   resetLipSyncStream(): void {
     this.speechToFaceRegistry.reset();
     this.formantFallback.reset();
     this.emitSpeechFrame(null);
+    if (this.streamResetListeners.size > 0) {
+      this.streamResetListeners.forEach((cb) => {
+        try {
+          cb();
+        } catch {}
+      });
+    }
   }
 
   /**

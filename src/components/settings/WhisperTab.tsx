@@ -10,7 +10,9 @@ import {
 } from '../../hooks/useVoiceInput';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
-import { ModelHubPanel } from './ModelHubPanel';
+import { ModelHubShortcut } from './ModelHubPanel';
+import { modelHubMonitor } from '../../services/modelHubMonitor';
+import type { ModelHubFilter } from '../../services/modelHub';
 
 const GLOBAL_PTT_PRESETS: { value: string; label: string }[] = [
   { value: 'CommandOrControl+Shift+Space', label: 'Ctrl+Shift+Space' },
@@ -29,7 +31,7 @@ interface WhisperTabProps {
   isMainKeyGroq: boolean;
   tempSttKey: string;
   setTempSttKey: (val: string) => void;
-  onOpenStorage?: () => void;
+  onOpenModelHub?: (filter: ModelHubFilter) => void;
 }
 
 export const WhisperTab: React.FC<WhisperTabProps> = ({
@@ -40,9 +42,15 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
   isMainKeyGroq,
   tempSttKey,
   setTempSttKey,
-  onOpenStorage,
+  onOpenModelHub,
 }) => {
-  const [sttHubCatalog, setSttHubCatalog] = useState<ModelHubCatalogSnapshot | null>(null);
+  const [sttHubCatalog, setSttHubCatalog] = useState<ModelHubCatalogSnapshot | null>(
+    () => modelHubMonitor.getState().catalog,
+  );
+  useEffect(() => {
+    const unsub = modelHubMonitor.subscribe((s) => setSttHubCatalog(s.catalog));
+    return unsub;
+  }, []);
   const [wakeBackend, setWakeBackend] = useState<string>('fallback_text');
   const kwsPackItem = sttHubCatalog?.items.find((i) => i.id === 'kws_zipformer_en_int8');
   const isLocalKwsInstalled = Boolean(kwsPackItem?.installed || wakeBackend === 'sherpa_kws');
@@ -296,8 +304,8 @@ export const WhisperTab: React.FC<WhisperTabProps> = ({
       }
     />
 
-    {/* 1-Click Local Model Hub (Parakeet TDT / Moonshine EN / Whisper CPU) */}
-    <ModelHubPanel t={t} filter="stt" onOpenStorage={onOpenStorage} onCatalogUpdated={setSttHubCatalog} />
+    {/* Shortcut to unified Model Hub tab (STT tier) */}
+    <ModelHubShortcut t={t} filter="stt" onOpenModelHub={onOpenModelHub} />
 
     <EngravedToggleRow
       className="space-y-1.5 pt-3 border-t border-amber-900/30"

@@ -209,6 +209,23 @@ export class SpeechPlaybackController {
       .arrayBuffer()
       .then((buf) => ctx.decodeAudioData(buf.slice(0)))
       .catch(() => null);
+
+    // Unified ~160 ms lookahead for WAV/MP3 when OpenANI-1 motion listener is attached.
+    // Preserves Played-Audio Ledger, emotion clock, activeSources barge-in, and falls back
+    // immediately to HTMLAudioElement if decode fails or exceeds a short 400 ms budget.
+    if (this.engine.hasPcmScheduleListeners()) {
+      const decoded = await Promise.race<AudioBuffer | null>([
+        decodePromise,
+        new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), 400);
+        }),
+      ]);
+      if (signal.aborted) return;
+      if (decoded && decoded.duration > 0) {
+        return this.playDecodedBufferWithLookahead(decoded, options, signal, timeline);
+      }
+    }
+
     const audioUrl = URL.createObjectURL(blob);
     this.currentAudioUrl = audioUrl;
 
@@ -315,6 +332,111 @@ export class SpeechPlaybackController {
         if (this.currentAudioUrl === audioUrl) this.currentAudioUrl = null;
         reject(err);
       });
+    });
+  }
+
+  /**
+   * Plays a pre-decoded AudioBuffer via AudioBufferSourceNode with ~160 ms lookahead
+   * so OpenANI-1 / lip-sync receive PCM ahead of audible playback while preserving
+   * Played-Audio Ledger, emotion clock events, and stopActiveSources() barge-in.
+   */
+  private playDecodedBufferWithLookahead(
+    decoded: AudioBuffer,
+    options: SpeakOptions,
+    signal: AbortSignal,
+    timeline?: PcmTimeline
+  ): Promise<void> {
+    const { ctx, makeUpGain, masterGain } = this.engine.ensureAudioContext();
+    const LOOKAHEAD_SEC = 0.16;
+    const now = ctx.currentTime;
+    masterGain.gain.setValueAtTime(options.volume ?? 1.0, now);
+
+    const startAt =
+      timeline?.primed && timeline.next >= now + 0.04
+        ? timeline.next
+        : now + LOOKAHEAD_SEC;
+    const endAt = startAt + decoded.duration;
+
+    const source = ctx.createBufferSource();
+    source.buffer = decoded;
+    source.connect(makeUpGain);
+
+    this.engine.isSpeakingAudio = true;
+    this.engine.resetLipSyncStream();
+    this.engine.activeSources.add(source);
+
+    const mono = decoded.getChannelData(0);
+    this.engine.pushLipSyncPcm(mono, decoded.sampleRate, startAt);
+    this.engine.startLipSyncMonitoring();
+
+    options.onAudioWindow?.(startAt, endAt, false);
+    if (timeline) {
+      timeline.next = endAt;
+      timeline.primed = true;
+    }
+
+    const cancelEmotionClock = scheduleEmotionClockEvents({
+      events: options.emotionEvents,
+      sentenceStartSec: startAt,
+      audioNowSec: now,
+      signal,
+      onEvent: options.onEmotionEvent,
+    });
+
+    let revealTimer: number | null = null;
+    const audibleDelayMs = Math.max(0, (startAt - now) * 1000);
+    if (audibleDelayMs > 8) {
+      revealTimer = window.setTimeout(() => {
+        revealTimer = null;
+        if (!signal.aborted) options.onStart?.();
+      }, audibleDelayMs);
+    } else {
+      options.onStart?.();
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        cancelEmotionClock();
+        if (revealTimer !== null) {
+          window.clearTimeout(revealTimer);
+          revealTimer = null;
+        }
+        signal.removeEventListener('abort', onAbort);
+        source.onended = null;
+        this.engine.activeSources.delete(source);
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          source.stop();
+          source.disconnect();
+        } catch {}
+        resolve();
+      };
+
+      source.onended = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        options.onAudioWindow?.(startAt, Math.max(endAt, ctx.currentTime), true);
+        if (!timeline) {
+          this.engine.isSpeakingAudio = false;
+          this.engine.notifyLipSync(false, 0);
+        }
+        options.onEnd?.();
+        resolve();
+      };
+
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        source.start(startAt);
+      } catch {
+        onAbort();
+      }
     });
   }
 

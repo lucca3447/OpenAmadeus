@@ -1,5 +1,6 @@
 import type { CharacterPose, Emotion } from '../../types/amadeus';
 import { normalizeEmotion } from '../spriteCatalog.ts';
+import { SecondOrderDynamics } from './secondOrderDynamics.ts';
 import {
   clamp01,
   clampRange,
@@ -31,7 +32,7 @@ const BACKCHANNEL_NOD_MIN_SEC = 0.26;
 const BACKCHANNEL_NOD_MAX_SEC = 0.65;
 const BACKCHANNEL_ANTICIPATE_DEFAULT_SEC = 0.15;
 const BACKCHANNEL_ANTICIPATE_MIN_SEC = 0.12;
-const BACKCHANNEL_ANTICIPATE_MAX_SEC = 0.18;
+const BACKCHANNEL_ANTICIPATE_MAX_SEC = 0.20;
 
 /** Smooth 1D Simplex-style gradient noise in [-1, 1] with quintic interpolation (zero deps). */
 export function gradientNoise1D(x: number, seed = 0): number {
@@ -124,6 +125,14 @@ export class PostureAndIdleDirector {
   private activeBackchannel: ActiveBackchannelState | null = null;
   private readonly noiseSeed: number;
 
+  // Layer 2: Second-Order Dynamics for FPS-invariant posture/head settling
+  private readonly spinePitchDyn = new SecondOrderDynamics(2.6, 0.9, 0);
+  private readonly spineYawDyn = new SecondOrderDynamics(2.4, 0.9, 0);
+  private readonly shoulderRollDyn = new SecondOrderDynamics(2.4, 0.9, 0);
+  private readonly headYawDyn = new SecondOrderDynamics(2.8, 0.88, 0);
+  private readonly headPitchDyn = new SecondOrderDynamics(3.0, 0.88, 0);
+  private readonly headRollDyn = new SecondOrderDynamics(2.6, 0.9, 0);
+
   constructor(seed = 1048596) {
     this.noiseSeed = seed | 0;
   }
@@ -143,6 +152,12 @@ export class PostureAndIdleDirector {
     this.touchCooldownRemainingSec = 0;
     this.lastBackchannelNonce = undefined;
     this.activeBackchannel = null;
+    this.spinePitchDyn.reset(0);
+    this.spineYawDyn.reset(0);
+    this.shoulderRollDyn.reset(0);
+    this.headYawDyn.reset(0);
+    this.headPitchDyn.reset(0);
+    this.headRollDyn.reset(0);
   }
 
   /**
@@ -280,7 +295,7 @@ export class PostureAndIdleDirector {
       state = 'listening';
     }
 
-    // 3. Dynamic continuous-phase breathing (zero phase jumps when rate changes)
+    // 3. Layer 1: ALMA continuous-phase breathing (zero phase jumps; Kurisu A=+0.22 -> 0.315 Hz = 18.9 BPM)
     const canonical = normalizeEmotion(input.emotion);
     const isAgitated =
       canonical === 'blushing' ||
@@ -290,14 +305,15 @@ export class PostureAndIdleDirector {
       canonical === 'surprised' ||
       canonical === 'holding_back_tears';
 
-    const arousalBoost = clampRange(input.arousal, -1, 1) * 0.07;
-    const baseBreathHz = clampRange((isAgitated ? 0.34 : 0.24) + arousalBoost, 0.18, 0.45);
+    const arousalBoost = clampRange(input.arousal, -1, 1) * (0.04 / 0.22);
+    const baseBreathHz = clampRange((isAgitated ? 0.345 : 0.275) + arousalBoost, 0.18, 0.48);
     const breathHz =
       state === 'speaking'
-        ? Math.max(baseBreathHz, 0.42 + clamp01(input.voiceAmp) * 0.12)
+        ? Math.max(baseBreathHz, 0.40 + clamp01(input.voiceAmp) * 0.10)
         : state === 'barge_in'
           ? Math.max(baseBreathHz, 0.44)
           : baseBreathHz;
+    const breathBpm = breathHz * 60;
 
     this.breathPhase = (this.breathPhase + dt * breathHz * Math.PI * 2) % (Math.PI * 2);
     const breath = Math.sin(this.breathPhase);
@@ -449,22 +465,30 @@ export class PostureAndIdleDirector {
       1,
     );
 
+    const smoothShoulderRoll = this.shoulderRollDyn.step(dt, shoulderRollDeg);
+    const smoothSpinePitch = this.spinePitchDyn.step(dt, spinePitchDeg);
+    const smoothSpineYaw = this.spineYawDyn.step(dt, spineYawDeg);
+    const smoothHeadYaw = this.headYawDyn.step(dt, headOffsetYawDeg);
+    const smoothHeadPitch = this.headPitchDyn.step(dt, headOffsetPitchDeg);
+    const smoothHeadRoll = this.headRollDyn.step(dt, headOffsetRollDeg);
+
     return {
       state,
       posture: {
         breath,
         breathHz,
-        shoulderRollDeg,
-        spinePitchDeg,
-        spineYawDeg,
+        breathBpm,
+        shoulderRollDeg: smoothShoulderRoll,
+        spinePitchDeg: smoothSpinePitch,
+        spineYawDeg: smoothSpineYaw,
         hairSway,
         suggestedPose,
         idleAction: this.nichijouAction,
         backchannelAction: activeBackchannelAction,
       },
-      headOffsetYawDeg,
-      headOffsetPitchDeg,
-      headOffsetRollDeg,
+      headOffsetYawDeg: smoothHeadYaw,
+      headOffsetPitchDeg: smoothHeadPitch,
+      headOffsetRollDeg: smoothHeadRoll,
       touchReaction,
       backchannelDeltas,
     };

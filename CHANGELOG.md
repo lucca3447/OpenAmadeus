@@ -2,6 +2,28 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.9.5] - 2026-12-29
+
+### Added
+- **3D VRM Stage Foundation (`vrm_3d`, still marked WIP / Early Preview — 0 GB Extra Neural VRAM):**
+  - **`VrmLifecycleManager` Dual VRM 0.0 / 1.0 & `SpringBoneStabilizer`:** Extracted full VRM 0.0/1.0 lifecycle (`ensureDecoupledExpressions` prior to `combineMorphs`, `rotateVRM0`, `v0CompatShade`, `baseYaw`, `VRMLookAtQuaternionProxy`, `VRMUtils.deepDispose`, FOV 30° with azimuth lock, `NoToneMapping` + `DirectionalLight(0xffffff, Math.PI)`, optional Huke toggle on `amadeus_kurisu`, `#1839` black-outline guard, and 60 Hz sub-stepped SpringBone stabilization with $\Delta t \le 0.05\text{ s}$).
+  - **`.vrma` State Machine (`VrmaStateMachine`) & 6-Layer Procedural Motor (`0 MB` Extra VRAM):** Continuous `.vrma` state routing (`idle` pool ↔ `listening` ↔ `thinking` ↔ `speaking` ↔ `happy`/`tsundere`, `0.40–0.50 s` crossfade) layered under additive ALMA breathing, pole-clamped `SecondOrderDynamics`, Andrist gaze aversion / VOR / blink de-conflict, natural fallback posture/hands, default `MEDIUM` camera framing, non-sleepy `GENTLE SMILE` calibration, and `FacialArbitrator` with per-channel ARKit-52 safety ceilings and `<= 1.00` eyelid/mandible caps.
+  - **Avatar Studio VRM GLB Inspector & BYOM Guide:** Added stdlib GLB metadata inspector (`inspect_vrm_glb_metadata`, 16 MB JSON cap) reporting VRM 0.0/1.0 spec version, `ARKit-52` coverage, creator license, and geometry/SpringBone budgets in `VrmAssetsPanel`, plus an updated [docs/AVATAR_STUDIO_GUIDE.md](docs/AVATAR_STUDIO_GUIDE.md).
+- **Experimental Opt-In `OpenANI-1` Neural Motion Infrastructure (Off by Default):** Added isolated `DATA_DIR/venvs/openani` runtime (`.safetensors` only, zero PyTorch in the base CPU sidecar), NDJSON producer (`server/scripts/openani_producer.py`), shared loopback WebSocket guard (`server/app/core/ws_guard.py`), PCM lookahead pipeline, and local-vs-remote VRAM headroom accounting (remote Colab TTS = `0 MB` local VRAM), kept behind an explicit experimental toggle (`openAniMode = 'off'` by default).
+- **Settings & Onboarding UX Overhaul:** Added a dedicated `Model Hub` tab (`ModelHubPanel` + `modelHubMonitor`), decluttered `CortexTab` and `SystemTab`, added a Version/Releases web card, streamlined first-run language selection on `IncomingCallScreen` / `OnboardingWizard`, and fixed sidebar/GPU telemetry display.
+- **3D Hardware Benchmark Gates (`T1` / `T3` / `T4`):** Extended `server/scripts/benchmark_amadeus.py` and `server/tests/test_benchmark.py` with `--hardware-gate t3`, `--hardware-gate t4`, `--vrm-telemetry`, and `--motion-profile` (`default` `.vrma` + Procedural 6L at `0 MB` extra VRAM vs. `openani_experimental`), plus `window.__AMADEUS_VRM_TELEMETRY__` snapshot instrumentation.
+
+### Changed
+- **Release Version Sync:** Aligned `package.json`, `package-lock.json`, `server/pyproject.toml`, `APP_VERSION` (`server/app/core/config.py`), `server/app/services/turn_detector.py`, `electron/preload.ts`, and `server/README.md` to `0.9.5`.
+
+### Fixed
+- **Stream & Model Hub Reliability:** Prevented `SentenceStream` infinite loops on malformed tags and false backend-offline states, aligned `_install_openani_job` with `HubJob`/`download_file_atomic`, and fixed `uv` `--extra-index-url` priority for optional PyTorch wheels.
+
+### Security
+- **Documented Supply-Chain Carry-Overs (Checked `2026-12-29`):**
+  - `pillow==13.0.0` (`CVE-2026-137940`, MEDIUM ~5.7 in unused `PIL.ImageMath`, Dependabot #40): `pillow==13.1.0` is scheduled for `2027-01-02` and is not yet published on PyPI; `server/requirements-desktop.txt` remains untouched and this item is carried over.
+  - `transformers==5.15.1` in `server/requirements-qwen-gpu.txt` (`CVE-2026-145808` / `GHSA-p9cj-vqc4-6qf6`, `.trivyignore` `exp:2027-03-01`): `faster-qwen3-tts==0.5.4` / `qwen-tts-hf==0.1.1.post1` still lack upstream support for `transformers>=5.25.0` (`MimiConfig.rope_theta`); kept unchanged as the vulnerable `transformers serve` CLI path is unused.
+
 ## [0.9.1] - 2026-12-28
 
 ### Added

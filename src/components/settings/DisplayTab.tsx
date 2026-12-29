@@ -1,16 +1,21 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { BookOpen, ExternalLink } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Cpu, ExternalLink } from 'lucide-react';
 import { getUiText } from '../../i18n';
-import type {
-  Live2DStatusSnapshot,
-  ModelHubCatalogSnapshot,
-  SpritesStatusSnapshot,
-  VrmAssetsStatusSnapshot,
+import {
+  BackendService,
+  type Live2DStatusSnapshot,
+  type ModelHubCatalogSnapshot,
+  type SpritesStatusSnapshot,
+  type VrmAssetsStatusSnapshot,
+  type VrmMotionStatusSnapshot,
 } from '../../services/backendService';
 import type { SpeechToFaceDriverPreference } from '../../services/avatar/types';
+import type { LLMFallbackSettings, OpenAniMode } from '../../types/amadeus';
 import type { AvatarRendererKind } from '../../types/avatar';
+import { modelHubMonitor } from '../../services/modelHubMonitor';
+import type { ModelHubFilter } from '../../services/modelHub';
 import { EngravedToggleRow } from './EngravedToggleRow';
-import { ModelHubPanel } from './ModelHubPanel';
+import { ModelHubShortcut } from './ModelHubPanel';
 import { SpritesSection } from './SpritesSection';
 import { VrmAssetsPanel } from './VrmAssetsPanel';
 import { Live2DAssetsPanel } from './Live2DAssetsPanel';
@@ -28,6 +33,8 @@ interface DisplayTabProps {
   t: SettingsUi;
   scanlines: boolean;
   onToggleScanlines: (enabled: boolean) => void;
+  vrmHukeStyle?: boolean;
+  onToggleVrmHukeStyle?: (enabled: boolean) => void;
   showEmotionHud: boolean;
   onToggleEmotionHud?: (enabled: boolean) => void;
   showThinkingBubble?: boolean;
@@ -41,13 +48,17 @@ interface DisplayTabProps {
   onSpritesUpdated?: (status: SpritesStatusSnapshot) => void;
   onVrmUpdated?: (status: VrmAssetsStatusSnapshot) => void;
   onLive2DUpdated?: (status: Live2DStatusSnapshot) => void;
-  onOpenStorage?: () => void;
+  onOpenModelHub?: (filter: ModelHubFilter) => void;
+  llmSettings?: LLMFallbackSettings;
+  onSaveLlmSettings?: (settings: LLMFallbackSettings) => void;
 }
 
 export const DisplayTab: React.FC<DisplayTabProps> = ({
   t,
   scanlines,
   onToggleScanlines,
+  vrmHukeStyle = false,
+  onToggleVrmHukeStyle,
   showEmotionHud,
   onToggleEmotionHud,
   showThinkingBubble = true,
@@ -61,7 +72,9 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   onSpritesUpdated,
   onVrmUpdated,
   onLive2DUpdated,
-  onOpenStorage,
+  onOpenModelHub,
+  llmSettings,
+  onSaveLlmSettings,
 }) => {
   const ds = t.displaySec;
   const [spritesRefreshSignal, setSpritesRefreshSignal] = useState(0);
@@ -69,8 +82,10 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
   const [lipsync2dInstalled, setLipsync2dInstalled] = useState(false);
   const [spritesStatus, setSpritesStatus] = useState<SpritesStatusSnapshot | null>(null);
   const [vrmStatus, setVrmStatus] = useState<VrmAssetsStatusSnapshot | null>(null);
+  const [vrmMotionStatus, setVrmMotionStatus] = useState<VrmMotionStatusSnapshot | null>(null);
   const [live2dStatus, setLive2dStatus] = useState<Live2DStatusSnapshot | null>(null);
   const avatarModelSigRef = useRef<string | null>(null);
+  const openAniMode: OpenAniMode = llmSettings?.openAniMode || 'off';
 
   const handleSpritesUpdated = useCallback(
     (status: SpritesStatusSnapshot) => {
@@ -116,6 +131,36 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
     }
   }, []);
 
+  useEffect(() => {
+    const initial = modelHubMonitor.getState().catalog;
+    if (initial) handleAvatarCatalogUpdated(initial);
+    const unsub = modelHubMonitor.onCatalogUpdated(handleAvatarCatalogUpdated);
+    return unsub;
+  }, [handleAvatarCatalogUpdated]);
+
+  useEffect(() => {
+    if (avatarRenderer !== 'vrm_3d') return;
+    let cancelled = false;
+    void BackendService.getVrmMotionStatus().then((snap) => {
+      if (!cancelled) setVrmMotionStatus(snap);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [avatarRenderer, openAniMode]);
+
+  const handleSelectOpenAniMode = (mode: OpenAniMode) => {
+    if (llmSettings && onSaveLlmSettings) {
+      onSaveLlmSettings({ ...llmSettings, openAniMode: mode });
+    }
+    void BackendService.updateVramProfile({
+      profile: llmSettings?.vramProfile || 'auto',
+      autoOffloadLocalTts: llmSettings?.autoOffloadLocalTts !== false,
+      autoOffloadLocalVision: llmSettings?.autoOffloadLocalVision !== false,
+      openAniMode: mode,
+    }).then(() => BackendService.getVrmMotionStatus().then((snap) => setVrmMotionStatus(snap)));
+  };
+
   const isSpriteStage = avatarRenderer === 'sprite_25d' || avatarRenderer === 'sprite_2d';
   const isFaceDriverStage = avatarRenderer === 'vrm_3d' || avatarRenderer === 'live2d';
 
@@ -142,7 +187,10 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
     const activeModel = vrmStatus.models.find((m) => m.id === vrmStatus.active_model_id);
     if (!activeModel) return ds.statusModelMissing;
     const activeAnim = vrmStatus.animations.find((a) => a.id === vrmStatus.active_animation_id);
-    return `${activeModel.display_name} · ${activeAnim ? activeAnim.display_name : ds.statusProceduralIdle}`;
+    const arkitPart = activeModel.inspection
+      ? ` · ARKit ${activeModel.inspection.arkit52.matched_count}/${activeModel.inspection.arkit52.total}`
+      : '';
+    return `${activeModel.display_name}${arkitPart} · ${activeAnim ? activeAnim.display_name : ds.statusProceduralIdle}`;
   }, [avatarRenderer, ds, isSpriteStage, live2dStatus, spritesStatus, vrmStatus]);
 
   const activeDriverSummary = useMemo(() => {
@@ -230,6 +278,102 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
 
       {avatarRenderer === 'vrm_3d' && (
         <VrmAssetsPanel t={t} onVrmUpdated={handleVrmUpdated} />
+      )}
+
+      {/* Isolated Experimental OpenANI-1 section (off-by-default in v0.9.5) */}
+      {avatarRenderer === 'vrm_3d' && (
+        <details
+          open={openAniMode !== 'off'}
+          className="border border-amber-900/45 bg-black/50 group"
+        >
+          <summary className="px-3.5 py-2.5 cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-300 hover:text-amber-100">
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <Cpu className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <span>{ds.vrmOpenAniTitle}</span>
+            </span>
+            <span
+              className={`px-1.5 py-0.5 border text-[9px] uppercase ${
+                openAniMode === 'off'
+                  ? 'border-zinc-700 bg-zinc-900/70 text-zinc-400'
+                  : 'border-orange-500/55 bg-orange-950/35 text-orange-200'
+              }`}
+            >
+              {t.cortexSec.vramOpenAniModes[openAniMode]}
+            </span>
+          </summary>
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-amber-900/30 space-y-2.5 text-[11px] font-sans text-zinc-400">
+            <p className="leading-snug">{ds.vrmOpenAniDesc}</p>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+              <span className="text-zinc-400">{t.cortexSec.vramOpenAniLabel}</span>
+              <div className="inline-flex items-center gap-1">
+                {(['off', 'auto', 'cpu'] as const).map((mode) => {
+                  const selected = openAniMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectOpenAniMode(mode)}
+                      className={`px-2 py-1 border transition-colors ${
+                        selected
+                          ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+                          : 'border-amber-900/40 bg-black/60 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {t.cortexSec.vramOpenAniModes[mode]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-900/25 font-mono text-[10px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-zinc-500">{ds.vrmOpenAniStatusLabel}:</span>
+                <span
+                  className={`px-1.5 py-0.5 border ${
+                    openAniMode === 'off' || !vrmMotionStatus || vrmMotionStatus.recommended_device === 'disabled'
+                      ? 'border-zinc-700 bg-zinc-900/70 text-zinc-400'
+                      : (vrmMotionStatus.locked_device || vrmMotionStatus.recommended_device) === 'gpu'
+                        ? 'border-orange-500/50 bg-orange-950/35 text-orange-200'
+                        : 'border-sky-500/45 bg-sky-950/30 text-sky-300'
+                  }`}
+                >
+                  {openAniMode === 'off' || !vrmMotionStatus || vrmMotionStatus.recommended_device === 'disabled'
+                    ? t.cortexSec.vramOpenAniOffBadge
+                    : (vrmMotionStatus.locked_device || vrmMotionStatus.recommended_device) === 'gpu'
+                      ? t.cortexSec.vramOpenAniGpuBadge
+                      : t.cortexSec.vramOpenAniCpuBadge}
+                </span>
+                {vrmMotionStatus && !vrmMotionStatus.installed && (
+                  <span className="text-amber-300/90 font-sans text-[10px]">
+                    {ds.vrmOpenAniNotInstalled}
+                  </span>
+                )}
+              </div>
+              {onOpenModelHub && (
+                <button
+                  type="button"
+                  onClick={() => onOpenModelHub('avatar')}
+                  className="copper-capsule px-2.5 py-1 text-[10px] font-mono text-amber-100 hover:text-white"
+                >
+                  {ds.vrmOpenAniOpenHubBtn}
+                </button>
+              )}
+            </div>
+          </div>
+        </details>
+      )}
+
+      {avatarRenderer === 'vrm_3d' && onToggleVrmHukeStyle && (
+        <EngravedToggleRow
+          className="space-y-1.5 pt-3 border-t border-amber-900/30"
+          label={ds.vrmHukeLabel}
+          description={ds.vrmHukeDesc}
+          active={vrmHukeStyle}
+          onChange={(next) => onToggleVrmHukeStyle(next)}
+        />
       )}
 
       {/* Speech-to-Face CPU Driver Selector (VRM & Live2D) */}
@@ -348,12 +492,11 @@ export const DisplayTab: React.FC<DisplayTabProps> = ({
         </div>
       </details>
 
-      {/* Avatar Tier Model Hub (callable-lipsync Tiny, lipsync-2d & Depth-Anything-V2 Small, 0 GB VRAM) */}
-      <ModelHubPanel
+      {/* Shortcut to unified Model Hub tab (Avatar tier) */}
+      <ModelHubShortcut
         t={t}
         filter="avatar"
-        onOpenStorage={onOpenStorage}
-        onCatalogUpdated={handleAvatarCatalogUpdated}
+        onOpenModelHub={onOpenModelHub}
       />
 
       {/* General Display & Framing Preferences */}

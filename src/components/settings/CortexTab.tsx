@@ -49,7 +49,8 @@ import {
   suggestPresetFromKeyPrefix,
 } from '../../services/llmCatalog';
 import { EngravedToggleRow } from './EngravedToggleRow';
-import { ModelHubPanel } from './ModelHubPanel';
+import { ModelHubShortcut } from './ModelHubPanel';
+import type { ModelHubFilter } from '../../services/modelHub';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -99,7 +100,7 @@ interface CortexTabProps {
   effectiveServerProvider: string;
   llmSettings: LLMFallbackSettings;
   onSaveLlmSettings?: (settings: LLMFallbackSettings) => void;
-  onOpenStorage?: () => void;
+  onOpenModelHub?: (filter: ModelHubFilter) => void;
 }
 
 function healthBadgeMeta(health?: LlmConnectionHealth | null): { text: string; tone: string } | null {
@@ -154,7 +155,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
   effectiveServerProvider,
   llmSettings,
   onSaveLlmSettings,
-  onOpenStorage,
+  onOpenModelHub,
 }) => {
   const personaList = personas && personas.length > 0 ? personas : FALLBACK_PERSONAS;
   const canonicalPersonas = personaList.filter((p) => !p.isCustom || CANONICAL_PERSONA_IDS.has(p.id));
@@ -425,6 +426,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
       profile: next.vramProfile || 'auto',
       autoOffloadLocalTts: next.autoOffloadLocalTts !== false,
       autoOffloadLocalVision: next.autoOffloadLocalVision !== false,
+      openAniMode: next.openAniMode || 'off',
     })
       .then((res) => {
         if (res?.vram) {
@@ -730,111 +732,136 @@ export const CortexTab: React.FC<CortexTabProps> = ({
         )}
       </div>
 
-      {/* 2. Live Effective Route Summary Strip */}
-      <div className="p-3 border border-amber-900/55 bg-black/65 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 2. Live Effective Route Summary Strip (collapsed when healthy; auto-opens on conflict/cooldown) */}
+      <details
+        open={hasStrictConflict || cooldownEntries.length > 0}
+        className="amadeus-details p-3 border border-amber-900/55 bg-black/65"
+      >
+        <summary className="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 select-none">
           <span className="engraved-label text-[11px] flex items-center gap-1.5">
             <Cpu className="w-3.5 h-3.5 text-orange-400" />
             <span>{t.cortexSec.routeSummaryTitle}</span>
           </span>
-          <button
-            type="button"
-            onClick={() => void refreshLlmStatus()}
-            disabled={isRefreshingStatus}
-            className="text-[10px] font-mono text-zinc-400 hover:text-amber-200 flex items-center gap-1 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3 h-3 ${isRefreshingStatus ? 'animate-spin text-orange-400' : ''}`} />
-            <span>{t.cortexSec.routeSummaryRefresh}</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {enabledConns.length > 0 ? (
-            enabledConns.map((conn, idx) => {
-              const isLocal = isLocalBaseUrl(conn.baseUrl);
-              const blockedByStrict =
-                isStrictMode &&
-                idx > 0 &&
-                primaryConn !== null &&
-                (conn.codec !== primaryConn.codec ||
-                  conn.baseUrl.replace(/\/+$/, '') !== primaryConn.baseUrl.replace(/\/+$/, ''));
-              const badge = healthBadgeMeta(conn.lastHealth);
-              return (
-                <React.Fragment key={conn.id}>
-                  {idx > 0 && <ArrowRight className="w-3 h-3 text-zinc-600 shrink-0" />}
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 border text-[10px] font-mono ${
-                      blockedByStrict
-                        ? 'border-zinc-700 bg-zinc-900/60 text-zinc-500 line-through'
-                        : isLocal
-                          ? 'border-sky-500/50 bg-sky-950/35 text-sky-200'
-                          : idx === 0
-                            ? 'border-orange-400/70 bg-orange-500/20 text-amber-100'
-                            : 'border-amber-900/55 bg-black/70 text-zinc-300'
-                    }`}
-                  >
-                    {blockedByStrict && <Lock className="w-2.5 h-2.5 shrink-0 text-amber-400" />}
-                    <span className="font-bold">#{idx + 1} {conn.label}</span>
-                    <span className="text-[9px] opacity-75">
-                      {conn.model?.trim() || (conn.apiKey ? maskApiKey(conn.apiKey) : 'auto')}
-                    </span>
-                    {badge && (
-                      <span className={`text-[8px] px-1 py-0.2 border ${badge.tone}`}>
-                        {badge.text}
-                      </span>
-                    )}
-                  </span>
-                </React.Fragment>
-              );
-            })
-          ) : envConns.length > 0 ? (
-            envConns.map((ec, idx) => (
-              <React.Fragment key={ec.id}>
-                {idx > 0 && <ArrowRight className="w-3 h-3 text-zinc-600 shrink-0" />}
-                <span className="inline-flex items-center gap-1.5 px-2 py-1 border border-orange-400/50 bg-orange-500/15 text-amber-100 text-[10px] font-mono">
-                  <span className="font-bold">{ec.label}</span>
-                  <span className="text-[9px] opacity-75">{ec.model || 'auto'}</span>
-                </span>
-              </React.Fragment>
-            ))
-          ) : (
-            <span className="text-[11px] font-sans text-zinc-400">{t.cortexSec.routeEmpty}</span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono text-zinc-400 pt-1 border-t border-amber-900/25">
-          <span>
-            <strong className="text-zinc-300">{t.cortexSec.serverEnvLabel}</strong>{' '}
-            {envConns.length > 0
-              ? envConns.map((e) => e.presetId?.toUpperCase() || e.codec.toUpperCase()).join(' · ')
-              : effectiveServerProvider.toUpperCase()}
-          </span>
-          {enabledConns.length > 0 && envConns.length > 0 && (
-            <span className="text-amber-300/80">({t.cortexSec.serverEnvOverridden})</span>
-          )}
-          {cooldownEntries.length > 0 && (
-            <span className="text-amber-300">
-              <strong>{t.cortexSec.activeCooldownsLabel}</strong> {cooldownEntries.slice(0, 3).join(', ')}
+          <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+            <span className="px-1.5 py-0.5 border border-orange-500/45 bg-orange-500/15 text-amber-100">
+              {primaryConn
+                ? `#1 ${primaryConn.label}${primaryConn.model ? ` · ${primaryConn.model}` : ''}`
+                : envConns.length > 0
+                  ? `${envConns[0].label}${envConns[0].model ? ` · ${envConns[0].model}` : ''}`
+                  : effectiveServerProvider.toUpperCase()}
             </span>
-          )}
-        </div>
+            {cooldownEntries.length > 0 && (
+              <span className="text-amber-300 font-bold">
+                {cooldownEntries.length} cooldown
+              </span>
+            )}
+            {hasStrictConflict && (
+              <span className="text-amber-300 font-bold">STRICT</span>
+            )}
+          </div>
+        </summary>
 
-        {hasStrictConflict && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 border border-amber-500/55 bg-amber-950/35 text-[11px] font-sans text-amber-200">
-            <div className="flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-              <span>{t.cortexSec.strictConflictWarning}</span>
-            </div>
+        <div className="space-y-2.5 pt-2.5 mt-2 border-t border-amber-900/30">
+          <div className="flex justify-end">
             <button
               type="button"
-              onClick={() => onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: true })}
-              className="copper-capsule px-3 py-1.5 text-[10px] font-bold tracking-wider text-amber-100 hover:text-white shrink-0 self-start sm:self-center"
+              onClick={() => void refreshLlmStatus()}
+              disabled={isRefreshingStatus}
+              className="text-[10px] font-mono text-zinc-400 hover:text-amber-200 flex items-center gap-1 disabled:opacity-50"
             >
-              {t.cortexSec.enableCascadeBtn}
+              <RefreshCw className={`w-3 h-3 ${isRefreshingStatus ? 'animate-spin text-orange-400' : ''}`} />
+              <span>{t.cortexSec.routeSummaryRefresh}</span>
             </button>
           </div>
-        )}
-      </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {enabledConns.length > 0 ? (
+              enabledConns.map((conn, idx) => {
+                const isLocal = isLocalBaseUrl(conn.baseUrl);
+                const blockedByStrict =
+                  isStrictMode &&
+                  idx > 0 &&
+                  primaryConn !== null &&
+                  (conn.codec !== primaryConn.codec ||
+                    conn.baseUrl.replace(/\/+$/, '') !== primaryConn.baseUrl.replace(/\/+$/, ''));
+                const badge = healthBadgeMeta(conn.lastHealth);
+                return (
+                  <React.Fragment key={conn.id}>
+                    {idx > 0 && <ArrowRight className="w-3 h-3 text-zinc-600 shrink-0" />}
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2 py-1 border text-[10px] font-mono ${
+                        blockedByStrict
+                          ? 'border-zinc-700 bg-zinc-900/60 text-zinc-500 line-through'
+                          : isLocal
+                            ? 'border-sky-500/50 bg-sky-950/35 text-sky-200'
+                            : idx === 0
+                              ? 'border-orange-400/70 bg-orange-500/20 text-amber-100'
+                              : 'border-amber-900/55 bg-black/70 text-zinc-300'
+                      }`}
+                    >
+                      {blockedByStrict && <Lock className="w-2.5 h-2.5 shrink-0 text-amber-400" />}
+                      <span className="font-bold">#{idx + 1} {conn.label}</span>
+                      <span className="text-[9px] opacity-75">
+                        {conn.model?.trim() || (conn.apiKey ? maskApiKey(conn.apiKey) : 'auto')}
+                      </span>
+                      {badge && (
+                        <span className={`text-[8px] px-1 py-0.2 border ${badge.tone}`}>
+                          {badge.text}
+                        </span>
+                      )}
+                    </span>
+                  </React.Fragment>
+                );
+              })
+            ) : envConns.length > 0 ? (
+              envConns.map((ec, idx) => (
+                <React.Fragment key={ec.id}>
+                  {idx > 0 && <ArrowRight className="w-3 h-3 text-zinc-600 shrink-0" />}
+                  <span className="inline-flex items-center gap-1.5 px-2 py-1 border border-orange-400/50 bg-orange-500/15 text-amber-100 text-[10px] font-mono">
+                    <span className="font-bold">{ec.label}</span>
+                    <span className="text-[9px] opacity-75">{ec.model || 'auto'}</span>
+                  </span>
+                </React.Fragment>
+              ))
+            ) : (
+              <span className="text-[11px] font-sans text-zinc-400">{t.cortexSec.routeEmpty}</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono text-zinc-400 pt-1 border-t border-amber-900/25">
+            <span>
+              <strong className="text-zinc-300">{t.cortexSec.serverEnvLabel}</strong>{' '}
+              {envConns.length > 0
+                ? envConns.map((e) => e.presetId?.toUpperCase() || e.codec.toUpperCase()).join(' · ')
+                : effectiveServerProvider.toUpperCase()}
+            </span>
+            {enabledConns.length > 0 && envConns.length > 0 && (
+              <span className="text-amber-300/80">({t.cortexSec.serverEnvOverridden})</span>
+            )}
+            {cooldownEntries.length > 0 && (
+              <span className="text-amber-300">
+                <strong>{t.cortexSec.activeCooldownsLabel}</strong> {cooldownEntries.slice(0, 3).join(', ')}
+              </span>
+            )}
+          </div>
+
+          {hasStrictConflict && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 border border-amber-500/55 bg-amber-950/35 text-[11px] font-sans text-amber-200">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                <span>{t.cortexSec.strictConflictWarning}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: true })}
+                className="copper-capsule px-3 py-1.5 text-[10px] font-bold tracking-wider text-amber-100 hover:text-white shrink-0 self-start sm:self-center"
+              >
+                {t.cortexSec.enableCascadeBtn}
+              </button>
+            </div>
+          )}
+        </div>
+      </details>
 
       {/* 3. Ordered Provider Connections Registry */}
       <div className="space-y-3 pt-2 border-t border-amber-900/30">
@@ -1283,94 +1310,103 @@ export const CortexTab: React.FC<CortexTabProps> = ({
           {t.cortexSec.localSsrfHint}
         </p>
 
-        {/* Failover Policy (Cascade vs Strict) */}
-        <div className="space-y-2.5 pt-3 border-t border-amber-900/25">
-          <span className="text-[11px] font-mono text-zinc-300 block">
-            {t.cortexSec.fallbackPolicyLabel}
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              aria-pressed={!isStrictMode}
-              onClick={() => onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: true })}
-              className={`p-2.5 border text-left transition-all flex flex-col gap-1 ${
-                !isStrictMode
-                  ? 'border-orange-400 bg-orange-500/20 text-amber-100'
-                  : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <span className="font-bold text-[11px] font-mono">{t.cortexSec.cascadeModeTitle}</span>
-              <span className="text-[10px] font-sans text-zinc-400 leading-snug">
-                {t.cortexSec.cascadeModeDesc}
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={isStrictMode}
-              onClick={() => onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: false })}
-              className={`p-2.5 border text-left transition-all flex flex-col gap-1 ${
-                isStrictMode
-                  ? 'border-amber-400 bg-amber-500/20 text-amber-100'
-                  : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <span className="font-bold text-[11px] font-mono flex items-center gap-1.5">
-                <Lock className="w-3 h-3 text-amber-400" />
-                <span>{t.cortexSec.strictModeTitle}</span>
-              </span>
-              <span className="text-[10px] font-sans text-zinc-400 leading-snug">
-                {t.cortexSec.strictModeDesc}
-              </span>
-            </button>
-          </div>
+        {/* Failover Policy & Cognitive Slot Split (collapsible advanced routing) */}
+        <details className="amadeus-details border border-amber-900/40 bg-black/45 px-3 py-2">
+          <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-amber-100 select-none">
+            <span>{t.cortexSec.advancedRoutingSummary}</span>
+            <span className="text-[10px] text-orange-300">
+              {isStrictMode ? t.cortexSec.strictModeTitle : t.cortexSec.cascadeModeTitle}
+            </span>
+          </summary>
 
-          <EngravedToggleRow
-            label={t.cortexSec.blockOfflineSimLabel}
-            description={t.cortexSec.blockOfflineSimDesc}
-            active={llmSettings.allowOfflineSimulatorFallback === false}
-            onChange={(blocked) =>
-              onSaveLlmSettings?.({ ...llmSettings, allowOfflineSimulatorFallback: !blocked })
-            }
-          />
+          <div className="space-y-2.5 pt-3 mt-2 border-t border-amber-900/25">
+            <span className="text-[11px] font-mono text-zinc-300 block">
+              {t.cortexSec.fallbackPolicyLabel}
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={!isStrictMode}
+                onClick={() => onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: true })}
+                className={`p-2.5 border text-left transition-all flex flex-col gap-1 ${
+                  !isStrictMode
+                    ? 'border-orange-400 bg-orange-500/20 text-amber-100'
+                    : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <span className="font-bold text-[11px] font-mono">{t.cortexSec.cascadeModeTitle}</span>
+                <span className="text-[10px] font-sans text-zinc-400 leading-snug">
+                  {t.cortexSec.cascadeModeDesc}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={isStrictMode}
+                onClick={() => onSaveLlmSettings?.({ ...llmSettings, allowModelFallback: false })}
+                className={`p-2.5 border text-left transition-all flex flex-col gap-1 ${
+                  isStrictMode
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                    : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <span className="font-bold text-[11px] font-mono flex items-center gap-1.5">
+                  <Lock className="w-3 h-3 text-amber-400" />
+                  <span>{t.cortexSec.strictModeTitle}</span>
+                </span>
+                <span className="text-[10px] font-sans text-zinc-400 leading-snug">
+                  {t.cortexSec.strictModeDesc}
+                </span>
+              </button>
+            </div>
 
-          {/* Cognitive / Background Slot Split (ADR-06) */}
-          <div className="space-y-1.5 pt-3 border-t border-amber-900/25">
-            <label
-              htmlFor="amadeus-cognitive-slot-select"
-              className="text-[11px] font-mono text-zinc-300 block"
-            >
-              {t.cortexSec.cognitiveSlotLabel}
-            </label>
-            <select
-              id="amadeus-cognitive-slot-select"
-              value={
-                connections.some((c) => c.enabled !== false && c.id === llmSettings.cognitiveConnectionId)
-                  ? llmSettings.cognitiveConnectionId || ''
-                  : ''
+            <EngravedToggleRow
+              label={t.cortexSec.blockOfflineSimLabel}
+              description={t.cortexSec.blockOfflineSimDesc}
+              active={llmSettings.allowOfflineSimulatorFallback === false}
+              onChange={(blocked) =>
+                onSaveLlmSettings?.({ ...llmSettings, allowOfflineSimulatorFallback: !blocked })
               }
-              onChange={(e) =>
-                onSaveLlmSettings?.({
-                  ...llmSettings,
-                  cognitiveConnectionId: e.target.value || null,
-                })
-              }
-              className="w-full bg-black/70 border border-amber-900/50 text-amber-100 text-[11px] font-mono px-2.5 py-2 focus:outline-none focus:border-orange-400"
-            >
-              <option value="">{t.cortexSec.cognitiveSlotAuto}</option>
-              {connections
-                .filter((c) => c.enabled !== false)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                    {c.model ? ` (${c.model})` : ''}
-                  </option>
-                ))}
-            </select>
-            <p className="text-[10px] text-zinc-400 font-sans leading-snug">
-              {t.cortexSec.cognitiveSlotDesc}
-            </p>
+            />
+
+            {/* Cognitive / Background Slot Split (ADR-06) */}
+            <div className="space-y-1.5 pt-3 border-t border-amber-900/25">
+              <label
+                htmlFor="amadeus-cognitive-slot-select"
+                className="text-[11px] font-mono text-zinc-300 block"
+              >
+                {t.cortexSec.cognitiveSlotLabel}
+              </label>
+              <select
+                id="amadeus-cognitive-slot-select"
+                value={
+                  connections.some((c) => c.enabled !== false && c.id === llmSettings.cognitiveConnectionId)
+                    ? llmSettings.cognitiveConnectionId || ''
+                    : ''
+                }
+                onChange={(e) =>
+                  onSaveLlmSettings?.({
+                    ...llmSettings,
+                    cognitiveConnectionId: e.target.value || null,
+                  })
+                }
+                className="w-full bg-black/70 border border-amber-900/50 text-amber-100 text-[11px] font-mono px-2.5 py-2 focus:outline-none focus:border-orange-400"
+              >
+                <option value="">{t.cortexSec.cognitiveSlotAuto}</option>
+                {connections
+                  .filter((c) => c.enabled !== false)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                      {c.model ? ` (${c.model})` : ''}
+                    </option>
+                  ))}
+              </select>
+              <p className="text-[10px] text-zinc-400 font-sans leading-snug">
+                {t.cortexSec.cognitiveSlotDesc}
+              </p>
+            </div>
           </div>
-        </div>
+        </details>
       </div>
 
       {/* 4. Automatic VRAM Guard (ADR-05) */}
@@ -1502,8 +1538,73 @@ export const CortexTab: React.FC<CortexTabProps> = ({
                     {t.cortexSec.vramPerceptionZeroBadge}
                   </span>
                 )}
+                {(() => {
+                  const effDev = vramSnapshot.openani_locked_device || vramSnapshot.openani_device;
+                  const activeOpenAniMode = llmSettings.openAniMode || 'off';
+                  const isOff = activeOpenAniMode === 'off' || effDev === 'disabled';
+                  const isGpu = !isOff && effDev === 'gpu';
+                  return (
+                    <span
+                      title={vramSnapshot.openani_reason_code || ''}
+                      className={`px-1.5 py-0.5 border ${
+                        isOff
+                          ? 'border-zinc-700 bg-zinc-900/60 text-zinc-400'
+                          : isGpu
+                            ? 'border-orange-500/50 bg-orange-950/35 text-orange-200'
+                            : 'border-sky-500/45 bg-sky-950/30 text-sky-300'
+                      }`}
+                    >
+                      {isOff
+                        ? t.cortexSec.vramOpenAniOffBadge
+                        : isGpu
+                          ? t.cortexSec.vramOpenAniGpuBadge
+                          : t.cortexSec.vramOpenAniCpuBadge}
+                    </span>
+                  );
+                })()}
                 <span className="text-zinc-300">• {vramReasonText}</span>
               </div>
+
+              <details
+                open={(llmSettings.openAniMode || 'off') !== 'off'}
+                className="pt-1 border-t border-amber-900/20 text-[10px] font-mono"
+              >
+                <summary className="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-zinc-400 hover:text-amber-200">
+                  <span>{t.cortexSec.vramOpenAniExperimentalSummary}</span>
+                  <span className="text-zinc-500">
+                    {t.cortexSec.vramOpenAniModes[llmSettings.openAniMode || 'off']}
+                  </span>
+                </summary>
+                <div className="pt-1.5 space-y-1.5">
+                  <p className="text-[10px] font-sans text-zinc-400 leading-snug">
+                    {t.cortexSec.vramOpenAniExperimentalHint}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-zinc-400">{t.cortexSec.vramOpenAniLabel}</span>
+                    <div className="inline-flex items-center gap-1">
+                      {(['off', 'auto', 'cpu'] as const).map((mode) => {
+                        const activeMode = llmSettings.openAniMode || 'off';
+                        const isSelected = activeMode === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={isSelected}
+                            onClick={() => handleUpdateVram({ openAniMode: mode })}
+                            className={`px-2 py-0.5 border transition-all ${
+                              isSelected
+                                ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+                                : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            {t.cortexSec.vramOpenAniModes[mode]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </details>
 
               {(vramSnapshot.desktop_reserve_mb || vramSnapshot.anti_sysmem_margin_mb) &&
                 vramSnapshot.envelope !== 'E0' && (
@@ -1615,69 +1716,75 @@ export const CortexTab: React.FC<CortexTabProps> = ({
         </div>
       </div>
 
-      {/* 5. Cognitive Behavior & Initiative */}
-      <div className="space-y-4 pt-4 border-t border-amber-900/35">
-        <span className="engraved-label block">{t.cortexSec.cognitiveBehaviorTitle}</span>
-
-        <EngravedToggleRow
-          label={t.cortexSec.reasoningLabel}
-          description={t.cortexSec.reasoningDesc}
-          active={Boolean(llmSettings.enableReasoning)}
-          onChange={(enabled) => onSaveLlmSettings?.({ ...llmSettings, enableReasoning: enabled })}
-        />
-
-        <EngravedToggleRow
-          className="space-y-1.5 pt-3 border-t border-amber-900/25"
-          label={t.cortexSec.subtextLabel}
-          description={t.cortexSec.subtextDesc}
-          active={Boolean(llmSettings.enableSubtext)}
-          onChange={(enabled) => onSaveLlmSettings?.({ ...llmSettings, enableSubtext: enabled })}
-        />
-
-        <div className="space-y-2 pt-3 border-t border-amber-900/25">
-          <span className="text-[11px] font-mono text-zinc-300 block">
-            {t.cortexSec.idleInitiativeLabel}
+      {/* 5. Cognitive Behavior & Initiative (collapsible secondary settings) */}
+      <details className="amadeus-details border border-amber-900/40 bg-black/45 px-3 py-2">
+        <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-amber-100 select-none">
+          <span className="engraved-label">{t.cortexSec.cognitiveBehaviorTitle}</span>
+          <span className="text-[10px] text-orange-300">
+            {t.cortexSec.idleModes[llmSettings.idleInitiativeMode || 'voice']}
           </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {(
-              [
-                { id: 'off', label: t.cortexSec.idleModes.off },
-                { id: 'silent', label: t.cortexSec.idleModes.silent },
-                { id: 'voice', label: t.cortexSec.idleModes.voice },
-              ] as const
-            ).map((opt) => {
-              const activeMode = llmSettings.idleInitiativeMode || 'voice';
-              const isSelected = activeMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() =>
-                    onSaveLlmSettings?.({
-                      ...llmSettings,
-                      idleInitiativeMode: opt.id,
-                    })
-                  }
-                  className={`py-2 px-3 border text-center font-bold text-[11px] transition-all ${
-                    isSelected
-                      ? 'border-orange-400 bg-orange-500/20 text-amber-100'
-                      : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[11px] text-zinc-400 font-sans">
-            {t.cortexSec.idleInitiativeDesc}
-          </p>
-        </div>
+        </summary>
 
-        <div className="pt-3 border-t border-amber-900/25">
-          <ModelHubPanel t={t} filter="memory" onOpenStorage={onOpenStorage} />
+        <div className="space-y-4 pt-3 mt-2 border-t border-amber-900/25">
+          <EngravedToggleRow
+            label={t.cortexSec.reasoningLabel}
+            description={t.cortexSec.reasoningDesc}
+            active={Boolean(llmSettings.enableReasoning)}
+            onChange={(enabled) => onSaveLlmSettings?.({ ...llmSettings, enableReasoning: enabled })}
+          />
+
+          <EngravedToggleRow
+            className="space-y-1.5 pt-3 border-t border-amber-900/25"
+            label={t.cortexSec.subtextLabel}
+            description={t.cortexSec.subtextDesc}
+            active={Boolean(llmSettings.enableSubtext)}
+            onChange={(enabled) => onSaveLlmSettings?.({ ...llmSettings, enableSubtext: enabled })}
+          />
+
+          <div className="space-y-2 pt-3 border-t border-amber-900/25">
+            <span className="text-[11px] font-mono text-zinc-300 block">
+              {t.cortexSec.idleInitiativeLabel}
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'off', label: t.cortexSec.idleModes.off },
+                  { id: 'silent', label: t.cortexSec.idleModes.silent },
+                  { id: 'voice', label: t.cortexSec.idleModes.voice },
+                ] as const
+              ).map((opt) => {
+                const activeMode = llmSettings.idleInitiativeMode || 'voice';
+                const isSelected = activeMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      onSaveLlmSettings?.({
+                        ...llmSettings,
+                        idleInitiativeMode: opt.id,
+                      })
+                    }
+                    className={`py-2 px-3 border text-center font-bold text-[11px] transition-all ${
+                      isSelected
+                        ? 'border-orange-400 bg-orange-500/20 text-amber-100'
+                        : 'border-amber-900/40 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-zinc-400 font-sans">
+              {t.cortexSec.idleInitiativeDesc}
+            </p>
+          </div>
         </div>
-      </div>
+      </details>
+
+      {/* Shortcut to unified Model Hub tab (Memory / Embeddings tier) */}
+      <ModelHubShortcut t={t} filter="memory" onOpenModelHub={onOpenModelHub} />
     </div>
   );
 };

@@ -14,6 +14,7 @@ _THINK_TAGS = ("think", "thought", "reasoning", "reflection", "internal", "scrat
 _COMMENT = re.compile(r"(?is)<!--[\s\S]*?-->")
 _JA_TAG = re.compile(r"(?is)<!--\s*ja\s*:\s*([\s\S]*?)\s*-->")
 _JA_OR_EMO_COMMENT = re.compile(r"(?is)<!--\s*(?:ja|emotion)\s*:")
+_JA_OR_EMO_COMMENT_CLOSED = re.compile(r"(?is)<!--\s*(?:ja|emotion)\s*:[\s\S]*?-->")
 _CODE_FENCE = re.compile(r"```[\s\S]*?```")
 _CODE_FENCE_OR_TAIL = re.compile(r"```[\s\S]*?(?:```|$)")
 _LEAKED_CALL_CLOSED = re.compile(r"(?is)<call:[^\s{<>]+\s*\{[\s\S]*?\}\s*(?:>|(?:</call>))")
@@ -272,8 +273,8 @@ def _hold_from(buf: str, final: bool = False, openers: Tuple[str, ...] = _OPENER
     low = buf.lower()
     earliest = len(buf)
     for op in openers:
-        i = low.rfind(op[0])
-        while i != -1:
+        i = low.find(op[0])
+        while i != -1 and i < earliest:
             tail = low[i:]
             if op == "<!--":
                 closed = "-->" in tail
@@ -291,10 +292,9 @@ def _hold_from(buf: str, final: bool = False, openers: Tuple[str, ...] = _OPENER
                     matches_full = tail.startswith(op)
                     matches_partial = not final and op.startswith(tail)
                 if matches_full or matches_partial:
-                    if i < earliest:
-                        earliest = i
+                    earliest = i
                     break
-            i = low.rfind(op[0], 0, i)
+            i = low.find(op[0], i + 1)
     return earliest
 
 
@@ -368,6 +368,8 @@ class SentenceStream:
 
     def _drain_pending(self, out: List[Tuple[str, str]], final: bool = False) -> None:
         while True:
+            prev_pending = self._pending
+            prev_ja_mode = self._ja_mode
             # Extract any leading completed comments before looking for the next sentence boundary
             while True:
                 cm = _COMMENT.match(self._pending.lstrip())
@@ -386,7 +388,7 @@ class SentenceStream:
                 self._pending = self._pending.lstrip()[cm.end() :]
 
             if self._ja_mode:
-                nxt_tag = _JA_OR_EMO_COMMENT.search(self._pending)
+                nxt_tag = _JA_OR_EMO_COMMENT_CLOSED.search(self._pending)
                 comment_spans = [cm.span() for cm in _COMMENT.finditer(self._pending)]
                 bnds = [
                     b for b in _BOUNDARY.finditer(self._pending)
@@ -423,7 +425,7 @@ class SentenceStream:
             else:
                 # Find next sentence boundary outside any inline <!-- ... --> comments
                 comment_spans = [cm.span() for cm in _COMMENT.finditer(self._pending)]
-                nxt_tag = _JA_OR_EMO_COMMENT.search(self._pending)
+                nxt_tag = _JA_OR_EMO_COMMENT_CLOSED.search(self._pending)
                 m = next(
                     (
                         b for b in _BOUNDARY.finditer(self._pending)
@@ -483,6 +485,9 @@ class SentenceStream:
             if sentence:
                 self._emitted += 1
                 out.append(("sentence", sentence))
+            # Hard progress guard: never spin forever if a malformed tag leaves state unchanged
+            if self._pending == prev_pending and self._ja_mode == prev_ja_mode:
+                break
         if final:
             for cm in _COMMENT.finditer(self._pending):
                 if re.search(r"emotion\s*:", cm.group(0), re.I):

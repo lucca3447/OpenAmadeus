@@ -100,7 +100,14 @@ class SessionStoreMixin:
                 )
 
             if sender == "user":
-                clean_summary = content.strip()[:60] + ("..." if len(content.strip()) > 60 else "")
+                normalized = " ".join((content or "").split())
+                if len(normalized) <= 72:
+                    clean_summary = normalized
+                else:
+                    head = normalized[:72].rstrip()
+                    last_space = head.rfind(" ")
+                    cut = head[:last_space].rstrip() if last_space >= 40 else head
+                    clean_summary = f"{cut}…"
                 cursor.execute(
                     "UPDATE sessions SET summary = ? WHERE id = ? AND (summary IS NULL OR summary = '')",
                     (clean_summary, session_id),

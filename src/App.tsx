@@ -218,6 +218,7 @@ export const App: React.FC = () => {
     avatarRenderer,
     speechDriverPreference,
     scanlines,
+    vrmHukeStyle,
     showEmotionHud,
     showThinkingBubble,
     uiLang,
@@ -241,6 +242,7 @@ export const App: React.FC = () => {
     handleSaveApiKey,
     handleSaveVoiceSettings,
     handleToggleScanlines,
+    handleToggleVrmHukeStyle,
     handleToggleEmotionHud,
     handleToggleThinkingBubble,
     handleToggleStream,
@@ -1115,6 +1117,11 @@ export const App: React.FC = () => {
       <IncomingCallScreen
         lang={uiLang}
         persona={persona}
+        isFirstRun={isOnboardingOpen}
+        onChangeUiLang={(code) => {
+          handleSelectUiLang(code);
+          handleSelectConvLang(code);
+        }}
         onAccept={handleAcceptCall}
         onDecline={() => setCallState('disconnected')}
         scanlines={scanlines}
@@ -1382,6 +1389,8 @@ export const App: React.FC = () => {
               isSpeaking={isSpeaking}
               isListening={isListening}
               scanlines={scanlines}
+              vrmHukeStyle={vrmHukeStyle}
+              experimentalNeuralMotion={(llmSettings.openAniMode ?? 'off') !== 'off'}
               personaId={activePersonaId}
               personaName={persona.name}
               affectState={affectState}
@@ -1418,6 +1427,8 @@ export const App: React.FC = () => {
                 memoryPulse={memoryPulse}
                 isSpeaking={isSpeaking}
                 scanlines={scanlines}
+                vrmHukeStyle={vrmHukeStyle}
+                experimentalNeuralMotion={(llmSettings.openAniMode ?? 'off') !== 'off'}
                 className="h-full w-full"
               />
             </div>
@@ -1530,6 +1541,8 @@ export const App: React.FC = () => {
           onSaveLlmSettings={handleSaveLlmSettings}
           scanlines={scanlines}
           onToggleScanlines={handleToggleScanlines}
+          vrmHukeStyle={vrmHukeStyle}
+          onToggleVrmHukeStyle={handleToggleVrmHukeStyle}
           showEmotionHud={showEmotionHud}
           onToggleEmotionHud={(val) => handleToggleEmotionHud(val)}
           showThinkingBubble={showThinkingBubble}
@@ -1574,6 +1587,7 @@ export const App: React.FC = () => {
           activePersonaId={activePersonaId}
           onSelectPersona={(pid) => void handleSwitchPersona(pid)}
           onSpritesUpdated={handleSpritesUpdated}
+          onOpenModelHub={() => handleOpenSettingsWithSection('models')}
         />
       )}
 

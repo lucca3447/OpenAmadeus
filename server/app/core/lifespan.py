@@ -137,6 +137,7 @@ async def lifespan(app: FastAPI):
         warmup_task.cancel()
     try:
         from app.services.llm.orchestrator import orchestrator
+        from app.services.openani_manager import openani_manager
         from app.services.qwen_tts.qwen_manager import QwenTTSManager
         from app.services.rvc.rvc_manager import RVCManager
         await asyncio.to_thread(camera_telemetry_worker.stop)
@@ -145,6 +146,7 @@ async def lifespan(app: FastAPI):
         await cognitive_worker.stop(flush_timeout_sec=5.0)
         await aclose_background_client()
         await orchestrator.aclose()
+        await openani_manager.shutdown()
         await QwenTTSManager.shutdown()
         await asyncio.to_thread(RVCManager.shutdown)
     except Exception as e:

@@ -1,7 +1,13 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { build as esbuild } from 'esbuild';
+
+const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')) as {
+  version?: string;
+};
+const APP_VERSION = pkgJson.version || '0.0.0';
 
 const LIVE2D_SANDBOX_VIRTUAL_ID = 'virtual:live2d-sandbox-script';
 const LIVE2D_SANDBOX_RESOLVED_ID = `\0${LIVE2D_SANDBOX_VIRTUAL_ID}`;
@@ -9,6 +15,9 @@ const LIVE2D_SANDBOX_ENTRY = path.resolve(__dirname, 'src/services/avatar/live2d
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+  },
   plugins: [
     react(),
     {

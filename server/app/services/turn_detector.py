@@ -312,7 +312,7 @@ class SmartTurnDetector:
                 try:
                     safe_url = validate_hub_download_url(url)
                     logger.info("Downloading Smart Turn v3 ONNX weights from %s", safe_url)
-                    req = urllib.request.Request(safe_url, headers={"User-Agent": "OpenAmadeus/0.9.1"})
+                    req = urllib.request.Request(safe_url, headers={"User-Agent": "OpenAmadeus/0.9.5"})
                     with urllib.request.urlopen(req, timeout=timeout) as resp:
                         final_url = getattr(resp, "geturl", lambda: safe_url)()
                         if final_url:

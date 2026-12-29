@@ -1,5 +1,6 @@
 import type { CanonicalEmotion, Emotion } from '../../types/amadeus';
 import { normalizeEmotion } from '../spriteCatalog.ts';
+import { SecondOrderDynamics } from './secondOrderDynamics.ts';
 import { filterSpeechArkitBlendshapes } from './speechToFaceFilters.ts';
 import {
   ARKIT_52_NAMES,
@@ -23,8 +24,8 @@ export const PAD_ARKIT_MATRIX: ReadonlyArray<
 > = [
   ['mouthSmileLeft', 0.42, 0.06, 0.04, 0.22],
   ['mouthSmileRight', 0.42, 0.06, 0.04, 0.22],
-  ['cheekSquintLeft', 0.28, 0.08, 0.0, 0.16],
-  ['cheekSquintRight', 0.28, 0.08, 0.0, 0.16],
+  ['cheekSquintLeft', 0.18, 0.05, 0.0, 0.10],
+  ['cheekSquintRight', 0.18, 0.05, 0.0, 0.10],
   ['mouthFrownLeft', -0.4, -0.05, -0.08, -0.1],
   ['mouthFrownRight', -0.4, -0.05, -0.08, -0.1],
   ['browInnerUp', -0.26, 0.14, -0.24, 0.05],
@@ -34,8 +35,8 @@ export const PAD_ARKIT_MATRIX: ReadonlyArray<
   ['browOuterUpRight', 0.14, 0.24, -0.06, 0.08],
   ['eyeWideLeft', 0.05, 0.34, -0.06, 0.0],
   ['eyeWideRight', 0.05, 0.34, -0.06, 0.0],
-  ['eyeSquintLeft', -0.12, 0.12, 0.22, 0.08],
-  ['eyeSquintRight', -0.12, 0.12, 0.22, 0.08],
+  ['eyeSquintLeft', -0.10, 0.08, 0.14, 0.04],
+  ['eyeSquintRight', -0.10, 0.08, 0.14, 0.04],
   ['noseSneerLeft', -0.24, 0.16, 0.18, -0.12],
   ['noseSneerRight', -0.24, 0.16, 0.18, -0.12],
   ['mouthPressLeft', -0.14, 0.12, 0.18, -0.06],
@@ -49,14 +50,30 @@ export const PAD_ARKIT_MATRIX: ReadonlyArray<
 
 type EmotionPeakMap = Partial<Record<ArkitBlendshapeName, number>>;
 
+/**
+ * Dedicated GENTLE SMILE (`emotion === 'smile'`) profile:
+ * Warm light smile with alert, open eyes (prevents sleepy half-closed eyelids on ARKit-52 rigs
+ * without altering `normalizeEmotion('smile') === 'happy'` for 2D/2.5D/Live2D sprites).
+ */
+const GENTLE_SMILE_PEAKS: EmotionPeakMap = {
+  mouthSmileLeft: 0.38,
+  mouthSmileRight: 0.38,
+  cheekSquintLeft: 0.10,
+  cheekSquintRight: 0.10,
+  mouthDimpleLeft: 0.14,
+  mouthDimpleRight: 0.14,
+  browOuterUpLeft: 0.10,
+  browOuterUpRight: 0.10,
+};
+
 /** Reactive peak deltas for all 14 canonical OpenAmadeus emotions. */
 const CANONICAL_EMOTION_PEAKS: Record<CanonicalEmotion, EmotionPeakMap> = {
   neutral: {},
   happy: {
-    mouthSmileLeft: 0.65,
-    mouthSmileRight: 0.65,
-    cheekSquintLeft: 0.45,
-    cheekSquintRight: 0.45,
+    mouthSmileLeft: 0.62,
+    mouthSmileRight: 0.62,
+    cheekSquintLeft: 0.28,
+    cheekSquintRight: 0.28,
     browOuterUpLeft: 0.18,
     browOuterUpRight: 0.18,
   },
@@ -190,9 +207,28 @@ export function clampVisemeSum(visemes: VrmVisemeMap, maxSum = 1.0): VrmVisemeMa
   };
 }
 
+/** Emotional mouth channels attenuated via soft ducking (1 - 0.65 * speech_activity) during active speech. */
+export const EMOTIONAL_MOUTH_ARKIT_KEYS: readonly ArkitBlendshapeName[] = [
+  'mouthSmileLeft',
+  'mouthSmileRight',
+  'mouthFrownLeft',
+  'mouthFrownRight',
+  'mouthPucker',
+  'mouthPressLeft',
+  'mouthPressRight',
+  'mouthDimpleLeft',
+  'mouthDimpleRight',
+  'mouthShrugUpper',
+  'mouthShrugLower',
+  'mouthRollUpper',
+  'mouthRollLower',
+];
+
 /**
- * Enforces mandibular exclusivity: never stack emotional `jawOpen` on top of speech `jawOpen` or `aa`/`oh` visemes.
- * When speech owns the jaw, speech jaw takes precedence and `aa`/`oh` visemes are capped so jaw + viseme never double-open.
+ * Enforces mandibular exclusivity and emotional mouth soft ducking:
+ * - Soft-ducks emotional ARKit mouth channels by `1 - 0.65 * speech_activity` before speech articulation merges
+ * - Never stacks emotional `jawOpen` on top of speech `jawOpen` or `aa`/`oh` visemes
+ * - Clamps viseme sum <= 1.0 and caps `aa`/`oh` alongside speech `jawOpen`
  */
 export function enforceMandibularExclusivity(
   blendshapes: ArkitBlendshapeMap,
@@ -207,6 +243,19 @@ export function enforceMandibularExclusivity(
   const filteredSpeechArkit = filterSpeechArkitBlendshapes(speechFrame.arkit);
   const speechArkitJaw = filteredSpeechArkit?.jawOpen;
   const visemeJawProxy = Math.max(visemes.aa, visemes.oh * 0.85, visemes.ee * 0.45, visemes.ih * 0.35);
+  const visemeTotal = visemes.aa + visemes.ih + visemes.ou + visemes.ee + visemes.oh;
+  const speechActivity = clamp01(
+    Math.max(speechFrame.amplitude, visemeTotal, typeof speechArkitJaw === 'number' ? speechArkitJaw : 0),
+  );
+
+  // Soft-duck emotional mouth channels before merging lower-face speech articulation
+  if (speechActivity > 0.01) {
+    const emoMouthScale = 1 - 0.65 * speechActivity;
+    for (let i = 0; i < EMOTIONAL_MOUTH_ARKIT_KEYS.length; i++) {
+      const key = EMOTIONAL_MOUTH_ARKIT_KEYS[i];
+      out[key] = clamp01(out[key] * emoMouthScale);
+    }
+  }
 
   // Merge non-jaw lower-face ARKit channels from speech driver additively with clamp
   if (filteredSpeechArkit) {
@@ -238,14 +287,19 @@ export function enforceMandibularExclusivity(
 }
 
 /**
- * Layer 1: Continuous Affect -> ARKit-52 blender.
- * Combines 24x4 PAD+Rapport Mood Floor with intensity-scaled reactive emotion peaks.
+ * Layer 1 + Layer 2: Continuous Affect -> ARKit-52 blender.
+ * Combines 24x4 PAD+Rapport Mood Floor with intensity-scaled reactive emotion peaks,
+ * smoothed by pole-clamped Second-Order Dynamics for FPS-invariant transitions.
  */
 export class PadToArkitBlender {
-  private smoothed: ArkitBlendshapeMap = createZeroArkitBlendshapes();
+  private readonly dynamics: SecondOrderDynamics[] = ARKIT_52_NAMES.map(
+    () => new SecondOrderDynamics(3.2, 0.95, 0),
+  );
 
   reset(): void {
-    this.smoothed = createZeroArkitBlendshapes();
+    for (let i = 0; i < this.dynamics.length; i++) {
+      this.dynamics[i].reset(0);
+    }
   }
 
   step(
@@ -282,14 +336,23 @@ export class PadToArkitBlender {
       }
     }
 
-    // 2. Reactive Emotion Peaks (scaled by intensity)
+    // 2. Reactive Emotion Peaks (scaled by intensity; dedicated gentle profile for 'smile')
+    const isGentleSmile = emotion === 'smile';
     const canonical = normalizeEmotion(emotion);
-    const peaks = CANONICAL_EMOTION_PEAKS[canonical];
+    const peaks = isGentleSmile ? GENTLE_SMILE_PEAKS : CANONICAL_EMOTION_PEAKS[canonical];
     const intensity = clamp01(emotionIntensity);
     for (const [k, delta] of Object.entries(peaks)) {
       if (typeof delta !== 'number') continue;
       const key = k as ArkitBlendshapeName;
       target[key] = clamp01(target[key] + delta * intensity);
+    }
+
+    // Keep eyelids alert and non-sleepy during GENTLE SMILE even under high PAD rapport/dominance
+    if (isGentleSmile) {
+      target.cheekSquintLeft = Math.min(target.cheekSquintLeft, 0.18);
+      target.cheekSquintRight = Math.min(target.cheekSquintRight, 0.18);
+      target.eyeSquintLeft = Math.min(target.eyeSquintLeft, 0.08);
+      target.eyeSquintRight = Math.min(target.eyeSquintRight, 0.08);
     }
 
     // 3. Optional extra additive deltas (e.g., Layer 4 touch reaction)
@@ -301,21 +364,13 @@ export class PadToArkitBlender {
       }
     }
 
-    // 4. Exponential attack (faster) / release (smoother) damping
-    const attackAlpha = 1 - Math.exp(-dt * 12);
-    const releaseAlpha = 1 - Math.exp(-dt * 6.5);
+    // 4. Layer 2: Pole-clamped Second-Order Dynamics (FPS-invariant settling across 30/60/120 FPS)
     const next = createZeroArkitBlendshapes();
-
     for (let i = 0; i < ARKIT_52_NAMES.length; i++) {
       const key = ARKIT_52_NAMES[i];
-      const prevVal = this.smoothed[key];
-      const targetVal = target[key];
-      const alpha = targetVal >= prevVal ? attackAlpha : releaseAlpha;
-      const blended = prevVal + (targetVal - prevVal) * alpha;
-      next[key] = clamp01(blended);
+      next[key] = clamp01(this.dynamics[i].step(dt, target[key]));
     }
 
-    this.smoothed = next;
-    return { ...next };
+    return next;
   }
 }

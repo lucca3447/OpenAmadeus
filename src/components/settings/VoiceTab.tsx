@@ -6,7 +6,9 @@ import { getBcp47Lang, getUiText } from '../../i18n';
 import { DEFAULT_TTS_FALLBACKS } from '../../hooks/usePersistedSettings';
 import { EngravedToggleRow } from './EngravedToggleRow';
 import { PlasmaMeter } from './PlasmaMeter';
-import { ModelHubPanel } from './ModelHubPanel';
+import { ModelHubShortcut } from './ModelHubPanel';
+import { modelHubMonitor } from '../../services/modelHubMonitor';
+import type { ModelHubFilter } from '../../services/modelHub';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -34,7 +36,7 @@ interface VoiceTabProps {
   handleTestVoice: () => void;
   isTestingVoice: boolean;
   voiceTestError: string | null;
-  onOpenStorage?: () => void;
+  onOpenModelHub?: (filter: ModelHubFilter) => void;
 }
 
 export const VoiceTab: React.FC<VoiceTabProps> = ({
@@ -53,9 +55,15 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   handleTestVoice,
   isTestingVoice,
   voiceTestError,
-  onOpenStorage,
+  onOpenModelHub,
 }) => {
-  const [hubCatalog, setHubCatalog] = useState<ModelHubCatalogSnapshot | null>(null);
+  const [hubCatalog, setHubCatalog] = useState<ModelHubCatalogSnapshot | null>(
+    () => modelHubMonitor.getState().catalog,
+  );
+  useEffect(() => {
+    const unsub = modelHubMonitor.subscribe((s) => setHubCatalog(s.catalog));
+    return unsub;
+  }, []);
   const [pocketRefs, setPocketRefs] = useState<string[]>([]);
   const [uploadingRef, setUploadingRef] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
@@ -221,8 +229,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       )}
     </div>
 
-    {/* 1-Click Local Model Hub (Kokoro ONNX + optional Qwen3-TTS GPU) */}
-    <ModelHubPanel t={t} filter="tts" onOpenStorage={onOpenStorage} onCatalogUpdated={setHubCatalog} />
+    {/* Shortcut to unified Model Hub tab (TTS tier) */}
+    <ModelHubShortcut t={t} filter="tts" onOpenModelHub={onOpenModelHub} />
 
     {/* Primary Engine Row */}
     <div className="space-y-2">

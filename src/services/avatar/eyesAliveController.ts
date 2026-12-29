@@ -1,5 +1,6 @@
 import type { Emotion } from '../../types/amadeus';
 import { normalizeEmotion } from '../spriteCatalog.ts';
+import { SecondOrderDynamics } from './secondOrderDynamics.ts';
 import {
   clamp01,
   clampRange,
@@ -73,9 +74,11 @@ export class EyesAliveController {
   private isSaccading = false;
   private nextSaccadeTimer = 1.1;
 
-  // Head catch-up angles for VOR counter-rotation on wide shifts (> 12 deg)
+  // Head catch-up angles for VOR counter-rotation on wide shifts (> 12 deg), driven by Layer 2 dynamics
   private headYawDeg = 0;
   private headPitchDeg = 0;
+  private readonly headYawDyn = new SecondOrderDynamics(2.2, 0.88, 0);
+  private readonly headPitchDyn = new SecondOrderDynamics(2.2, 0.88, 0);
 
   // Poisson blink state
   private nextBlinkTimer = 2.6;
@@ -88,12 +91,16 @@ export class EyesAliveController {
   private smoothExtGazeX = 0;
   private smoothExtGazeY = 0;
 
-  // Persistent aversion direction so it doesn't jitter frame-to-frame
+  // Persistent aversion direction + Andrist temporal eye-contact gaze aversion (3-5 s)
   private lastAversionReason: GazeAversionReason = 'none';
   private aversionYawSign = 1;
+  private eyeContactSec = 0;
+  private nextAndristAversionSec = 3.8;
+  private andristGlanceRemainingSec = 0;
 
   constructor(seed = 1048596) {
     this.rng = createSeededRng(seed);
+    this.nextAndristAversionSec = 3.0 + this.rng() * 2.0;
   }
 
   reset(seed = 1048596): void {
@@ -111,6 +118,8 @@ export class EyesAliveController {
     this.nextSaccadeTimer = 1.1;
     this.headYawDeg = 0;
     this.headPitchDeg = 0;
+    this.headYawDyn.reset(0);
+    this.headPitchDyn.reset(0);
     this.nextBlinkTimer = 2.6;
     this.blinkPhase = 'open';
     this.blinkProgress = 0;
@@ -120,6 +129,19 @@ export class EyesAliveController {
     this.aversionYawSign = 1;
     this.smoothExtGazeX = 0;
     this.smoothExtGazeY = 0;
+    this.eyeContactSec = 0;
+    this.nextAndristAversionSec = 3.0 + this.rng() * 2.0;
+    this.andristGlanceRemainingSec = 0;
+  }
+
+  /** Cancels any in-progress spontaneous blink immediately (used on wink onset). */
+  resetBlink(nextIntervalSec?: number): void {
+    this.blinkPhase = 'open';
+    this.blinkProgress = 0;
+    this.pendingDoubleBlink = false;
+    if (nextIntervalSec !== undefined && Number.isFinite(nextIntervalSec)) {
+      this.nextBlinkTimer = clampRange(nextIntervalSec, 0.7, 9.5);
+    }
   }
 
   getBlinkCount(): number {
@@ -158,26 +180,6 @@ export class EyesAliveController {
         ? SACCADE_MAX_DEG_LISTENING
         : SACCADE_MAX_DEG_IDLE;
 
-    // 1. Determine conversational gaze aversion reason & target
-    let aversionReason: GazeAversionReason = 'none';
-    if (input.isVisionChecking) {
-      aversionReason = 'vision_check';
-    } else if (input.isThinking) {
-      aversionReason = 'thinking';
-    } else if (input.isToolRunning) {
-      aversionReason = 'tool_running';
-    } else if (input.tsundereActive || canonical === 'blushing') {
-      aversionReason = 'tsundere';
-    }
-
-    if (aversionReason !== this.lastAversionReason) {
-      if (aversionReason !== 'none') {
-        this.aversionYawSign = this.rng() < 0.5 ? -1 : 1;
-      }
-      this.lastAversionReason = aversionReason;
-      this.nextSaccadeTimer = 0; // React promptly to conversational cue shifts
-    }
-
     // Smooth any active Canal B external gaze target inside 60 FPS loop (zero allocation, zero jump)
     const ext = input.gazeTarget;
     const extConf = ext && Number.isFinite(ext.confidence) ? clamp01(ext.confidence) : 0;
@@ -187,9 +189,54 @@ export class EyesAliveController {
       this.smoothExtGazeY += (clampRange(ext.y, -1, 1) - this.smoothExtGazeY) * gazeAlpha;
     }
 
+    // 1. Determine conversational & Andrist temporal (3-5 s) gaze aversion reason
+    let aversionReason: GazeAversionReason = 'none';
+    if (input.isVisionChecking) {
+      aversionReason = 'vision_check';
+    } else if (input.isThinking) {
+      aversionReason = 'thinking';
+    } else if (input.isToolRunning) {
+      aversionReason = 'tool_running';
+    } else if (input.tsundereActive || canonical === 'blushing') {
+      aversionReason = 'tsundere';
+    } else if (this.andristGlanceRemainingSec > 0) {
+      this.andristGlanceRemainingSec = Math.max(0, this.andristGlanceRemainingSec - dt);
+      if (this.andristGlanceRemainingSec > 0) {
+        aversionReason = 'idle_glance';
+      } else {
+        this.eyeContactSec = 0;
+        this.nextAndristAversionSec = 3.0 + this.rng() * 2.0;
+      }
+    } else {
+      this.eyeContactSec += dt;
+      if (this.eyeContactSec >= this.nextAndristAversionSec) {
+        aversionReason = 'idle_glance';
+        this.andristGlanceRemainingSec = 0.65 + this.rng() * 0.45;
+        this.eyeContactSec = 0;
+      }
+    }
+
+    if (aversionReason !== 'none' && aversionReason !== 'idle_glance') {
+      this.eyeContactSec = 0;
+      this.andristGlanceRemainingSec = 0;
+    }
+
+    if (aversionReason !== this.lastAversionReason) {
+      if (aversionReason !== 'none') {
+        this.aversionYawSign =
+          aversionReason === 'idle_glance' && extConf > 0.5 && Math.abs(this.smoothExtGazeX) > 0.15
+            ? Math.sign(this.smoothExtGazeX)
+            : this.rng() < 0.5
+              ? -1
+              : 1;
+      }
+      this.lastAversionReason = aversionReason;
+      this.nextSaccadeTimer = 0; // React promptly to conversational cue shifts
+    }
+
     // 2. Schedule next ballistic saccade
     this.nextSaccadeTimer -= dt;
-    if (this.nextSaccadeTimer <= 0 && !this.isSaccading) {
+    if (this.nextSaccadingReady(this.nextSaccadeTimer)) {
       const baseX = extConf > 0.05 ? this.smoothExtGazeX * extConf + input.pointerX * (1 - extConf) : input.pointerX;
       const baseY = extConf > 0.05 ? this.smoothExtGazeY * extConf + input.pointerY * (1 - extConf) : input.pointerY;
       const ptrYaw = clampRange(baseX, -1, 1) * (maxDeg * 0.55);
@@ -214,6 +261,11 @@ export class EyesAliveController {
         desiredYaw = this.aversionYawSign * (16 + this.rng() * 5);
         desiredPitch = -4 + this.rng() * 3;
         this.nextSaccadeTimer = 1.1 + this.rng() * 1.1;
+      } else if (aversionReason === 'idle_glance') {
+        // Andrist natural gaze break (subtle brief glance away before returning to eye contact)
+        desiredYaw = ptrYaw + this.aversionYawSign * (8.5 + this.rng() * 5.0);
+        desiredPitch = ptrPitch + (this.rng() * 2 - 1) * 4.0;
+        this.nextSaccadeTimer = Math.max(0.55, this.andristGlanceRemainingSec);
       } else {
         // Conversational eye contact with subtle saccadic exploration
         const jitterSpan = input.isSpeaking ? 7.5 : input.isListening ? 4.5 : 10.5;
@@ -246,32 +298,36 @@ export class EyesAliveController {
     const worldYaw = clampRange(this.currentWorldYaw + microYaw, -maxDeg, maxDeg);
     const worldPitch = clampRange(this.currentWorldPitch + microPitch, -maxDeg * 0.65, maxDeg * 0.65);
 
-    // 5. Head-Eye VOR Coupling: on wide gaze shifts (> 12 deg), head follows smoothly while eye counter-rotates
+    // 5. Head-Eye VOR Coupling via Layer 2 SecondOrderDynamics (FPS-invariant)
     const gazeMag = Math.hypot(worldYaw, worldPitch);
     const targetHeadYaw =
       gazeMag > VOR_THRESHOLD_DEG ? (worldYaw - Math.sign(worldYaw) * 6) * 0.65 : worldYaw * 0.22;
     const targetHeadPitch =
       gazeMag > VOR_THRESHOLD_DEG ? worldPitch * 0.55 : worldPitch * 0.18;
 
-    const headAlpha = 1 - Math.exp(-dt * 4.2);
-    this.headYawDeg += (targetHeadYaw - this.headYawDeg) * headAlpha;
-    this.headPitchDeg += (targetHeadPitch - this.headPitchDeg) * headAlpha;
+    this.headYawDeg = this.headYawDyn.step(dt, targetHeadYaw);
+    this.headPitchDeg = this.headPitchDyn.step(dt, targetHeadPitch);
 
     // Eye-in-head angle = world gaze minus head angle (VOR counter-rotation)
     const eyeYawDeg = clampRange(worldYaw - this.headYawDeg, -maxDeg, maxDeg);
     const eyePitchDeg = clampRange(worldPitch - this.headPitchDeg, -maxDeg * 0.65, maxDeg * 0.65);
 
-    // 6. Poisson Blinking (8-21/min rest; 10.5-32.5/min speaking)
+    // 6. Poisson Blinking proportional to Arousal (17.5-23.0/min in conversational arousal; higher when speaking)
     const arousal01 = clamp01((input.arousal + 1) * 0.5);
     const blinkRatePerMin = input.isSpeaking
-      ? 10.5 + arousal01 * 22.0
-      : 8.0 + arousal01 * 13.0;
+      ? 18.0 + arousal01 * 9.0
+      : 15.0 + arousal01 * 8.0;
+
+    const isWinking = canonical === 'wink';
+    if (isWinking) {
+      this.resetBlink(this.samplePoissonIntervalSec(blinkRatePerMin));
+    }
 
     let blinkScalar = 0;
     if (this.blinkPhase === 'open') {
       this.nextBlinkTimer -= dt;
       if (this.nextBlinkTimer <= 0) {
-        if (canonical !== 'eyes_closed' && canonical !== 'wink') {
+        if (canonical !== 'eyes_closed' && !isWinking) {
           this.blinkPhase = 'closing';
           this.blinkProgress = 0;
           this.pendingDoubleBlink = this.rng() < 0.2;
@@ -309,8 +365,9 @@ export class EyesAliveController {
     }
 
     const lidSaccade = clampRange(-eyePitchDeg / 22.0, -0.35, 0.35);
-    const blinkLeft = canonical === 'eyes_closed' ? 1 : blinkScalar;
-    const blinkRight = canonical === 'eyes_closed' ? 1 : canonical === 'wink' ? 0.95 : blinkScalar;
+    const lidDroop = clampRange(-eyePitchDeg / 26.0, 0, 0.28);
+    const blinkLeft = canonical === 'eyes_closed' ? 1 : isWinking ? 0 : blinkScalar;
+    const blinkRight = canonical === 'eyes_closed' ? 1 : isWinking ? 0.95 : blinkScalar;
 
     return {
       gaze: {
@@ -325,11 +382,17 @@ export class EyesAliveController {
       eyes: {
         blinkLeft,
         blinkRight,
-        isBlinking: blinkScalar > 0.5,
+        isBlinking: !isWinking && blinkScalar > 0.5,
         lidSaccade,
+        lidDroop,
+        isWinking,
       },
       headGazeYawDeg: this.headYawDeg,
       headGazePitchDeg: this.headPitchDeg,
     };
+  }
+
+  private nextSaccadingReady(timer: number): boolean {
+    return timer <= 0 && !this.isSaccading;
   }
 }

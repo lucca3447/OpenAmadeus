@@ -447,6 +447,34 @@ class TestSentenceStream(unittest.TestCase):
         joined_mid = " ".join(sentences(ev_mid))
         self.assertIn("Pensamento: não é bloco interno.", joined_mid)
 
+    def test_unclosed_malformed_comment_followed_by_next_tag_never_loops(self):
+        # Regression: malformed <!--emotion:curious> (missing --) followed by text and a new <!--ja:
+        # previously caused _hold_from (backwards rfind + break) to flush an unclosed <!--emotion:
+        # into _pending, triggering a 100% CPU infinite loop in _drain_pending.
+        cases = [
+            ["<!--emotion:curious> Well, it started with a small prototype.\n", "<!--ja:"],
+            ["<!-- ", "<!--emotion:curious", "Thinking Process:\n", "Dr. ", "<!--emotion:curious", "Hi! "],
+            ["！", "。", "<!--emotion:happy>", "<!--ja:テスト", "\n\n", "<!-- "],
+            [
+                "```python\nx=1\n```",
+                "\n",
+                "<!--ja:こんにちは。-->",
+                "</thought>",
+                "\n",
+                "Mr. ",
+                "！",
+                "<!--emotion:happy>",
+                "。",
+                "Mr. ",
+                "```",
+                "<!--emotion:gentle_smile-->",
+            ],
+        ]
+        for chunks in cases:
+            ev, _ = run(chunks)
+            self.assertIsInstance(ev, list)
+
+
 
 if __name__ == "__main__":
     unittest.main()

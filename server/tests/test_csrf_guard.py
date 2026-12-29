@@ -71,6 +71,40 @@ class TestCsrfOriginGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 403)
         self.assertIn(b"Untrusted Origin blocked", res.body)
 
+    def test_vrm_motion_ws_rejects_non_loopback_and_untrusted_origin(self) -> None:
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        from starlette.websockets import WebSocketDisconnect
+        from main import app
+        from app.core import ws_guard
+
+        client = TestClient(app)
+
+        # Default TestClient host is "testclient" -> rejected by loopback guard (code 1008)
+        with self.assertRaises(WebSocketDisconnect) as ctx_non_loopback:
+            with client.websocket_connect("/api/avatars/vrm/motion/ws"):
+                pass
+        self.assertEqual(ctx_non_loopback.exception.code, 1008)
+
+        # Untrusted Origin rejected even on loopback
+        with patch.object(ws_guard, "is_loopback_host", return_value=True):
+            with self.assertRaises(WebSocketDisconnect) as ctx_origin:
+                with client.websocket_connect(
+                    "/api/avatars/vrm/motion/ws",
+                    headers={"Origin": "https://evil.example"},
+                ):
+                    pass
+            self.assertEqual(ctx_origin.exception.code, 1008)
+
+            # Allowed loopback + whitelisted Origin succeeds and receives status handshake
+            with client.websocket_connect(
+                "/api/avatars/vrm/motion/ws",
+                headers={"Origin": "http://127.0.0.1:5173"},
+            ) as ws:
+                hello = ws.receive_json()
+                self.assertEqual(hello["type"], "status")
+                self.assertIn("installed", hello)
+
 
 if __name__ == "__main__":
     unittest.main()

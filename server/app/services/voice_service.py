@@ -381,6 +381,12 @@ async def synthesize_speech(
     # ADR-05 VRAM Guard: offload local Qwen3-TTS only when there is an active conflict (or cloud_cpu) and user toggle allows it
     from app.services.vram_profile import vram_coordinator
 
+    vram_coordinator.update_tts_endpoint(
+        engine=requested_engine,
+        qwen_mode=eff_requested_qwen_mode,
+        qwen_remote_url=qwen_remote_url or os.environ.get("QWEN_REMOTE_URL", ""),
+    )
+
     should_offload_local_qwen, vram_decision = vram_coordinator.should_offload_local_qwen_tts(
         profile_override=vram_profile,
         auto_offload_local_tts_override=auto_offload_local_tts,
