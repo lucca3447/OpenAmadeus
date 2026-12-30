@@ -21,8 +21,19 @@ class HubMirrorUpdateRequest(BaseModel):
 
 
 @router.get("/voice/hub/catalog")
-async def get_voice_hub_catalog(force: bool = Query(default=False)) -> Dict[str, Any]:
-    return await asyncio.to_thread(model_hub.get_hub_catalog, force)
+async def get_voice_hub_catalog(
+    force: bool = Query(default=False),
+    lang: Optional[str] = Query(default=None),
+    avatar_mode: Optional[str] = Query(default=None),
+    tts_route: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(
+        model_hub.get_hub_catalog,
+        force,
+        lang=lang,
+        avatar_mode=avatar_mode,
+        tts_route=tts_route,
+    )
 
 
 @router.put("/voice/hub/mirror")

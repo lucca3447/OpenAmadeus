@@ -149,9 +149,12 @@ for (const nestedKey of ['vramProfiles', 'vramProfileDescs', 'vramTierLabels', '
   assert.deepEqual(ptK, Object.keys(EN_UI_TEXT.settingsModal.cortexSec[nestedKey]).sort());
   assert.deepEqual(ptK, Object.keys(JA_UI_TEXT.settingsModal.cortexSec[nestedKey]).sort());
 }
-for (const tierKey of ['tier_6gb', 'tier_8gb', 'tier_12gb', 'tier_16gb', 'e0', 'e1_a', 'e1_b', 'e1_c', 'e1_d'] as const) {
+for (const tierKey of ['tier_6gb', 'tier_8gb', 'tier_12gb', 'tier_16gb', 'tier_24gb', 'e0', 'e1_a', 'e1_b', 'e1_c', 'e1_d'] as const) {
   assert.ok(tierKey in PT_UI_TEXT.settingsModal.cortexSec.vramProfiles);
   assert.ok(tierKey in PT_UI_TEXT.settingsModal.cortexSec.vramProfileDescs);
+}
+for (const labelKey of ['cpu_only', '6gb', '8gb', '12gb', '16gb', '16gb_plus', '24gb_plus'] as const) {
+  assert.ok(labelKey in PT_UI_TEXT.settingsModal.cortexSec.vramTierLabels);
 }
 for (const reasonKey of [
   'envelope_e0_cpu_only',

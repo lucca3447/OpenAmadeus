@@ -22,7 +22,7 @@ import {
 } from '../../services/llmCatalog';
 import { BackendService, type SpritesStatusSnapshot } from '../../services/backendService';
 import type { AppLanguage, PersonaSummary, VoiceSettings } from '../../types/amadeus';
-import { ModelHubShortcut } from '../settings/ModelHubPanel';
+import { SmartBundleCard } from '../settings/ModelHubPanel';
 import { SpritesSection } from '../settings/SpritesSection';
 
 interface OnboardingWizardProps {
@@ -63,6 +63,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const ui = getUiText(uiLang);
   const t = ui.onboarding;
   const [step, setStep] = useState(0);
+  const [bundleAvatarMode, setBundleAvatarMode] = useState<'2d' | '2.5d' | 'live2d' | 'vrm_3d'>('2d');
   const [tempKey, setTempKey] = useState(apiKey);
   const [selectedPreset, setSelectedPreset] = useState<string>(
     () => suggestPresetFromKeyPrefix(apiKey) || 'groq'
@@ -217,7 +218,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                         ? 'English'
                         : code === 'ja'
                           ? '日本語'
-                          : '简体中文 (Beta)'}
+                          : '简体中文'}
                   </button>
                 ))}
               </div>
@@ -324,9 +325,35 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           {step === 2 && (
             <div className="space-y-4">
               <p className="text-xs text-zinc-300 font-sans leading-relaxed">{t.step3Desc}</p>
-              <ModelHubShortcut
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                <span className="text-zinc-400">{ui.settingsModal.modelHub.bundleAvatarModeLabel}</span>
+                {(
+                  [
+                    { id: '2d', label: '2D' },
+                    { id: '2.5d', label: '2.5D' },
+                    { id: 'live2d', label: 'Live2D' },
+                    { id: 'vrm_3d', label: 'VRM 3D' },
+                  ] as const
+                ).map((modeOpt) => (
+                  <button
+                    key={modeOpt.id}
+                    type="button"
+                    onClick={() => setBundleAvatarMode(modeOpt.id)}
+                    className={`px-2 py-0.5 border transition-colors ${
+                      bundleAvatarMode === modeOpt.id
+                        ? 'border-orange-400 bg-orange-500/20 text-amber-100 font-bold'
+                        : 'border-amber-900/45 bg-black/50 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {modeOpt.label}
+                  </button>
+                ))}
+              </div>
+              <SmartBundleCard
                 t={ui.settingsModal}
-                filter="all"
+                lang={uiLang}
+                avatarMode={bundleAvatarMode}
+                ttsRoute="auto"
                 onOpenModelHub={
                   onOpenModelHub
                     ? () => {

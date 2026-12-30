@@ -2,6 +2,28 @@
 
 All notable changes to OpenAmadeus are documented in this file.
 
+## [0.10.0] - 2026-12-30
+
+### Added
+- **Mind v2 Cognitive & Memory Architecture (`amadeus.db` Schema v3, 0 LLM in Recall Critical Path):**
+  - **Typed Observations, Contradiction Guard & Weighted Associative Graph:** Added `life_domain`, `entity_tags`, `evidence_count`, and `corrective_context` to `memories` (`MEMORY_GRAPH_SCHEMA_VERSION = "3"`), deterministic 4-language contradiction/exclusive-slot guard calibrated on `multilingual-e5-small` (separating Observation merges from bitemporal supersession), `search_active_learned_for_contradiction`, and degree-capped cross-category `same_entity` + `supports`/`caused_by` edges in the CSR/PPR graph (`contradicts` excluded from PPR traversal).
+  - **Two-Mode `CognitiveWorker` & Persona-Isolated `user_mental_model`:** Split background consolidation into lightweight `turn_checkpoint` (`CheckpointConsolidation`, zero Zone-1 mutations) and full `hangup`/`idle_sweep`/`shutdown` (`SleepTimeConsolidation` with `causal_links`, `affect_appraisal`, and per-persona `user_mental_model` in `persona_memory`), plus `_session_zone1_core_cache` keeping Zone 1 bit-for-bit frozen across mid-session edits (routed as compact `[MEMORY SESSION UPDATES]` diffs in Zone 3).
+  - **`Reconsider v2` Etiquette Gate & `affect_engine` v2:** Added multi-label 4-language `detect_turn_domains` (with short-continuation domain inheritance vs. casual-greeting cost), decoupled `_compute_retrieval_benefit` with `rerankScore` hook, direct-mention shield, asymmetric cross-domain penalties, Zone-3 domain partitioning with localized `[Ressalva: ...]` caveats, persona-scoped `affectProfile.teasingPatterns` loaded from disk, 4-language negation guards, and staleness-guarded `apply_cognitive_appraisal`.
+  - **Mind v2 Offline Evaluation Suites (`16/16` Offline Evals):** Added `server/scripts/mind_v2_benchmark.json` (65 scenarios across `pt`/`en`/`ja`/`zh`) covering temporal recall/abstention, PersistBench etiquette/short-continuation hygiene, and MIST/anti-sycophancy `corrective_context` preservation, integrated into `run_evals.py` (`--offline` and `--mind-live`).
+- **Uncapped VRAM Tier Scaling (`16gb` / `24gb_plus`) & `remote_gpu_worker` Flag:** Distinguished `16gb` (`15500..21999 MB`) and `24gb_plus` (`>= 22000 MB`) with `tier_24gb`, `remote_gpu_worker: bool = False`, FP16 KV-cache flags for `16gb`/`16gb_plus`/`24gb_plus`, and silent backward-compatible aliases (`16gb_plus -> tier_16gb`, `24gb_plus -> tier_24gb`, `gpu_abundant -> 24gb_plus`).
+- **Data-Driven 3-Level Model Hub UX & 1-Click Smart Bundle Queue:**
+  - Extended `GET /api/voice/hub/catalog` with `lang`, `avatar_mode`, and `tts_route` query parameters returning per-item `ux_tier` (`essential` | `optional` | `gpu_upgrade` | `experimental`), `experimental`, contextual `recommended`, and `recommendation_bundle` (3–5 curated packs enforcing Kokoro vs. Pocket TTS RAM mutual exclusion and filtering already-installed packs), plus `zh` support across all remaining packs.
+  - Added sequential `modelHubMonitor.startBundleInstall()` / `cancelBundle()` queue (`X/N` progress, skip-installed, fault-tolerant per item), 3-level data-driven `ModelHubPanel` (Level 1 `<SmartBundleCard />`, Level 2 Optionals & GPU Upgrades, Level 3 Collapsed Full Catalog + isolated Experimental section), and `<SmartBundleCard />` integration in `OnboardingWizard` Step 3.
+
+### Changed
+- **Simplified Chinese (`zh-CN`) Promoted to Stable:** Removed `Beta` labels across `OnboardingWizard`, `VoiceTab`, `src/i18n/{pt,en,ja,zh}.ts`, `README.md`, and `README.zh-CN.md` (preserving the factual note that local KWS Zipformer focuses on EN/PT wake words).
+- **Release Version Sync:** Aligned `package.json`, `package-lock.json`, `server/pyproject.toml`, `APP_VERSION` (`server/app/core/config.py`), `server/app/services/turn_detector.py`, `electron/preload.ts`, and `server/README.md` to `0.10.0`.
+
+### Security
+- **Upstream Dependency Notes (Checked `2026-12-30`):**
+  - `pillow==13.0.0` (`CVE-2026-137940`, MEDIUM ~5.7 in unused `PIL.ImageMath`): `pillow==13.1.0` is scheduled for `2027-01-02` and is not yet published on PyPI; `server/requirements-desktop.txt` remains pinned to `13.0.0` until `13.1.0` is available.
+  - `transformers==5.15.1` in `server/requirements-qwen-gpu.txt` (`CVE-2026-145808` / `GHSA-p9cj-vqc4-6qf6`, `.trivyignore` `exp:2027-03-01`): pinned until upstream `faster-qwen3-tts` supports `transformers>=5.25.0` (the affected `transformers serve` CLI path is unused).
+
 ## [0.9.5] - 2026-12-29
 
 ### Added

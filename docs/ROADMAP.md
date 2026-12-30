@@ -30,30 +30,21 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion built around
 - **v0.8.1:** Improved visual context naturalness, reduced redundant screen/camera processing, refined proactive timing, and made voice interruptions more accurate.
 - **v0.8.5:** Added lightweight CPU continuous screen and opt-in local camera awareness (0 GB neural VRAM), avatar gaze tracking, focus-aware quiet mode, 6–16 GB VRAM profiles, Vision Model Hub packs, per-connection reasoning level controls, and Live2D/Floating Companion UI fixes.
 - **v0.9.0:** Delivered hardware VRAM envelopes (`E0`–`E3`) with `llama.cpp` guards, full-duplex `/api/voice/ws` voice with `DuplexTurn Nano`, unified `sherpa-onnx` local speech (`Parakeet TDT`, `Moonshine EN`, local KWS, `Pocket TTS EN`), `multilingual-e5-small` + typed `MemGuard` + CSR/PPR graph + ACT-R/Flashbulb memory, ALMA 3-scale affect engine with ZifaMem hygiene, `Reconsider` etiquette gate & Zone-3 anti-drift auditor, `AudioContext` emotion clock sync, and fail-closed Model Hub supply-chain hardening.
+- **v0.9.1:** Delivered `zh-CN` beta pack, bitemporal `MEMORY.md` / Obsidian / Anki exports, VRAM sub-profile UX (`E0` / `E1-A`–`E1-D`), 3-layer `HF_ENDPOINT` mirror validation, opt-in `electron-updater`, and multi-arch hash-pinned vision lockfiles.
+- **v0.9.5:** Delivered the 3D VRM stage foundation (dual VRM 0.0/1.0 lifecycle, `.vrma` state machine + 6-layer 0-VRAM procedural motor, GLB inspector), experimental opt-in `OpenANI-1` neural motion infrastructure, dedicated Model Hub settings tab, and 3D hardware benchmark gates (`T1`/`T3`/`T4`).
+- **v0.10.0:** Delivered **Mind v2** (`amadeus.db` Schema v3 with typed Observations, deterministic 4-language contradiction guard, weighted CSR/PPR graph, two-mode `CognitiveWorker`, persona-isolated `user_mental_model`, KV-cache-safe Zone-1 freezing, `Reconsider v2`, `affect_engine` v2, and 16/16 offline evals), uncapped `16gb`/`24gb_plus` VRAM tier scaling, 3-level data-driven Model Hub UX with 1-click Smart Bundle queue and Onboarding integration, and **Stable `zh-CN`** support.
 
 ---
 
 ## Upcoming Releases
 
-### v0.9.1 — Validation, `zh-CN` Beta, Bitemporal Export & Distribution
-- End-to-end latency, evaluation, and hardware envelope validation across duplex voice, KV-cache reuse, and typed memory/affect recall, along with dependency and supply-chain lockfile hygiene.
-- Simplified Chinese (`zh-CN`) beta support (UI, prompts, and README) and UI controls for `HF_ENDPOINT` mirrors.
-- Bitemporal `MEMORY.md` export and knowledge presets (Obsidian and Anki).
-- Smoother desktop distribution and updates (`electron-updater`, hardened Winget publishing, and code-signing and privacy documentation).
-
-### v0.9.5 — Stable 3D VRM Stage
-- Finalizing the 3D VRM stage out of early preview (dual VRM 0.0/1.0 lifecycle, 6-layer 0-VRAM procedural motion, and facial/audio-sync arbitration).
-- Optional local neural motion (`OpenANI-1` opt-in) with updated 6–8 GB VRAM co-residence profiles.
-- Polished Avatar Studio VRM tooling, BYOM avatar guide, and 3D hardware stability validation.
-
-### v0.10.0 — Proactivity, Isolated Extensions & Integrations
-- Context-aware proactivity and prospective memory triggers.
-- Opt-in isolated local extension runner for heavier GPU/BYOM speech, affect, and avatar modules outside the lightweight core.
-- Stateless MCP updates, LAN/WAN companion pairing, Telegram integration, and stable `zh-CN` support.
+### v0.10.5 — Remote GPU Worker, Rerankers & Dependency Hygiene
+- Optional remote GPU worker orchestration (`remote_gpu_worker`), optional GPU rerankers, and `pillow==13.1.0` lockfile refresh once published on PyPI.
+- Context-aware proactivity refinements and prospective memory triggers.
 
 ### v1.0.0 — Stable Release
 - Reliability, long-horizon evaluation, privacy, and licensing audit across supported hardware setups.
-- Polished documentation and release signing.
+- Polished documentation and release packaging.
 
 ### Post-v1.0
 - Linux and macOS desktop builds, optional WebGPU rendering, and remote/high-VRAM multimodal connectors.

@@ -277,10 +277,16 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
         self.assertIn("-np", flags_8gb)
         self.assertEqual(flags_8gb[flags_8gb.index("-np") + 1], "1")
 
-        flags_16gb_vlm = build_llamacpp_server_flags("Qwen3.5-9B", cpu_vision_active=False, vram_tier="16gb_plus")
+        flags_16gb_vlm = build_llamacpp_server_flags("Qwen3.5-9B", cpu_vision_active=False, vram_tier="16gb")
         self.assertNotIn("--no-mmproj", flags_16gb_vlm)
         self.assertNotIn("-np", flags_16gb_vlm)
         self.assertIn("f16", flags_16gb_vlm)
+
+        flags_16gb_legacy = build_llamacpp_server_flags("Qwen3.5-9B", cpu_vision_active=False, vram_tier="16gb_plus")
+        self.assertIn("f16", flags_16gb_legacy)
+
+        flags_24gb = build_llamacpp_server_flags("Qwen3.5-27B", cpu_vision_active=False, vram_tier="24gb_plus")
+        self.assertIn("f16", flags_24gb)
 
         guard = build_llamacpp_launch_guard("qwen3.5-4b", cpu_vision_active=True, vram_tier="6gb", env=orig_env)
         self.assertEqual(guard["sanitizedEnv"]["GGML_CUDA_GRAPH_OPT"], "0")
@@ -373,7 +379,7 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status["llamacppGuard"]["blockedEnvVars"], ["GGML_CUDA_GRAPH_OPT"])
 
             # Verify legacy + new subprofile payloads are accepted without breaking compatibility
-            for prof in ("tier_6gb", "tier_8gb", "tier_12gb", "tier_16gb", "auto", "manual", "e0", "e1_a", "e1_d"):
+            for prof in ("tier_6gb", "tier_8gb", "tier_12gb", "tier_16gb", "tier_24gb", "auto", "manual", "e0", "e1_a", "e1_d"):
                 res = await update_vram_profile(VramProfileUpdateRequest(profile=prof))
                 self.assertTrue(res["ok"])
                 self.assertEqual(res["vram"]["profile_requested"], prof)
@@ -479,6 +485,35 @@ class TestVramProfileGuard(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(d_default.openani_mode, "off")
         self.assertEqual(d_default.openani_device, "disabled")
+
+    def test_10_vram_scale_16gb_vs_24gb_plus_aliases_and_remote_gpu_worker(self) -> None:
+        gpu_16gb = {"available": True, "name": "RTX 4080", "vram_total_mb": 16384, "vram_free_mb": 15000}
+        gpu_24gb = {"available": True, "name": "RTX 4090", "vram_total_mb": 24576, "vram_free_mb": 23000}
+
+        d16 = evaluate_vram_policy(profile="auto", gpu=gpu_16gb, local_llm_active=False)
+        self.assertEqual(d16.vram_tier, "16gb")
+        self.assertEqual(d16.envelope, "E3")
+        self.assertFalse(d16.remote_gpu_worker)
+
+        d24 = evaluate_vram_policy(profile="auto", gpu=gpu_24gb, local_llm_active=False, remote_gpu_worker=True)
+        self.assertEqual(d24.vram_tier, "24gb_plus")
+        self.assertEqual(d24.envelope, "E3")
+        self.assertTrue(d24.remote_gpu_worker)
+
+        # Backward-compat silent aliases in _normalize_profile
+        d_alias_16 = evaluate_vram_policy(profile="16gb_plus", gpu=gpu_16gb, local_llm_active=False)
+        self.assertEqual(d_alias_16.profile_requested, "tier_16gb")
+        self.assertEqual(d_alias_16.vram_tier, "16gb")
+
+        d_alias_24 = evaluate_vram_policy(profile="24gb_plus", gpu=gpu_16gb, local_llm_active=False)
+        self.assertEqual(d_alias_24.profile_requested, "tier_24gb")
+        self.assertEqual(d_alias_24.vram_tier, "24gb_plus")
+
+        d_abundant = evaluate_vram_policy(profile="gpu_abundant", gpu=gpu_16gb, local_llm_active=False)
+        self.assertEqual(d_abundant.vram_tier, "24gb_plus")
+
+        d_tier16 = evaluate_vram_policy(profile="tier_16gb", gpu=gpu_24gb, local_llm_active=False)
+        self.assertEqual(d_tier16.vram_tier, "16gb")
 
 
 if __name__ == "__main__":

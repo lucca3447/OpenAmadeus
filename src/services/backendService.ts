@@ -519,6 +519,27 @@ export interface ModelHubDriftDetails {
   weights_present?: boolean;
 }
 
+export type ModelHubUxTier = 'essential' | 'optional' | 'gpu_upgrade' | 'experimental';
+
+export interface ModelHubRecommendationBundle {
+  lang: string;
+  hardware_envelope: string;
+  avatar_mode: string;
+  tts_route: string;
+  item_ids: string[];
+  pending_item_ids: string[];
+  installed_item_ids: string[];
+  total_size_mb: number;
+  pending_size_mb: number;
+  all_installed: boolean;
+}
+
+export interface ModelHubCatalogParams {
+  lang?: string;
+  avatarMode?: string;
+  ttsRoute?: string;
+}
+
 export interface ModelHubItem {
   id:
     | 'kokoro_onnx'
@@ -532,11 +553,14 @@ export interface ModelHubItem {
     | 'lipsync_2d'
     | 'depth_anything_v2_small'
     | 'callable_lipsync_tiny'
+    | 'openani_1'
     | 'rapidocr_ppocrv5'
     | 'camera_local_telemetry'
     | 'multilingual_e5_small'
     | string;
   tier: 'tts' | 'stt' | 'avatar' | 'vision' | 'memory' | string;
+  ux_tier?: ModelHubUxTier | string;
+  experimental?: boolean;
   size_mb: number;
   languages: string[];
   installed: boolean;
@@ -556,6 +580,7 @@ export interface ModelHubItem {
 export interface ModelHubCatalogSnapshot {
   items: ModelHubItem[];
   recommended_voice_tier: string;
+  recommendation_bundle?: ModelHubRecommendationBundle;
   weights_dir: SetupDiskInfo;
   gpu?: ModelHubGpuInfo;
   uv_available: boolean;
@@ -2261,9 +2286,18 @@ export class BackendService {
     return (await res.json()) as BackupRestoreResult;
   }
 
-  static async getModelHubCatalog(force = false): Promise<ModelHubCatalogSnapshot | null> {
+  static async getModelHubCatalog(
+    force = false,
+    params?: ModelHubCatalogParams,
+  ): Promise<ModelHubCatalogSnapshot | null> {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/voice/hub/catalog${force ? '?force=true' : ''}`);
+      const qs = new URLSearchParams();
+      if (force) qs.set('force', 'true');
+      if (params?.lang) qs.set('lang', params.lang);
+      if (params?.avatarMode) qs.set('avatar_mode', params.avatarMode);
+      if (params?.ttsRoute) qs.set('tts_route', params.ttsRoute);
+      const query = qs.toString();
+      const res = await fetch(`${BACKEND_URL}/api/voice/hub/catalog${query ? `?${query}` : ''}`);
       if (res.ok) return (await res.json()) as ModelHubCatalogSnapshot;
     } catch {
       // ignore

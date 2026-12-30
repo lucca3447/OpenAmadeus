@@ -1025,7 +1025,7 @@ def eval_v085_perception_and_vram() -> Dict[str, Any]:
         d12.vram_tier == "12gb"
         and d12.allow_local_qwen_tts
         and d12.continuous_perception_vram_mb == 0
-        and d16.vram_tier == "16gb_plus"
+        and d16.vram_tier == "16gb"
         and d16.allow_local_qwen_tts
     )
 
