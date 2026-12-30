@@ -1223,10 +1223,62 @@ def build_zone3_tail(
                 )
             )
         )
-        block = user_header + "\n" + "\n".join(
-            [f"- {m['title']}: {m['content']}" for m in explicit_user]
-        )
-        dynamic_blocks.append(block)
+        domain_labels = {
+            "pt": {
+                "work_code": "Trabalho & Código",
+                "personal_emotions": "Emoções & Pessoal",
+                "hobbies_media": "Hobbies & Mídia",
+                "relationships": "Relacionamentos",
+                "routine_health": "Rotina & Saúde",
+                "general": "Geral",
+            },
+            "en": {
+                "work_code": "Work & Code",
+                "personal_emotions": "Personal & Emotions",
+                "hobbies_media": "Hobbies & Media",
+                "relationships": "Relationships",
+                "routine_health": "Routine & Health",
+                "general": "General",
+            },
+            "ja": {
+                "work_code": "仕事・コード",
+                "personal_emotions": "感情・個人",
+                "hobbies_media": "趣味・メディア",
+                "relationships": "人間関係",
+                "routine_health": "生活・健康",
+                "general": "一般",
+            },
+            "zh": {
+                "work_code": "工作与代码",
+                "personal_emotions": "个人与情绪",
+                "hobbies_media": "爱好与娱乐",
+                "relationships": "人际关系",
+                "routine_health": "作息与健康",
+                "general": "通用",
+            },
+        }.get(lang_code, {})
+        caveat_label = {
+            "en": "Caveat",
+            "ja": "留意点",
+            "zh": "补充说明",
+            "pt": "Ressalva",
+        }.get(lang_code, "Ressalva")
+
+        grouped: Dict[str, List[str]] = {}
+        for m in explicit_user:
+            dom = str(m.get("lifeDomain") or m.get("life_domain") or "general").strip().lower() or "general"
+            corrective = str(m.get("correctiveContext") or m.get("corrective_context") or "").strip()
+            line = f"- {m['title']}: {m['content']}"
+            if corrective:
+                line += f" [{caveat_label}: {corrective}]"
+            grouped.setdefault(dom, []).append(line)
+
+        section_lines: List[str] = [user_header]
+        for dom, lines in grouped.items():
+            dom_title = domain_labels.get(dom, dom)
+            section_lines.append(f"[{dom_title}]")
+            section_lines.extend(lines)
+        dynamic_blocks.append("\n".join(section_lines))
 
     if implicit_all:
         imp_header = (

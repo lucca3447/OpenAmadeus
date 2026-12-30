@@ -257,6 +257,52 @@ class TestAlmaAndZifaMem(unittest.TestCase):
                 ):
                     self.assertIn(key, payload)
 
+    def test_06_affect_v2_persona_teasing_negation_guard_and_appraisal(self):
+        from app.services.affect_engine import apply_cognitive_appraisal
+
+        t0 = 1_750_000_000.0
+        # Custom persona gets neutral fallback without S;G teasing leakage
+        custom_prof = get_persona_affect_profile("custom_ccv3_researcher")
+        self.assertIsNone(custom_prof.get("teasing_re"))
+        custom_st = default_affect_state(persona_id="custom_ccv3_researcher", now=t0)
+        custom_upd = update_affect(custom_st, "Hey Christina, zombie assistant!", "neutral", now=t0 + 5.0)
+        self.assertNotEqual(custom_upd["trajectory"][-1]["trigger"], "teasing")
+
+        # Canonical persona reads teasingPatterns from persona JSON
+        kurisu_prof = get_persona_affect_profile("amadeus_kurisu")
+        self.assertIsNotNone(kurisu_prof.get("teasing_re"))
+        kurisu_st = default_affect_state(persona_id="amadeus_kurisu", now=t0)
+        kurisu_upd = update_affect(kurisu_st, "Ei Christina, minha assistente!", "annoyed", now=t0 + 5.0)
+        self.assertEqual(kurisu_upd["trajectory"][-1]["trigger"], "teasing")
+
+        # 4-language immediate negation guard prevents false empathy/hostile triggers
+        for msg in (
+            "Não estou triste nem cansado hoje.",
+            "I'm not sad or anxious at all.",
+            "全然悲しくないし疲れてないよ。",
+            "我一点也不难过。",
+        ):
+            res = update_affect(kurisu_st, msg, "neutral", now=t0 + 10.0)
+            self.assertNotEqual(res["trajectory"][-1]["trigger"], "empathy", msg)
+
+        # apply_cognitive_appraisal: mood-only, acutePad/lastEmotion untouched, staleness 0/1/2 + post-reset noop
+        appraisal = {"user_tone": "warm", "valence_delta": 0.35, "friction_delta": -0.1, "sincerity_check": "sincere"}
+        full = apply_cognitive_appraisal(kurisu_st, appraisal, staleness_turns=0, captured_at=t0, now=t0 + 1.0)
+        damp = apply_cognitive_appraisal(kurisu_st, appraisal, staleness_turns=1, captured_at=t0, now=t0 + 1.0)
+        stale = apply_cognitive_appraisal(kurisu_st, appraisal, staleness_turns=2, captured_at=t0, now=t0 + 1.0)
+        self.assertEqual(full["acutePad"], kurisu_st["acutePad"])
+        self.assertEqual(full["lastEmotion"], kurisu_st["lastEmotion"])
+        self.assertGreater(
+            abs(full["moodPad"]["pleasure"] - kurisu_st["moodPad"]["pleasure"]),
+            abs(damp["moodPad"]["pleasure"] - kurisu_st["moodPad"]["pleasure"]),
+        )
+        self.assertEqual(stale, kurisu_st)
+
+        reset_st = dict(kurisu_st)
+        reset_st["resetAt"] = t0 + 5.0
+        post_reset = apply_cognitive_appraisal(reset_st, appraisal, staleness_turns=0, captured_at=t0, now=t0 + 6.0)
+        self.assertEqual(post_reset, reset_st)
+
 
 if __name__ == "__main__":
     unittest.main()

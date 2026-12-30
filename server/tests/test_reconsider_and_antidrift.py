@@ -485,6 +485,87 @@ class TestReconsiderAndAntiDrift(unittest.TestCase):
         self.assertGreaterEqual(drift.sycophancy_risk, 0.5)
         self.assertIsNotNone(drift.directive)
 
+    def test_05_reconsider_v2_domains_continuation_vs_greeting_and_zone3_caveats(self):
+        from app.services.llm.reconsider_gate import _compute_retrieval_benefit, detect_turn_domains
+
+        self.assertIn("work_code", detect_turn_domains("Vamos revisar o backend em Python e SQLite."))
+        self.assertIn("casual_venting", detect_turn_domains("Que dia longo, estou exausto, só quero relaxar."))
+        self.assertIn("work_code", detect_turn_domains("Pythonのアルゴリズム設計を確認したい"))
+        self.assertIn("hobbies_media", detect_turn_domains("晚上想看三体科幻小说"))
+
+        now = 1_750_000_000.0
+        work_mem = {
+            "id": "m_work",
+            "title": "Migração SQLite",
+            "content": "Falta revisar índices do schema v3 no backend.",
+            "lifeDomain": "work_code",
+            "entityTags": ["sqlite"],
+            "memoryType": "semantic",
+            "valid_from": now - 60.0,
+            "valid_to": None,
+            "rrfScore": 0.020,
+            "distance": 0.72,
+            "embedderMaxDistance": 1.0,
+        }
+        # Cross-domain work_code into casual_venting -> blocked
+        leaked = evaluate_reconsider_gate(
+            [work_mem], query="Que dia longo, estou exausto demais, só quero relaxar.", persona_id="amadeus_kurisu", now=now
+        )
+        self.assertEqual(leaked, [])
+
+        # Short greeting without direct mention -> mild 0.25 cost blocks low-utility leak
+        greet = evaluate_reconsider_gate([work_mem], query="Oi!", persona_id="amadeus_kurisu", now=now)
+        self.assertEqual(greet, [])
+
+        # Short continuation inherits work_code from history_turns -> survives
+        cont = evaluate_reconsider_gate(
+            [work_mem],
+            query="sim, continua",
+            history_turns=[
+                {"role": "user", "content": "Vamos revisar a arquitetura do backend em Python."},
+                {"role": "assistant", "content": "Posso detalhar o schema primeiro."},
+            ],
+            persona_id="amadeus_kurisu",
+            now=now,
+        )
+        self.assertEqual(len(cont), 1)
+
+        # Direct Mention Shield (entityTagHits >= 1) -> cost=0.0 even during venting
+        mixed = evaluate_reconsider_gate(
+            [work_mem],
+            query="Estou exausto hoje, o sqlite não para de travar.",
+            persona_id="amadeus_kurisu",
+            now=now,
+        )
+        self.assertEqual(len(mixed), 1)
+
+        # rerankScore hook & distance=None guard
+        self.assertAlmostEqual(
+            _compute_retrieval_benefit({"rerankScore": 0.87, "distance": None}, lexical_hits=0, title_kw_hits=0, entity_tag_hits=0, is_lore=False),
+            0.87,
+            places=4,
+        )
+
+        # Zone 3 partitions explicit_user by lifeDomain and renders localized caveat
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            store = MemoryStore(sqlite_path=Path(td) / "z3_dom.db", chroma_dir=None, embedding_fn=_StubEmbedder())
+            req = SimpleNamespace(lang="pt", canonicalVoice=False, personaId="amadeus_kurisu", enableSubtext=False)
+            persona = {"id": "amadeus_kurisu", "name": "Kurisu", "systemPrompt": "BASE"}
+            z3 = build_zone3_tail(
+                req,
+                persona,
+                [{**work_mem, "source": "learned", "correctiveContext": "Evitar ironia tarde da noite.", "visibility_mode": VISIBILITY_SCOPED_EXPLICIT}],
+                "sqlite",
+                [],
+                "",
+                60.0,
+                "",
+                mem_store=store,
+                skip_exemplars=True,
+            )
+            self.assertIn("[Trabalho & Código]", z3)
+            self.assertIn("[Ressalva: Evitar ironia tarde da noite.]", z3)
+
 
 if __name__ == "__main__":
     unittest.main()

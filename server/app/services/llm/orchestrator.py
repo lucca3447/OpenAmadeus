@@ -642,8 +642,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             else:
                 recalled_memories = memory_store.search_memories(
                     search_query,
-                    max_kurisu=2,
-                    max_learned=2,
+                    max_kurisu=3,
+                    max_learned=6,
                     affect_state=affect_state,
                     persona_id=persona_id,
                 )
@@ -656,6 +656,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 history_turns=history_turns,
                 system_event=system_event,
             )
+            # Post-gate truncation: keep top 3 learned + top 2 persona survivors
+            kept_learned: List[Dict[str, Any]] = []
+            kept_persona: List[Dict[str, Any]] = []
+            for m in gated_memories:
+                if (m.get("source") or "") == "learned":
+                    if len(kept_learned) < 3:
+                        kept_learned.append(m)
+                else:
+                    if len(kept_persona) < 2:
+                        kept_persona.append(m)
+            gated_memories = kept_persona + kept_learned
             gated_lore = evaluate_reconsider_gate(
                 [{**m, "source": m.get("source") or "lorebook"} for m in lore_matches],
                 query=search_query,

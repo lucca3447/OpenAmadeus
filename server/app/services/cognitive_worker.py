@@ -22,7 +22,7 @@ from app.core.config import (
 from app.db.hybrid_search import _extract_cjk_terms, _extract_fts_terms
 from app.db.memory_store import memory_store, normalize_entity_tags
 from app.schemas.cognitive import CheckpointConsolidation, DriftAuditResult, SleepTimeConsolidation
-from app.services.affect_engine import apply_consolidation_rapport
+from app.services.affect_engine import apply_cognitive_appraisal, apply_consolidation_rapport
 from app.services.llm.background import (
     complete_background,
     get_active_bg_target_count,
@@ -622,8 +622,9 @@ class CognitiveWorker:
 
         is_checkpoint = (reason == "turn_checkpoint")
 
-        def _load_state() -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+        def _load_state() -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], List[Dict[str, Any]], float, int]:
             with self._store.connection_scope():
+                appraisal_started_at = time.time()
                 sess_state = self._store.get_session_consolidation_state(session_id)
                 pid = resolve_persona_id(sess_state.get("personaId"))
                 p_snap = (
@@ -636,6 +637,7 @@ class CognitiveWorker:
                     for m in (sess_state.get("messages") or [])
                     if m.get("sender") in ("user", "amadeus") and (m.get("content") or "").strip()
                 ]
+                captured_user_turns = sum(1 for m in raw_dialogue if m.get("sender") == "user")
                 contradiction_query = _build_operator_contradiction_query(
                     raw_dialogue,
                     prior_summary=sess_state.get("contextSummary") or "",
@@ -656,9 +658,11 @@ class CognitiveWorker:
                     self._store.get_core_memory_snapshot(),
                     p_snap,
                     learned_beliefs,
+                    appraisal_started_at,
+                    captured_user_turns,
                 )
 
-        state, core_snapshot, persona_snapshot, active_learned = await asyncio.to_thread(_load_state)
+        state, core_snapshot, persona_snapshot, active_learned, appraisal_started_at, captured_user_turns = await asyncio.to_thread(_load_state)
         if not state.get("exists"):
             return self._metrics.record_cognitive_job(
                 {"session_id": session_id, "reason": reason, "status": "noop", "provider": "local"}
@@ -916,6 +920,24 @@ class CognitiveWorker:
                     latest_msg_id,
                     summary=consolidation.session_summary or None,
                 )
+                affect_appraisal = getattr(consolidation, "affect_appraisal", None)
+                if affect_appraisal is not None and hasattr(self._store, "update_affect_state"):
+                    latest_sess = self._store.get_session_consolidation_state(session_id)
+                    current_user_turns = sum(
+                        1
+                        for m in (latest_sess.get("messages") or [])
+                        if m.get("sender") == "user" and (m.get("content") or "").strip()
+                    )
+                    staleness_turns = max(0, current_user_turns - captured_user_turns)
+                    self._store.update_affect_state(
+                        session_persona_id,
+                        lambda cur: apply_cognitive_appraisal(
+                            cur,
+                            affect_appraisal,
+                            staleness_turns=staleness_turns,
+                            captured_at=appraisal_started_at,
+                        ),
+                    )
                 if saved > 0:
                     if hasattr(self._store, "update_affect_state"):
                         self._store.update_affect_state(

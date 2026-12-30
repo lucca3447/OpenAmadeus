@@ -460,6 +460,10 @@ class CognitiveStateMixin:
             "tsundereActive": bool(normalized.get("tsundereActive", False)),
             "updatedAt": now,
         }
+        if state.get("resetAt") is not None:
+            record["resetAt"] = float(state["resetAt"])
+        elif pid in self._affect_cache and self._affect_cache[pid].get("resetAt") is not None:
+            record["resetAt"] = float(self._affect_cache[pid]["resetAt"])
         with self._conn() as conn:
             conn.execute(
                 """
@@ -543,7 +547,9 @@ class CognitiveStateMixin:
         pid = resolve_persona_id(persona_id)
 
         def _reset(current: Dict[str, Any]) -> Dict[str, Any]:
-            fresh = default_affect_state(learned_count=0, persona_id=pid, lang=lang)
+            reset_ts = max(time.time(), float(current.get("updatedAt") or 0.0))
+            fresh = default_affect_state(learned_count=0, now=reset_ts, persona_id=pid, lang=lang)
+            fresh["resetAt"] = reset_ts
             if not reset_rapport:
                 fresh["trust"] = float(current.get("trust", fresh["trust"]))
                 fresh["intimacy"] = float(current.get("intimacy", fresh["intimacy"]))

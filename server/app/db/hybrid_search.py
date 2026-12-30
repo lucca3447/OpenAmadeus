@@ -20,7 +20,6 @@ from app.core.config import (
     RRF_K,
 )
 from app.db.embeddings import serialize_f32
-from app.services.affect_engine import compute_mood_congruence_boost
 from app.services.persona_service import resolve_persona_id
 
 _FTS_STOPWORDS = frozenset({
@@ -800,8 +799,7 @@ class HybridSearchMixin:
             actr_act = _compute_actr_activation(conf, v_from, acc, now, intensity)
             actr_boost = min(0.012, 0.004 * actr_act)
             rrf += actr_boost
-            if affect_state is not None:
-                rrf += compute_mood_congruence_boost(affect_state, base.get("emotionalWeight"))
+            _ = affect_state  # Mood-congruence noise removed; affective salience is handled in Reconsider v2.
 
             if v_entry is not None and f_entry is not None:
                 ret_src = "hybrid"
@@ -1083,8 +1081,6 @@ class HybridSearchMixin:
                             actr_act = _compute_actr_activation(conf, v_from, acc, now, intensity)
                             actr_boost = min(0.012, 0.004 * actr_act)
                             rrf = 0.015 * ppr_sc + actr_boost
-                            if affect_state is not None:
-                                rrf += compute_mood_congruence_boost(affect_state, r["emotional_weight"])
                             ppr_tags = _parse_entity_tags_field(r["entity_tags"])
                             ppr_tk_str = f"{r['title'] or ''} {r['keywords'] or ''}"
                             ppr_tk_hits = (_count_term_hits(terms, ppr_tk_str) if terms else 0) + (
@@ -1141,8 +1137,8 @@ class HybridSearchMixin:
         *,
         persona_id: str,
         lang: str,
-        max_kurisu: int = 2,
-        max_learned: int = 2,
+        max_kurisu: int = 3,
+        max_learned: int = 6,
         n_exemplars: int = 2,
         intent: Optional[str] = None,
         require_ja: bool = False,

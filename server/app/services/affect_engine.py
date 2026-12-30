@@ -57,6 +57,18 @@ RAPPORT_DECAY_GRACE_DAYS: float = 7.0
 MOOD_CONGRUENCE_MAX_BOOST: float = 0.0015
 TRAJECTORY_MAX_LEN: int = 3
 
+# Neutral fallback for custom / CCv3 personas without explicit affectProfile
+_NEUTRAL_OCEAN: Tuple[float, float, float, float, float] = (0.20, 0.20, 0.10, 0.20, 0.0)
+_NEUTRAL_BASELINE_PAD: Tuple[float, float, float] = (0.05, 0.0, 0.10)
+_NEUTRAL_AFFECT_PROFILE: Dict[str, Any] = {
+    "ocean": _NEUTRAL_OCEAN,
+    "baseline": _NEUTRAL_BASELINE_PAD,
+    "teasing_scale": 0.40,
+    "allow_ambivalence": False,
+    "teasing_patterns": (),
+    "teasing_re": None,
+}
+
 # Per-persona OCEAN profiles, PAD baselines, and teasing/ambivalence calibration
 PERSONA_AFFECT_PROFILES: Dict[str, Dict[str, Any]] = {
     "amadeus_kurisu": {
@@ -85,10 +97,106 @@ PERSONA_AFFECT_PROFILES: Dict[str, Dict[str, Any]] = {
     },
 }
 
+_PERSONA_AFFECT_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def invalidate_persona_affect_cache(persona_id: Optional[str] = None) -> None:
+    if persona_id is None:
+        _PERSONA_AFFECT_CACHE.clear()
+    else:
+        _PERSONA_AFFECT_CACHE.pop(str(persona_id).strip(), None)
+
+
+def _compile_teasing_patterns(patterns: Any) -> Tuple[Tuple[str, ...], Optional[re.Pattern[str]]]:
+    if not isinstance(patterns, (list, tuple)):
+        return (), None
+    cleaned = tuple(str(p).strip() for p in patterns if isinstance(p, str) and str(p).strip())
+    if not cleaned:
+        return (), None
+    try:
+        return cleaned, re.compile("|".join(f"(?:{p})" for p in cleaned), re.IGNORECASE)
+    except re.error:
+        valid: List[str] = []
+        for pat in cleaned:
+            try:
+                re.compile(pat, re.IGNORECASE)
+                valid.append(pat)
+            except re.error:
+                continue
+        if not valid:
+            return (), None
+        return tuple(valid), re.compile("|".join(f"(?:{p})" for p in valid), re.IGNORECASE)
+
 
 def get_persona_affect_profile(persona_id: Optional[str] = None) -> Dict[str, Any]:
-    pid = (persona_id or "kurisu").strip()
-    return PERSONA_AFFECT_PROFILES.get(pid, PERSONA_AFFECT_PROFILES["kurisu"])
+    pid = (persona_id or "kurisu").strip() or "kurisu"
+    cached = _PERSONA_AFFECT_CACHE.get(pid)
+    if cached is not None:
+        return cached
+
+    base_entry = PERSONA_AFFECT_PROFILES.get(pid)
+    persona_data: Optional[Dict[str, Any]] = None
+    try:
+        from app.services.persona_service import load_persona, resolve_persona_id
+
+        resolved_pid = resolve_persona_id(pid)
+        if base_entry is None:
+            base_entry = PERSONA_AFFECT_PROFILES.get(resolved_pid)
+        persona_data = load_persona(resolved_pid)
+    except Exception:
+        persona_data = None
+
+    raw_prof = (persona_data or {}).get("affectProfile")
+    if not isinstance(raw_prof, dict):
+        raw_prof = {}
+
+    if base_entry is not None:
+        ocean = base_entry["ocean"]
+        baseline = base_entry["baseline"]
+        default_teasing = float(base_entry["teasing_scale"])
+        default_ambiv = bool(base_entry["allow_ambivalence"])
+    else:
+        ocean = _NEUTRAL_OCEAN
+        baseline = _NEUTRAL_BASELINE_PAD
+        default_teasing = float(_NEUTRAL_AFFECT_PROFILE["teasing_scale"])
+        default_ambiv = bool(_NEUTRAL_AFFECT_PROFILE["allow_ambivalence"])
+        raw_ocean = raw_prof.get("ocean")
+        if isinstance(raw_ocean, (list, tuple)) and len(raw_ocean) == 5:
+            try:
+                ocean = tuple(float(x) for x in raw_ocean)  # type: ignore[assignment]
+                baseline = ocean_to_baseline_pad(*ocean)
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(raw_prof.get("baseline"), dict):
+            bdict = raw_prof["baseline"]
+            try:
+                baseline = (
+                    round(_clamp(float(bdict.get("pleasure", _NEUTRAL_BASELINE_PAD[0])), -1.0, 1.0), 4),
+                    round(_clamp(float(bdict.get("arousal", _NEUTRAL_BASELINE_PAD[1])), -1.0, 1.0), 4),
+                    round(_clamp(float(bdict.get("dominance", _NEUTRAL_BASELINE_PAD[2])), -1.0, 1.0), 4),
+                )
+            except (TypeError, ValueError):
+                pass
+
+    try:
+        teasing_scale = _clamp(float(raw_prof.get("teasingSensitivity", default_teasing)), 0.0, 1.5)
+    except (TypeError, ValueError):
+        teasing_scale = default_teasing
+    allow_ambiv = bool(raw_prof.get("allowAmbivalence", default_ambiv))
+    t_patterns, t_regex = _compile_teasing_patterns(raw_prof.get("teasingPatterns"))
+
+    profile = {
+        "ocean": ocean,
+        "baseline": baseline,
+        "teasing_scale": teasing_scale,
+        "allow_ambivalence": allow_ambiv,
+        "teasing_patterns": t_patterns,
+        "teasing_re": t_regex,
+    }
+    if len(_PERSONA_AFFECT_CACHE) >= 64:
+        _PERSONA_AFFECT_CACHE.clear()
+    _PERSONA_AFFECT_CACHE[pid] = profile
+    return profile
 
 
 # Calibrated (Pleasure, Arousal, Dominance) anchors for all 22 VALID_EMOTIONS
@@ -185,8 +293,9 @@ _TONE_LABELS: Dict[str, Dict[str, str]] = {
     },
 }
 
+# Generic non-persona teasing cue; persona-specific terms (e.g. S;G) live in affectProfile.teasingPatterns.
 _TEASING_RE = re.compile(
-    r"(?:\b(?:christina|assistente|zombie|assistant|celebcas|pervertida|tsundere)\b|クリスティーナ|助手|ゾンビ|ツンデレ|克里斯蒂娜|僵尸|傲娇)",
+    r"(?:\b(?:provocando|zoando|teasing)\b|からか|打趣)",
     re.IGNORECASE,
 )
 _AFFECTION_RE = re.compile(
@@ -213,6 +322,37 @@ _HUMOR_RE = re.compile(
     r"(?:\b(?:haha+|kkkk+|rsrs+|piada|brincadeira|engra[çc]ad[oa]|lol|lmao|joke|funny)\b|笑|冗談|面白|哈哈|笑死|玩笑|搞笑)",
     re.IGNORECASE,
 )
+
+# Immediate negation guards (pt/en/ja/zh) preventing false triggers like "não estou triste" or "I'm not sad or anxious"
+_NEGATION_PREFIX_RE = re.compile(
+    r"(?:"
+    r"\b(?:n[ãa]o|nem|nunca|jamais|nada|sem)(?:\s+(?:estou|t[ôo]|sou|[ée]|fiquei|me\s+sinto|sinto|achei|acho|te|me|muito|t[ãa]o|nada|mais)){0,2}\s+$"
+    r"|\b(?:n[ãa]o|nem|nunca|jamais)(?:\s+\w+){1,4}\s+(?:nem|ou)\s+$"
+    r"|\b(?:not|never|no|neither|don'?t|doesn'?t|didn'?t|ain'?t|isn'?t|aren'?t|wasn'?t|weren'?t|hardly|barely|without)(?:\s+(?:really|very|so|at\s+all|being|feeling|that|even)){0,2}\s+$"
+    r"|\b(?:not|never|neither|don'?t|doesn'?t|didn'?t|isn'?t|aren'?t)(?:\s+\w+){1,4}\s+(?:or|nor)\s+$"
+    r"|(?:別に|全然|まったく|全く|あまり|あんまり|そうでも)\s*$"
+    r"|(?:一点也不|一点都不|不再|并非|并不|没有|才不|不算|不是|别|不要|不|没)(?:很|太|算|那么|觉得|感到|怎么)?\s*$"
+    r")",
+    re.IGNORECASE,
+)
+_NEGATION_SUFFIX_RE = re.compile(
+    r"^\s*(?:じゃ\s*ない|では\s*ない|く\s*ない|て\s*ない|て\s*いない|ない|ません|わけじゃ\s*ない)"
+)
+
+
+def _has_unnegated_match(pattern: Optional[re.Pattern[str]], text: str) -> bool:
+    """Returns True if at least one regex hit in `text` is not immediately negated (pt/en/ja/zh)."""
+    if pattern is None or not text:
+        return False
+    for match in pattern.finditer(text):
+        prefix = text[max(0, match.start() - 32) : match.start()]
+        suffix = text[match.end() : min(len(text), match.end() + 12)]
+        if _NEGATION_PREFIX_RE.search(prefix):
+            continue
+        if _NEGATION_SUFFIX_RE.search(suffix):
+            continue
+        return True
+    return False
 
 _POS_VALENCE_RE = re.compile(
     r"(?:entusiasmo|alegri|acolhimento|afeto|gratid[ãa]o|simpatia|curiosidade|carinho|feliz|orgulho|positivo|amig[áa]vel|warm|happy|joy|curious|affection|fond|gratitude|proud|喜|嬉|好意|感謝|开心|温暖|好奇|感谢|自豪)",
@@ -515,7 +655,7 @@ def decay_affect(
         and eff_a >= 0.35
         and eff_d <= 0.20
     )
-    return _build_snapshot(
+    snap = _build_snapshot(
         persona_id=pid,
         acute_pad=(ap, aa, ad),
         mood_pad=(mp, ma, md),
@@ -528,6 +668,9 @@ def decay_affect(
         trajectory=_sanitize_trajectory(state.get("trajectory")),
         lang=lang,
     )
+    if state.get("resetAt") is not None:
+        snap["resetAt"] = float(state["resetAt"])
+    return snap
 
 
 def update_affect(
@@ -558,7 +701,8 @@ def update_affect(
     trigger = "system" if is_system_event else "conversation"
 
     if msg and not is_system_event:
-        if _HOSTILE_RE.search(msg):
+        persona_teasing_re = profile.get("teasing_re")
+        if _has_unnegated_match(_HOSTILE_RE, msg):
             hostile_hit = True
             trigger = "hostile"
             ap -= 0.28
@@ -567,7 +711,7 @@ def update_affect(
             friction = _clamp(friction + 0.28, 0.0, 1.0)
             trust = _clamp(trust - 0.08, 0.0, 1.0)
             intimacy = _clamp(intimacy - 0.03, 0.0, 1.0)
-        if _TEASING_RE.search(msg):
+        if _has_unnegated_match(persona_teasing_re, msg) or _has_unnegated_match(_TEASING_RE, msg):
             if trigger == "conversation":
                 trigger = "teasing"
             ap -= 0.08 * teasing_scale
@@ -579,7 +723,7 @@ def update_affect(
             else:
                 trust = _clamp(trust - 0.015 * teasing_scale, 0.0, 1.0)
                 friction = _clamp(friction + 0.04 * teasing_scale, 0.0, 1.0)
-        if _AFFECTION_RE.search(msg):
+        if _has_unnegated_match(_AFFECTION_RE, msg):
             affection_hit = True
             if friction > FRICTION_GUARD_THRESHOLD:
                 # Anti-flattery rule: residual friction blocks instant forgiveness / sycophantic swing
@@ -608,7 +752,7 @@ def update_affect(
             trust = _clamp(trust + 0.025, 0.0, 1.0)
             intimacy = _clamp(intimacy + 0.015, 0.0, 1.0)
             friction = _clamp(friction - 0.04, 0.0, 1.0)
-        if _SAD_USER_RE.search(msg):
+        if _has_unnegated_match(_SAD_USER_RE, msg):
             if trigger == "conversation":
                 trigger = "empathy"
             ap -= 0.14
@@ -624,7 +768,7 @@ def update_affect(
             ad += 0.04
             trust = _clamp(trust + 0.015, 0.0, 1.0)
             intimacy = _clamp(intimacy + 0.015, 0.0, 1.0)
-        if _HUMOR_RE.search(msg):
+        if _has_unnegated_match(_HUMOR_RE, msg):
             if trigger == "conversation":
                 trigger = "humor"
             mult = 0.5 if friction > FRICTION_GUARD_THRESHOLD else 1.0
@@ -680,7 +824,7 @@ def update_affect(
     tone_key = "mildly_defensive" if flattery_guarded else _EMOTION_TO_TONE_KEY.get(emo_key, "composed")
     new_traj = (prev_traj + [{"tone": tone_key, "emotion": emo_key, "trigger": trigger}])[-TRAJECTORY_MAX_LEN:]
 
-    return _build_snapshot(
+    snap = _build_snapshot(
         persona_id=pid,
         acute_pad=(ap, aa, ad),
         mood_pad=(mp, ma, md),
@@ -693,6 +837,135 @@ def update_affect(
         trajectory=new_traj,
         lang=lang,
     )
+    if decayed.get("resetAt") is not None:
+        snap["resetAt"] = float(decayed["resetAt"])
+    return snap
+
+
+def apply_cognitive_appraisal(
+    state: Dict[str, Any],
+    appraisal: Any,
+    *,
+    staleness_turns: int = 0,
+    captured_at: Optional[float] = None,
+    now: Optional[float] = None,
+    lang: str = "pt",
+) -> Dict[str, Any]:
+    """
+    Applies background CognitiveWorker AffectAppraisal onto moodPad + relational vector only.
+    Guarantees:
+    - Monotonic updatedAt (never rewinds clock).
+    - Never overwrites acutePad or lastEmotion directly.
+    - Staleness guard: full alpha=0.35 (0 turns), dampened alpha=0.12 (1 turn), noop (>=2 turns or post-reset).
+    - Anti-sycophancy / anti-flattery guard preserved when friction > FRICTION_GUARD_THRESHOLD.
+    """
+    if appraisal is None:
+        return dict(state)
+
+    if int(staleness_turns) >= 2:
+        return dict(state)
+
+    cur_updated = float(state.get("updatedAt") or 0.0)
+    reset_at = state.get("resetAt")
+    if captured_at is not None and reset_at is not None:
+        try:
+            if float(reset_at) > float(captured_at):
+                return dict(state)
+        except (TypeError, ValueError):
+            pass
+
+    req_now = float(now if now is not None else time.time())
+    ts = max(req_now, cur_updated)
+    decayed = decay_affect(state, now=ts, lang=lang)
+
+    def _get(field: str, default: Any) -> Any:
+        if isinstance(appraisal, dict):
+            return appraisal.get(field, default)
+        return getattr(appraisal, field, default)
+
+    user_tone = str(_get("user_tone", "neutral") or "neutral").strip().lower()
+    sincerity = str(_get("sincerity_check", "sincere") or "sincere").strip().lower()
+    try:
+        valence_delta = _clamp(float(_get("valence_delta", 0.0)), -0.4, 0.4)
+    except (TypeError, ValueError):
+        valence_delta = 0.0
+    try:
+        friction_delta = _clamp(float(_get("friction_delta", 0.0)), -0.3, 0.3)
+    except (TypeError, ValueError):
+        friction_delta = 0.0
+
+    # Dampen if 1 user turn elapsed OR live state advanced significantly while background LLM ran
+    concurrent_update = captured_at is not None and cur_updated > float(captured_at) + 0.5
+    if int(staleness_turns) == 1 or concurrent_update:
+        mood_alpha = 0.12
+        rel_scale = 0.40
+    else:
+        mood_alpha = 0.35
+        rel_scale = 1.0
+
+    pid = str(decayed.get("personaId") or "kurisu")
+    profile = get_persona_affect_profile(pid)
+    baseline = profile["baseline"]
+    acute_pad = _extract_pad_tuple(decayed.get("acutePad"), baseline)
+    mp, ma, md = _extract_pad_tuple(decayed.get("moodPad"), baseline)
+    trust, intimacy, friction = _extract_relational(decayed)
+    last_emotion = str(decayed.get("lastEmotion") or "neutral")
+
+    high_friction = friction > FRICTION_GUARD_THRESHOLD
+    is_insincere = sincerity in ("flattery", "sarcastic")
+
+    eff_valence = valence_delta
+    if eff_valence > 0.0 and (high_friction or is_insincere):
+        eff_valence *= ANTI_FLATTERY_GAIN_MULT
+
+    # Mood-only shift (acutePad and lastEmotion are strictly preserved untouched)
+    target_mp = _clamp(mp + eff_valence, -1.0, 1.0)
+    arousal_shift = 0.0
+    if user_tone in ("frustrated", "hostile"):
+        arousal_shift = 0.12
+    elif user_tone == "sad":
+        arousal_shift = -0.10
+    elif user_tone == "playful":
+        arousal_shift = 0.08
+    target_ma = _clamp(ma + arousal_shift, -1.0, 1.0)
+
+    mp = _clamp((1.0 - mood_alpha) * mp + mood_alpha * target_mp, -1.0, 1.0)
+    ma = _clamp((1.0 - mood_alpha) * ma + mood_alpha * target_ma, -1.0, 1.0)
+
+    # Bounded relational adjustment respecting anti-flattery / friction guard
+    eff_friction_delta = friction_delta * rel_scale
+    if high_friction and eff_friction_delta < 0.0:
+        if is_insincere:
+            eff_friction_delta = 0.0
+        else:
+            eff_friction_delta = max(-0.06 * rel_scale, eff_friction_delta)
+    friction = _clamp(friction + eff_friction_delta, 0.0, 1.0)
+
+    if not is_insincere:
+        rel_delta = eff_valence * 0.15 * rel_scale
+        if high_friction and rel_delta > 0.0:
+            rel_delta *= ANTI_FLATTERY_GAIN_MULT
+        trust = _clamp(trust + rel_delta, 0.0, 1.0)
+        intimacy = _clamp(intimacy + rel_delta * 0.85, 0.0, 1.0)
+    elif sincerity == "sarcastic" and user_tone in ("hostile", "sarcastic"):
+        friction = _clamp(friction + 0.04 * rel_scale, 0.0, 1.0)
+
+    snap = _build_snapshot(
+        persona_id=pid,
+        acute_pad=acute_pad,
+        mood_pad=(mp, ma, md),
+        trust=trust,
+        intimacy=intimacy,
+        friction=friction,
+        last_emotion=last_emotion,
+        tsundere_active=bool(decayed.get("tsundereActive", False)) and friction <= FRICTION_GUARD_THRESHOLD,
+        updated_at=ts,
+        trajectory=_sanitize_trajectory(decayed.get("trajectory")),
+        lang=lang,
+    )
+    if decayed.get("resetAt") is not None:
+        snap["resetAt"] = float(decayed["resetAt"])
+    return snap
 
 
 def apply_external_mood_nudge(

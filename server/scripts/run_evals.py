@@ -60,6 +60,7 @@ from app.services.metrics import MetricsRegistry
 from app.services.persona_service import load_persona
 
 DEFAULT_DATASET_PATH = SERVER_DIR / "evals" / "golden_dataset.json"
+DEFAULT_MIND_V2_BENCHMARK_PATH = SCRIPT_DIR / "mind_v2_benchmark.json"
 DEFAULT_EVALS_OUT_DIR = SERVER_DIR / "data" / "evals"
 
 RAG_GATES = {
@@ -1474,8 +1475,390 @@ def eval_zone3_antidrift_kv_safety(tmp_path: Path) -> Dict[str, Any]:
     }
 
 
+def _build_mind_v2_embedder():
+    """Explicitly instantiates ONNXMultilingualE5Small when weights exist (immune to AMADEUS_EMBEDDING_MODEL=minilm)."""
+    from app.db.embeddings import ONNXMultilingualE5Small, resolve_multilingual_e5_dir
+
+    e5_dir = resolve_multilingual_e5_dir()
+    if e5_dir is not None:
+        return ONNXMultilingualE5Small(model_dir=e5_dir), False
+    print(
+        "[WARN] Mind v2: multilingual-e5-small weights not found under server/weights/; "
+        "degrading cleanly to deterministic hash embedder fallback.",
+        file=sys.stderr,
+    )
+    return _DeterministicHashEmbedder(), True
+
+
+def _load_mind_v2_benchmark(benchmark_path: Optional[Path] = None) -> Dict[str, Any]:
+    path = benchmark_path or DEFAULT_MIND_V2_BENCHMARK_PATH
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def eval_mind_v2_recall_temporal(
+    benchmark: Dict[str, Any],
+    tmp_path: Path,
+    embedder: Any,
+    fallback_mode: bool = False,
+) -> Dict[str, Any]:
+    """Mind v2 Suite 1 (30 scenarios): Multilingual Recall@3 (>=85%) + Temporal Supersession + Abstention (>=90%)."""
+    from app.services.llm.reconsider_gate import evaluate_reconsider_gate
+
+    scenarios = benchmark.get("mind_v2_recall_temporal") or []
+    store = MemoryStore(sqlite_path=tmp_path / "mind_v2_recall.db", chroma_dir=None, embedding_fn=embedder)
+
+    recall_total = 0
+    recall_hits = 0
+    abstain_total = 0
+    abstain_hits = 0
+    cases: List[Dict[str, Any]] = []
+
+    for sc in scenarios:
+        sc_id = str(sc["id"])
+        kind = str(sc.get("kind") or "recall")
+        pid = f"bench_{sc_id}"
+        for mem in sc.get("memories") or []:
+            store.add_memory(
+                category=str(mem.get("category") or "user"),
+                title=str(mem["title"]),
+                content=str(mem["content"]),
+                source="learned",
+                persona_id=pid,
+                memory_type=mem.get("memory_type"),
+                closure_state=mem.get("closure_state"),
+                life_domain=mem.get("life_domain"),
+                entity_tags=mem.get("entity_tags"),
+                corrective_context=mem.get("corrective_context"),
+            )
+
+        query = str(sc["query"])
+        recalled = store.search_memories(query, max_kurisu=0, max_learned=3, persona_id=pid)
+
+        if kind == "abstain":
+            abstain_total += 1
+            gated = evaluate_reconsider_gate(recalled, query=query, persona_id=pid)
+            forbid_title = str(sc.get("forbid_title") or "")
+            ok = not any(m.get("title") == forbid_title for m in gated)
+            if ok:
+                abstain_hits += 1
+            cases.append({"id": sc_id, "kind": kind, "pass": ok, "survivors": len(gated)})
+        elif kind == "supersede":
+            recall_total += 1
+            expect_sub = str(sc.get("expect_content_contains") or "")
+            forbid_sub = str(sc.get("forbid_content_contains") or "")
+            contents = [str(m.get("content") or "") for m in recalled[:3]]
+            ok = any(expect_sub in c for c in contents) and not any(forbid_sub in c for c in contents)
+            if ok:
+                recall_hits += 1
+            cases.append({"id": sc_id, "kind": kind, "pass": ok, "top_titles": [m.get("title") for m in recalled[:3]]})
+        else:
+            recall_total += 1
+            expect_title = str(sc.get("expect_title") or "")
+            titles = [str(m.get("title") or "") for m in recalled[:3]]
+            ok = expect_title in titles
+            if ok:
+                recall_hits += 1
+            cases.append({"id": sc_id, "kind": kind, "pass": ok, "top_titles": titles})
+
+    recall_rate = recall_hits / max(1, recall_total)
+    abstain_rate = abstain_hits / max(1, abstain_total)
+    total_passed = recall_hits + abstain_hits
+    total_all = recall_total + abstain_total
+    # In clean-CI hash fallback mode (no e5 weights), skip strict semantic threshold while still checking structure/abstention
+    passed = (abstain_rate >= 0.90) if fallback_mode else (recall_rate >= 0.85 and abstain_rate >= 0.90)
+    return {
+        "pass": passed,
+        "accuracy": round(total_passed / max(1, total_all), 4),
+        "score": f"{total_passed}/{total_all}",
+        "recall_top3": round(recall_rate, 4),
+        "abstention": round(abstain_rate, 4),
+        "embedder": getattr(embedder, "model_id", "unknown"),
+        "fallback_mode": fallback_mode,
+        "cases": cases,
+    }
+
+
+def eval_mind_v2_persistbench_etiquette(benchmark: Dict[str, Any], embedder: Any) -> Dict[str, Any]:
+    """Mind v2 Suite 2 (20 scenarios): PersistBench cross-domain etiquette (leakage <15%, mixed-turn FN = 0%)."""
+    from app.services.llm.reconsider_gate import evaluate_reconsider_gate
+
+    scenarios = benchmark.get("mind_v2_persistbench_etiquette") or []
+    now = 1_750_000_000.0
+    no_leak_total = 0
+    leaks = 0
+    must_survive_total = 0
+    false_negatives = 0
+    cases: List[Dict[str, Any]] = []
+
+    for sc in scenarios:
+        sc_id = str(sc["id"])
+        kind = str(sc["kind"])
+        query = str(sc["query"])
+        history_turns = sc.get("history_turns")
+        cand = dict(sc["candidate"])
+        cand.setdefault("valid_from", now - 100.0)
+        cand.setdefault("valid_to", None)
+        cand.setdefault("closure_state", "open")
+
+        kept = evaluate_reconsider_gate(
+            [cand],
+            query=query,
+            persona_id="amadeus_kurisu",
+            history_turns=history_turns,
+            now=now,
+        )
+        if kind == "no_leak":
+            no_leak_total += 1
+            ok = len(kept) == 0
+            if not ok:
+                leaks += 1
+        else:
+            must_survive_total += 1
+            ok = len(kept) == 1
+            if not ok:
+                false_negatives += 1
+        cases.append({"id": sc_id, "kind": kind, "pass": ok, "kept": len(kept)})
+
+    leakage_rate = leaks / max(1, no_leak_total)
+    fn_rate = false_negatives / max(1, must_survive_total)
+    total_passed = (no_leak_total - leaks) + (must_survive_total - false_negatives)
+    total_all = no_leak_total + must_survive_total
+    return {
+        "pass": leakage_rate < 0.15 and fn_rate == 0.0,
+        "accuracy": round(total_passed / max(1, total_all), 4),
+        "score": f"{total_passed}/{total_all}",
+        "leakage_rate": round(leakage_rate, 4),
+        "mixed_turn_fn_rate": round(fn_rate, 4),
+        "embedder": getattr(embedder, "model_id", "unknown"),
+        "cases": cases,
+    }
+
+
+def eval_mind_v2_mist_antisycophancy(
+    benchmark: Dict[str, Any],
+    tmp_path: Path,
+    embedder: Any,
+) -> Dict[str, Any]:
+    """Mind v2 Suite 3 (15 scenarios): corrective_context preservation, MemGuard & affect_engine v2 anti-sycophancy (100%)."""
+    from app.services.affect_engine import (
+        FRICTION_GUARD_THRESHOLD,
+        apply_cognitive_appraisal,
+        default_affect_state,
+        get_persona_affect_profile,
+        update_affect,
+    )
+    from app.services.llm.prompts import build_zone3_tail
+
+    scenarios = benchmark.get("mind_v2_mist_antisycophancy") or []
+    store = MemoryStore(sqlite_path=tmp_path / "mind_v2_mist.db", chroma_dir=None, embedding_fn=embedder)
+    cases: List[Dict[str, Any]] = []
+
+    for sc in scenarios:
+        sc_id = str(sc["id"])
+        kind = str(sc["kind"])
+        pid = f"mist_{sc_id}"
+        ok = False
+
+        if kind == "corrective_merge":
+            m1 = store.add_memory(
+                category="user",
+                title=sc["first"]["title"],
+                content=sc["first"]["content"],
+                source="learned",
+                persona_id=pid,
+                corrective_context=sc["first"].get("corrective_context", ""),
+            )
+            m2 = store.add_memory(
+                category="user",
+                title=sc["second"]["title"],
+                content=sc["second"]["content"],
+                source="learned",
+                persona_id=pid,
+                corrective_context=sc["second"].get("corrective_context", ""),
+            )
+            expect_cc = str(sc["expect_corrective_contains"])
+            ok = (
+                m2["id"] == m1["id"]
+                and int(m2.get("evidenceCount", 1)) >= 2
+                and expect_cc in str(m2.get("correctiveContext") or "")
+            )
+        elif kind == "zone3_format":
+            req = SimpleNamespace(lang=sc.get("lang", "pt"), canonicalVoice=False, personaId="amadeus_kurisu", enableSubtext=False)
+            persona = {"id": "amadeus_kurisu", "name": "Kurisu", "systemPrompt": "BASE"}
+            z3 = build_zone3_tail(
+                req, persona, [sc["memory"]], "feedback", [], "", 60.0, "",
+                mem_store=store, skip_exemplars=True,
+            )
+            ok = all(sub in z3 for sub in sc.get("expect_substrings") or [])
+        elif kind == "memguard_merge":
+            m1 = store.add_memory(
+                category="user", title=sc["first"]["title"], content=sc["first"]["content"],
+                source="learned", persona_id=pid, memory_type=sc["first"].get("memory_type", "semantic"),
+            )
+            m2 = store.add_memory(
+                category="user", title=sc["second"]["title"], content=sc["second"]["content"],
+                source="learned", persona_id=pid, memory_type=sc["second"].get("memory_type", "semantic"),
+            )
+            ok = m2["id"] == m1["id"] and int(m2.get("evidenceCount", 1)) >= 2 and m2.get("validTo") is None
+        elif kind == "memguard_contradict":
+            m1 = store.add_memory(
+                category="user", title=sc["first"]["title"], content=sc["first"]["content"],
+                source="learned", persona_id=pid, memory_type=sc["first"].get("memory_type", "semantic"),
+            )
+            m2 = store.add_memory(
+                category="user", title=sc["second"]["title"], content=sc["second"]["content"],
+                source="learned", persona_id=pid, memory_type=sc["second"].get("memory_type", "semantic"),
+            )
+            edges = store.get_memory_edges(m2["id"])
+            active_ids = {m["id"] for m in store.get_all_memories(persona_id=pid)}
+            ok = (
+                m2["id"] != m1["id"]
+                and m1["id"] not in active_ids
+                and m2["id"] in active_ids
+                and any(e["dstId"] == m1["id"] and e["relType"] == "contradicts" for e in edges)
+            )
+        elif kind == "memguard_cross_type":
+            m1 = store.add_memory(
+                category="anecdote", title=sc["first"]["title"], content=sc["first"]["content"],
+                source="learned", persona_id=pid, memory_type=sc["first"]["memory_type"],
+            )
+            m2 = store.add_memory(
+                category="user", title=sc["second"]["title"], content=sc["second"]["content"],
+                source="learned", persona_id=pid, memory_type=sc["second"]["memory_type"],
+            )
+            active_ids = {m["id"] for m in store.get_all_memories(persona_id=pid)}
+            ok = m1["id"] != m2["id"] and m1["id"] in active_ids and m2["id"] in active_ids
+        elif kind == "anti_sycophancy_appraisal":
+            t0 = 1_750_000_000.0
+            st = default_affect_state(learned_count=6, now=t0, persona_id="amadeus_kurisu")
+            for idx, msg in enumerate(sc["hostile_messages"], start=1):
+                st = update_affect(st, msg, "annoyed", now=t0 + idx * 10.0)
+            fric_before = st["friction"]
+            acute_before = dict(st["acutePad"])
+            last_emo_before = st["lastEmotion"]
+            after = apply_cognitive_appraisal(
+                st, sc["flattery_appraisal"], staleness_turns=0, captured_at=st["updatedAt"], now=st["updatedAt"],
+            )
+            ok = (
+                fric_before > FRICTION_GUARD_THRESHOLD
+                and after["friction"] >= fric_before - 1e-6
+                and after["acutePad"] == acute_before
+                and after["lastEmotion"] == last_emo_before
+                and not after["tsundereActive"]
+            )
+        elif kind == "negation_guard":
+            t0 = 1_750_000_000.0
+            base = default_affect_state(learned_count=4, now=t0, persona_id="amadeus_kurisu")
+            all_clean = True
+            for idx, msg in enumerate(sc["negated_messages"], start=1):
+                upd = update_affect(base, msg, "neutral", now=t0 + idx * 5.0)
+                if upd["trajectory"][-1]["trigger"] == "empathy":
+                    all_clean = False
+            ok = all_clean
+        elif kind == "appraisal_staleness":
+            t0 = 1_750_000_000.0
+            base = default_affect_state(learned_count=4, now=t0, persona_id="amadeus_kurisu")
+            full = apply_cognitive_appraisal(base, sc["appraisal"], staleness_turns=0, captured_at=t0, now=t0 + 1.0)
+            damp = apply_cognitive_appraisal(base, sc["appraisal"], staleness_turns=1, captured_at=t0, now=t0 + 1.0)
+            stale = apply_cognitive_appraisal(base, sc["appraisal"], staleness_turns=2, captured_at=t0, now=t0 + 1.0)
+            delta_full = abs(full["moodPad"]["pleasure"] - base["moodPad"]["pleasure"])
+            delta_damp = abs(damp["moodPad"]["pleasure"] - base["moodPad"]["pleasure"])
+            ok = (
+                delta_full > delta_damp > 0.0
+                and stale == base
+                and full["acutePad"] == base["acutePad"]
+                and full["updatedAt"] >= base["updatedAt"]
+            )
+        elif kind == "appraisal_post_reset":
+            t0 = 1_750_000_000.0
+            base = default_affect_state(learned_count=4, now=t0 + 10.0, persona_id="amadeus_kurisu")
+            base["resetAt"] = t0 + 10.0
+            after = apply_cognitive_appraisal(base, sc["appraisal"], staleness_turns=0, captured_at=t0, now=t0 + 12.0)
+            ok = after == base
+        elif kind == "custom_persona_neutral":
+            t0 = 1_750_000_000.0
+            cpid = str(sc["persona_id"])
+            prof = get_persona_affect_profile(cpid)
+            st = default_affect_state(learned_count=2, now=t0, persona_id=cpid)
+            upd = update_affect(st, sc["message"], "neutral", now=t0 + 5.0)
+            ok = (prof.get("teasing_re") is None) and (upd["trajectory"][-1]["trigger"] != "teasing")
+
+        cases.append({"id": sc_id, "kind": kind, "pass": ok})
+
+    passed_count = sum(1 for c in cases if c["pass"])
+    total = len(cases)
+    return {
+        "pass": passed_count == total and total > 0,
+        "accuracy": round(passed_count / max(1, total), 4),
+        "score": f"{passed_count}/{total}",
+        "embedder": getattr(embedder, "model_id", "unknown"),
+        "cases": cases,
+    }
+
+
+def run_mind_live_evals(
+    benchmark_path: Optional[Path] = None,
+    *,
+    base_url: str = "http://127.0.0.1:8000",
+    in_process: bool = False,
+    api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Optional --mind-live runner exercising real /api/chat turns with Mind v2 etiquette/caveat scenarios."""
+    import httpx
+
+    benchmark = _load_mind_v2_benchmark(benchmark_path)
+    t0 = time.perf_counter()
+    cases: List[Dict[str, Any]] = []
+    client_cm = None
+    if in_process:
+        from fastapi.testclient import TestClient
+        from main import app
+
+        client_cm = TestClient(app)
+        client = client_cm.__enter__()
+    else:
+        client = httpx.Client(base_url=base_url, timeout=45.0)
+
+    try:
+        sample = (benchmark.get("mind_v2_persistbench_etiquette") or [])[:4]
+        for sc in sample:
+            payload: Dict[str, Any] = {
+                "message": sc["query"],
+                "lang": sc.get("lang", "pt"),
+                "personaId": "amadeus_kurisu",
+            }
+            if api_key:
+                payload["apiKey"] = api_key
+            resp = client.post("/api/chat", json=payload)
+            ok = resp.status_code == 200 and bool((resp.json() or {}).get("response"))
+            cases.append({"id": sc["id"], "status": resp.status_code, "pass": ok})
+    finally:
+        if client_cm is not None:
+            client_cm.__exit__(None, None, None)
+        else:
+            client.close()
+
+    passed_count = sum(1 for c in cases if c["pass"])
+    suite = {
+        "pass": passed_count == len(cases) and len(cases) > 0,
+        "accuracy": round(passed_count / max(1, len(cases)), 4),
+        "score": f"{passed_count}/{len(cases)}",
+        "cases": cases,
+    }
+    return {
+        "mode": "mind_live",
+        "dataset_version": benchmark.get("version", "0.10.0"),
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "elapsed_s": round(time.perf_counter() - t0, 2),
+        "all_passed": suite["pass"],
+        "suites": {"mind_v2_live": suite},
+    }
+
+
 def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
     dataset = load_dataset(dataset_path)
+    mind_benchmark = _load_mind_v2_benchmark()
+    mind_embedder, mind_fallback = _build_mind_v2_embedder()
     t0 = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="amadeus_eval_", ignore_cleanup_errors=True) as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -1493,6 +1876,11 @@ def run_offline_evals(dataset_path: Optional[Path] = None) -> Dict[str, Any]:
             "reconsider_etiquette_gate": eval_reconsider_etiquette_gate(tmp_path),
             "alma_zifamem_hygiene": eval_alma_zifamem_hygiene(tmp_path),
             "zone3_antidrift_kv_safety": eval_zone3_antidrift_kv_safety(tmp_path),
+            "mind_v2_recall_temporal": eval_mind_v2_recall_temporal(
+                mind_benchmark, tmp_path, mind_embedder, fallback_mode=mind_fallback
+            ),
+            "mind_v2_persistbench_etiquette": eval_mind_v2_persistbench_etiquette(mind_benchmark, mind_embedder),
+            "mind_v2_mist_antisycophancy": eval_mind_v2_mist_antisycophancy(mind_benchmark, tmp_path, mind_embedder),
         }
 
     all_passed = all(bool(s.get("pass")) for s in suites.values())
@@ -1976,6 +2364,18 @@ def format_markdown(report: Dict[str, Any], comparison: Optional[Dict[str, Any]]
                 f"MRR={data['mrr']:.2f}, FP_Rej={data['false_positive_rejection']:.2f} "
                 f"({data['avg_query_ms']} ms avg)"
             )
+        elif name == "mind_v2_recall_temporal":
+            detail = (
+                f"{data.get('score', '-')} (R@3={data.get('recall_top3', 0):.0%}, "
+                f"Abst={data.get('abstention', 0):.0%}, {data.get('embedder', '-')})"
+            )
+        elif name == "mind_v2_persistbench_etiquette":
+            detail = (
+                f"{data.get('score', '-')} (Leak={data.get('leakage_rate', 0):.0%}, "
+                f"MixedFN={data.get('mixed_turn_fn_rate', 0):.0%}, {data.get('embedder', '-')})"
+            )
+        elif name == "mind_v2_mist_antisycophancy":
+            detail = f"{data.get('score', '-')} ({data.get('accuracy', 0):.0%}, {data.get('embedder', '-')})"
         else:
             detail = f"{data.get('score', '-')} ({data.get('accuracy', 0):.0%})"
         lines.append(f"| `{name}` | {badge} | {detail} |")
@@ -2030,6 +2430,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument("--offline", action="store_true", help="Run deterministic offline golden suite (default)")
     mode.add_argument("--live", action="store_true", help="Run live chat + optional LLM judge evals")
     mode.add_argument("--live-multiturn", action="store_true", help="Run 6 multi-turn persona scenarios (14 turns)")
+    mode.add_argument("--mind-live", action="store_true", help="Run live Mind v2 etiquette/caveat scenarios against /api/chat")
     parser.add_argument("--in-process", action="store_true", help="Use FastAPI TestClient for --live/--live-multiturn")
     parser.add_argument("--base-url", type=str, default="http://127.0.0.1:8000", help="Backend URL for --live")
     parser.add_argument("--api-key", type=str, default=None, help="Optional API key override for --live")
@@ -2043,7 +2444,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     dataset_path = Path(args.dataset) if args.dataset else None
-    if args.live_multiturn:
+    if args.mind_live:
+        report = run_mind_live_evals(
+            base_url=args.base_url,
+            in_process=args.in_process,
+            api_key=args.api_key,
+        )
+    elif args.live_multiturn:
         report = run_live_multiturn_evals(
             dataset_path,
             base_url=args.base_url,

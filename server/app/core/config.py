@@ -221,7 +221,7 @@ EXEMPLAR_MAX_DISTANCE_BY_MODEL: Dict[str, float] = {
 }
 UPSERT_MAX_DISTANCE_BY_MODEL: Dict[str, float] = {
     DEFAULT_EMBEDDING_MODEL_ID: UPSERT_MAX_DISTANCE,
-    MULTILINGUAL_E5_MODEL_ID: 0.24,
+    MULTILINGUAL_E5_MODEL_ID: 0.22,
 }
 # Hard cap on learned belief expirations per background consolidation cycle.
 MAX_CONTRADICTIONS_PER_CYCLE: int = 4

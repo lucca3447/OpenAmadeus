@@ -26,6 +26,22 @@
       "dominance": 0.24
     },
     "teasingSensitivity": 0.7,
+    "teasingPatterns": [
+      "\\bchristina\\b",
+      "\\bassistente\\b",
+      "\\bzombie\\b",
+      "\\bassistant\\b",
+      "\\bcelebcas\\b",
+      "\\bpervertida\\b",
+      "\\btsundere\\b",
+      "クリスティーナ",
+      "助手",
+      "ゾンビ",
+      "ツンデレ",
+      "克里斯蒂娜",
+      "僵尸",
+      "傲娇"
+    ],
     "allowAmbivalence": true,
     "ambivalenceLabel": {
       "pt": "Constrangimento genuíno e rápido — pega de surpresa por elogios sinceros, desvia com timidez breve ou ironia leve antes de aceitar com calor humano, nunca rispidez fria.",

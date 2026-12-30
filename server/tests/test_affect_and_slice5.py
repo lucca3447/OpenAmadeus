@@ -165,14 +165,16 @@ class TestAffectAndSlice5(unittest.TestCase):
         self.assertIsNotNone(all_mems[m_pos["id"]]["lastAccessedAt"])
         self.assertEqual(all_mems[m_neg["id"]]["accessCount"], 0)
 
-        # Mood-congruence stays strictly bounded and never bypasses noise gate on OOD greetings
-        pos_boost = compute_mood_congruence_boost({"pleasure": 0.8}, "Entusiasmo e alegria")
-        neg_boost = compute_mood_congruence_boost({"pleasure": 0.8}, "Tristeza e angústia")
-        self.assertGreater(pos_boost, 0.0)
-        self.assertLessEqual(pos_boost, MOOD_CONGRUENCE_MAX_BOOST)
-        self.assertEqual(neg_boost, 0.0)
+        # Mood-congruence noise is decoupled from RRF retrieval (affective salience lives in Reconsider v2)
+        res_neutral = self.store.search_memories("artigo redes neurais Dr Pepper", affect_state={"pleasure": 0.0})
+        res_happy = self.store.search_memories("artigo redes neurais Dr Pepper", affect_state={"pleasure": 0.9})
+        self.assertTrue(res_neutral and res_happy)
+        self.assertEqual(res_neutral[0]["rrfScore"], res_happy[0]["rrfScore"])
 
-        ood = self.store.search_memories("oi tudo bem?", affect_state={"pleasure": 0.9})
+        from app.services.llm.reconsider_gate import evaluate_reconsider_gate
+
+        ood_raw = self.store.search_memories("oi tudo bem?", affect_state={"pleasure": 0.9})
+        ood = evaluate_reconsider_gate(ood_raw, query="oi tudo bem?", persona_id="amadeus_kurisu")
         self.assertEqual(ood, [])
 
     def test_04_cognitive_worker_consolidation_boosts_rapport(self):

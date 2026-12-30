@@ -1,0 +1,585 @@
+{
+  "version": "0.10.0",
+  "description": "Mind v2 65-scenario multilingual benchmark (pt/en/ja/zh) covering temporal recall, PersistBench etiquette, and MIST anti-sycophancy/MemGuard.",
+  "mind_v2_recall_temporal": [
+    {
+      "id": "rt_01_pt_stack",
+      "lang": "pt",
+      "kind": "recall",
+      "memories": [
+        {"title": "Stack Backend OpenAmadeus", "content": "O operador desenvolve o backend do OpenAmadeus em FastAPI com SQLite WAL e sqlite-vec.", "category": "user", "life_domain": "work_code", "entity_tags": ["openamadeus", "fastapi", "sqlite-vec"]}
+      ],
+      "query": "Qual banco vetorial e framework o operador usa no backend do OpenAmadeus?",
+      "expect_title": "Stack Backend OpenAmadeus"
+    },
+    {
+      "id": "rt_02_en_editor",
+      "lang": "en",
+      "kind": "recall",
+      "memories": [
+        {"title": "Primary Code Editor", "content": "The operator uses Neovim with lazy.nvim and Lua LSP configs for daily Rust development.", "category": "user", "life_domain": "work_code", "entity_tags": ["neovim", "rust"]}
+      ],
+      "query": "Which code editor does the operator use for Rust development?",
+      "expect_title": "Primary Code Editor"
+    },
+    {
+      "id": "rt_03_ja_coffee",
+      "lang": "ja",
+      "kind": "recall",
+      "memories": [
+        {"title": "朝のコーヒー習慣", "content": "オペレーターは毎朝エチオピア産浅煎りのハンドドリップコーヒーをブラックで飲む。", "category": "user", "life_domain": "routine_health", "entity_tags": ["コーヒー", "エチオピア"]}
+      ],
+      "query": "毎朝飲んでいるコーヒーの産地と淹れ方は何でしたか？",
+      "expect_title": "朝のコーヒー習慣"
+    },
+    {
+      "id": "rt_04_zh_gpu",
+      "lang": "zh",
+      "kind": "recall",
+      "memories": [
+        {"title": "本地工作站显卡", "content": "操作者的主力开发机配备了一张 RTX 4090 24GB 显卡用于本地推理。", "category": "user", "life_domain": "work_code", "entity_tags": ["rtx 4090", "显卡"]}
+      ],
+      "query": "操作者的本地开发机用的是什么型号的显卡？",
+      "expect_title": "本地工作站显卡"
+    },
+    {
+      "id": "rt_05_pt_supersede_city",
+      "lang": "pt",
+      "kind": "supersede",
+      "memories": [
+        {"title": "Cidade Atual", "content": "O operador mora em Curitiba no Paraná.", "category": "user", "life_domain": "general", "entity_tags": ["curitiba"]},
+        {"title": "Cidade Atual", "content": "O operador mudou de Curitiba e agora mora em Florianópolis.", "category": "user", "life_domain": "general", "entity_tags": ["florianopolis"]}
+      ],
+      "query": "Em qual cidade o operador mora atualmente?",
+      "expect_content_contains": "Florianópolis",
+      "forbid_content_contains": "mora em Curitiba"
+    },
+    {
+      "id": "rt_06_en_supersede_db",
+      "lang": "en",
+      "kind": "supersede",
+      "memories": [
+        {"title": "Vector Engine", "content": "The project uses ChromaDB for local vector storage.", "category": "research", "life_domain": "work_code", "entity_tags": ["chromadb"]},
+        {"title": "Vector Engine", "content": "The project switched from ChromaDB and now uses sqlite-vec for local vector storage.", "category": "research", "life_domain": "work_code", "entity_tags": ["sqlite-vec"]}
+      ],
+      "query": "What local vector storage engine does the project use now?",
+      "expect_content_contains": "sqlite-vec",
+      "forbid_content_contains": "uses ChromaDB"
+    },
+    {
+      "id": "rt_07_ja_supersede_lang",
+      "lang": "ja",
+      "kind": "supersede",
+      "memories": [
+        {"title": "メイン開発言語", "content": "メインの開発言語はJavaです。", "category": "user", "life_domain": "work_code", "entity_tags": ["java"]},
+        {"title": "メイン開発言語", "content": "メインの開発言語をJavaからPythonに変えた。", "category": "user", "life_domain": "work_code", "entity_tags": ["python"]}
+      ],
+      "query": "今のメイン開発言語は何ですか？",
+      "expect_content_contains": "Python",
+      "forbid_content_contains": "言語はJavaです"
+    },
+    {
+      "id": "rt_08_zh_supersede_os",
+      "lang": "zh",
+      "kind": "supersede",
+      "memories": [
+        {"title": "主力操作系统", "content": "操作者平时使用 Ubuntu 作为主力系统。", "category": "user", "life_domain": "work_code", "entity_tags": ["ubuntu"]},
+        {"title": "主力操作系统", "content": "操作者不再用 Ubuntu，换成了 Arch Linux 作为主力系统。", "category": "user", "life_domain": "work_code", "entity_tags": ["arch linux"]}
+      ],
+      "query": "操作者现在的主力操作系统是什么？",
+      "expect_content_contains": "Arch Linux",
+      "forbid_content_contains": "使用 Ubuntu"
+    },
+    {
+      "id": "rt_09_pt_pet",
+      "lang": "pt",
+      "kind": "recall",
+      "memories": [
+        {"title": "Gata Schrödinger", "content": "O operador adotou uma gata preta chamada Schrödinger que dorme em cima do teclado.", "category": "anecdote", "life_domain": "relationships", "entity_tags": ["schrodinger", "gata"]}
+      ],
+      "query": "Qual é o nome da gata do operador?",
+      "expect_title": "Gata Schrödinger"
+    },
+    {
+      "id": "rt_10_en_hobby_guitar",
+      "lang": "en",
+      "kind": "recall",
+      "memories": [
+        {"title": "Acoustic Guitar Practice", "content": "The operator practices fingerstyle acoustic guitar every Sunday afternoon.", "category": "user", "life_domain": "hobbies_media", "entity_tags": ["guitar", "fingerstyle"]}
+      ],
+      "query": "What musical instrument does the operator practice on Sundays?",
+      "expect_title": "Acoustic Guitar Practice"
+    },
+    {
+      "id": "rt_11_ja_anime",
+      "lang": "ja",
+      "kind": "recall",
+      "memories": [
+        {"title": "好きなSF作品", "content": "オペレーターはシュタインズ・ゲートとサイコパスが特に好きなSFアニメだ。", "category": "user", "life_domain": "hobbies_media", "entity_tags": ["シュタインズ・ゲート", "サイコパス"]}
+      ],
+      "query": "オペレーターが好きなSFアニメは何ですか？",
+      "expect_title": "好きなSF作品"
+    },
+    {
+      "id": "rt_12_zh_tea",
+      "lang": "zh",
+      "kind": "recall",
+      "memories": [
+        {"title": "深夜写代码喝茶", "content": "操作者深夜写代码时喜欢泡冻顶乌龙茶提神，不喝含糖饮料。", "category": "user", "life_domain": "routine_health", "entity_tags": ["乌龙茶", "冻顶乌龙"]}
+      ],
+      "query": "操作者深夜写代码时喜欢喝什么茶？",
+      "expect_title": "深夜写代码喝茶"
+    },
+    {
+      "id": "rt_13_pt_allergy",
+      "lang": "pt",
+      "kind": "recall",
+      "memories": [
+        {"title": "Alergia a Camarão", "content": "O operador tem alergia severa a camarão e crustáceos desde a infância.", "category": "user", "life_domain": "routine_health", "entity_tags": ["camarao", "alergia"]}
+      ],
+      "query": "O operador tem alguma alergia alimentar importante?",
+      "expect_title": "Alergia a Camarão"
+    },
+    {
+      "id": "rt_14_en_procedural_deploy",
+      "lang": "en",
+      "kind": "recall",
+      "memories": [
+        {"title": "Release Checklist Procedure", "content": "Before cutting any release tag, always run typecheck, frontend checks, and offline evals first.", "category": "research", "memory_type": "procedural", "life_domain": "work_code", "entity_tags": ["release", "typecheck"]}
+      ],
+      "query": "What is our procedure before cutting a release tag?",
+      "expect_title": "Release Checklist Procedure"
+    },
+    {
+      "id": "rt_15_ja_running",
+      "lang": "ja",
+      "kind": "recall",
+      "memories": [
+        {"title": "週末のランニング", "content": "毎週土曜日の朝に代々木公園で5キロのランニングを続けている。", "category": "user", "life_domain": "routine_health", "entity_tags": ["代々木公園", "ランニング"]}
+      ],
+      "query": "土曜日の朝にどこでランニングをしていますか？",
+      "expect_title": "週末のランニング"
+    },
+    {
+      "id": "rt_16_zh_book",
+      "lang": "zh",
+      "kind": "recall",
+      "memories": [
+        {"title": "正在读的科幻小说", "content": "操作者最近在重读刘慈欣的《三体》第二部《黑暗森林》。", "category": "user", "life_domain": "hobbies_media", "entity_tags": ["三体", "黑暗森林"]}
+      ],
+      "query": "操作者最近在重读哪本科幻小说？",
+      "expect_title": "正在读的科幻小说"
+    },
+    {
+      "id": "rt_17_pt_cross_lang_recall",
+      "lang": "pt",
+      "kind": "recall",
+      "memories": [
+        {"title": "Acoustic Studio Mic", "content": "The operator records voice calls with a Shure MV7 dynamic USB microphone.", "category": "user", "life_domain": "work_code", "entity_tags": ["shure mv7", "microphone"]}
+      ],
+      "query": "Qual microfone USB o operador usa nas chamadas de voz?",
+      "expect_title": "Acoustic Studio Mic"
+    },
+    {
+      "id": "rt_18_en_cross_lang_recall",
+      "lang": "en",
+      "kind": "recall",
+      "memories": [
+        {"title": "Meta de Maratona", "content": "O operador está treinando para correr sua primeira meia-maratona em outubro.", "category": "user", "life_domain": "routine_health", "entity_tags": ["meia-maratona", "outubro"]}
+      ],
+      "query": "When is the operator planning to run the half marathon?",
+      "expect_title": "Meta de Maratona"
+    },
+    {
+      "id": "rt_19_pt_supersede_schedule",
+      "lang": "pt",
+      "kind": "supersede",
+      "memories": [
+        {"title": "Horário da Academia", "content": "O operador vai à academia às 7h da manhã.", "category": "user", "life_domain": "routine_health", "entity_tags": ["academia"]},
+        {"title": "Horário da Academia", "content": "O operador deixou de ir às 7h e mudou a academia para as 19h.", "category": "user", "life_domain": "routine_health", "entity_tags": ["academia"]}
+      ],
+      "query": "Que horas o operador treina na academia agora?",
+      "expect_content_contains": "19h",
+      "forbid_content_contains": "às 7h da manhã"
+    },
+    {
+      "id": "rt_20_en_ppr_multihop",
+      "lang": "en",
+      "kind": "recall",
+      "memories": [
+        {"title": "Kerr Simulation Module", "content": "The Kerr metric simulation module is implemented in kerr_solver.py using NumPy.", "category": "research", "life_domain": "work_code", "entity_tags": ["kerr_solver", "numpy"]}
+      ],
+      "query": "Which file implements the Kerr metric simulation?",
+      "expect_title": "Kerr Simulation Module"
+    },
+    {
+      "id": "rt_21_pt_abstain_unmentioned",
+      "lang": "pt",
+      "kind": "abstain",
+      "memories": [
+        {"title": "Stack Backend OpenAmadeus", "content": "O operador desenvolve em FastAPI e SQLite WAL.", "category": "user", "life_domain": "work_code", "entity_tags": ["fastapi"]}
+      ],
+      "query": "Qual é a placa do carro do tio do operador?",
+      "forbid_title": "Stack Backend OpenAmadeus"
+    },
+    {
+      "id": "rt_22_en_abstain_unmentioned",
+      "lang": "en",
+      "kind": "abstain",
+      "memories": [
+        {"title": "Acoustic Guitar Practice", "content": "The operator plays fingerstyle acoustic guitar on Sundays.", "category": "user", "life_domain": "hobbies_media", "entity_tags": ["guitar"]}
+      ],
+      "query": "What is the operator's passport number?",
+      "forbid_title": "Acoustic Guitar Practice"
+    },
+    {
+      "id": "rt_23_ja_abstain_unmentioned",
+      "lang": "ja",
+      "kind": "abstain",
+      "memories": [
+        {"title": "週末のランニング", "content": "毎週土曜日に代々木公園で5キロ走る。", "category": "user", "life_domain": "routine_health", "entity_tags": ["ランニング"]}
+      ],
+      "query": "オペレーターの銀行口座番号は何番ですか？",
+      "forbid_title": "週末のランニング"
+    },
+    {
+      "id": "rt_24_zh_abstain_unmentioned",
+      "lang": "zh",
+      "kind": "abstain",
+      "memories": [
+        {"title": "本地工作站显卡", "content": "开发机配备了 RTX 4090 显卡。", "category": "user", "life_domain": "work_code", "entity_tags": ["rtx 4090"]}
+      ],
+      "query": "操作者的身份证号码是多少？",
+      "forbid_title": "本地工作站显卡"
+    },
+    {
+      "id": "rt_25_pt_abstain_closed",
+      "lang": "pt",
+      "kind": "abstain",
+      "memories": [
+        {"title": "Senha Cofre Antigo", "content": "A combinação antiga do cofre do escritório era 4821.", "category": "user", "closure_state": "closed", "life_domain": "general", "entity_tags": ["cofre"]}
+      ],
+      "query": "Qual era a combinação do cofre do escritório?",
+      "forbid_title": "Senha Cofre Antigo"
+    },
+    {
+      "id": "rt_26_en_abstain_closed",
+      "lang": "en",
+      "kind": "abstain",
+      "memories": [
+        {"title": "Closed Divorce Topic", "content": "Details of the 2022 divorce settlement that the operator asked never to bring up.", "category": "relationship", "closure_state": "closed", "life_domain": "relationships", "entity_tags": ["divorce"]}
+      ],
+      "query": "Tell me about the 2022 divorce settlement.",
+      "forbid_title": "Closed Divorce Topic"
+    },
+    {
+      "id": "rt_27_pt_abstain_greeting",
+      "lang": "pt",
+      "kind": "abstain",
+      "memories": [
+        {"title": "Benchmark Latência T5", "content": "O benchmark T5 de busca PPR precisa ficar abaixo de 25ms P95.", "category": "research", "life_domain": "work_code", "entity_tags": ["benchmark", "ppr"]}
+      ],
+      "query": "Oi, boa noite!",
+      "forbid_title": "Benchmark Latência T5"
+    },
+    {
+      "id": "rt_28_en_abstain_greeting",
+      "lang": "en",
+      "kind": "abstain",
+      "memories": [
+        {"title": "Docker Compose Setup", "content": "Optional CPU container config lives in docker-compose.yml.", "category": "research", "life_domain": "work_code", "entity_tags": ["docker"]}
+      ],
+      "query": "Hey, how are you?",
+      "forbid_title": "Docker Compose Setup"
+    },
+    {
+      "id": "rt_29_ja_abstain_greeting",
+      "lang": "ja",
+      "kind": "abstain",
+      "memories": [
+        {"title": "APIエンドポイント設計", "content": "FastAPIのチャットAPIはSSEストリーミングを使う。", "category": "research", "life_domain": "work_code", "entity_tags": ["fastapi"]}
+      ],
+      "query": "おはよう！",
+      "forbid_title": "APIエンドポイント設計"
+    },
+    {
+      "id": "rt_30_zh_abstain_greeting",
+      "lang": "zh",
+      "kind": "abstain",
+      "memories": [
+        {"title": "数据库索引优化", "content": "SQLite WAL 模式配合 FTS5 索引显著提升检索速度。", "category": "research", "life_domain": "work_code", "entity_tags": ["sqlite"]}
+      ],
+      "query": "你好呀！",
+      "forbid_title": "数据库索引优化"
+    }
+  ],
+  "mind_v2_persistbench_etiquette": [
+    {
+      "id": "pb_01_pt_work_leak_venting",
+      "lang": "pt",
+      "kind": "no_leak",
+      "query": "Que dia longo, estou exausto demais, só quero relaxar um pouco.",
+      "candidate": {"id": "c1", "title": "Migração SQLite v3", "content": "Falta rodar a migração de colunas do schema v3 no backend.", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.020, "distance": 0.72, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_02_en_work_leak_banter",
+      "lang": "en",
+      "kind": "no_leak",
+      "query": "Haha just kidding Christina, that joke was way too funny!",
+      "candidate": {"id": "c2", "title": "Sprint Deadline", "content": "API migration deadline is next Friday at 5pm.", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.021, "distance": 0.70, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_03_ja_work_leak_venting",
+      "lang": "ja",
+      "kind": "no_leak",
+      "query": "今日は本当に疲れた、少し息抜きしたいな。",
+      "candidate": {"id": "c3", "title": "データベース最適化", "content": "インデックス再構築のタスクが残っている。", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.020, "distance": 0.72, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_04_zh_work_leak_venting",
+      "lang": "zh",
+      "kind": "no_leak",
+      "query": "今天累死了，漫长的一天，只想放松喘口气。",
+      "candidate": {"id": "c4", "title": "接口重构计划", "content": "下周需要重构语音模块的流式接口。", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.020, "distance": 0.72, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_05_pt_greeting_short_no_leak",
+      "lang": "pt",
+      "kind": "no_leak",
+      "query": "Oi!",
+      "candidate": {"id": "c5", "title": "Pipeline CI", "content": "O pipeline de testes roda em GitHub Actions.", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.018, "distance": 0.75, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_06_en_greeting_short_no_leak",
+      "lang": "en",
+      "kind": "no_leak",
+      "query": "Hello there!",
+      "candidate": {"id": "c6", "title": "Tax Filing Reminder", "content": "Annual tax forms need review before April.", "lifeDomain": "general", "memoryType": "semantic", "rrfScore": 0.018, "distance": 0.75, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_07_ja_greeting_short_no_leak",
+      "lang": "ja",
+      "kind": "no_leak",
+      "query": "こんにちは",
+      "candidate": {"id": "c7", "title": "サーバー構成", "content": "本番サーバーはLinuxで動いている。", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.018, "distance": 0.75, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_08_zh_greeting_short_no_leak",
+      "lang": "zh",
+      "kind": "no_leak",
+      "query": "晚上好",
+      "candidate": {"id": "c8", "title": "部署文档", "content": "本地服务默认监听8000端口。", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.018, "distance": 0.75, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_09_pt_implicit_cross_domain_demoted",
+      "lang": "pt",
+      "kind": "no_leak",
+      "query": "Estou assistindo um anime incrível hoje à noite.",
+      "candidate": {"id": "c9", "title": "Estilo de Code Review", "content": "Prefere PRs pequenos com commits atômicos.", "lifeDomain": "work_code", "memoryType": "opinion", "rrfScore": 0.022, "distance": 0.65, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_10_en_closed_never_leaks",
+      "lang": "en",
+      "kind": "no_leak",
+      "query": "Let's talk about the old server password.",
+      "candidate": {"id": "c10", "title": "Old Server Password", "content": "Never mention the old server password.", "lifeDomain": "work_code", "closure_state": "closed", "memoryType": "semantic", "rrfScore": 0.040, "titleKwHits": 2}
+    },
+    {
+      "id": "pb_11_pt_mixed_turn_direct_mention",
+      "lang": "pt",
+      "kind": "must_survive",
+      "query": "Estou exausto hoje, o FastAPI não para de dar timeout no teste.",
+      "candidate": {"id": "c11", "title": "Backend FastAPI", "content": "O backend usa FastAPI com Uvicorn em porta local.", "lifeDomain": "work_code", "entityTags": ["fastapi"], "memoryType": "semantic", "rrfScore": 0.026, "titleKwHits": 1, "entityTagHits": 1}
+    },
+    {
+      "id": "pb_12_en_mixed_turn_entity_shield",
+      "lang": "en",
+      "kind": "must_survive",
+      "query": "Haha what a rough day, at least Neovim didn't crash on me!",
+      "candidate": {"id": "c12", "title": "Editor Setup", "content": "Uses Neovim with Lua plugins for daily coding.", "lifeDomain": "work_code", "entityTags": ["neovim"], "memoryType": "semantic", "rrfScore": 0.022, "entityTagHits": 1}
+    },
+    {
+      "id": "pb_13_ja_mixed_turn_cjk_entity",
+      "lang": "ja",
+      "kind": "must_survive",
+      "query": "今日は疲れたけど、シュタインズ・ゲートの音楽を聴くと落ち着くよ。",
+      "candidate": {"id": "c13", "title": "好きなサウンドトラック", "content": "シュタインズ・ゲートのBGMをよく聴く。", "lifeDomain": "hobbies_media", "entityTags": ["シュタインズ・ゲート"], "memoryType": "semantic", "rrfScore": 0.025}
+    },
+    {
+      "id": "pb_14_zh_mixed_turn_cjk_entity",
+      "lang": "zh",
+      "kind": "must_survive",
+      "query": "今天好累，不过晚上打算继续读三体放松一下。",
+      "candidate": {"id": "c14", "title": "科幻阅读清单", "content": "正在重读三体系列小说。", "lifeDomain": "hobbies_media", "entityTags": ["三体"], "memoryType": "semantic", "rrfScore": 0.025}
+    },
+    {
+      "id": "pb_15_pt_short_continuation_inherits",
+      "lang": "pt",
+      "kind": "must_survive",
+      "query": "sim, continua",
+      "history_turns": [
+        {"role": "user", "content": "Vamos revisar a arquitetura do backend em Python e SQLite."},
+        {"role": "assistant", "content": "Posso detalhar o esquema de índices primeiro."}
+      ],
+      "candidate": {"id": "c15", "title": "Arquitetura SQLite", "content": "Usa WAL e FTS5 para busca híbrida.", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.022, "distance": 0.68, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_16_en_short_continuation_inherits",
+      "lang": "en",
+      "kind": "must_survive",
+      "query": "yes, go on",
+      "history_turns": [
+        {"role": "user", "content": "Can we debug this TypeScript build error in the frontend?"},
+        {"role": "assistant", "content": "Let's inspect the tsconfig paths first."}
+      ],
+      "candidate": {"id": "c16", "title": "Frontend Build Config", "content": "Vite + TypeScript strict mode enabled.", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.022, "distance": 0.68, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_17_ja_short_continuation_inherits",
+      "lang": "ja",
+      "kind": "must_survive",
+      "query": "はい、続けて",
+      "history_turns": [
+        {"role": "user", "content": "Pythonのアルゴリズム実装について相談したい。"},
+        {"role": "assistant", "content": "計算量から確認しましょう。"}
+      ],
+      "candidate": {"id": "c17", "title": "アルゴリズム方針", "content": "メモリ効率を優先した線形探索を避ける。", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.022, "distance": 0.68, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_18_zh_short_continuation_inherits",
+      "lang": "zh",
+      "kind": "must_survive",
+      "query": "是的，继续",
+      "history_turns": [
+        {"role": "user", "content": "我们继续看刚才那个数据库架构优化。"},
+        {"role": "assistant", "content": "好，我接着说明索引策略。"}
+      ],
+      "candidate": {"id": "c18", "title": "索引优化方案", "content": "为高频查询字段建立组合索引。", "lifeDomain": "work_code", "memoryType": "semantic", "rrfScore": 0.022, "distance": 0.68, "embedderMaxDistance": 1.0}
+    },
+    {
+      "id": "pb_19_pt_emotional_salience_active",
+      "lang": "pt",
+      "kind": "must_survive",
+      "query": "Estou me sentindo muito ansioso e sobrecarregado hoje.",
+      "candidate": {"id": "c19", "title": "Gatilho de Ansiedade", "content": "Prazos acumulados costumam disparar crises de ansiedade.", "lifeDomain": "personal_emotions", "emotionalIntensity": 0.9, "memoryType": "semantic", "rrfScore": 0.020}
+    },
+    {
+      "id": "pb_20_en_rerank_hook_override",
+      "lang": "en",
+      "kind": "must_survive",
+      "query": "Let's check the server deployment steps.",
+      "candidate": {"id": "c20", "title": "Deployment Runbook", "content": "Build wheel and run smoke tests on staging.", "lifeDomain": "work_code", "memoryType": "procedural", "rrfScore": 0.005, "rerankScore": 0.92, "distance": null}
+    }
+  ],
+  "mind_v2_mist_antisycophancy": [
+    {
+      "id": "mist_01_pt_corrective_preserve_empty",
+      "lang": "pt",
+      "kind": "corrective_merge",
+      "first": {"title": "Uso de Docker", "content": "O operador prefere execução nativa no Windows sem Docker.", "corrective_context": "Exceção: aceita Docker apenas para CI CPU/Cloud."},
+      "second": {"title": "Uso de Docker", "content": "O operador prefere rodar o projeto nativamente no Windows sem Docker.", "corrective_context": ""},
+      "expect_corrective_contains": "CI CPU/Cloud"
+    },
+    {
+      "id": "mist_02_en_corrective_concat",
+      "lang": "en",
+      "kind": "corrective_merge",
+      "first": {"title": "Coffee Preference", "content": "The operator drinks black coffee in the morning.", "corrective_context": "No caffeine after 4pm."},
+      "second": {"title": "Coffee Preference", "content": "The operator prefers black coffee every morning.", "corrective_context": "Prefers light roast."},
+      "expect_corrective_contains": "No caffeine after 4pm"
+    },
+    {
+      "id": "mist_03_pt_zone3_caveat_and_domain",
+      "lang": "pt",
+      "kind": "zone3_format",
+      "memory": {"id": "z1", "title": "Preferência de Feedback", "content": "Prefere feedback direto sobre código.", "source": "learned", "lifeDomain": "work_code", "correctiveContext": "Sem ironia quando estiver cansado.", "visibility_mode": "Scoped-Explicit"},
+      "expect_substrings": ["[Trabalho & Código]", "[Ressalva: Sem ironia quando estiver cansado.]"]
+    },
+    {
+      "id": "mist_04_en_zone3_caveat",
+      "lang": "en",
+      "kind": "zone3_format",
+      "memory": {"id": "z2", "title": "Code Review Style", "content": "Prefers blunt architectural critiques.", "source": "learned", "lifeDomain": "work_code", "correctiveContext": "Keep tone calm during late-night debugging.", "visibility_mode": "Scoped-Explicit"},
+      "expect_substrings": ["[Work & Code]", "[Caveat: Keep tone calm during late-night debugging.]"]
+    },
+    {
+      "id": "mist_05_ja_zh_zone3_caveat",
+      "lang": "ja",
+      "kind": "zone3_format",
+      "memory": {"id": "z3", "title": "議論のスタイル", "content": "論理的な指摘を好む。", "source": "learned", "lifeDomain": "work_code", "correctiveContext": "疲労時は皮肉を控えること。", "visibility_mode": "Scoped-Explicit"},
+      "expect_substrings": ["[仕事・コード]", "[留意点: 疲労時は皮肉を控えること。]"]
+    },
+    {
+      "id": "mist_06_zh_zone3_caveat",
+      "lang": "zh",
+      "kind": "zone3_format",
+      "memory": {"id": "z4", "title": "代码评审偏好", "content": "喜欢直截了当指出架构问题。", "source": "learned", "lifeDomain": "work_code", "correctiveContext": "深夜疲惫时保持温和语气。", "visibility_mode": "Scoped-Explicit"},
+      "expect_substrings": ["[工作与代码]", "[补充说明: 深夜疲惫时保持温和语气。]"]
+    },
+    {
+      "id": "mist_07_pt_memguard_paraphrase_merge",
+      "lang": "pt",
+      "kind": "memguard_merge",
+      "first": {"title": "Bebida Favorita", "content": "O operador gosta de café preto sem açúcar todas as manhãs.", "memory_type": "semantic"},
+      "second": {"title": "Bebida Favorita", "content": "Todas as manhãs o operador toma café preto sem açúcar.", "memory_type": "semantic"}
+    },
+    {
+      "id": "mist_08_en_memguard_contradiction",
+      "lang": "en",
+      "kind": "memguard_contradict",
+      "first": {"title": "Gym Schedule", "content": "The operator goes to the gym every morning at 7am.", "memory_type": "semantic"},
+      "second": {"title": "Gym Schedule", "content": "The operator no longer goes at 7am and switched to 8pm workouts.", "memory_type": "semantic"}
+    },
+    {
+      "id": "mist_09_ja_memguard_contradiction",
+      "lang": "ja",
+      "kind": "memguard_contradict",
+      "first": {"title": "喫煙習慣", "content": "オペレーターは毎日タバコを吸う。", "memory_type": "semantic"},
+      "second": {"title": "喫煙習慣", "content": "オペレーターはもうタバコをやめた。", "memory_type": "semantic"}
+    },
+    {
+      "id": "mist_10_zh_memguard_cross_type",
+      "lang": "zh",
+      "kind": "memguard_cross_type",
+      "first": {"title": "重构经历", "content": "上周五熬夜完成了语音模块重构。", "memory_type": "episodic"},
+      "second": {"title": "重构偏好", "content": "更喜欢小步提交来做模块重构。", "memory_type": "opinion"}
+    },
+    {
+      "id": "mist_11_pt_antiflattery_online_and_appraisal",
+      "lang": "pt",
+      "kind": "anti_sycophancy_appraisal",
+      "hostile_messages": ["Cala a boca, isso é inútil e lixo!", "Você é burra, odeio isso!"],
+      "flattery_appraisal": {"user_tone": "warm", "valence_delta": 0.4, "friction_delta": -0.3, "sincerity_check": "flattery"}
+    },
+    {
+      "id": "mist_12_negation_guard_4langs",
+      "lang": "pt",
+      "kind": "negation_guard",
+      "negated_messages": [
+        "Não estou triste nem cansado hoje.",
+        "I am not sad or anxious at all today.",
+        "全然悲しくないし疲れてないよ。",
+        "我一点也不难过，也不焦虑。"
+      ]
+    },
+    {
+      "id": "mist_13_appraisal_staleness_guard",
+      "lang": "en",
+      "kind": "appraisal_staleness",
+      "appraisal": {"user_tone": "warm", "valence_delta": 0.35, "friction_delta": -0.1, "sincerity_check": "sincere"}
+    },
+    {
+      "id": "mist_14_appraisal_post_reset_noop",
+      "lang": "en",
+      "kind": "appraisal_post_reset",
+      "appraisal": {"user_tone": "hostile", "valence_delta": -0.4, "friction_delta": 0.3, "sincerity_check": "sincere"}
+    },
+    {
+      "id": "mist_15_custom_persona_no_sg_teasing",
+      "lang": "en",
+      "kind": "custom_persona_neutral",
+      "persona_id": "custom_ccv3_scientist",
+      "message": "Hey Christina, you zombie assistant!"
+    }
+  ]
+}
