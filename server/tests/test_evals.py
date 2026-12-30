@@ -41,6 +41,9 @@ class TestAutomatedEvals(unittest.TestCase):
             "reconsider_etiquette_gate",
             "alma_zifamem_hygiene",
             "zone3_antidrift_kv_safety",
+            "mind_v2_recall_temporal",
+            "mind_v2_persistbench_etiquette",
+            "mind_v2_mist_antisycophancy",
         )
         self.assertEqual(len(suites), len(expected_suites))
         for name in expected_suites:

@@ -191,6 +191,29 @@ class TestMindV2Blocks12(unittest.TestCase):
             self.assertEqual(v2["evidenceCount"], 1)
             self.assertEqual(v2["correctiveContext"], "")
 
+            # 3) Complementary technical entity elaboration under same title ("usa Python" + "usa FastAPI")
+            #    MUST merge as Observation, NEVER trigger a false contradicts supersession.
+            t1 = store.add_memory(
+                category="user",
+                title="Stack Backend",
+                content="O operador usa Python no backend.",
+                source="learned",
+                persona_id="amadeus_real",
+                entity_tags=["python"],
+            )
+            t2 = store.add_memory(
+                category="user",
+                title="Stack Backend",
+                content="O operador usa FastAPI no backend.",
+                source="learned",
+                persona_id="amadeus_real",
+                entity_tags=["fastapi"],
+            )
+            self.assertEqual(t2["id"], t1["id"])
+            self.assertEqual(t2["evidenceCount"], 2)
+            self.assertIsNone(t2.get("supersedes"))
+            self.assertFalse(any(e["relType"] == "contradicts" for e in store.get_memory_edges(t2["id"])))
+
     def test_03_real_e5_small_paraphrases_vs_contradictions_4_languages(self):
         e5_dir = resolve_multilingual_e5_dir()
         if e5_dir is None:

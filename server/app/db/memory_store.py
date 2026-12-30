@@ -141,9 +141,9 @@ _POLARITY_NEG_RE = re.compile(
     re.IGNORECASE,
 )
 _TRANSITION_UPDATE_RE = re.compile(
-    r"(?:\b(?:deix(?:ei|ou)\s+de|par(?:ei|ou)\s+de|mud(?:ei|ou)(?:\s+para|-se)?|troc(?:uei|ou)|agora\s+s[óo]|"
-    r"switched\s+(?:from|to)|moved\s+to|no\s+longer|stopped|quit)\b|"
-    r"引っ越した|変えた|切り替えた|やめた|不再|换了|改喝|改用|搬到)",
+    r"(?:\b(?:deix(?:ei|ou)\s+de|par(?:ei|ou)\s+de|mud(?:ei|ou)(?:\s+para|-se)?|troc(?:uei|ou)|migr(?:ei|ou)\s+para|substitu(?:i|iu)|agora\s+s[óo]|"
+    r"switched\s+(?:from|to)|migrated\s+(?:from|to)|moved\s+to|replaced\s+with|no\s+longer|stopped|quit)\b|"
+    r"引っ越した|変えた|切り替えた|やめた|移行した|不再|换了|改喝|改用|搬到|迁移到)",
     re.IGNORECASE,
 )
 _NUM_TOKEN_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
@@ -222,9 +222,14 @@ def _extract_mid_proper_entities(text: str) -> set[str]:
     return ents
 
 
+_EXCLUSIVE_SLOT_RE = re.compile(
+    r"(?:\b(?:mora\s+em|vive\s+em|nasceu\s+em|trabalha\s+n[ao]|lives\s+in|born\s+in|works\s+at)\b|に住んで|住在)",
+    re.IGNORECASE,
+)
+
+
 def _has_contradiction_signal(old_content: str, new_content: str, *, same_title: bool = False) -> bool:
     """Deterministic 4-language guard distinguishing contradictions from Observations paraphrases."""
-    _ = same_title
     old_neg = bool(_POLARITY_NEG_RE.search(old_content or ""))
     new_neg = bool(_POLARITY_NEG_RE.search(new_content or ""))
     if old_neg != new_neg:
@@ -232,15 +237,17 @@ def _has_contradiction_signal(old_content: str, new_content: str, *, same_title:
     if _TRANSITION_UPDATE_RE.search(new_content or "") and not _TRANSITION_UPDATE_RE.search(old_content or ""):
         return True
 
-    # Only supersede when BOTH old and new contain mutually conflicting values/entities (never on pure elaboration).
+    # Only supersede when BOTH old and new contain mutually conflicting numeric values
+    # or disjoint proper entities inside an exclusive single-value slot (never complementary tech stacks like Python + FastAPI).
     old_nums = set(_NUM_TOKEN_RE.findall(old_content or ""))
     new_nums = set(_NUM_TOKEN_RE.findall(new_content or ""))
     if old_nums and new_nums and (old_nums - new_nums) and (new_nums - old_nums):
         return True
-    old_ents = _extract_mid_proper_entities(old_content or "")
-    new_ents = _extract_mid_proper_entities(new_content or "")
-    if old_ents and new_ents and (old_ents - new_ents) and (new_ents - old_ents):
-        return True
+    if _EXCLUSIVE_SLOT_RE.search(old_content or "") and _EXCLUSIVE_SLOT_RE.search(new_content or ""):
+        old_ents = _extract_mid_proper_entities(old_content or "")
+        new_ents = _extract_mid_proper_entities(new_content or "")
+        if old_ents and new_ents and (old_ents - new_ents) and (new_ents - old_ents):
+            return True
     return False
 
 
