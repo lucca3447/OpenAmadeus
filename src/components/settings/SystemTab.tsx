@@ -32,6 +32,7 @@ import {
   BackendService,
   type SetupStatusSnapshot,
 } from '../../services/backendService';
+import { CORE_BLOCK_KEYS } from '../memory/CoreMemoryTab';
 import {
   formatDoctorCheckDetail,
   formatDoctorCheckLabel,
@@ -1216,7 +1217,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
               <div className="flex flex-wrap gap-x-3 gap-y-1 text-zinc-300">
                 <span>{t.systemSec.cognitiveQueueLabel}: <strong className="text-amber-300">{backendMetrics.cognitive.queue_depth}</strong></span>
                 <span>{t.systemSec.cognitiveJobsLabel}: <strong className="text-emerald-300">{backendMetrics.cognitive.jobs_completed}</strong>/<strong className="text-rose-300">{backendMetrics.cognitive.jobs_failed}</strong></span>
-                <span>{t.systemSec.cognitiveCoreBlocksLabel}: <strong className="text-orange-300">{backendMetrics.cognitive.core_memory_blocks}/4</strong></span>
+                <span>{t.systemSec.cognitiveCoreBlocksLabel}: <strong className="text-orange-300">{backendMetrics.cognitive.core_memory_blocks}/{CORE_BLOCK_KEYS.length}</strong></span>
               </div>
             </div>
           )}

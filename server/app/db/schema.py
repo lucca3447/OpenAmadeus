@@ -109,7 +109,11 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             keywords TEXT DEFAULT '',
             memory_type TEXT NOT NULL DEFAULT 'semantic',
             closure_state TEXT NOT NULL DEFAULT 'open',
-            emotional_intensity REAL NOT NULL DEFAULT 0.0
+            emotional_intensity REAL NOT NULL DEFAULT 0.0,
+            life_domain TEXT NOT NULL DEFAULT 'general',
+            entity_tags TEXT NOT NULL DEFAULT '',
+            evidence_count INTEGER NOT NULL DEFAULT 1,
+            corrective_context TEXT NOT NULL DEFAULT ''
         )
     """)
     cursor.execute("PRAGMA table_info(memories)")
@@ -127,6 +131,10 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         ("memory_type", "TEXT NOT NULL DEFAULT 'semantic'"),
         ("closure_state", "TEXT NOT NULL DEFAULT 'open'"),
         ("emotional_intensity", "REAL NOT NULL DEFAULT 0.0"),
+        ("life_domain", "TEXT NOT NULL DEFAULT 'general'"),
+        ("entity_tags", "TEXT NOT NULL DEFAULT ''"),
+        ("evidence_count", "INTEGER NOT NULL DEFAULT 1"),
+        ("corrective_context", "TEXT NOT NULL DEFAULT ''"),
     ):
         if col_name not in mem_cols:
             cursor.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_ddl}")
@@ -170,6 +178,16 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
                 ELSE closure_state
             END,
             emotional_intensity = COALESCE(emotional_intensity, 0.0),
+            life_domain = CASE
+                WHEN life_domain IS NULL OR TRIM(life_domain) = '' THEN 'general'
+                ELSE life_domain
+            END,
+            entity_tags = COALESCE(entity_tags, ''),
+            evidence_count = CASE
+                WHEN evidence_count IS NULL OR evidence_count < 1 THEN 1
+                ELSE evidence_count
+            END,
+            corrective_context = COALESCE(corrective_context, ''),
             persona_id = CASE
                 WHEN persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu' THEN 'amadeus_kurisu'
                 ELSE persona_id
@@ -178,6 +196,10 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
            OR memory_type IS NULL OR TRIM(memory_type) = ''
            OR closure_state IS NULL OR TRIM(closure_state) = ''
            OR emotional_intensity IS NULL
+           OR life_domain IS NULL OR TRIM(life_domain) = ''
+           OR entity_tags IS NULL
+           OR evidence_count IS NULL OR evidence_count < 1
+           OR corrective_context IS NULL
            OR persona_id IS NULL OR TRIM(persona_id) = '' OR persona_id = 'kurisu'
         """
     )
@@ -198,6 +220,9 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memory_edges_dst ON memory_edges(dst_id)")
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_memories_type_closure ON memories(persona_id, memory_type, closure_state, valid_to)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_domain ON memories(persona_id, life_domain, valid_to)"
     )
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_active ON memories(source, valid_to)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_persona_active ON memories(persona_id, source, valid_to)")

@@ -310,6 +310,7 @@ export const JA_UI_TEXT = {
         current_threads: 'このペルソナとの話題',
         open_curiosities: '次に聞いてみたいこと',
         last_reflection: '直近の振り返り（日記）',
+        user_mental_model: 'オペレーターの心のモデル (ToM)',
       },
     },
     beliefsSec: {

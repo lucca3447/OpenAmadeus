@@ -156,9 +156,43 @@ EMBEDDING_DIM: int = 384
 DEFAULT_EMBEDDING_MODEL_ID: str = "all-minilm-l6-v2"
 MULTILINGUAL_E5_MODEL_ID: str = "multilingual-e5-small-int8"
 FTS_TRIGRAM_SCHEMA_VERSION: str = "1"
-MEMORY_GRAPH_SCHEMA_VERSION: str = "2"
+MEMORY_GRAPH_SCHEMA_VERSION: str = "3"
 VALID_MEMORY_TYPES: Tuple[str, ...] = ("semantic", "episodic", "procedural", "opinion")
 VALID_CLOSURE_STATES: Tuple[str, ...] = ("open", "closed", "sensitive_ask_first")
+VALID_LIFE_DOMAINS: Tuple[str, ...] = (
+    "work_code",
+    "personal_emotions",
+    "hobbies_media",
+    "relationships",
+    "routine_health",
+    "general",
+)
+MAX_ENTITY_TAGS_PER_MEMORY: int = 6
+MAX_CORRECTIVE_CONTEXT_CHARS: int = 160
+ENTITY_TAG_STOPWORDS: frozenset = frozenset({
+    "user",
+    "operator",
+    "operador",
+    "usuario",
+    "assistant",
+    "persona",
+    "general",
+    "geral",
+    "life",
+    "work",
+    "trabalho",
+    "chat",
+    "conversation",
+    "conversa",
+    "memory",
+    "memoria",
+    "fact",
+    "fato",
+    "ユーザー",
+    "オペレーター",
+    "用户",
+    "操作者",
+})
 VALID_EDGE_REL_TYPES: Tuple[str, ...] = (
     "supports",
     "contradicts",
@@ -304,6 +338,7 @@ PERSONA_MEMORY_BLOCK_KEYS: Tuple[str, ...] = (
     "current_threads",
     "open_curiosities",
     "last_reflection",
+    "user_mental_model",
 )
 CORE_MEMORY_MAX_BLOCK_CHARS: int = 400
 COGNITIVE_QUEUE_MAXSIZE: int = 32

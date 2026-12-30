@@ -969,6 +969,7 @@ def build_system_prompt(
     disable_tools: bool = False,
     screen_context: Optional[Dict[str, Any]] = None,
     now_utc: Optional[datetime] = None,
+    core_memory_block_override: Optional[str] = None,
 ) -> str:
     """
     Zone 1 (Frozen KV-Cache Prefix): persona XML (with <visual_awareness_contract>), language profile/anchor,
@@ -981,10 +982,13 @@ def build_system_prompt(
     enable_subtext = bool(getattr(req, "enableSubtext", False)) and not silent_no_comment
     persona_id = resolve_persona_id(getattr(req, "personaId", None) or persona.get("id"))
 
-    try:
-        core_memory_block = mem_store.format_core_memory_block(lang_code, persona_id=persona_id)
-    except TypeError:
-        core_memory_block = mem_store.format_core_memory_block(lang_code)
+    if core_memory_block_override is not None:
+        core_memory_block = core_memory_block_override
+    else:
+        try:
+            core_memory_block = mem_store.format_core_memory_block(lang_code, persona_id=persona_id)
+        except TypeError:
+            core_memory_block = mem_store.format_core_memory_block(lang_code)
 
     static_blocks: List[str] = []
     lang_profiles = persona.get("languageProfiles") or {}
@@ -1117,6 +1121,7 @@ def build_zone3_tail(
     screen_context: Optional[Dict[str, Any]] = None,
     now_utc: Optional[datetime] = None,
     prefetched_exemplars: Optional[List[Dict[str, str]]] = None,
+    core_memory_delta_block: Optional[str] = None,
 ) -> str:
     """Zone 3 (Per-Turn Tail Injection): dynamic RAG, exemplars, clock, PAD/Rapport, and <live_perception> wrapped in <turn_context>."""
     lang_code = (getattr(req, "lang", None) or "pt").strip().lower()[:2]
@@ -1168,6 +1173,9 @@ def build_zone3_tail(
     )
     if vision_block:
         dynamic_blocks.append(vision_block)
+
+    if core_memory_delta_block:
+        dynamic_blocks.append(core_memory_delta_block)
 
     explicit_persona = [
         m for m in persona_memories if (m.get("visibility_mode") or "Scoped-Explicit") == "Scoped-Explicit"

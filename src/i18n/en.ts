@@ -310,6 +310,7 @@ export const EN_UI_TEXT = {
         current_threads: 'Active Persona Threads',
         open_curiosities: 'Open Curiosities',
         last_reflection: 'Latest Reflection (Diary)',
+        user_mental_model: 'Operator Mental Model (ToM)',
       },
     },
     beliefsSec: {

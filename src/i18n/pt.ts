@@ -310,6 +310,7 @@ export const PT_UI_TEXT = {
         current_threads: 'Fios Ativos desta Persona',
         open_curiosities: 'Curiosidades Abertas',
         last_reflection: 'Última Reflexão (Diário)',
+        user_mental_model: 'Modelo Mental do Operador (ToM)',
       },
     },
     beliefsSec: {

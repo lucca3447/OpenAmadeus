@@ -310,6 +310,7 @@ export const ZH_UI_TEXT = {
         current_threads: '当前角色线索',
         open_curiosities: '未解好奇',
         last_reflection: '最近一次反思（日记）',
+        user_mental_model: '操作者心智模型 (ToM)',
       },
     },
     beliefsSec: {

@@ -13,6 +13,7 @@ export const PERSONA_DIARY_KEYS = [
   'open_curiosities',
   'relationship_notes',
   'current_threads',
+  'user_mental_model',
 ] as const;
 export type PersonaDiaryKey = (typeof PERSONA_DIARY_KEYS)[number];
 

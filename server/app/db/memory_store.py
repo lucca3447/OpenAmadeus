@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -16,10 +17,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app.core.config import (
     DEFAULT_EMBEDDING_MODEL_ID,
     DEFAULT_PERSONA_ID,
+    ENTITY_TAG_STOPWORDS,
     EXEMPLAR_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE_BY_MODEL,
     FTS_TRIGRAM_SCHEMA_VERSION,
     MAX_CONTRADICTIONS_PER_CYCLE,
+    MAX_CORRECTIVE_CONTEXT_CHARS,
+    MAX_ENTITY_TAGS_PER_MEMORY,
     MEMORY_MAX_DISTANCE,
     MEMORY_MAX_DISTANCE_BY_MODEL,
     SQLITE_PATH,
@@ -28,6 +32,7 @@ from app.core.config import (
     UPSERT_MAX_DISTANCE_BY_MODEL,
     VALID_CLOSURE_STATES,
     VALID_EDGE_REL_TYPES,
+    VALID_LIFE_DOMAINS,
     VALID_MEMORY_TYPES,
 )
 from app.services.persona_service import resolve_persona_id
@@ -125,6 +130,118 @@ def _normalize_edge_rel_type(rel_type: str) -> str:
             f"Invalid rel_type '{rel_type}'. Allowed: {', '.join(VALID_EDGE_REL_TYPES)}."
         )
     return clean
+
+
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_TAG_SPLIT_RE = re.compile(r"[,;\n|]+")
+_POLARITY_NEG_RE = re.compile(
+    r"(?:\b(?:n[ãa]o|nunca|jamais|deix(?:ei|ou)\s+de|par(?:ei|ou)\s+de|n[ãa]o\s+mais|"
+    r"not|never|no\s+longer|stopped|quit|don't|doesn't|didn't|won't|can't|cannot)\b|"
+    r"ない|ません|やめた|不再|没有|没|不是|不喝|不吃|不用|不住|停止)",
+    re.IGNORECASE,
+)
+_TRANSITION_UPDATE_RE = re.compile(
+    r"(?:\b(?:deix(?:ei|ou)\s+de|par(?:ei|ou)\s+de|mud(?:ei|ou)(?:\s+para|-se)?|troc(?:uei|ou)|agora\s+s[óo]|"
+    r"switched\s+(?:from|to)|moved\s+to|no\s+longer|stopped|quit)\b|"
+    r"引っ越した|変えた|切り替えた|やめた|不再|换了|改喝|改用|搬到)",
+    re.IGNORECASE,
+)
+_NUM_TOKEN_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
+_MID_ENTITY_RE = re.compile(r"(?<!^)(?<![.!?:\n]\s)\b([A-ZÀ-ÖØ-Þ][a-zA-ZÀ-ÖØ-öø-ÿ0-9_-]{2,})\b")
+_GENERIC_PROPER_STOP = frozenset({
+    "operador", "operator", "usuario", "user", "amadeus", "kurisu", "assistant",
+    "projeto", "project", "sistema", "system", "linguagem", "language",
+})
+
+
+def _normalize_life_domain(life_domain: Optional[str]) -> str:
+    if life_domain is None or not str(life_domain).strip():
+        return "general"
+    clean = str(life_domain).strip().lower()
+    return clean if clean in VALID_LIFE_DOMAINS else "general"
+
+
+def normalize_entity_tags(raw: Any, max_tags: int = MAX_ENTITY_TAGS_PER_MEMORY) -> List[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = _TAG_SPLIT_RE.split(raw)
+    elif isinstance(raw, (list, tuple, set)):
+        parts = [str(item) for item in raw]
+    else:
+        parts = [str(raw)]
+    out: List[str] = []
+    seen = set()
+    for part in parts:
+        clean = unicodedata.normalize("NFKC", str(part or "")).strip().lower()
+        clean = re.sub(r"[\x00-\x1f\x7f]+", " ", clean)
+        clean = re.sub(r"\s+", " ", clean).strip(" ,.;:!?\"'()[]{}")
+        if not clean or clean in ENTITY_TAG_STOPWORDS:
+            continue
+        has_cjk = bool(_CJK_CHAR_RE.search(clean))
+        if has_cjk:
+            if len(clean) < 2:
+                continue
+        elif len(clean) < 3 or clean.isdigit():
+            continue
+        clean = clean[:40]
+        if clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+            if len(out) >= max_tags:
+                break
+    return out
+
+
+def _serialize_entity_tags(tags: Sequence[str]) -> str:
+    return ",".join(normalize_entity_tags(tags))
+
+
+def _merge_corrective_context(old_ctx: str, new_ctx: str) -> str:
+    old_clean = _sanitize_field(old_ctx, MAX_CORRECTIVE_CONTEXT_CHARS)
+    new_clean = _sanitize_field(new_ctx, MAX_CORRECTIVE_CONTEXT_CHARS)
+    if not new_clean:
+        return old_clean
+    if not old_clean:
+        return new_clean
+    old_norm = _strip_accents(old_clean).lower().strip()
+    new_norm = _strip_accents(new_clean).lower().strip()
+    if new_norm in old_norm:
+        return old_clean
+    if old_norm in new_norm:
+        return new_clean
+    return f"{old_clean}; {new_clean}"[:MAX_CORRECTIVE_CONTEXT_CHARS]
+
+
+def _extract_mid_proper_entities(text: str) -> set[str]:
+    ents: set[str] = set()
+    for m in _MID_ENTITY_RE.finditer(text or ""):
+        tok = _strip_accents(m.group(1)).lower()
+        if tok not in _GENERIC_PROPER_STOP:
+            ents.add(tok)
+    return ents
+
+
+def _has_contradiction_signal(old_content: str, new_content: str, *, same_title: bool = False) -> bool:
+    """Deterministic 4-language guard distinguishing contradictions from Observations paraphrases."""
+    _ = same_title
+    old_neg = bool(_POLARITY_NEG_RE.search(old_content or ""))
+    new_neg = bool(_POLARITY_NEG_RE.search(new_content or ""))
+    if old_neg != new_neg:
+        return True
+    if _TRANSITION_UPDATE_RE.search(new_content or "") and not _TRANSITION_UPDATE_RE.search(old_content or ""):
+        return True
+
+    # Only supersede when BOTH old and new contain mutually conflicting values/entities (never on pure elaboration).
+    old_nums = set(_NUM_TOKEN_RE.findall(old_content or ""))
+    new_nums = set(_NUM_TOKEN_RE.findall(new_content or ""))
+    if old_nums and new_nums and (old_nums - new_nums) and (new_nums - old_nums):
+        return True
+    old_ents = _extract_mid_proper_entities(old_content or "")
+    new_ents = _extract_mid_proper_entities(new_content or "")
+    if old_ents and new_ents and (old_ents - new_ents) and (new_ents - old_ents):
+        return True
+    return False
 
 
 # Backwards-compatible alias for tests/callers importing _PersistentDefaultEF
@@ -979,6 +1096,13 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         mem_type = (row["memory_type"] if "memory_type" in row_keys else None) or "semantic"
         closure = (row["closure_state"] if "closure_state" in row_keys else None) or "open"
         intensity = float(row["emotional_intensity"] or 0.0) if "emotional_intensity" in row_keys else 0.0
+        life_domain = _normalize_life_domain(row["life_domain"] if "life_domain" in row_keys else None)
+        entity_tags = normalize_entity_tags(row["entity_tags"] if "entity_tags" in row_keys else "")
+        evidence_count = max(1, int((row["evidence_count"] if "evidence_count" in row_keys else 1) or 1))
+        corrective_context = _sanitize_field(
+            row["corrective_context"] if "corrective_context" in row_keys else "",
+            MAX_CORRECTIVE_CONTEXT_CHARS,
+        )
         return {
             "id": row["id"],
             "personaId": resolve_persona_id(pid),
@@ -998,6 +1122,10 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             "memoryType": str(mem_type),
             "closureState": str(closure),
             "emotionalIntensity": round(intensity, 4),
+            "lifeDomain": life_domain,
+            "entityTags": entity_tags,
+            "evidenceCount": evidence_count,
+            "correctiveContext": corrective_context,
         }
 
     def add_memory(
@@ -1013,10 +1141,13 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         memory_type: Optional[str] = None,
         closure_state: Optional[str] = None,
         emotional_intensity: Optional[float] = None,
+        life_domain: Optional[str] = None,
+        entity_tags: Optional[Any] = None,
+        corrective_context: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Persists a persona-scoped typed memory or non-destructively supersedes a colliding learned belief
-        of the SAME memory_type (MemGuard) in SQLite (bitemporal chain + FTS5 + sqlite-vec + memory_edges).
+        Persists a persona-scoped typed memory, merges Observations paraphrases (incrementing evidence_count),
+        or non-destructively supersedes a colliding/contradicted learned belief of the SAME memory_type (MemGuard).
         Reuses a single embedding call and atomically bumps memory_graph_revision.
         """
         pid = resolve_persona_id(persona_id)
@@ -1032,6 +1163,11 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         clean_closure = _normalize_closure_state(closure_state, default="open")
         explicit_intensity = emotional_intensity is not None
         clean_intensity = _normalize_emotional_intensity(emotional_intensity, default=0.0)
+        explicit_domain = life_domain is not None and bool(str(life_domain).strip())
+        clean_domain = _normalize_life_domain(life_domain)
+        clean_tags_list = normalize_entity_tags(entity_tags)
+        clean_tags_str = _serialize_entity_tags(clean_tags_list)
+        clean_corrective = _sanitize_field(corrective_context, MAX_CORRECTIVE_CONTEXT_CHARS)
 
         if not clean_title or not clean_content:
             raise ValueError("Memory title and content must not be empty.")
@@ -1079,59 +1215,94 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     except sqlite3.Error:
                         semantic_cand_id = None
 
+                _COLLISION_SELECT = (
+                    "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, "
+                    "COALESCE(keywords, '') AS keywords, COALESCE(memory_type, 'semantic') AS memory_type, "
+                    "COALESCE(closure_state, 'open') AS closure_state, COALESCE(emotional_intensity, 0.0) AS emotional_intensity, "
+                    "COALESCE(life_domain, 'general') AS life_domain, COALESCE(entity_tags, '') AS entity_tags, "
+                    "COALESCE(evidence_count, 1) AS evidence_count, COALESCE(corrective_context, '') AS corrective_context "
+                    "FROM memories "
+                )
                 if clean_source == "learned":
                     cursor.execute(
-                        "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, "
-                        "COALESCE(keywords, '') AS keywords, COALESCE(memory_type, 'semantic') AS memory_type, "
-                        "COALESCE(closure_state, 'open') AS closure_state, COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
-                        "FROM memories WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL "
+                        _COLLISION_SELECT
+                        + "WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL "
                         "AND LOWER(TRIM(title)) = ? AND COALESCE(memory_type, 'semantic') = ? LIMIT 1",
                         (pid, clean_title.lower(), clean_memory_type),
                     )
                     colliding = cursor.fetchone()
                     if colliding is None and semantic_cand_id:
                         colliding = cursor.execute(
-                            "SELECT id, category, title, content, emotional_weight, confidence, valid_from, access_count, "
-                            "COALESCE(keywords, '') AS keywords, COALESCE(memory_type, 'semantic') AS memory_type, "
-                            "COALESCE(closure_state, 'open') AS closure_state, COALESCE(emotional_intensity, 0.0) AS emotional_intensity "
-                            "FROM memories WHERE id = ? AND persona_id = ? AND valid_to IS NULL "
+                            _COLLISION_SELECT
+                            + "WHERE id = ? AND persona_id = ? AND valid_to IS NULL "
                             "AND COALESCE(memory_type, 'semantic') = ? LIMIT 1",
                             (semantic_cand_id, pid, clean_memory_type),
                         ).fetchone()
 
                 if colliding is not None:
                     old_id = colliding["id"]
-                    old_content_norm = _strip_accents(colliding["content"] or "").lower().strip()
+                    old_content = str(colliding["content"] or "")
+                    old_content_norm = _strip_accents(old_content).lower().strip()
                     new_content_norm = _strip_accents(clean_content).lower().strip()
                     old_valid_from = float(colliding["valid_from"] or now)
-                    if old_content_norm == new_content_norm:
+                    same_title = (str(colliding["title"] or "").strip().lower() == clean_title.lower())
+                    is_exact_dup = old_content_norm == new_content_norm
+                    is_observation_merge = is_exact_dup or (
+                        not _has_contradiction_signal(old_content, clean_content, same_title=same_title)
+                    )
+                    if is_observation_merge:
                         mem_id = old_id
                         new_conf = max(float(colliding["confidence"] or 0.0), clean_conf)
                         new_acc = int(colliding["access_count"] or 0) + 1
+                        final_evidence = max(1, int(colliding["evidence_count"] or 1)) + 1
                         merged_kw = clean_keywords or colliding["keywords"] or ""
                         final_closure = clean_closure if explicit_closure else str(colliding["closure_state"] or "open")
-                        final_intensity = (
-                            clean_intensity
-                            if explicit_intensity
-                            else float(colliding["emotional_intensity"] or 0.0)
+                        final_intensity = max(
+                            float(colliding["emotional_intensity"] or 0.0),
+                            clean_intensity if explicit_intensity else 0.0,
                         )
+                        old_domain = _normalize_life_domain(colliding["life_domain"])
+                        final_domain = clean_domain if (explicit_domain and clean_domain != "general") else old_domain
+                        merged_tags = normalize_entity_tags(
+                            [*normalize_entity_tags(colliding["entity_tags"]), *clean_tags_list],
+                            max_tags=MAX_ENTITY_TAGS_PER_MEMORY,
+                        )
+                        final_tags_str = _serialize_entity_tags(merged_tags)
+                        final_corrective = _merge_corrective_context(
+                            str(colliding["corrective_context"] or ""),
+                            clean_corrective,
+                        )
+                        # Preserve richer elaboration without discarding existing detail on shorter paraphrases
+                        if is_exact_dup or (len(clean_content) >= len(old_content) and clean_conf >= float(colliding["confidence"] or 0.0)):
+                            final_content = clean_content
+                            final_title = clean_title
+                        else:
+                            final_content = old_content
+                            final_title = str(colliding["title"] or clean_title)
                         cursor.execute(
                             """
                             UPDATE memories
                             SET category = ?, title = ?, content = ?, emotional_weight = ?, confidence = ?,
                                 access_count = ?, last_accessed_at = ?, keywords = ?,
-                                closure_state = ?, emotional_intensity = ?
+                                closure_state = ?, emotional_intensity = ?,
+                                life_domain = ?, entity_tags = ?, evidence_count = ?, corrective_context = ?
                             WHERE id = ?
                             """,
                             (
-                                clean_category, clean_title, clean_content, clean_emotion, new_conf,
-                                new_acc, now, merged_kw, final_closure, final_intensity, mem_id,
+                                clean_category, final_title, final_content, clean_emotion, new_conf,
+                                new_acc, now, merged_kw, final_closure, final_intensity,
+                                final_domain, final_tags_str, final_evidence, final_corrective, mem_id,
                             ),
                         )
-                        self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, merged_kw)
+                        self._sync_fts_row(conn, mem_id, clean_source, final_title, final_content, merged_kw)
                         valid_from_out = old_valid_from
                         final_conf = new_conf
                         final_acc = new_acc
+                        clean_title = final_title
+                        clean_content = final_content
+                        clean_domain = final_domain
+                        clean_tags_list = merged_tags
+                        clean_corrective = final_corrective
                         reinforced = True
                     else:
                         # Non-destructive bitemporal close of previous version; keep monotonic timestamps in tight loops
@@ -1139,6 +1310,9 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         mem_id = f"mem_{clean_source}_{int(now)}_{os.urandom(3).hex()}"
                         final_closure = clean_closure
                         final_intensity = clean_intensity
+                        final_evidence = 1
+                        final_domain = clean_domain
+                        final_corrective = clean_corrective
                         cursor.execute(
                             "UPDATE memories SET valid_to = ?, superseded_by = ? WHERE id = ?",
                             (now, mem_id, old_id),
@@ -1151,13 +1325,15 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                                 id, category, title, content, emotional_weight, source,
                                 created_at, confidence, valid_from, valid_to, superseded_by,
                                 access_count, last_accessed_at, keywords, persona_id,
-                                memory_type, closure_state, emotional_intensity
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?)
+                                memory_type, closure_state, emotional_intensity,
+                                life_domain, entity_tags, evidence_count, corrective_context
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 mem_id, clean_category, clean_title, clean_content, clean_emotion,
                                 clean_source, now, clean_conf, now, now, clean_keywords, pid,
                                 clean_memory_type, final_closure, final_intensity,
+                                final_domain, clean_tags_str, final_evidence, final_corrective,
                             ),
                         )
                         cursor.execute(
@@ -1179,19 +1355,24 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     mem_id = f"mem_{clean_source}_{int(now)}_{os.urandom(3).hex()}"
                     final_closure = clean_closure
                     final_intensity = clean_intensity
+                    final_evidence = 1
+                    final_domain = clean_domain
+                    final_corrective = clean_corrective
                     cursor.execute(
                         """
                         INSERT INTO memories (
                             id, category, title, content, emotional_weight, source,
                             created_at, confidence, valid_from, valid_to, superseded_by,
                             access_count, last_accessed_at, keywords, persona_id,
-                            memory_type, closure_state, emotional_intensity
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?)
+                            memory_type, closure_state, emotional_intensity,
+                            life_domain, entity_tags, evidence_count, corrective_context
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             mem_id, clean_category, clean_title, clean_content, clean_emotion,
                             clean_source, now, clean_conf, now, now, clean_keywords, pid,
                             clean_memory_type, final_closure, final_intensity,
+                            final_domain, clean_tags_str, final_evidence, final_corrective,
                         ),
                     )
                     self._sync_fts_row(conn, mem_id, clean_source, clean_title, clean_content, clean_keywords)
@@ -1223,12 +1404,69 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             "memoryType": clean_memory_type,
             "closureState": final_closure,
             "emotionalIntensity": round(final_intensity, 4),
+            "lifeDomain": final_domain,
+            "entityTags": clean_tags_list,
+            "evidenceCount": final_evidence,
+            "correctiveContext": final_corrective,
         }
         if superseded_id:
             out["supersedes"] = superseded_id
         if reinforced:
             out["reinforced"] = True
         return out
+
+    def search_active_learned_for_contradiction(
+        self,
+        query: str,
+        *,
+        persona_id: Optional[str] = None,
+        semantic_k: int = 12,
+        recent_k: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """Combines top-N semantically close active learned beliefs + M most recent (deduplicated)."""
+        pid = resolve_persona_id(persona_id)
+        sem_limit = max(0, int(semantic_k))
+        rec_limit = max(0, int(recent_k))
+        seen: set[str] = set()
+        results: List[Dict[str, Any]] = []
+
+        clean_query = (query or "").strip()
+        if clean_query and sem_limit > 0:
+            sem_max_dist = min(1.25, self.get_memory_max_distance() * 1.25)
+            sem_hits = self._query_memory_group(
+                clean_query,
+                is_learned=True,
+                group_limit=sem_limit,
+                max_distance=sem_max_dist,
+                persona_id=pid,
+                query_embedding=self._embed_query(clean_query),
+            )
+            for item in sem_hits:
+                mid = str(item.get("id") or "")
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    results.append(item)
+
+        if rec_limit > 0:
+            with self._conn() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    """
+                    SELECT * FROM memories
+                    WHERE source = 'learned' AND persona_id = ? AND valid_to IS NULL
+                    ORDER BY COALESCE(valid_from, created_at) DESC
+                    LIMIT ?
+                    """,
+                    (pid, rec_limit),
+                ).fetchall()
+            for row in rows:
+                rec = self._memory_row_to_dict(row)
+                mid = str(rec.get("id") or "")
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    results.append(rec)
+
+        return results[: sem_limit + rec_limit]
 
     def add_memory_edge(
         self,

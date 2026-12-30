@@ -219,6 +219,35 @@ def _count_cjk_hits(terms: List[str], haystack: str) -> int:
     return sum(1 for t in terms if t in haystack)
 
 
+def _parse_entity_tags_field(raw: Any) -> List[str]:
+    if not raw:
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [str(t).strip().lower() for t in raw if str(t).strip()]
+    return [t.strip().lower() for t in str(raw).split(",") if t.strip()]
+
+
+def _count_entity_tag_hits(tags: Sequence[str], query: str) -> int:
+    """CJK-safe entity tag hit counter (substring for CJK tags, word-boundary for Latin tags)."""
+    if not tags or not query:
+        return 0
+    q_folded = _strip_accents(query).lower()
+    hits = 0
+    for tag in tags:
+        t = str(tag or "").strip().lower()
+        if not t:
+            continue
+        if _CJK_RUN_RE.search(t):
+            if t in query:
+                hits += 1
+        else:
+            t_folded = _strip_accents(t)
+            pat = rf"\b{re.escape(t_folded)}\b"
+            if re.search(pat, q_folded):
+                hits += 1
+    return hits
+
+
 def _compute_actr_activation(
     confidence: Optional[float],
     valid_from: Optional[float],
@@ -267,12 +296,18 @@ def _attach_contract_fields(
     *,
     ppr_score: float,
     actr_activation: float,
+    actr_boost: float = 0.0,
+    embedder_max_distance: Optional[float] = None,
 ) -> Dict[str, Any]:
     mem_type = str(item.get("memoryType") or item.get("memory_type") or "semantic")
     closure = str(item.get("closureState") or item.get("closure_state") or "open")
     intensity = round(float(item.get("emotionalIntensity", item.get("emotional_intensity", 0.0)) or 0.0), 4)
     valid_from = item.get("validFrom", item.get("valid_from"))
     valid_to = item.get("validTo", item.get("valid_until"))
+    life_domain = str(item.get("lifeDomain") or item.get("life_domain") or "general")
+    entity_tags = _parse_entity_tags_field(item.get("entityTags", item.get("entity_tags", ())))
+    evidence_count = max(1, int(item.get("evidenceCount", item.get("evidence_count", 1)) or 1))
+    corrective_ctx = str(item.get("correctiveContext") or item.get("corrective_context") or "")
 
     item["memoryType"] = mem_type
     item["closureState"] = closure
@@ -280,14 +315,25 @@ def _attach_contract_fields(
     item["validFrom"] = valid_from
     item["validTo"] = valid_to
     item["validUntil"] = valid_to
+    item["lifeDomain"] = life_domain
+    item["entityTags"] = entity_tags
+    item["evidenceCount"] = evidence_count
+    item["correctiveContext"] = corrective_ctx
 
     item["memory_type"] = mem_type
     item["closure_state"] = closure
     item["emotional_intensity"] = intensity
     item["valid_from"] = valid_from
     item["valid_until"] = valid_to
+    item["life_domain"] = life_domain
+    item["entity_tags"] = entity_tags
+    item["evidence_count"] = evidence_count
+    item["corrective_context"] = corrective_ctx
     item["ppr_score"] = round(float(ppr_score), 6)
     item["actr_activation"] = round(float(actr_activation), 4)
+    item["actrBoost"] = round(float(actr_boost), 6)
+    if embedder_max_distance is not None:
+        item["embedderMaxDistance"] = round(float(embedder_max_distance), 4)
     return item
 
 
@@ -325,9 +371,14 @@ class HybridSearchMixin:
                 SELECT knn.memory_id, knn.distance,
                        m.title, m.category, m.content, m.emotional_weight, m.source,
                        m.confidence, m.valid_from, m.valid_to, m.access_count,
+                       COALESCE(m.keywords, '') AS keywords,
                        COALESCE(m.memory_type, 'semantic') AS memory_type,
                        COALESCE(m.closure_state, 'open') AS closure_state,
-                       COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity
+                       COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                       COALESCE(m.life_domain, 'general') AS life_domain,
+                       COALESCE(m.entity_tags, '') AS entity_tags,
+                       COALESCE(m.evidence_count, 1) AS evidence_count,
+                       COALESCE(m.corrective_context, '') AS corrective_context
                 FROM knn
                 JOIN memories m ON m.id = knn.memory_id
                 WHERE m.valid_to IS NULL
@@ -346,9 +397,14 @@ class HybridSearchMixin:
                 SELECT knn.memory_id, knn.distance,
                        m.title, m.category, m.content, m.emotional_weight, m.source,
                        m.confidence, m.valid_from, m.valid_to, m.access_count,
+                       COALESCE(m.keywords, '') AS keywords,
                        COALESCE(m.memory_type, 'semantic') AS memory_type,
                        COALESCE(m.closure_state, 'open') AS closure_state,
-                       COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity
+                       COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                       COALESCE(m.life_domain, 'general') AS life_domain,
+                       COALESCE(m.entity_tags, '') AS entity_tags,
+                       COALESCE(m.evidence_count, 1) AS evidence_count,
+                       COALESCE(m.corrective_context, '') AS corrective_context
                 FROM knn
                 JOIN memories m ON m.id = knn.memory_id
                 WHERE m.valid_to IS NULL
@@ -376,6 +432,7 @@ class HybridSearchMixin:
                 "content": r["content"] or "",
                 "emotionalWeight": r["emotional_weight"] or "Factual",
                 "source": r["source"] or "canonical",
+                "keywords": r["keywords"] or "",
                 "confidence": float(r["confidence"] if r["confidence"] is not None else 0.85),
                 "validFrom": r["valid_from"],
                 "validTo": r["valid_to"],
@@ -383,6 +440,10 @@ class HybridSearchMixin:
                 "memoryType": str(r["memory_type"] or "semantic"),
                 "closureState": str(r["closure_state"] or "open"),
                 "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
+                "lifeDomain": str(r["life_domain"] or "general"),
+                "entityTags": _parse_entity_tags_field(r["entity_tags"]),
+                "evidenceCount": max(1, int(r["evidence_count"] or 1)),
+                "correctiveContext": str(r["corrective_context"] or ""),
                 "distance": dist_sq,
             })
         return matched
@@ -407,6 +468,10 @@ class HybridSearchMixin:
                    COALESCE(m.memory_type, 'semantic') AS memory_type,
                    COALESCE(m.closure_state, 'open') AS closure_state,
                    COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                   COALESCE(m.life_domain, 'general') AS life_domain,
+                   COALESCE(m.entity_tags, '') AS entity_tags,
+                   COALESCE(m.evidence_count, 1) AS evidence_count,
+                   COALESCE(m.corrective_context, '') AS corrective_context,
                    COALESCE(m.keywords, '') AS keywords,
                    bm25(memories_fts, 0.0, 0.0, 3.0, 1.0, 2.5) AS bm25_score
             FROM memories_fts
@@ -447,6 +512,10 @@ class HybridSearchMixin:
                 "memoryType": str(r["memory_type"] or "semantic"),
                 "closureState": str(r["closure_state"] or "open"),
                 "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
+                "lifeDomain": str(r["life_domain"] or "general"),
+                "entityTags": _parse_entity_tags_field(r["entity_tags"]),
+                "evidenceCount": max(1, int(r["evidence_count"] or 1)),
+                "correctiveContext": str(r["corrective_context"] or ""),
                 "bm25": bm25_val,
                 "distinctHits": distinct_hits,
                 "titleKwHits": title_kw_hits,
@@ -477,6 +546,10 @@ class HybridSearchMixin:
                    COALESCE(m.memory_type, 'semantic') AS memory_type,
                    COALESCE(m.closure_state, 'open') AS closure_state,
                    COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                   COALESCE(m.life_domain, 'general') AS life_domain,
+                   COALESCE(m.entity_tags, '') AS entity_tags,
+                   COALESCE(m.evidence_count, 1) AS evidence_count,
+                   COALESCE(m.corrective_context, '') AS corrective_context,
                    COALESCE(m.keywords, '') AS keywords,
                    bm25(memories_fts_trigram, 0.0, 0.0, 3.0, 1.0, 2.5) AS bm25_score
             FROM memories_fts_trigram
@@ -517,6 +590,10 @@ class HybridSearchMixin:
                 "memoryType": str(r["memory_type"] or "semantic"),
                 "closureState": str(r["closure_state"] or "open"),
                 "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
+                "lifeDomain": str(r["life_domain"] or "general"),
+                "entityTags": _parse_entity_tags_field(r["entity_tags"]),
+                "evidenceCount": max(1, int(r["evidence_count"] or 1)),
+                "correctiveContext": str(r["corrective_context"] or ""),
                 "bm25": bm25_val,
                 "distinctHits": distinct_hits,
                 "titleKwHits": title_kw_hits,
@@ -559,6 +636,10 @@ class HybridSearchMixin:
                    COALESCE(m.memory_type, 'semantic') AS memory_type,
                    COALESCE(m.closure_state, 'open') AS closure_state,
                    COALESCE(m.emotional_intensity, 0.0) AS emotional_intensity,
+                   COALESCE(m.life_domain, 'general') AS life_domain,
+                   COALESCE(m.entity_tags, '') AS entity_tags,
+                   COALESCE(m.evidence_count, 1) AS evidence_count,
+                   COALESCE(m.corrective_context, '') AS corrective_context,
                    COALESCE(m.keywords, '') AS keywords
             FROM memories m
             WHERE m.valid_to IS NULL AND {src_clause}{persona_clause}
@@ -598,6 +679,10 @@ class HybridSearchMixin:
                     "memoryType": str(r["memory_type"] or "semantic"),
                     "closureState": str(r["closure_state"] or "open"),
                     "emotionalIntensity": float(r["emotional_intensity"] or 0.0),
+                    "lifeDomain": str(r["life_domain"] or "general"),
+                    "entityTags": _parse_entity_tags_field(r["entity_tags"]),
+                    "evidenceCount": max(1, int(r["evidence_count"] or 1)),
+                    "correctiveContext": str(r["corrective_context"] or ""),
                     "bm25": -1.5 * rank_score,
                     "distinctHits": distinct_hits,
                     "titleKwHits": title_kw_hits,
@@ -660,6 +745,11 @@ class HybridSearchMixin:
         meta_by_id: Dict[str, Dict[str, Any]],
         now: float,
         affect_state: Optional[Dict[str, Any]] = None,
+        *,
+        query: str = "",
+        query_terms: Optional[List[str]] = None,
+        cjk_terms: Optional[List[str]] = None,
+        embedder_max_distance: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         if group_limit <= 0:
             return []
@@ -676,6 +766,8 @@ class HybridSearchMixin:
         for idx, item in enumerate(fts_matches, start=1):
             fts_rank[item["id"]] = (idx, item)
 
+        q_terms = query_terms if query_terms is not None else (_extract_fts_terms(query) if query else [])
+        q_cjk = cjk_terms if cjk_terms is not None else []
         fused: List[Dict[str, Any]] = []
         all_ids = list(dict.fromkeys([*vec_rank.keys(), *fts_rank.keys()]))
         for mid in all_ids:
@@ -706,7 +798,8 @@ class HybridSearchMixin:
             if f_entry is not None:
                 rrf += 1.0 / (RRF_K + f_entry[0])
             actr_act = _compute_actr_activation(conf, v_from, acc, now, intensity)
-            rrf += min(0.012, 0.004 * actr_act)
+            actr_boost = min(0.012, 0.004 * actr_act)
+            rrf += actr_boost
             if affect_state is not None:
                 rrf += compute_mood_congruence_boost(affect_state, base.get("emotionalWeight"))
 
@@ -717,16 +810,34 @@ class HybridSearchMixin:
             else:
                 ret_src = "fts"
 
+            # Preserve titleKwHits for direct-mention shield in Reconsider v2 (compute for vector-only hits too)
+            title_kw_hits = int(f_entry[1].get("titleKwHits") or 0) if f_entry is not None else 0
+            if title_kw_hits == 0 and (q_terms or q_cjk):
+                title_kw_str = f"{base.get('title') or ''} {base.get('keywords') or ''}"
+                title_kw_hits = (_count_term_hits(q_terms, title_kw_str) if q_terms else 0) + (
+                    _count_cjk_hits(q_cjk, title_kw_str) if q_cjk else 0
+                )
+            entity_tags = _parse_entity_tags_field(base.get("entityTags", base.get("entity_tags", ())))
+            entity_tag_hits = _count_entity_tag_hits(entity_tags, query) if query else 0
+
             base["confidence"] = round(conf, 4)
             base["validFrom"] = v_from
             base["accessCount"] = acc
             base["rrfScore"] = round(rrf, 6)
             base["retrievalSource"] = ret_src
-            _attach_contract_fields(base, ppr_score=0.0, actr_activation=actr_act)
+            base["titleKwHits"] = title_kw_hits
+            base["entityTagHits"] = entity_tag_hits
+            _attach_contract_fields(
+                base,
+                ppr_score=0.0,
+                actr_activation=actr_act,
+                actr_boost=actr_boost,
+                embedder_max_distance=embedder_max_distance,
+            )
             base.pop("bm25", None)
             base.pop("distinctHits", None)
-            base.pop("titleKwHits", None)
             base.pop("cjkMatch", None)
+            base.pop("keywords", None)
             fused.append(base)
 
         fused.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
@@ -897,8 +1008,15 @@ class HybridSearchMixin:
                 self._cjk_short_search_group(cjk_short, is_learned=True, limit=max_learned, persona_id=eff_pid) if cjk_short else [],
             )
 
-            kurisu_fused = self._fuse_hybrid_group(kurisu_vec, kurisu_lex, max_kurisu, {}, now, affect_state=affect_state)
-            learned_fused = self._fuse_hybrid_group(learned_vec, learned_lex, max_learned, {}, now, affect_state=affect_state)
+            cjk_all = [*cjk_trigram, *cjk_short]
+            kurisu_fused = self._fuse_hybrid_group(
+                kurisu_vec, kurisu_lex, max_kurisu, {}, now, affect_state=affect_state,
+                query=query, query_terms=terms, cjk_terms=cjk_all, embedder_max_distance=eff_max_dist,
+            )
+            learned_fused = self._fuse_hybrid_group(
+                learned_vec, learned_lex, max_learned, {}, now, affect_state=affect_state,
+                query=query, query_terms=terms, cjk_terms=cjk_all, embedder_max_distance=eff_max_dist,
+            )
 
             # OOD gate: PPR runs only when at least 1 valid vector/FTS seed passed gating.
             if not kurisu_fused and not learned_fused:
@@ -942,9 +1060,14 @@ class HybridSearchMixin:
                                 f"""
                                 SELECT id, category, title, content, emotional_weight, source,
                                        confidence, valid_from, valid_to, access_count,
+                                       COALESCE(keywords, '') AS keywords,
                                        COALESCE(memory_type, 'semantic') AS memory_type,
                                        COALESCE(closure_state, 'open') AS closure_state,
-                                       COALESCE(emotional_intensity, 0.0) AS emotional_intensity
+                                       COALESCE(emotional_intensity, 0.0) AS emotional_intensity,
+                                       COALESCE(life_domain, 'general') AS life_domain,
+                                       COALESCE(entity_tags, '') AS entity_tags,
+                                       COALESCE(evidence_count, 1) AS evidence_count,
+                                       COALESCE(corrective_context, '') AS corrective_context
                                 FROM memories
                                 WHERE id IN ({placeholders}) AND valid_to IS NULL{persona_clause}
                                 """,
@@ -958,9 +1081,15 @@ class HybridSearchMixin:
                             acc = int(r["access_count"] or 0)
                             intensity = float(r["emotional_intensity"] or 0.0)
                             actr_act = _compute_actr_activation(conf, v_from, acc, now, intensity)
-                            rrf = 0.015 * ppr_sc + min(0.012, 0.004 * actr_act)
+                            actr_boost = min(0.012, 0.004 * actr_act)
+                            rrf = 0.015 * ppr_sc + actr_boost
                             if affect_state is not None:
                                 rrf += compute_mood_congruence_boost(affect_state, r["emotional_weight"])
+                            ppr_tags = _parse_entity_tags_field(r["entity_tags"])
+                            ppr_tk_str = f"{r['title'] or ''} {r['keywords'] or ''}"
+                            ppr_tk_hits = (_count_term_hits(terms, ppr_tk_str) if terms else 0) + (
+                                _count_cjk_hits(cjk_all, ppr_tk_str) if cjk_all else 0
+                            )
                             cand: Dict[str, Any] = {
                                 "id": mid,
                                 "title": r["title"] or "",
@@ -975,11 +1104,23 @@ class HybridSearchMixin:
                                 "memoryType": str(r["memory_type"] or "semantic"),
                                 "closureState": str(r["closure_state"] or "open"),
                                 "emotionalIntensity": intensity,
-                                "distance": round(max(0.25, 1.0 - ppr_sc), 4),
+                                "lifeDomain": str(r["life_domain"] or "general"),
+                                "entityTags": ppr_tags,
+                                "evidenceCount": max(1, int(r["evidence_count"] or 1)),
+                                "correctiveContext": str(r["corrective_context"] or ""),
+                                "titleKwHits": ppr_tk_hits,
+                                "entityTagHits": _count_entity_tag_hits(ppr_tags, query) if query else 0,
+                                "distance": None,
                                 "rrfScore": round(rrf, 6),
                                 "retrievalSource": "ppr_graph",
                             }
-                            _attach_contract_fields(cand, ppr_score=ppr_sc, actr_activation=actr_act)
+                            _attach_contract_fields(
+                                cand,
+                                ppr_score=ppr_sc,
+                                actr_activation=actr_act,
+                                actr_boost=actr_boost,
+                                embedder_max_distance=eff_max_dist,
+                            )
                             if (r["source"] or "") == "learned":
                                 learned_fused.append(cand)
                             else:
