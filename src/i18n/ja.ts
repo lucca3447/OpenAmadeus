@@ -882,6 +882,10 @@ export const JA_UI_TEXT = {
           title: 'wav2arkit CPU（ARKit-52 表情推論 · VRAM 0 GB）',
           desc: '音声から 52 個の ARKit 表情ブレンドシェイプを 30 FPS で生成する CPU ONNX モデル（Apache-2.0、約 404 MB、SHA-256 検証・60 秒アイドル自動解放）。',
         },
+        face3d_lam: {
+          title: 'LAM Audio2Expression（ARKit-52 表情推論 · GPU 約 425 MB VRAM）',
+          desc: 'GPU Worker 上で動作する Apache-2.0 PyTorch モデル（約 390 MB、SHA-256 検証）。30 FPS で表現豊かな ARKit-52 表情を生成し、障害時は wav2arkit CPU に自動フォールバックします。',
+        },
         openani_1: {
           title: 'OpenANI-1（3D モーション + ARKit-52 · GPU/CPU）',
           desc: 'オプトインの Apache-2.0 ニューラル 3D モーション生成器（140 MB .safetensors + 分離 venv）。GPU（153 MB）または自動 CPU フォールバック（189 FPS）で 30 FPS 動作。',

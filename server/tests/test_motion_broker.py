@@ -121,10 +121,10 @@ class TestMotionBroker(unittest.TestCase):
         self.assertEqual(st["active_provider"], "wav2arkit_cpu")
         self.assertTrue(st["face_only"])
 
-    def test_routes_to_openani_when_enabled(self) -> None:
+    def test_routes_to_openani_when_enabled_and_wav2arkit_absent(self) -> None:
         oa = _FakeOpenAni(active=True)
-        w2a = _FakeWav2Arkit(installed=True)
-        broker = MotionBroker(openani=oa, wav2arkit=w2a)
+        w2a = _FakeWav2Arkit(installed=False)
+        broker = MotionBroker(openani=oa, wav2arkit=w2a, gpu_endpoint_resolver=lambda: ("", ""))
 
         st = broker.status_snapshot()
         self.assertEqual(st["active_provider"], "openani_1")
@@ -136,14 +136,23 @@ class TestMotionBroker(unittest.TestCase):
         self.assertFalse(res["face_only"])
         self.assertIn("joints_61", res)
 
+    def test_wav2arkit_beats_openani_experimental_by_priority(self) -> None:
+        oa = _FakeOpenAni(active=True)
+        w2a = _FakeWav2Arkit(installed=True)
+        broker = MotionBroker(openani=oa, wav2arkit=w2a, gpu_endpoint_resolver=lambda: ("", ""))
+
+        st = broker.status_snapshot()
+        self.assertEqual(st["active_provider"], "wav2arkit_cpu")
+        self.assertTrue(st["face_only"])
+
     def test_gpu_face3d_and_vrm_inactive_unload_wav2arkit(self) -> None:
         oa = _FakeOpenAni(active=False)
         w2a = _FakeWav2Arkit(installed=True)
-        broker = MotionBroker(openani=oa, wav2arkit=w2a)
+        broker = MotionBroker(openani=oa, wav2arkit=w2a, gpu_endpoint_resolver=lambda: ("", ""))
 
         broker.set_gpu_face3d_active(True)
         self.assertEqual(w2a.unload_count, 1)
-        self.assertEqual(broker.resolve_active_provider(), "none")
+        self.assertEqual(broker.resolve_active_provider(), "face3d_lam")
 
         broker.set_gpu_face3d_active(False)
         self.assertEqual(broker.resolve_active_provider(), "wav2arkit_cpu")

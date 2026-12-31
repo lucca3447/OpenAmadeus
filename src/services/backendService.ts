@@ -555,6 +555,7 @@ export interface ModelHubItem {
     | 'depth_anything_v2_small'
     | 'callable_lipsync_tiny'
     | 'wav2arkit_cpu'
+    | 'face3d_lam'
     | 'openani_1'
     | 'rapidocr_ppocrv5'
     | 'camera_local_telemetry'

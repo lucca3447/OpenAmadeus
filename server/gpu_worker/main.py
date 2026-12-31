@@ -41,6 +41,7 @@ from gpu_worker.auth import (
     verify_bearer_token,
     verify_ws_bearer,
 )
+from gpu_worker.modules.face3d import Face3DModule, OUTPUT_FPS as FACE3D_FPS
 from gpu_worker.modules.rag_gpu import DEFAULT_EMBED_MODEL_KEY, DEFAULT_MRL_DIM, DEFAULT_RERANK_MODEL_KEY, RAGGPUModule
 from gpu_worker.modules.tts import (
     TTSModule,
@@ -56,11 +57,9 @@ DEFAULT_PORT = 8005
 _gpu_lock = threading.Lock()
 _gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="amadeus_gpu")
 tts_module = TTSModule(_gpu_lock, _gpu_executor)
+face3d_module = Face3DModule(_gpu_lock, _gpu_executor)
 rag_gpu_module = RAGGPUModule(_gpu_lock, _gpu_executor)
 turn_gpu_module = TurnGPUModule(_gpu_lock, _gpu_executor)
-_module_states: Dict[str, str] = {
-    "face3d": "idle",
-}
 
 
 class EmbedRequest(BaseModel):
@@ -109,7 +108,7 @@ def _gpu_telemetry() -> Dict[str, Any]:
 
 
 def _aggregate_status() -> str:
-    all_states = [tts_module.status, rag_gpu_module.status, turn_gpu_module.status, *_module_states.values()]
+    all_states = [tts_module.status, face3d_module.status, rag_gpu_module.status, turn_gpu_module.status]
     if any(v == "ready" for v in all_states):
         return "ready"
     if any(v == "loading" for v in all_states):
@@ -126,12 +125,15 @@ async def lifespan(_app: FastAPI):
     preload_set = {m.strip() for m in preload.split(",") if m.strip() and m.strip() != "none"}
     if "tts" in preload_set:
         tts_module.trigger_load_async()
+    if "face3d" in preload_set:
+        face3d_module.trigger_load_async()
     if "rag_gpu" in preload_set:
         rag_gpu_module.trigger_load_async()
     if "turn_gpu" in preload_set:
         turn_gpu_module.trigger_load_async()
     yield
     tts_module.unload()
+    face3d_module.unload()
     rag_gpu_module.unload()
     turn_gpu_module.unload()
 
@@ -155,7 +157,7 @@ async def health_check():
     gpu = _gpu_telemetry()
     modules = {
         "tts": tts_module.status,
-        "face3d": _module_states["face3d"],
+        "face3d": face3d_module.status,
         "rag_gpu": rag_gpu_module.status,
         "turn_gpu": turn_gpu_module.status,
     }
@@ -178,14 +180,15 @@ async def load_module(module_name: str):
     if name == "tts":
         tts_module.trigger_load_async()
         return {"module": "tts", "status": tts_module.status}
+    if name == "face3d":
+        face3d_module.trigger_load_async()
+        return {"module": "face3d", "status": face3d_module.status}
     if name == "rag_gpu":
         rag_gpu_module.trigger_load_async()
         return {"module": "rag_gpu", "status": rag_gpu_module.status}
     if name == "turn_gpu":
         turn_gpu_module.trigger_load_async()
         return {"module": "turn_gpu", "status": turn_gpu_module.status}
-    if name in _module_states:
-        return {"module": name, "status": _module_states[name], "detail": "Module registered (lazy stub)."}
     raise HTTPException(status_code=404, detail=f"Unknown GPU worker module: {module_name}")
 
 
@@ -195,15 +198,15 @@ async def unload_module(module_name: str):
     if name == "tts":
         tts_module.unload()
         return {"module": "tts", "status": tts_module.status}
+    if name == "face3d":
+        face3d_module.unload()
+        return {"module": "face3d", "status": face3d_module.status}
     if name == "rag_gpu":
         rag_gpu_module.unload()
         return {"module": "rag_gpu", "status": rag_gpu_module.status}
     if name == "turn_gpu":
         turn_gpu_module.unload()
         return {"module": "turn_gpu", "status": turn_gpu_module.status}
-    if name in _module_states:
-        _module_states[name] = "idle"
-        return {"module": name, "status": "idle"}
     raise HTTPException(status_code=404, detail=f"Unknown GPU worker module: {module_name}")
 
 
@@ -408,24 +411,51 @@ async def synthesize(req: SynthesizeRequest):
 
 @app.websocket("/v1/motion/ws")
 async def motion_ws(websocket: WebSocket):
-    """Authenticated WebSocket endpoint for GPU 3D Face / Motion streaming."""
+    """Authenticated WebSocket endpoint for GPU 3D Face (`LAM_Audio2Expression`) streaming."""
     if not verify_ws_bearer(websocket):
         await websocket.close(code=4401, reason="Unauthorized")
         return
     await websocket.accept()
+    loop = asyncio.get_running_loop()
     try:
-        await websocket.send_json({"type": "status", "module": "face3d", "status": _module_states["face3d"]})
+        await websocket.send_json({"type": "status", "module": "face3d", "status": face3d_module.status})
         while True:
             msg = await websocket.receive_json()
             kind = str(msg.get("type") or "")
             if kind == "ping":
-                await websocket.send_json({"type": "pong", "module": "face3d", "status": _module_states["face3d"]})
+                await websocket.send_json({"type": "pong", "module": "face3d", "status": face3d_module.status})
             elif kind == "cancel":
+                turn_id = str(msg.get("turn_id") or "")
+                nonce = int(msg.get("barge_in_nonce") or 0)
+                face3d_module.cancel(turn_id=turn_id, barge_in_nonce=nonce)
                 await websocket.send_json(
-                    {"type": "cancelled", "turn_id": str(msg.get("turn_id") or ""), "barge_in_nonce": int(msg.get("barge_in_nonce") or 0)}
+                    {"type": "cancelled", "turn_id": turn_id, "barge_in_nonce": nonce}
                 )
+            elif kind == "audio_window":
+                pcm_b64 = str(msg.get("pcm24k_b64") or "")
+                turn_id = str(msg.get("turn_id") or "")
+                clock_ms = float(msg.get("audio_clock_ms") or 0.0)
+                try:
+                    frames = await loop.run_in_executor(
+                        _gpu_executor,
+                        lambda: face3d_module.infer_pcm24k_b64_sync(pcm_b64, turn_id=turn_id or None),
+                    )
+                    await websocket.send_json(
+                        {
+                            "type": "pose_frames",
+                            "provider": "face3d_lam",
+                            "face_only": True,
+                            "arkit_order": "apple",
+                            "turn_id": turn_id,
+                            "start_clock_ms": clock_ms,
+                            "fps": FACE3D_FPS,
+                            "arkit_52": frames,
+                        }
+                    )
+                except Exception as exc:
+                    await websocket.send_json({"type": "error", "detail": str(exc)[:240], "status": face3d_module.status})
             else:
-                await websocket.send_json({"type": "error", "detail": "face3d module is not loaded on this worker."})
+                await websocket.send_json({"type": "error", "detail": f"Unsupported motion message type: {kind}"})
     except WebSocketDisconnect:
         pass
 

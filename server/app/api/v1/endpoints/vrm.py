@@ -160,7 +160,7 @@ async def get_vrm_motion_status() -> Dict[str, Any]:
 
 @router.websocket("/avatars/vrm/motion/ws")
 async def vrm_motion_ws(websocket: WebSocket) -> None:
-    """Loopback-only WebSocket bridge routed via unified MotionBroker (OpenANI-1 / wav2arkit_cpu)."""
+    """Loopback-only WebSocket bridge routed via unified MotionBroker (face3d_lam / BYO-NIM / wav2arkit_cpu / OpenANI-1)."""
     global _motion_ws_active
     ok, reason = validate_loopback_ws(websocket)
     if not ok:
@@ -219,3 +219,4 @@ async def vrm_motion_ws(websocket: WebSocket) -> None:
             remaining = _motion_ws_active
         if remaining == 0:
             motion_broker.on_vrm_inactive()
+            await motion_broker.close_upstream_ws()

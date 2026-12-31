@@ -49,6 +49,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                 "depth_anything_v2_small",
                 "callable_lipsync_tiny",
                 "wav2arkit_cpu",
+                "face3d_lam",
                 "openani_1",
                 "rapidocr_ppocrv5",
                 "camera_local_telemetry",
@@ -373,6 +374,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "depth_anything_v2_small",
                         "callable_lipsync_tiny",
                         "wav2arkit_cpu",
+                        "face3d_lam",
                         "openani_1",
                         "rapidocr_ppocrv5",
                         "camera_local_telemetry",
@@ -1490,6 +1492,8 @@ class TestModelHubAndEngines(unittest.TestCase):
             (weights_dir / "qwen3" / "model.safetensors").write_bytes(b"q")
             (weights_dir / "duplex_turn_small").mkdir(parents=True, exist_ok=True)
             (weights_dir / "duplex_turn_small" / "duplexturn_small_v21.safetensors").write_bytes(b"s")
+            (weights_dir / "face3d_lam").mkdir(parents=True, exist_ok=True)
+            (weights_dir / "face3d_lam" / "LAM_audio2exp_streaming.tar").write_bytes(b"f")
             (weights_dir / "duplex_turn").mkdir(parents=True, exist_ok=True)
             (weights_dir / "duplex_turn" / "duplexturn_nano_eou_int8.onnx").write_bytes(b"n")
             (weights_dir / "reranker" / "hs-rerank-1").mkdir(parents=True, exist_ok=True)
@@ -1513,9 +1517,14 @@ class TestModelHubAndEngines(unittest.TestCase):
                 model_hub.delete_item_weights(model_hub.QWEN_GPU_ITEM_ID)
                 self.assertTrue(unified_venv.is_dir())
 
-                # 3. Deleting duplex_turn_small (last GPU dependent) removes gpu_worker venv but preserves duplex_turn_nano
-                self.assertFalse(model_hub.has_other_gpu_worker_dependents(model_hub.DUPLEX_TURN_SMALL_ITEM_ID))
+                # 3. Deleting duplex_turn_small keeps gpu_worker venv while face3d_lam remains
+                self.assertTrue(model_hub.has_other_gpu_worker_dependents(model_hub.DUPLEX_TURN_SMALL_ITEM_ID))
                 model_hub.delete_item_weights(model_hub.DUPLEX_TURN_SMALL_ITEM_ID)
+                self.assertTrue(unified_venv.is_dir())
+
+                # 4. Deleting face3d_lam (last GPU dependent) removes gpu_worker venv but preserves duplex_turn_nano
+                self.assertFalse(model_hub.has_other_gpu_worker_dependents(model_hub.FACE3D_LAM_ITEM_ID))
+                model_hub.delete_item_weights(model_hub.FACE3D_LAM_ITEM_ID)
                 self.assertFalse(unified_venv.exists())
                 self.assertTrue((weights_dir / "duplex_turn" / "duplexturn_nano_eou_int8.onnx").is_file())
 

@@ -274,12 +274,54 @@ class TestGpuWorkerAuthAndLifecycle(unittest.TestCase):
             self.assertEqual(r_trn.status_code, 200)
             self.assertEqual(r_trn.json()["backend"], "duplex_turn_small_gpu")
 
-            # GET /health reports rag_gpu and turn_gpu modules
+            # GET /health reports rag_gpu, turn_gpu, and face3d modules
             r_hp = client.get("/health", headers=headers)
             self.assertEqual(r_hp.status_code, 200)
             mods = r_hp.json()["modules"]
             self.assertIn("rag_gpu", mods)
             self.assertIn("turn_gpu", mods)
+            self.assertIn("face3d", mods)
+
+    def test_08_face3d_module_routes_and_motion_ws_audio_window(self) -> None:
+        import base64
+        from fastapi.testclient import TestClient
+        import gpu_worker.main as gw_main
+
+        token = "test-face3d-bearer-token-888"
+        fake_frames = [[0.5 if i == 17 else 0.0 for i in range(52)] for _ in range(5)]
+        with (
+            patch.dict(os.environ, {"AMADEUS_WORKER_TOKEN": token, "AMADEUS_GPU_PRELOAD_MODULES": "none"}),
+            patch.object(gw_main.face3d_module, "trigger_load_async") as mock_load,
+            patch.object(gw_main.face3d_module, "unload") as mock_unload,
+            patch.object(gw_main.face3d_module, "infer_pcm24k_b64_sync", return_value=fake_frames),
+            TestClient(gw_main.app) as client,
+        ):
+            headers = {"Authorization": f"Bearer {token}"}
+            self.assertEqual(client.post("/v1/modules/face3d/load").status_code, 401)
+            r_ld = client.post("/v1/modules/face3d/load", headers=headers)
+            self.assertEqual(r_ld.status_code, 200)
+            mock_load.assert_called_once()
+
+            r_ul = client.post("/v1/modules/face3d/unload", headers=headers)
+            self.assertEqual(r_ul.status_code, 200)
+            mock_unload.assert_called_once()
+
+            pcm_b64 = base64.b64encode(b"\x00\x00" * 160).decode("ascii")
+            with client.websocket_connect("/v1/motion/ws", headers=headers) as ws:
+                _ = ws.receive_json()
+                ws.send_json(
+                    {"type": "audio_window", "turn_id": "t_gpu", "audio_clock_ms": 160.0, "pcm24k_b64": pcm_b64}
+                )
+                pose = ws.receive_json()
+                self.assertEqual(pose["type"], "pose_frames")
+                self.assertEqual(pose["provider"], "face3d_lam")
+                self.assertEqual(pose["arkit_order"], "apple")
+                self.assertEqual(len(pose["arkit_52"]), 5)
+
+                ws.send_json({"type": "cancel", "turn_id": "t_gpu", "barge_in_nonce": 4})
+                cancelled = ws.receive_json()
+                self.assertEqual(cancelled["type"], "cancelled")
+                self.assertEqual(cancelled["barge_in_nonce"], 4)
 
 
 if __name__ == "__main__":

@@ -70,6 +70,7 @@ LIPSYNC_2D_ITEM_ID = "lipsync_2d"
 DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
 CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
 WAV2ARKIT_CPU_ITEM_ID = "wav2arkit_cpu"
+FACE3D_LAM_ITEM_ID = "face3d_lam"
 OPENANI_ITEM_ID = "openani_1"
 RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
 CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
@@ -112,6 +113,9 @@ _OPENANI_COMMIT = "8e2d10e43d4991cb364c48a1cedb2f8d77518f3b"
 _OPENANI_HF_BASE = f"https://huggingface.co/howdeploy/OpenANI-1/resolve/{_OPENANI_COMMIT}"
 _WAV2ARKIT_CPU_COMMIT = "48b7d27a147d4dfcce4c8225b11209ce4cd76e05"
 _WAV2ARKIT_CPU_HF_BASE = f"https://huggingface.co/myned-ai/wav2arkit_cpu/resolve/{_WAV2ARKIT_CPU_COMMIT}"
+_FACE3D_LAM_COMMIT = "0fe5f4dbb283ec7d9c01688681e6e4b6ac314858"
+_FACE3D_LAM_HF_BASE = f"https://huggingface.co/3DAIGC/LAM_audio2exp/resolve/{_FACE3D_LAM_COMMIT}"
+_FACE3D_LAM_ARCHIVE_SHA256 = "0877f419b1b7b6856479b743b71625ad478f97434404e91288f9f0d6d516b97a"
 _OPENANI_SELFTEST_SCRIPT = (
     "import json, numpy, scipy, torch; "
     "print(json.dumps({"
@@ -172,6 +176,7 @@ _SAFE_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 # ADR-08 Zero-pickle allowlist & explicit non-OSI / non-commercial blocklist
 ALLOWED_WEIGHT_EXTENSIONS = frozenset({".onnx", ".safetensors", ".gguf", ".tflite", ".task", ".qvoice", ".bin", ".json", ".txt", ".vocab", ".wav"})
+_PINNED_SAFE_TAR_FILENAMES = frozenset({"lam_audio2exp_streaming.tar"})
 BLOCKED_PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"})
 BLOCKED_SUPPLY_CHAIN_TOKENS = (
     "rapidocrlite",
@@ -634,6 +639,22 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    FACE3D_LAM_ITEM_ID: HubCatalogItem(
+        id=FACE3D_LAM_ITEM_ID,
+        tier="avatar",
+        size_mb=390,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="face3d_lam",
+        requires_gpu=True,
+        min_free_mb=900,
+        files=(
+            HubDownloadFile(
+                url=f"{_FACE3D_LAM_HF_BASE}/LAM_audio2exp_streaming.tar",
+                rel_dest="face3d_lam/LAM_audio2exp_streaming.tar",
+                sha256=_FACE3D_LAM_ARCHIVE_SHA256,
+            ),
+        ),
+    ),
     OPENANI_ITEM_ID: HubCatalogItem(
         id=OPENANI_ITEM_ID,
         tier="avatar",
@@ -867,7 +888,7 @@ def validate_weight_filename_safe(dest_or_name: str) -> None:
     for tok in BLOCKED_SUPPLY_CHAIN_TOKENS:
         if tok in low:
             raise ValueError(f"Blocked non-OSI / restricted artifact '{dest_or_name}' (matched '{tok}').")
-    if low.endswith(".onnx.data"):
+    if low.endswith(".onnx.data") or Path(low).name in _PINNED_SAFE_TAR_FILENAMES:
         return
     ext = Path(low).suffix
     if ext in BLOCKED_PICKLE_EXTENSIONS or (ext and ext not in ALLOWED_WEIGHT_EXTENSIONS):
@@ -995,7 +1016,7 @@ def read_gpu_worker_ready_manifest() -> Optional[Dict[str, Any]]:
 
 def has_other_gpu_worker_dependents(excluding_item_id: str) -> bool:
     """Ref-counting guard: returns True if any other GPU pack still has weights installed."""
-    for item_id in (QWEN_GPU_ITEM_ID, OPENANI_ITEM_ID, DUPLEX_TURN_SMALL_ITEM_ID):
+    for item_id in (QWEN_GPU_ITEM_ID, OPENANI_ITEM_ID, DUPLEX_TURN_SMALL_ITEM_ID, FACE3D_LAM_ITEM_ID):
         if item_id == excluding_item_id:
             continue
         if item_id == QWEN_GPU_ITEM_ID:
@@ -1006,6 +1027,9 @@ def has_other_gpu_worker_dependents(excluding_item_id: str) -> bool:
                 return True
         elif item_id == DUPLEX_TURN_SMALL_ITEM_ID:
             if is_duplex_turn_small_installed():
+                return True
+        elif item_id == FACE3D_LAM_ITEM_ID:
+            if is_face3d_lam_installed():
                 return True
     return False
 
@@ -1440,6 +1464,20 @@ def is_wav2arkit_installed() -> bool:
     return get_wav2arkit_model_path() is not None
 
 
+def get_face3d_lam_weight_path() -> Optional[Path]:
+    """Resolves SHA-256 verified LAM_audio2exp_streaming.tar (or converted safetensors cache)."""
+    for root in config.get_weights_search_roots():
+        for fname in ("lam_audio2exp_streaming.safetensors", "LAM_audio2exp_streaming.tar", "lam_audio2exp_streaming.tar"):
+            cand = root / "face3d_lam" / fname
+            if cand.is_file():
+                return cand
+    return resolve_hub_item_file(FACE3D_LAM_ITEM_ID, 0)
+
+
+def is_face3d_lam_installed() -> bool:
+    return get_face3d_lam_weight_path() is not None
+
+
 def is_item_installed(item_id: str) -> bool:
     if item_id == "kokoro_onnx":
         return KokoroTTSManager.is_onnx_available()
@@ -1467,6 +1505,8 @@ def is_item_installed(item_id: str) -> bool:
         return is_callable_lipsync_installed()
     if item_id == WAV2ARKIT_CPU_ITEM_ID:
         return is_wav2arkit_installed()
+    if item_id == FACE3D_LAM_ITEM_ID:
+        return is_face3d_lam_installed()
     if item_id == OPENANI_ITEM_ID:
         return is_openani_installed()
     if item_id == RAPIDOCR_PPOCRV5_ITEM_ID:
@@ -3162,6 +3202,13 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
     elif item_id == DUPLEX_TURN_SMALL_ITEM_ID:
         data_root = config.DATA_DIR.resolve()
         if not has_other_gpu_worker_dependents(DUPLEX_TURN_SMALL_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
+    elif item_id == FACE3D_LAM_ITEM_ID:
+        data_root = config.DATA_DIR.resolve()
+        if not has_other_gpu_worker_dependents(FACE3D_LAM_ITEM_ID):
             unified_dir = get_gpu_worker_venv_dir().resolve()
             if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
                 shutil.rmtree(unified_dir)

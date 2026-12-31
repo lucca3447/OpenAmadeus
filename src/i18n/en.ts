@@ -882,6 +882,10 @@ export const EN_UI_TEXT = {
           title: 'wav2arkit CPU (ARKit-52 Facial Expression · 0 GB VRAM)',
           desc: 'On-demand Apache-2.0 CPU ONNX model (~404 MB, SHA-256 verified) driving 52 ARKit facial channels at 30 FPS on VRM with 60 s idle unload.',
         },
+        face3d_lam: {
+          title: 'LAM Audio2Expression (ARKit-52 Facial Expression · GPU ~425 MB VRAM)',
+          desc: 'Apache-2.0 PyTorch neural model (~390 MB, SHA-256 verified) running in the GPU Worker for expressive 30 FPS ARKit-52 facial animation with automatic wav2arkit CPU fallback.',
+        },
         openani_1: {
           title: 'OpenANI-1 (3D Motion + ARKit-52 · GPU/CPU)',
           desc: 'Opt-in Apache-2.0 neural 3D motion producer (140 MB .safetensors + isolated venv) at 30 FPS on GPU (153 MB) or automatic CPU fallback (189 FPS).',
