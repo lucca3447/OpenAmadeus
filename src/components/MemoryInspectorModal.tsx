@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
 import { CoreMemorySnapshot, MemoryItem, PersonaProfile } from '../types/amadeus';
 import { BackendService, type BackendHealth, type MemoryExportFormat } from '../services/backendService';
+import { getUniqueEntityTags } from '../services/frontendParsers';
 import { getUiText } from '../i18n';
 import {
   Brain,
@@ -882,6 +883,15 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                   const isLearned = mem.source === 'learned';
                   const isMcpExternal = mem.source === 'mcp_external';
                   const isCustom = mem.source === 'custom' || isMcpExternal;
+                  const domainLabel =
+                    mem.lifeDomain && mem.lifeDomain !== 'general'
+                      ? t.lifeDomains[mem.lifeDomain]
+                      : undefined;
+                  const hasConfidenceOrAccess = mem.confidence != null || (mem.accessCount ?? 0) > 0;
+                  const hasMultipleEvidence = (mem.evidenceCount ?? 0) > 1;
+                  const hasKeywords = Boolean(mem.triggerKeywords && mem.triggerKeywords.length > 0);
+                  const uniqueEntityTags = getUniqueEntityTags(mem.entityTags, mem.triggerKeywords, 6);
+                  const correctiveText = (mem.correctiveContext ?? '').trim();
 
                   return (
                     <div
@@ -919,6 +929,12 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                             </span>
                           )}
 
+                          {domainLabel && (
+                            <span className="text-[10px] px-1.5 py-0.5 bg-zinc-900/90 text-amber-200/80 border border-amber-800/50">
+                              {domainLabel}
+                            </span>
+                          )}
+
                           {isRecalled && (
                             <span className="text-[10px] px-2 py-0.5 bg-orange-500/20 text-orange-300 border border-orange-400/60 flex items-center gap-1 animate-pulse">
                               <Activity className="w-3 h-3" />
@@ -926,9 +942,15 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                             </span>
                           )}
 
-                          {(mem.confidence != null || (mem.accessCount ?? 0) > 0) && (
+                          {(hasConfidenceOrAccess || hasMultipleEvidence) && (
                             <span className="text-[10px] px-1.5 py-0.5 bg-black/75 border border-amber-900/50 text-zinc-300">
-                              {Math.round((mem.confidence ?? 0.85) * 100)}% • ×{mem.accessCount ?? 0}
+                              {hasConfidenceOrAccess && `${Math.round((mem.confidence ?? 0.85) * 100)}% • ×${mem.accessCount ?? 0}`}
+                              {hasMultipleEvidence && (
+                                <span className="text-amber-300/90">
+                                  {hasConfidenceOrAccess ? ' · ' : ''}
+                                  {t.evidenceBadge.replace('{count}', String(mem.evidenceCount))}
+                                </span>
+                              )}
                             </span>
                           )}
                         </div>
@@ -951,15 +973,26 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                       <div className="flex flex-wrap items-center justify-between text-[11px] text-zinc-400 pt-2 border-t border-amber-900/30 gap-2">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <Tag className="w-3 h-3 text-orange-400 shrink-0" />
-                          {mem.triggerKeywords && mem.triggerKeywords.length > 0 ? (
-                            mem.triggerKeywords.map((kw, i) => (
-                              <span
-                                key={i}
-                                className="text-[10px] bg-black/70 border border-amber-900/40 px-1.5 py-0.5 text-amber-300/90"
-                              >
-                                #{kw}
-                              </span>
-                            ))
+                          {hasKeywords || uniqueEntityTags.length > 0 ? (
+                            <>
+                              {hasKeywords &&
+                                mem.triggerKeywords.map((kw, i) => (
+                                  <span
+                                    key={`kw-${i}`}
+                                    className="text-[10px] bg-black/70 border border-amber-900/40 px-1.5 py-0.5 text-amber-300/90"
+                                  >
+                                    #{kw}
+                                  </span>
+                                ))}
+                              {uniqueEntityTags.map((tag, i) => (
+                                <span
+                                  key={`ent-${i}`}
+                                  className="text-[10px] bg-zinc-900/80 border border-zinc-700/60 px-1.5 py-0.5 text-zinc-300"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </>
                           ) : (
                             <span className="text-[10px] text-zinc-500">
                               {t.ragIndexed}
@@ -973,6 +1006,13 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                           </div>
                         )}
                       </div>
+
+                      {correctiveText && (
+                        <div className="mt-1.5 text-[10px] text-amber-300/80 font-sans leading-snug">
+                          <span className="font-mono text-amber-400/90">{t.caveatPrefix}</span>{' '}
+                          <span className="text-amber-100/85">{correctiveText}</span>
+                        </div>
+                      )}
                     </div>
                   );
                 })

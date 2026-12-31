@@ -284,6 +284,15 @@ export const JA_UI_TEXT = {
     deleteTitle: 'このシナプスブロックを削除',
     ragIndexed: 'ベクトル意味検索インデックス (RAG)',
     valencePrefix: '感情価:',
+    caveatPrefix: '留意点:',
+    evidenceBadge: '{count}件観測',
+    lifeDomains: {
+      work_code: '仕事・コード',
+      personal_emotions: '感情・内面',
+      hobbies_media: '趣味・メディア',
+      relationships: '人間関係',
+      routine_health: '生活・健康',
+    },
     footerNote: '各対話ターンでリアルタイム意味検索 (RAG) が稼働中',
     closeBtn: '閉じる',
     coreMemorySec: {

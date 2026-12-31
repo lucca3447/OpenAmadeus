@@ -149,6 +149,13 @@ export interface LLMFallbackSettings {
 export type MemorySource = 'canonical' | 'learned' | 'custom' | 'mcp_external';
 export type MemoryType = 'semantic' | 'episodic' | 'procedural' | 'opinion';
 export type MemoryClosureState = 'open' | 'closed' | 'sensitive_ask_first';
+export type MemoryLifeDomain =
+  | 'work_code'
+  | 'personal_emotions'
+  | 'hobbies_media'
+  | 'relationships'
+  | 'routine_health'
+  | 'general';
 
 export interface MemoryItem {
   id: string;
@@ -170,6 +177,10 @@ export interface MemoryItem {
   memoryType?: MemoryType;
   closureState?: MemoryClosureState;
   emotionalIntensity?: number;
+  lifeDomain?: MemoryLifeDomain;
+  entityTags?: string[];
+  evidenceCount?: number;
+  correctiveContext?: string;
 }
 
 export interface AffectTrajectoryEntry {

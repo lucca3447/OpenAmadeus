@@ -284,6 +284,15 @@ export const EN_UI_TEXT = {
     deleteTitle: 'Remove this synaptic block',
     ragIndexed: 'Vector semantic indexing (RAG)',
     valencePrefix: 'Valence:',
+    caveatPrefix: 'Caveat:',
+    evidenceBadge: '{count} obs',
+    lifeDomains: {
+      work_code: 'Work & Code',
+      personal_emotions: 'Personal & Emotions',
+      hobbies_media: 'Hobbies & Media',
+      relationships: 'Relationships',
+      routine_health: 'Routine & Health',
+    },
     footerNote: 'Active Semantic Retrieval on Every Dialogue Turn',
     closeBtn: 'CLOSE',
     coreMemorySec: {

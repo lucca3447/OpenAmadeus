@@ -6,6 +6,7 @@ import {
   normalizeInlineCodeForSpeech,
   stripSpeechMarkdownAndBold,
   stripThinkingTagsText,
+  getUniqueEntityTags,
 } from './frontendParsers.ts';
 import { normalizeForSpeech } from './speechDsp.ts';
 
@@ -104,5 +105,16 @@ assert.ok(titlesSpoken.includes('Hacking to the Gate'), 'song title preserved');
 assert.ok(titlesSpoken.includes('Smile'), 'capitalized single-word title preserved');
 assert.ok(titlesSpoken.includes('realmente'), 'italic emphasis preserved');
 assert.ok(!titlesSpoken.includes('sorri') && !titlesSpoken.includes('sighs'), 'stage directions stripped');
+
+// 8. Mind v2 entityTags deduplication against triggerKeywords and max-6 cap
+assert.deepEqual(
+  getUniqueEntityTags(
+    ['Rust', ' #async ', 'tokio', 'cargo', 'Tokio', '', 'serde', 'sqlx', 'wasm', 'axum', 'extra'],
+    ['rust', 'async']
+  ),
+  ['tokio', 'cargo', 'serde', 'sqlx', 'wasm', 'axum']
+);
+assert.deepEqual(getUniqueEntityTags(undefined, ['rust']), []);
+assert.deepEqual(getUniqueEntityTags(['#Rust'], ['rust']), []);
 
 console.log('frontendParsers: all checks passed');

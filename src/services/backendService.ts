@@ -1232,6 +1232,9 @@ export class BackendService {
       .map((m) => ({
         ...(m as unknown as MemoryItem),
         triggerKeywords: Array.isArray(m.triggerKeywords) ? m.triggerKeywords : [],
+        entityTags: Array.isArray(m.entityTags)
+          ? m.entityTags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+          : undefined,
       }));
   }
 

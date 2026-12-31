@@ -284,6 +284,15 @@ export const PT_UI_TEXT = {
     deleteTitle: 'Remover este bloco sináptico',
     ragIndexed: 'Indexação semântica vetorial (RAG)',
     valencePrefix: 'Valência:',
+    caveatPrefix: 'Ressalva:',
+    evidenceBadge: '{count} obs',
+    lifeDomains: {
+      work_code: 'Trabalho & Código',
+      personal_emotions: 'Pessoal & Emoções',
+      hobbies_media: 'Hobbies & Mídia',
+      relationships: 'Relações',
+      routine_health: 'Rotina & Saúde',
+    },
     footerNote: 'Recuperação Semântica Ativa a Cada Turno de Diálogo',
     closeBtn: 'FECHAR',
     coreMemorySec: {

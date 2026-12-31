@@ -284,6 +284,15 @@ export const ZH_UI_TEXT = {
     deleteTitle: '移除此突触记忆',
     ragIndexed: '语义向量索引 (RAG)',
     valencePrefix: '情绪基调：',
+    caveatPrefix: '补充说明：',
+    evidenceBadge: '{count}次观测',
+    lifeDomains: {
+      work_code: '工作与代码',
+      personal_emotions: '情绪与内心',
+      hobbies_media: '兴趣与媒体',
+      relationships: '人际关系',
+      routine_health: '日常与健康',
+    },
     footerNote: '每轮对话均实时执行混合语义检索',
     closeBtn: '关闭',
     coreMemorySec: {
