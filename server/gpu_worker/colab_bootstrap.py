@@ -220,6 +220,9 @@ def restore_or_build_venv(
         }
 
     if archive_path is not None and archive_path.is_file():
+        if sys.platform == "linux" and not shutil.which("zstd") and shutil.which("apt-get"):
+            runner(["apt-get", "update", "-qq"], check=False)
+            runner(["apt-get", "install", "-y", "-qq", "zstd"], check=False)
         venv_dir.parent.mkdir(parents=True, exist_ok=True)
         runner(["tar", "--zstd", "-xf", str(archive_path), "-C", str(venv_dir.parent)], check=True)
         if venv_python.is_file():
@@ -236,13 +239,27 @@ def restore_or_build_venv(
     if reuse_sys_torch:
         venv_cmd.append("--system-site-packages")
     venv_cmd.append(str(venv_dir))
-    runner(venv_cmd, check=True)
+    try:
+        runner(venv_cmd, check=True)
+    except subprocess.CalledProcessError:
+        # Colab/Ubuntu images sometimes omit python3.X-venv (ensurepip); install it and retry once.
+        if sys.platform == "linux" and shutil.which("apt-get"):
+            py_mm = f"{sys.version_info.major}.{sys.version_info.minor}"
+            shutil.rmtree(venv_dir, ignore_errors=True)
+            runner(["apt-get", "update", "-qq"], check=False)
+            runner(["apt-get", "install", "-y", "-qq", f"python{py_mm}-venv"], check=False)
+            runner(venv_cmd, check=True)
+        else:
+            raise
     pip_bin = str(venv_dir / "bin" / "pip")
     runner([pip_bin, "install", "--upgrade", "pip", "wheel"], check=True)
     runner([pip_bin, "install", "-r", str(req_files[0])], check=True)
 
     cached_to_drive = False
     if archive_path is not None:
+        if sys.platform == "linux" and not shutil.which("zstd") and shutil.which("apt-get"):
+            runner(["apt-get", "update", "-qq"], check=False)
+            runner(["apt-get", "install", "-y", "-qq", "zstd"], check=False)
         tmp_archive = archive_path.with_suffix(".tar.zst.tmp")
         try:
             runner(
@@ -251,6 +268,8 @@ def restore_or_build_venv(
             )
             os.replace(tmp_archive, archive_path)
             cached_to_drive = True
+        except Exception as exc:
+            print(f"[ColabBootstrap] Warning: could not write Drive tar.zst cache ({exc}); continuing.", flush=True)
         finally:
             if tmp_archive.exists():
                 tmp_archive.unlink(missing_ok=True)
@@ -803,13 +822,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if tunnel.public_url.startswith("https://") and "<" not in tunnel.public_url
             else f"{tunnel.public_url}#token={token}"
         )
-        print("=" * 72)
-        print(f"[OpenAmadeus GPU Worker] Provider: {tunnel.provider}")
+        print("=" * 72, flush=True)
+        print(f"[OpenAmadeus GPU Worker] Provider: {tunnel.provider}", flush=True)
         if tunnel.warning:
-            print(f"[WARNING] {tunnel.warning}")
-        print(f"Paste this 1-click link in OpenAmadeus -> Setup -> VOICE:")
-        print(f"  {connect_url}")
-        print("=" * 72)
+            print(f"[WARNING] {tunnel.warning}", flush=True)
+        print("Paste this 1-click link in OpenAmadeus -> Setup -> VOICE:", flush=True)
+        print(f"  {connect_url}", flush=True)
+        print("=" * 72, flush=True)
 
         try:
             worker_proc.wait()

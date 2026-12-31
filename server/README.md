@@ -1,4 +1,4 @@
-# OpenAmadeus Backend (`v0.10.0`)
+# OpenAmadeus Backend (`v0.10.5`)
 
 Python **FastAPI** backend for OpenAmadeus. It handles multilingual (**PT-BR / EN / JA / `zh-CN` Beta**) chat and SSE streaming, loopback full-duplex voice WebSockets (`WS /api/voice/ws`), single-file ACID memory with bitemporal export (`MEMORY.md`, Obsidian `.zip`, Anki `.tsv`, JSON) and ALMA affect modeling, multi-provider LLM routing with voice/cognitive slot separation and VRAM envelopes (`E0` / `E1-A`–`E1-D`–`E3`, including single-slot `E1-A` cognitive deferral), `sherpa-onnx` local speech (STT, KWS, Pocket TTS EN), `DuplexTurn Nano` turn detection, CPU screen/camera perception, Kreuzberg document extraction, Live2D/VRM/Sprite asset management, approval-gated MCP tools, desktop sensors, and the SHA-256 verified Model Hub with fail-closed `HF_ENDPOINT` mirror support.
 

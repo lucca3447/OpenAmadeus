@@ -17,8 +17,14 @@ from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
 import io
 import os
+from pathlib import Path
+import sys
 import threading
 from typing import Any, Dict, List, Optional
+
+_SERVER_DIR = str(Path(__file__).resolve().parents[1])
+if _SERVER_DIR not in sys.path:
+    sys.path.insert(0, _SERVER_DIR)
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response, StreamingResponse

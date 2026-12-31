@@ -33,14 +33,14 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion built around
 - **v0.9.1:** Delivered `zh-CN` beta pack, bitemporal `MEMORY.md` / Obsidian / Anki exports, VRAM sub-profile UX (`E0` / `E1-A`–`E1-D`), 3-layer `HF_ENDPOINT` mirror validation, opt-in `electron-updater`, and multi-arch hash-pinned vision lockfiles.
 - **v0.9.5:** Delivered the 3D VRM stage foundation (dual VRM 0.0/1.0 lifecycle, `.vrma` state machine + 6-layer 0-VRAM procedural motor, GLB inspector), experimental opt-in `OpenANI-1` neural motion infrastructure, dedicated Model Hub settings tab, and 3D hardware benchmark gates (`T1`/`T3`/`T4`).
 - **v0.10.0:** Delivered **Mind v2** (`amadeus.db` Schema v3 with typed Observations, deterministic 4-language contradiction guard, weighted CSR/PPR graph, two-mode `CognitiveWorker`, persona-isolated `user_mental_model`, KV-cache-safe Zone-1 freezing, `Reconsider v2`, `affect_engine` v2, and 16/16 offline evals), uncapped `16gb`/`24gb_plus` VRAM tier scaling, 3-level data-driven Model Hub UX with 1-click Smart Bundle queue and Onboarding integration, and **Stable `zh-CN`** support.
+- **v0.10.5:** Delivered the **Unified GPU Worker** (`server/gpu_worker/` with loopback default, Bearer auth, ref-counted venv, and 3-cell Colab Fast-Boot + tunnel chain), CPU 3D face speech-to-face (`wav2arkit_cpu` ONNX + FIR anti-aliasing + `MotionBroker` + VRM `faceOnly`), dynamic `sqlite-vec` dimension migration with `hs-rerank-1` CPU / `Qwen3-Embedding` & `Qwen3-Reranker` / `DuplexTurn Small` upgrades, and GPU `face3d` (`LAM_Audio2Expression` + optional BYO-NIM gRPC client).
 
 ---
 
 ## Upcoming Releases
 
-### v0.10.5 — Remote GPU Worker, Rerankers & Dependency Hygiene
-- Optional remote GPU worker orchestration (`remote_gpu_worker`), optional GPU rerankers, and `pillow==13.1.0` lockfile refresh once published on PyPI.
-- Context-aware proactivity refinements and prospective memory triggers.
+### v0.11.0 — Context-Aware Proactivity & Dependency Hygiene
+- Context-aware proactivity refinements, prospective memory triggers, and `pillow==13.1.0` lockfile refresh once published on PyPI.
 
 ### v1.0.0 — Stable Release
 - Reliability, long-horizon evaluation, privacy, and licensing audit across supported hardware setups.
