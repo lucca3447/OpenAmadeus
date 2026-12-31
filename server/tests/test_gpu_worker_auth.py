@@ -22,6 +22,7 @@ from gpu_worker import main as gpu_main  # noqa: E402
 from gpu_worker.auth import mask_url_secrets, verify_bearer_token  # noqa: E402
 from gpu_worker.modules.tts import (  # noqa: E402
     QWEN_MODEL_0_6B_BASE,
+    QWEN_MODEL_1_7B_BASE,
     QWEN_MODEL_KURISU_SFT,
     VoiceClonePromptCache,
     select_default_qwen_model,
@@ -92,9 +93,23 @@ class TestGpuWorkerAuthAndLifecycle(unittest.TestCase):
                 self.assertEqual(pong["type"], "pong")
 
     def test_03_auto_model_selection_t4_vs_l4_and_voice_clone_adr02_gate(self) -> None:
+        # Default CustomVoice path always keeps Kurisu SFT (even on T4, with non-blocking warning)
         t4_id, t4_warn = select_default_qwen_model(gpu_name="Tesla T4", vram_total_mb=15360)
-        self.assertEqual(t4_id, QWEN_MODEL_0_6B_BASE)
-        self.assertIsNone(t4_warn)
+        self.assertEqual(t4_id, QWEN_MODEL_KURISU_SFT)
+        self.assertIsNotNone(t4_warn)
+
+        # Opt-in Base voice-clone mode auto-selects 0.6B-Base on T4 vs 1.7B-Base on L4
+        t4_base_id, t4_base_warn = select_default_qwen_model(
+            gpu_name="Tesla T4", vram_total_mb=15360, use_base_model=True
+        )
+        self.assertEqual(t4_base_id, QWEN_MODEL_0_6B_BASE)
+        self.assertIsNone(t4_base_warn)
+
+        l4_base_id, l4_base_warn = select_default_qwen_model(
+            gpu_name="NVIDIA L4", vram_total_mb=24576, use_base_model=True
+        )
+        self.assertEqual(l4_base_id, QWEN_MODEL_1_7B_BASE)
+        self.assertIsNone(l4_base_warn)
 
         t4_forced, t4_forced_warn = select_default_qwen_model(
             gpu_name="Tesla T4", vram_total_mb=15360, requested_model="Qwen/Qwen3-TTS-12Hz-1.7B-Base"

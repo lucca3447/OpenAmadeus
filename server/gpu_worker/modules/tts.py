@@ -289,28 +289,38 @@ def select_default_qwen_model(
     requested_model: Optional[str] = None,
     use_base_model: bool = False,
 ) -> Tuple[str, Optional[str]]:
-    """Auto-selects 0.6B on T4/low-VRAM GPUs vs 1.7B on L4/A100/12-24 GB+ GPUs.
+    """Selects default Qwen3-TTS model while preserving Kurisu SFT CustomVoice as default.
 
-    Returns (model_id, optional_warning).
+    - CustomVoice default (`use_base_model=False`): always `QWEN_MODEL_KURISU_SFT` (1.7B CustomVoice SFT),
+      emitting an informational warning on T4/low-VRAM GPUs without silently downgrading to a Base model
+      that cannot serve `generate_custom_voice`.
+    - Opt-in Base voice-clone mode (`use_base_model=True`): 0.6B-Base on T4/low-VRAM vs 1.7B-Base on L4/A100/12GB+.
     """
     is_t4 = "t4" in (gpu_name or "").lower()
     is_low_vram = vram_total_mb > 0 and vram_total_mb < 10000
 
     req = (requested_model or "").strip()
-    if req:
+    if req and req.lower() != "auto":
         warning = None
         if (is_t4 or is_low_vram) and ("1.7b" in req.lower() or "kurisu" in req.lower()):
             warning = (
                 f"GPU '{gpu_name or 'low-VRAM'}' runs Qwen3-TTS 1.7B below real-time (~0.925 RTF on T4); "
-                f"'{QWEN_MODEL_0_6B_BASE}' (~1.068 RTF) is recommended."
+                f"consider L4/A100 for headroom or '{QWEN_MODEL_0_6B_BASE}' for voice-clone mode."
             )
         return req, warning
 
-    if is_t4 or is_low_vram:
-        return QWEN_MODEL_0_6B_BASE, None
     if use_base_model:
+        if is_t4 or is_low_vram:
+            return QWEN_MODEL_0_6B_BASE, None
         return QWEN_MODEL_1_7B_BASE, None
-    return QWEN_MODEL_KURISU_SFT, None
+
+    warning = None
+    if is_t4 or is_low_vram:
+        warning = (
+            f"GPU '{gpu_name or 'low-VRAM'}' running default Kurisu 1.7B SFT; "
+            "L4/A100 offers higher real-time headroom."
+        )
+    return QWEN_MODEL_KURISU_SFT, warning
 
 
 class VoiceClonePromptCache:
