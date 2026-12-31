@@ -7,7 +7,7 @@ Central index for project guides, roadmap, visual assets, and root-level policy 
 - [`AVATAR_STUDIO_GUIDE.md`](AVATAR_STUDIO_GUIDE.md) — Setup and BYOM guide for the 0 GB VRAM Avatar Studio (Hologram, Living 2.5D, Live2D sandbox iframe, 3D VRM + `.vrma`).
 - [`ROADMAP.md`](ROADMAP.md) — Completed milestones and planned releases.
 - `brand/` — SVG/PNG CRT logo lockups, banner (`openamadeus-banner-crt.png`), and social preview image.
-- `screenshots/` — README showcase screenshots (`v0105_*.png` captured cleanly via Playwright with synthetic mocks + earlier community stage previews).
+- `screenshots/` — README showcase screenshots (`v0105_*.png` desktop & Playwright captures + earlier community stage previews).
 
 ## Root-Level Docs & Guides
 

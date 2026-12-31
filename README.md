@@ -68,7 +68,11 @@ You shouldn't need a cloud subscription or a dedicated workstation GPU to talk t
 
 ### Interface Previews (`v0.10.5`)
 
-> All 4 previews below were captured cleanly in English (`en`) via headless Chromium (`1280×800`) against synthetic mock responses — zero personal data, zero real tokens, zero copyrighted assets.
+> **Capture & Attribution Note:** The top two desktop captures feature the third-party community 3D VRM model **[Makise Kurisu / 牧瀬紅莉栖](https://hub.vroid.com/en/characters/8276698905559025084/models/7316914820220871940) (Lab Coat)** by [er123wjenny](https://hub.vroid.com/en/users/27870955) *(VRoid Hub)* loaded locally into `DATA_DIR` (never bundled in the repository or installer). The four Settings & Inspector previews below were captured cleanly in English (`en`) via headless Chromium (`1280×800`) against synthetic mock responses — zero personal data, zero real tokens, zero copyrighted assets.
+
+| VN Call — 3D VRM (`ARKit-52` · `0 GB` Neural VRAM) | Floating Companion Overlay (`Ctrl+Shift+M`) |
+| :---: | :---: |
+| ![OpenAmadeus v0.10.5 VN Call 3D VRM](docs/screenshots/v0105_vn_call_3d_vrm.png)<br><sub>*`VN CALL` mode with `VRM 0.X · ARKIT-52 (52/52)` closeup framing, live acoustic oscilloscope, `Qwen3 1.7B` cascade telemetry, and dual `UI: EN / TALK: EN / JP` controls.*</sub> | ![OpenAmadeus v0.10.5 Floating Companion Overlay](docs/screenshots/v0105_floating_companion_vrm.png)<br><sub>*Always-on-top Floating Companion (`Ctrl+Shift+M`) running over VS Code with 3D VRM avatar, active media awareness, and context-aware dialogue.*</sub> |
 
 | Local Model Hub (SHA-256 + Smart Bundle) | Voice & Unified GPU Worker (1-Click `#token=`) |
 | :---: | :---: |
