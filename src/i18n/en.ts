@@ -874,6 +874,10 @@ export const EN_UI_TEXT = {
           title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
           desc: 'On-demand Apache-2.0 neural CPU driver (~18 MB, SHA-256 verified) for expressive VRM mouth/jaw lip-sync.',
         },
+        wav2arkit_cpu: {
+          title: 'wav2arkit CPU (ARKit-52 Facial Expression · 0 GB VRAM)',
+          desc: 'On-demand Apache-2.0 CPU ONNX model (~404 MB, SHA-256 verified) driving 52 ARKit facial channels at 30 FPS on VRM with 60 s idle unload.',
+        },
         openani_1: {
           title: 'OpenANI-1 (3D Motion + ARKit-52 · GPU/CPU)',
           desc: 'Opt-in Apache-2.0 neural 3D motion producer (140 MB .safetensors + isolated venv) at 30 FPS on GPU (153 MB) or automatic CPU fallback (189 FPS).',

@@ -873,6 +873,10 @@ export const ZH_UI_TEXT = {
           title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
           desc: '按需加载的 Apache-2.0 神经 CPU 驱动（约 18 MB，SHA-256 校验），用于高表现力 VRM 唇形/下颌同步。',
         },
+        wav2arkit_cpu: {
+          title: 'wav2arkit CPU（ARKit-52 表情推理 · 0 GB 显存）',
+          desc: '按需加载的 Apache-2.0 CPU ONNX 模型（约 404 MB，SHA-256 校验），以 30 FPS 输出 52 通道 ARKit VRM 面部表情，空闲 60 秒自动释放。',
+        },
         openani_1: {
           title: 'OpenANI-1（3D 动作 + ARKit-52 · GPU/CPU）',
           desc: '可选 Apache-2.0 神经 3D 动作生成器（140 MB .safetensors + 独立 venv），支持 GPU（153 MB）或自动 CPU 回退（189 FPS）30 FPS 运行。',

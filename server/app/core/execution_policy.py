@@ -23,6 +23,7 @@ class WorkloadClass(str, Enum):
     WAKE_WORD = "wake_word"
     VISION_OCR = "vision_ocr"
     DEPTH_MAP = "depth_map"
+    FACE_3D = "face_3d"
     BACKGROUND = "background"
 
 
@@ -74,7 +75,7 @@ def _compute_intra_threads(workload: WorkloadClass, physical_cores: int) -> int:
         return max(2, min(4, cores // 2)) if cores >= 4 else max(1, cores - 1)
     if workload == WorkloadClass.WAKE_WORD:
         return 1
-    # EMBEDDINGS, TURN_DETECTOR, VISION_OCR, BACKGROUND
+    # EMBEDDINGS, TURN_DETECTOR, VISION_OCR, FACE_3D, BACKGROUND (strictly <= 2 threads)
     return max(1, min(2, cores // 4 or 1))
 
 

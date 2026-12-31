@@ -126,19 +126,26 @@ export const MAX_VERTICAL_BOUNCE_M = 0.035;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 
+export type ArkitChannelOrder = 'apple' | 'alphabetical';
+
 export interface OpenAniPoseFrame {
   clockMs: number;
   joints61: QuatXYZW[];
   rootPos: Vec3;
   rootYaw: number;
   arkit52: number[];
+  faceOnly: boolean;
+  arkitOrder: ArkitChannelOrder;
 }
 
 export interface OpenAniPosePacket {
+  provider?: string;
+  face_only?: boolean;
+  arkit_order?: ArkitChannelOrder;
   turn_id?: string;
   start_clock_ms: number;
   fps?: number;
-  joints_61: number[][][];
+  joints_61?: number[][][];
   root_pos?: number[][];
   root_yaw?: number[];
   arkit_52?: number[][];
@@ -146,6 +153,8 @@ export interface OpenAniPosePacket {
 
 export interface OpenAniRetargetSample {
   active: boolean;
+  /** True when the active packet carries ARKit-52 facial channels only (body remains on Layers 1/2/VRMA). */
+  faceOnly: boolean;
   /** Weight in [0, 1] for smooth 250 ms entry/exit crossfade with procedural layers. */
   blendWeight: number;
   boneQuaternions: Partial<Record<OpenAniVrmBoneName, QuatXYZW>>;
@@ -241,15 +250,19 @@ export function convertCanonicalQuatToVrm(
   return quatNormalize([q[0] * xz, q[1], q[2] * xz, q[3]]);
 }
 
-/** Maps a 52-float OpenANI-1 ARKit vector (Apple enum order) onto OpenAmadeus's named map. */
-export function mapOpenAniArkit52(values: readonly number[] | undefined): Partial<ArkitBlendshapeMap> {
+/** Maps a 52-float ARKit vector (Apple enum or alphabetical wav2arkit order) onto OpenAmadeus's named map. */
+export function mapOpenAniArkit52(
+  values: readonly number[] | undefined,
+  order: ArkitChannelOrder = 'apple',
+): Partial<ArkitBlendshapeMap> {
   const out: Partial<ArkitBlendshapeMap> = {};
   if (!values || values.length === 0) return out;
-  const limit = Math.min(values.length, OPENANI_ARKIT_52_ORDER.length);
+  const channelOrder = order === 'alphabetical' ? ARKIT_52_NAMES : OPENANI_ARKIT_52_ORDER;
+  const limit = Math.min(values.length, channelOrder.length);
   for (let i = 0; i < limit; i++) {
     const v = values[i];
     if (Number.isFinite(v)) {
-      out[OPENANI_ARKIT_52_ORDER[i]] = clamp01(v);
+      out[channelOrder[i]] = clamp01(v);
     }
   }
   return out;
@@ -295,8 +308,14 @@ export class OpenAniRetargeter {
     const fps = packet.fps && packet.fps > 0 ? packet.fps : 30;
     const stepMs = 1000 / fps;
     const startMs = Number.isFinite(packet.start_clock_ms) ? packet.start_clock_ms : 0;
-    const count = Array.isArray(packet.joints_61) ? packet.joints_61.length : 0;
+    const hasJoints = Array.isArray(packet.joints_61) && packet.joints_61.length > 0;
+    const hasArkit = Array.isArray(packet.arkit_52) && packet.arkit_52.length > 0;
+    const faceOnly = Boolean(packet.face_only) || (!hasJoints && hasArkit);
+    const count = hasJoints && !faceOnly ? packet.joints_61!.length : hasArkit ? packet.arkit_52!.length : 0;
     if (count === 0) return;
+
+    const arkitOrder: ArkitChannelOrder =
+      packet.arkit_order === 'alphabetical' ? 'alphabetical' : 'apple';
 
     // Rewind overlapping future uncommitted frames when a refined window arrives
     const rewindFromMs = startMs - 2;
@@ -309,7 +328,22 @@ export class OpenAniRetargeter {
     }
 
     for (let i = 0; i < count; i++) {
-      const rawJoints = packet.joints_61[i];
+      const arkit52 = Array.isArray(packet.arkit_52?.[i]) ? packet.arkit_52![i] : [];
+      if (faceOnly) {
+        if (arkit52.length === 0) continue;
+        this.frames.push({
+          clockMs: startMs + i * stepMs,
+          joints61: [],
+          rootPos: [0, 0, 0],
+          rootYaw: 0,
+          arkit52,
+          faceOnly: true,
+          arkitOrder,
+        });
+        continue;
+      }
+
+      const rawJoints = packet.joints_61![i];
       if (!Array.isArray(rawJoints) || rawJoints.length < 35) continue;
       const joints61: QuatXYZW[] = new Array(rawJoints.length);
       for (let j = 0; j < rawJoints.length; j++) {
@@ -325,7 +359,6 @@ export class OpenAniRetargeter {
           ? [Number(rp[0]) || 0, Number(rp[1]) || 0, Number(rp[2]) || 0]
           : [0, 0, 0];
       const rootYaw = Number(packet.root_yaw?.[i] ?? 0) || 0;
-      const arkit52 = Array.isArray(packet.arkit_52?.[i]) ? packet.arkit_52![i] : [];
 
       this.frames.push({
         clockMs: startMs + i * stepMs,
@@ -333,6 +366,8 @@ export class OpenAniRetargeter {
         rootPos,
         rootYaw,
         arkit52,
+        faceOnly: false,
+        arkitOrder,
       });
     }
 
@@ -369,6 +404,7 @@ export class OpenAniRetargeter {
       this.lockedYawRad *= decay;
       return {
         active: false,
+        faceOnly: false,
         blendWeight: this.blendWeight,
         boneQuaternions: {},
         hipsOffset: [this.lockedX, 0, this.lockedZ],
@@ -383,6 +419,28 @@ export class OpenAniRetargeter {
     this.blendWeight = Math.min(1, this.blendWeight + dt / 0.25);
 
     const { a, b, alpha } = pair;
+    if (a.faceOnly || b.faceOnly || a.joints61.length === 0 || b.joints61.length === 0) {
+      const decay = Math.exp(-dt * 8.0);
+      this.lockedX *= decay;
+      this.lockedZ *= decay;
+      this.lockedYawRad *= decay;
+      const arkitLen = Math.min(a.arkit52.length, b.arkit52.length, ARKIT_52_NAMES.length);
+      const interpArkit: number[] = new Array(arkitLen);
+      for (let i = 0; i < arkitLen; i++) {
+        interpArkit[i] = a.arkit52[i] + (b.arkit52[i] - a.arkit52[i]) * alpha;
+      }
+      return {
+        active: true,
+        faceOnly: true,
+        blendWeight: this.blendWeight,
+        boneQuaternions: {},
+        hipsOffset: [0, 0, 0],
+        pelvisDriftCm: 0,
+        headingDeg: 0,
+        arkit52: mapOpenAniArkit52(interpArkit, a.arkitOrder),
+        frameTimeSec: (a.clockMs + (b.clockMs - a.clockMs) * alpha) / 1000,
+      };
+    }
     const rawPos: Vec3 = [
       a.rootPos[0] + (b.rootPos[0] - a.rootPos[0]) * alpha,
       a.rootPos[1] + (b.rootPos[1] - a.rootPos[1]) * alpha,
@@ -461,12 +519,13 @@ export class OpenAniRetargeter {
 
     return {
       active: true,
+      faceOnly: false,
       blendWeight: this.blendWeight,
       boneQuaternions,
       hipsOffset: [this.lockedX, bounceY, this.lockedZ],
       pelvisDriftCm,
       headingDeg: this.lockedYawRad * RAD2DEG,
-      arkit52: mapOpenAniArkit52(interpArkit),
+      arkit52: mapOpenAniArkit52(interpArkit, a.arkitOrder),
       frameTimeSec: (a.clockMs + (b.clockMs - a.clockMs) * alpha) / 1000,
     };
   }

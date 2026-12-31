@@ -80,7 +80,7 @@ All Model Hub packs use commit-pinned URLs with fail-closed SHA-256 verification
 
 ### Qwen3-TTS 1.7B (JA / EN / PT-BR / ZH-CN & Hybrid `zh-CN` Subtitles + JA Audio)
 
-- **Recommended (no local GPU):** Open `notebooks/Amadeus_Qwen3_TTS_Colab.ipynb` in Google Colab, run all cells, and set the tunnel URL in **Settings → Voice** (or `QWEN_REMOTE_URL` in `server/.env`).
+- **Recommended (no local GPU):** Open `notebooks/Amadeus_GPU_Worker_Colab.ipynb` in Google Colab, run its 3 cells, and paste the printed `https://...#token=...` link in **Settings → Voice** (Bearer token is stored in memory / `POST /api/gpu-worker/config`, never in query strings).
 - **Local NVIDIA GPU (`:8005`, CUDA 12.8):** Install through the in-app **Model Hub** (uses `requirements-qwen-gpu.txt` with automatic integrity/Python-version checks and 1-click repair). To set it up manually in an isolated virtual environment:
   ```powershell
   # Windows (PowerShell)

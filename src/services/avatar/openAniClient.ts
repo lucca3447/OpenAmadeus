@@ -42,11 +42,14 @@ export interface OpenAniMotionStatus {
   mode: string;
   recommended_device: string;
   locked_device: string | null;
+  active_provider?: string;
+  face_only?: boolean;
+  arkit_order?: 'apple' | 'alphabetical';
 }
 
 /**
- * Lightweight loopback WebSocket client for /api/avatars/vrm/motion/ws.
- * Silently degrades if OpenANI-1 is not installed or disabled; cancels immediately on bargeInNonce.
+ * Lightweight loopback WebSocket client for /api/avatars/vrm/motion/ws (MotionBroker).
+ * Silently degrades if neither wav2arkit_cpu nor OpenANI-1 is active; cancels immediately on bargeInNonce.
  */
 export class OpenAniMotionClient {
   private ws: WebSocket | null = null;
@@ -61,13 +64,16 @@ export class OpenAniMotionClient {
   private serverActive = false;
   private readonly onPosePacket: (packet: OpenAniPosePacket) => void;
   private readonly onStatus?: (status: OpenAniMotionStatus) => void;
+  private readonly onStreamUnavailable?: () => void;
 
   constructor(
     onPosePacket: (packet: OpenAniPosePacket) => void,
     onStatus?: (status: OpenAniMotionStatus) => void,
+    onStreamUnavailable?: () => void,
   ) {
     this.onPosePacket = onPosePacket;
     this.onStatus = onStatus;
+    this.onStreamUnavailable = onStreamUnavailable;
   }
 
   setEnabled(enabled: boolean): void {
@@ -104,13 +110,20 @@ export class OpenAniMotionClient {
           const msg = JSON.parse(String(ev.data || '{}'));
           if (msg.type === 'status') {
             const st = msg as OpenAniMotionStatus;
-            this.serverActive =
+            const active =
               Boolean(st.installed) &&
               st.mode !== 'off' &&
-              st.recommended_device !== 'disabled';
+              st.recommended_device !== 'disabled' &&
+              st.active_provider !== 'none';
+            this.serverActive = active;
             this.onStatus?.(st);
+            if (!active) {
+              this.onStreamUnavailable?.();
+            }
           } else if (msg.type === 'pose_frames') {
             this.onPosePacket(msg as OpenAniPosePacket);
+          } else if (msg.type === 'error') {
+            this.onStreamUnavailable?.();
           }
         } catch {
           // ignore malformed frames
@@ -119,13 +132,15 @@ export class OpenAniMotionClient {
 
       ws.onclose = () => {
         if (this.ws === ws) this.ws = null;
+        this.onStreamUnavailable?.();
         if (!this.disposed && this.enabled && this.serverActive) {
           this.scheduleReconnect();
         }
       };
 
       ws.onerror = () => {
-        // silent degradation to 6-layer procedural engine
+        this.onStreamUnavailable?.();
+        // silent degradation to callable-lipsync / 6-layer procedural engine
       };
     } catch {
       this.ws = null;

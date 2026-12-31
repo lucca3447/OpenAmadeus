@@ -223,6 +223,46 @@ const afterReset = retargeter.sample(0, 1 / 60, '1');
 assert.equal(afterReset.active, false);
 assert.equal(afterReset.pelvisDriftCm, 0);
 
+// 6. faceOnly mode (wav2arkit_cpu): no joints_61, alphabetical ARKit-52 order, body untouched, T4 <= 1.00
+const faceOnlyFrames: number[][] = [];
+for (let i = 0; i < 6; i++) {
+  const vec = new Array<number>(52).fill(0);
+  vec[0] = 0.45;  // browDownLeft in alphabetical order
+  vec[24] = 0.88; // jawOpen in alphabetical order
+  vec[18] = 0.92; // eyeSquintLeft in alphabetical order
+  vec[19] = 0.92; // eyeSquintRight in alphabetical order
+  faceOnlyFrames.push(vec);
+}
+retargeter.pushPacket({
+  provider: 'wav2arkit_cpu',
+  face_only: true,
+  arkit_order: 'alphabetical',
+  turn_id: 'face_only_turn',
+  start_clock_ms: 1000,
+  fps: 30,
+  arkit_52: faceOnlyFrames,
+});
+assert.equal(retargeter.getBufferedFrameCount(), 6, 'faceOnly packet without joints_61 must be buffered');
+const faceSample = retargeter.sample(1050, 1 / 30, '1');
+assert.equal(faceSample.active, true);
+assert.equal(faceSample.faceOnly, true);
+assert.equal(Object.keys(faceSample.boneQuaternions).length, 0, 'faceOnly must leave body bones untouched');
+assert.equal(faceSample.pelvisDriftCm, 0, 'faceOnly must report 0 cm pelvis drift');
+assert.ok(Math.abs((faceSample.arkit52.browDownLeft ?? 0) - 0.45) < 1e-5, 'alphabetical index 0 -> browDownLeft');
+assert.ok(Math.abs((faceSample.arkit52.jawOpen ?? 0) - 0.88) < 1e-5, 'alphabetical index 24 -> jawOpen');
+
+// Route faceOnly ARKit-52 through FacialArbitrator and verify T4 ceilings <= 1.00
+const faceOnlyBehaviorFrame: BehaviorFrame = {
+  ...frame,
+  blendshapes: {
+    ...createZeroArkitBlendshapes(),
+    ...faceSample.arkit52,
+  },
+};
+const arbFaceOnly = arbitrateVrmExpressionWeights(faceOnlyBehaviorFrame, capArkit);
+assert.ok(arbFaceOnly.metrics.maxEyelidLoad <= 1.0 + 1e-6, 'T4 eyelid load ceiling violated in faceOnly');
+assert.ok(arbFaceOnly.metrics.mandibleLoad <= 1.0 + 1e-6, 'T4 mandible load ceiling violated in faceOnly');
+
 console.log(
-  `openAniRetargeter.check.ts: ALL PASS (120s maxPelvisDrift=${maxDriftCm.toFixed(3)}cm < 2.0cm, maxHeading=${maxAbsHeadingDeg.toFixed(2)}deg)`,
+  `openAniRetargeter.check.ts: ALL PASS (120s maxPelvisDrift=${maxDriftCm.toFixed(3)}cm < 2.0cm, maxHeading=${maxAbsHeadingDeg.toFixed(2)}deg, faceOnly+T4 OK)`,
 );

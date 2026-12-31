@@ -307,7 +307,7 @@ Starts `amadeus-backend` on `127.0.0.1:8000` (mounting `./server/data` and `./se
 
 - **Avatar Studio (`Setup → DISPLAY`):** Import local Steam *STEINS;GATE 0* sprites or custom packs, Live2D (`CubismSdkForWeb-5-r.5.zip` + compiled model `.zip`), or `.vrm` / `.vrma` files — and install `lipsync_2d`, `depth_anything_v2_small`, or `callable_lipsync_tiny` in 1 click. See **[docs/AVATAR_STUDIO_GUIDE.md](docs/AVATAR_STUDIO_GUIDE.md)**.
 - **1-Click Voice/STT Model Hub & `HF_ENDPOINT` Mirror:** Open **Setup → VOICE** or **Setup → WHISPER** (or the Onboarding Wizard) to install, verify, repair, or delete local packs (`kokoro_onnx`, `pocket_tts_en_int8`, `parakeet_tdt_v3_int8`, `moonshine_base_en_int8`, `whisper_local`, `kws_zipformer_en_int8`, `duplex_turn_nano`, `multilingual_e5_small`, `qwen3-tts-gpu`) and optionally configure a fail-closed HTTPS `HF_ENDPOINT` mirror.
-- **Qwen3-TTS via Google Colab:** Open [notebooks/Amadeus_Qwen3_TTS_Colab.ipynb](notebooks/Amadeus_Qwen3_TTS_Colab.ipynb), run the cells, and paste the `https://*.trycloudflare.com` URL into **Setup → VOICE** (or `QWEN_REMOTE_URL`).
+- **Unified GPU Worker via Google Colab:** Open [notebooks/Amadeus_GPU_Worker_Colab.ipynb](notebooks/Amadeus_GPU_Worker_Colab.ipynb), run its 3 cells, and paste the printed `https://...#token=...` link into **Setup → VOICE** (1-click URL + Bearer token split).
 - **Qwen3-TTS Local Worker (`:8005`):**
   ```powershell
   cd server

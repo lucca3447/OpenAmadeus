@@ -385,18 +385,42 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     openAniRetargeterRef.current?.reset(true);
   }, [bargeInNonce]);
 
-  // Experimental opt-in OpenANI-1 loopback motion WebSocket (off-by-default in v0.9.5; disabled on FloatingCompanion mirror)
+  // Unified MotionBroker loopback WebSocket (wav2arkit_cpu faceOnly + opt-in OpenANI-1; disabled on FloatingCompanion mirror)
   useEffect(() => {
-    if (!experimentalNeuralMotion || externalMouthState !== undefined) {
+    if (externalMouthState !== undefined) {
       openAniClientRef.current?.dispose();
       openAniClientRef.current = null;
       openAniRetargeterRef.current?.reset(true);
+      SpeechService.setCallableLipsyncSuspended(false);
       return;
     }
     const retargeter = openAniRetargeterRef.current!;
-    const client = new OpenAniMotionClient((packet) => {
-      retargeter.pushPacket(packet);
-    });
+    const resumeCallableLipsync = () => {
+      SpeechService.setCallableLipsyncSuspended(false);
+    };
+    const client = new OpenAniMotionClient(
+      (packet) => {
+        retargeter.pushPacket(packet);
+        if (Array.isArray(packet.arkit_52) && packet.arkit_52.length > 0) {
+          // Pause callable-lipsync only while MotionBroker is actively delivering ARKit-52 frames
+          SpeechService.setCallableLipsyncSuspended(true);
+        }
+      },
+      (status) => {
+        const active =
+          Boolean(status.installed) &&
+          status.mode !== 'off' &&
+          status.recommended_device !== 'disabled' &&
+          status.active_provider !== 'none';
+        if (!active) {
+          resumeCallableLipsync();
+        }
+      },
+      () => {
+        // Immediate fallback to callable-lipsync if the MotionBroker stream disconnects or errors
+        resumeCallableLipsync();
+      },
+    );
     openAniClientRef.current = client;
     client.setEnabled(true);
 
@@ -416,6 +440,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         openAniClientRef.current = null;
       }
       retargeter.reset(true);
+      resumeCallableLipsync();
     };
   }, [experimentalNeuralMotion, externalMouthState]);
 
@@ -897,8 +922,11 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         const vrmaBlend = vrmaBlendWeightRef.current;
         const hasActiveVrma = hasLoadedAction && vrmaBlend > 0.001;
         const audioNowSec = SpeechService.getAudioCurrentTime();
+        const hasMotionFrames =
+          openAniRetargeterRef.current!.getBufferedFrameCount() > 0 ||
+          Boolean(openAniClientRef.current?.isReady());
         const openAniSample =
-          props.experimentalNeuralMotion && !hasActiveVrma
+          hasMotionFrames
             ? openAniRetargeterRef.current!.sample(audioNowSec * 1000, dtSec, metaVer === '0' ? '0' : '1')
             : null;
 
@@ -924,8 +952,14 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             tmpQuat,
             1 - vrmaBlend,
           );
-          // Blend experimental opt-in OpenANI-1 neural body motion smoothly over procedural base
-          if (openAniSample && openAniSample.blendWeight > 0.005 && vrm.humanoid) {
+          // Blend experimental opt-in OpenANI-1 neural body motion smoothly over procedural base (skipped for faceOnly)
+          if (
+            openAniSample &&
+            !openAniSample.faceOnly &&
+            props.experimentalNeuralMotion &&
+            openAniSample.blendWeight > 0.005 &&
+            vrm.humanoid
+          ) {
             const w = openAniSample.blendWeight * (1 - vrmaBlend);
             const boneEntries = Object.entries(openAniSample.boneQuaternions) as Array<
               [OpenAniVrmBoneName, [number, number, number, number]]

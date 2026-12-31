@@ -69,6 +69,7 @@ QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 LIPSYNC_2D_ITEM_ID = "lipsync_2d"
 DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
 CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
+WAV2ARKIT_CPU_ITEM_ID = "wav2arkit_cpu"
 OPENANI_ITEM_ID = "openani_1"
 RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
 CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
@@ -105,6 +106,8 @@ _DEPTH_ANYTHING_COMMIT = "4472b7362082ad9968fee890ca0f1e5aca36b93d"
 _YUNET_COMMIT = "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
 _OPENANI_COMMIT = "8e2d10e43d4991cb364c48a1cedb2f8d77518f3b"
 _OPENANI_HF_BASE = f"https://huggingface.co/howdeploy/OpenANI-1/resolve/{_OPENANI_COMMIT}"
+_WAV2ARKIT_CPU_COMMIT = "48b7d27a147d4dfcce4c8225b11209ce4cd76e05"
+_WAV2ARKIT_CPU_HF_BASE = f"https://huggingface.co/myned-ai/wav2arkit_cpu/resolve/{_WAV2ARKIT_CPU_COMMIT}"
 _OPENANI_SELFTEST_SCRIPT = (
     "import json, numpy, scipy, torch; "
     "print(json.dumps({"
@@ -583,6 +586,32 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    WAV2ARKIT_CPU_ITEM_ID: HubCatalogItem(
+        id=WAV2ARKIT_CPU_ITEM_ID,
+        tier="avatar",
+        size_mb=404,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="wav2arkit_cpu",
+        requires_gpu=False,
+        min_free_mb=600,
+        files=(
+            HubDownloadFile(
+                url=f"{_WAV2ARKIT_CPU_HF_BASE}/wav2arkit_cpu.onnx",
+                rel_dest="wav2arkit_cpu/wav2arkit_cpu.onnx",
+                sha256="cdecbfad3915dd20b2f0718942d0b8894b2ee11edcc5a9a9da45d29a46af2ed9",
+            ),
+            HubDownloadFile(
+                url=f"{_WAV2ARKIT_CPU_HF_BASE}/wav2arkit_cpu.onnx.data",
+                rel_dest="wav2arkit_cpu/wav2arkit_cpu.onnx.data",
+                sha256="c0f0364673c6e50be126b193e2b56809c16ac6bee4805aea9b8251ce53429bf8",
+            ),
+            HubDownloadFile(
+                url=f"{_WAV2ARKIT_CPU_HF_BASE}/config.json",
+                rel_dest="wav2arkit_cpu/config.json",
+                sha256="281cdabf83258d3bbb4954452e55e9c68abe579e130de107d2b16b10a6320151",
+            ),
+        ),
+    ),
     OPENANI_ITEM_ID: HubCatalogItem(
         id=OPENANI_ITEM_ID,
         tier="avatar",
@@ -796,6 +825,8 @@ def validate_weight_filename_safe(dest_or_name: str) -> None:
     for tok in BLOCKED_SUPPLY_CHAIN_TOKENS:
         if tok in low:
             raise ValueError(f"Blocked non-OSI / restricted artifact '{dest_or_name}' (matched '{tok}').")
+    if low.endswith(".onnx.data"):
+        return
     ext = Path(low).suffix
     if ext in BLOCKED_PICKLE_EXTENSIONS or (ext and ext not in ALLOWED_WEIGHT_EXTENSIONS):
         raise ValueError(f"Unsafe or disallowed model file extension '{ext}' (zero-pickle policy).")
@@ -1336,6 +1367,19 @@ def get_callable_lipsync_asset_path(subdir: str, filename: str) -> Optional[Path
     return None
 
 
+def get_wav2arkit_model_path() -> Optional[Path]:
+    """Resolves wav2arkit_cpu.onnx only when both graph and external .data weights exist."""
+    onnx_path = resolve_hub_item_file(WAV2ARKIT_CPU_ITEM_ID, 0)
+    data_path = resolve_hub_item_file(WAV2ARKIT_CPU_ITEM_ID, 1)
+    if onnx_path is None or data_path is None:
+        return None
+    return onnx_path
+
+
+def is_wav2arkit_installed() -> bool:
+    return get_wav2arkit_model_path() is not None
+
+
 def is_item_installed(item_id: str) -> bool:
     if item_id == "kokoro_onnx":
         return KokoroTTSManager.is_onnx_available()
@@ -1359,6 +1403,8 @@ def is_item_installed(item_id: str) -> bool:
         return get_depth_anything_model_path() is not None
     if item_id == CALLABLE_LIPSYNC_ITEM_ID:
         return is_callable_lipsync_installed()
+    if item_id == WAV2ARKIT_CPU_ITEM_ID:
+        return is_wav2arkit_installed()
     if item_id == OPENANI_ITEM_ID:
         return is_openani_installed()
     if item_id == RAPIDOCR_PPOCRV5_ITEM_ID:
@@ -2579,6 +2625,12 @@ def _unload_item_runtime(item_id: str) -> None:
         try:
             from app.services.openani_manager import openani_manager
             openani_manager.shutdown_sync()
+        except Exception:
+            pass
+    elif item_id == WAV2ARKIT_CPU_ITEM_ID:
+        try:
+            from app.services.wav2arkit_service import wav2arkit_service
+            wav2arkit_service.unload()
         except Exception:
             pass
     elif item_id == DEPTH_ANYTHING_ITEM_ID:

@@ -874,6 +874,10 @@ export const PT_UI_TEXT = {
           title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
           desc: 'Driver neural CPU (Apache-2.0, ~18 MB) baixado sob demanda com SHA-256 para boca/mandíbula expressiva no VRM.',
         },
+        wav2arkit_cpu: {
+          title: 'wav2arkit CPU (Expressão Facial ARKit-52 · 0 GB VRAM)',
+          desc: 'Modelo ONNX CPU (Apache-2.0, ~404 MB, SHA-256 verificado) que converte áudio em 52 canais ARKit a 30 FPS para o VRM com descarga ociosa em 60 s.',
+        },
         openani_1: {
           title: 'OpenANI-1 (Movimento 3D + ARKit-52 · GPU/CPU)',
           desc: 'Produtor neural opt-in (Apache-2.0, 140 MB .safetensors + venv isolada) a 30 FPS em GPU (153 MB) ou fallback automático CPU (189 FPS).',

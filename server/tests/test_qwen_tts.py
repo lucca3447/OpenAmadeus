@@ -366,13 +366,20 @@ class TestQwenTTS(unittest.TestCase):
         self.assertTrue(corrupted_blast)
         self.assertLessEqual(float(np.max(np.abs(safe_blast))), 0.41)
 
-        # Colab notebook parity check: JSON valid and JA sanitizer preserves Japanese punctuation without trailing ASCII '.'
-        nb_path = SERVER_DIR.parent / "notebooks" / "Amadeus_Qwen3_TTS_Colab.ipynb"
-        nb = json.loads(nb_path.read_text(encoding="utf-8"))
-        step3_src = "".join(nb["cells"][3]["source"])
-        self.assertIn("def sanitize_for_qwen(text: str, language: str = \"Portuguese\")", step3_src)
-        self.assertIn("def sanitize_audio_chunk(chunk: np.ndarray):", step3_src)
-        self.assertIn("language=req.language or \"Portuguese\"", step3_src)
+        # Colab notebook parity check: thin 3-cell GPU Worker notebook + legacy 1-cell deprecation stub
+        new_nb_path = SERVER_DIR.parent / "notebooks" / "Amadeus_GPU_Worker_Colab.ipynb"
+        new_nb = json.loads(new_nb_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(new_nb["cells"]), 3)
+        new_nb_src = "\n".join("".join(c.get("source", [])) for c in new_nb["cells"])
+        self.assertIn("colab_bootstrap.py", new_nb_src)
+        self.assertNotIn("FastAPI(", new_nb_src)
+        self.assertNotIn("def sanitize_for_qwen", new_nb_src)
+
+        legacy_nb_path = SERVER_DIR.parent / "notebooks" / "Amadeus_Qwen3_TTS_Colab.ipynb"
+        legacy_nb = json.loads(legacy_nb_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(legacy_nb["cells"]), 1)
+        legacy_src = "".join(legacy_nb["cells"][0].get("source", []))
+        self.assertIn("Amadeus_GPU_Worker_Colab.ipynb", legacy_src)
 
 
 if __name__ == "__main__":

@@ -553,6 +553,7 @@ export interface ModelHubItem {
     | 'lipsync_2d'
     | 'depth_anything_v2_small'
     | 'callable_lipsync_tiny'
+    | 'wav2arkit_cpu'
     | 'openani_1'
     | 'rapidocr_ppocrv5'
     | 'camera_local_telemetry'
