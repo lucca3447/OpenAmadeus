@@ -51,6 +51,11 @@ ARKIT_CHANNEL_COUNT = 52
 STREAM_CONTEXT_FRAMES = 64
 STREAM_CONTEXT_SAMPLES_16K = (MODEL_SAMPLE_RATE * STREAM_CONTEXT_FRAMES) // OUTPUT_FPS  # 34133
 
+FACE3D_LAM_HF_REPO = "3DAIGC/LAM_audio2exp"
+FACE3D_LAM_HF_REVISION = "0fe5f4dbb283ec7d9c01688681e6e4b6ac314858"
+FACE3D_LAM_HF_FILENAME = "LAM_audio2exp_streaming.tar"
+FACE3D_LAM_ARCHIVE_SHA256 = "0877f419b1b7b6856479b743b71625ad478f97434404e91288f9f0d6d516b97a"
+
 # Exact 52-channel alphabetical order used by LAM_Audio2Expression (`models/utils.py:ARKitBlendShape`)
 LAM_ARKIT_52_ORDER: Tuple[str, ...] = (
     "browDownLeft", "browDownRight", "browInnerUp", "browOuterUpLeft", "browOuterUpRight",
@@ -471,14 +476,23 @@ class Face3DModule:
         self._gpu_executor = gpu_executor
         self._weights_resolver = weights_resolver or self._default_weights_path
         self._state_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
         self.status: str = "idle"  # idle | loading | ready | error
         self.load_error: Optional[str] = None
         self._model: Any = None
         self._device: str = "cpu"
         self._dtype: Any = None
+        self._cuda_stream: Any = None
         self._context_audio_16k: Optional[np.ndarray] = None
         self._accumulator = FractionalFrameAccumulator()
         self._cancelled_nonce: int = -1
+
+    @staticmethod
+    def _is_offline_mode() -> bool:
+        return any(
+            (os.environ.get(k) or "").strip().lower() in ("1", "true", "yes")
+            for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "AMADEUS_OFFLINE", "AMADEUS_DESKTOP")
+        )
 
     @staticmethod
     def _default_weights_path() -> Optional[Path]:
@@ -487,16 +501,70 @@ class Face3DModule:
             p = Path(explicit)
             if p.exists():
                 return p
-        weights_root = Path(os.environ.get("AMADEUS_WEIGHTS_DIR") or ".") / "face3d_lam"
-        for name in ("lam_audio2exp_streaming.safetensors", "LAM_audio2exp_streaming.tar", "lam_audio2exp_streaming.tar"):
-            cand = weights_root / name
-            if cand.is_file():
-                return cand
-        for ext in ("*.safetensors", "*.pth", "*.pt", "*.tar"):
-            found = sorted(weights_root.glob(ext)) if weights_root.is_dir() else []
-            if found:
-                return found[0]
+
+        candidates: List[Path] = []
+        env_weights = (os.environ.get("AMADEUS_WEIGHTS_DIR") or "").strip()
+        if env_weights:
+            candidates.append(Path(env_weights) / "face3d_lam")
+        else:
+            env_data = (os.environ.get("AMADEUS_DATA_DIR") or "").strip()
+            if env_data:
+                candidates.append(Path(env_data) / "weights" / "face3d_lam")
+            server_root = Path(__file__).resolve().parents[2]
+            candidates.append(server_root / "weights" / "face3d_lam")
+            candidates.append(Path(".") / "face3d_lam")
+
+        for weights_root in candidates:
+            for name in ("lam_audio2exp_streaming.safetensors", FACE3D_LAM_HF_FILENAME, "lam_audio2exp_streaming.tar"):
+                cand = weights_root / name
+                if cand.is_file():
+                    return cand
+            for ext in ("*.safetensors", "*.pth", "*.pt", "*.tar"):
+                found = sorted(weights_root.glob(ext)) if weights_root.is_dir() else []
+                if found:
+                    return found[0]
+
+        # Check Hugging Face local cache first (zero network when cached), then fetch pinned commit on Colab/online
+        try:
+            from huggingface_hub import hf_hub_download
+
+            try:
+                cached = hf_hub_download(
+                    repo_id=FACE3D_LAM_HF_REPO,
+                    filename=FACE3D_LAM_HF_FILENAME,
+                    revision=FACE3D_LAM_HF_REVISION,
+                    local_files_only=True,
+                )
+                if cached and Path(cached).is_file():
+                    return Path(cached)
+            except Exception:
+                pass
+
+            if not Face3DModule._is_offline_mode():
+                print(
+                    f"[GPU Worker/Face3D] Downloading {FACE3D_LAM_HF_REPO}/{FACE3D_LAM_HF_FILENAME} "
+                    f"@ {FACE3D_LAM_HF_REVISION[:12]}...",
+                    flush=True,
+                )
+                downloaded = hf_hub_download(
+                    repo_id=FACE3D_LAM_HF_REPO,
+                    filename=FACE3D_LAM_HF_FILENAME,
+                    revision=FACE3D_LAM_HF_REVISION,
+                )
+                if downloaded and Path(downloaded).is_file():
+                    return Path(downloaded)
+        except Exception as exc:
+            print(f"[GPU Worker/Face3D] HF Hub lookup/download skipped ({exc}).", flush=True)
         return None
+
+    @staticmethod
+    def _resolve_cache_dir(weight_path: Path) -> Path:
+        # Keep extracted checkpoint + safetensors cache out of HF Hub's internal snapshots/ symlink tree
+        if "snapshots" in weight_path.parts:
+            hf_home = (os.environ.get("HF_HOME") or "").strip()
+            base = Path(hf_home) if hf_home else weight_path.parents[2]
+            return base / "face3d_lam_cache"
+        return weight_path.parent
 
     def _load_sync(self) -> None:
         with self._state_lock:
@@ -510,13 +578,25 @@ class Face3DModule:
             weight_path = self._weights_resolver()
             if weight_path is None or not weight_path.exists():
                 raise FileNotFoundError("LAM_Audio2Expression weights not found (install face3d_lam pack in Model Hub).")
-            cache_st = weight_path.parent / "lam_audio2exp_streaming.safetensors"
+            cache_dir = self._resolve_cache_dir(weight_path)
+            cache_st = cache_dir / "lam_audio2exp_streaming.safetensors"
             actual_weight = weight_path
             if weight_path.suffix.lower() == ".tar" and not cache_st.is_file():
-                actual_weight = extract_lam_tar_safe(weight_path, weight_path.parent / "_extracted")
+                expected_sha = FACE3D_LAM_ARCHIVE_SHA256 if weight_path.name == FACE3D_LAM_HF_FILENAME else None
+                actual_weight = extract_lam_tar_safe(
+                    weight_path,
+                    cache_dir / "_extracted",
+                    expected_sha256=expected_sha,
+                )
             state_dict = load_lam_state_dict_safe(actual_weight, safetensors_cache_path=cache_st)
             device = "cuda" if torch.cuda.is_available() else "cpu"
-            dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device == "cuda" else torch.float32
+            if device == "cuda":
+                props = torch.cuda.get_device_properties(0)
+                dtype = torch.bfloat16 if props.major >= 8 else torch.float16
+                cuda_stream = torch.cuda.Stream()
+            else:
+                dtype = torch.float32
+                cuda_stream = None
             model = Audio2Expression()
             model.load_state_dict(state_dict, strict=False)
             model.to(device=device, dtype=dtype).eval()
@@ -524,11 +604,14 @@ class Face3DModule:
                 self._model = model
                 self._device = device
                 self._dtype = dtype
+                self._cuda_stream = cuda_stream
                 self.status = "ready"
+            print(f"[GPU Worker/Face3D] LAM_Audio2Expression ready on {device} ({dtype}).", flush=True)
         except Exception as exc:
             with self._state_lock:
                 self.status = "error"
                 self.load_error = str(exc)
+            print(f"[GPU Worker/Face3D] Load failed: {exc}", flush=True)
             raise
 
     def trigger_load_async(self) -> None:
@@ -550,6 +633,7 @@ class Face3DModule:
     def unload(self) -> None:
         with self._state_lock:
             self._model = None
+            self._cuda_stream = None
             self._context_audio_16k = None
             self._accumulator.reset()
             self.status = "idle"
@@ -602,10 +686,18 @@ class Face3DModule:
             model = self._model
             device = self._device
             dtype = self._dtype
+            cuda_stream = self._cuda_stream
 
-        with self._gpu_lock, torch.inference_mode():
-            inp = torch.from_numpy(window_16k).unsqueeze(0).to(device=device, dtype=dtype)
-            raw_out = model(inp, id_idx=0, time_steps=STREAM_CONTEXT_FRAMES)
+        # Use dedicated _infer_lock + CUDA stream so 15 ms face3d frames never starve behind multi-second TTS streams.
+        with self._infer_lock, torch.inference_mode():
+            if cuda_stream is not None and torch.cuda.is_available():
+                with torch.cuda.stream(cuda_stream):
+                    inp = torch.from_numpy(window_16k).unsqueeze(0).to(device=device, dtype=dtype)
+                    raw_out = model(inp, id_idx=0, time_steps=STREAM_CONTEXT_FRAMES)
+                cuda_stream.synchronize()
+            else:
+                inp = torch.from_numpy(window_16k).unsqueeze(0).to(device=device, dtype=dtype)
+                raw_out = model(inp, id_idx=0, time_steps=STREAM_CONTEXT_FRAMES)
             arr = raw_out[0].detach().float().cpu().numpy()
 
         tail = arr[-want_frames:, :ARKIT_CHANNEL_COUNT]

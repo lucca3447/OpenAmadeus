@@ -273,6 +273,115 @@ class TestFace3DAndWsBridge(unittest.TestCase):
         self.assertEqual(w2a.calls, 1)
         self.assertTrue(upstream_ws.closed)
 
+    def test_05_face3d_hf_pinned_download_cache_dir_and_nonblocking_infer(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        import os
+        import threading
+        from unittest import mock
+
+        from gpu_worker.modules import face3d as f3d
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_snap = root / "hf" / "hub" / "models--3DAIGC--LAM_audio2exp" / "snapshots" / f3d.FACE3D_LAM_HF_REVISION
+            fake_snap.mkdir(parents=True)
+            fake_tar = fake_snap / f3d.FACE3D_LAM_HF_FILENAME
+            fake_tar.write_bytes(b"tar-bytes")
+
+            # 1) Cache dir avoids polluting HF Hub snapshots/
+            with mock.patch.dict(os.environ, {"HF_HOME": str(root / "hf")}, clear=False):
+                cdir = f3d.Face3DModule._resolve_cache_dir(fake_tar)
+                self.assertEqual(cdir, root / "hf" / "face3d_lam_cache")
+
+            # 2) Online HF Hub fallback uses pinned repo + revision; desktop/offline skips online fetch
+            calls: list[dict] = []
+
+            def fake_hf_download(**kwargs):
+                calls.append(kwargs)
+                if kwargs.get("local_files_only"):
+                    raise FileNotFoundError("not cached yet")
+                return str(fake_tar)
+
+            fake_hf_mod = type("HFMod", (), {"hf_hub_download": staticmethod(fake_hf_download)})
+            clean_env = {
+                "AMADEUS_FACE3D_WEIGHTS": "",
+                "AMADEUS_WEIGHTS_DIR": str(root / "empty_w"),
+                "AMADEUS_DATA_DIR": str(root / "empty_d"),
+                "HF_HUB_OFFLINE": "0",
+                "TRANSFORMERS_OFFLINE": "0",
+                "AMADEUS_OFFLINE": "0",
+                "AMADEUS_DESKTOP": "0",
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=False), mock.patch.dict(
+                sys.modules, {"huggingface_hub": fake_hf_mod}
+            ):
+                resolved = f3d.Face3DModule._default_weights_path()
+                self.assertEqual(resolved, fake_tar)
+                online_calls = [c for c in calls if not c.get("local_files_only")]
+                self.assertEqual(len(online_calls), 1)
+                self.assertEqual(online_calls[0]["repo_id"], f3d.FACE3D_LAM_HF_REPO)
+                self.assertEqual(online_calls[0]["revision"], f3d.FACE3D_LAM_HF_REVISION)
+
+            calls.clear()
+            with mock.patch.dict(os.environ, {**clean_env, "AMADEUS_DESKTOP": "1"}, clear=False), mock.patch.dict(
+                sys.modules, {"huggingface_hub": fake_hf_mod}
+            ):
+                self.assertIsNone(f3d.Face3DModule._default_weights_path())
+                self.assertTrue(all(c.get("local_files_only") for c in calls))
+
+        # 3) Inference uses dedicated _infer_lock so holding _gpu_lock (TTS stream) never blocks face3d
+        gpu_lock = threading.Lock()
+        with ThreadPoolExecutor(max_workers=1) as ex:
+            mod = f3d.Face3DModule(gpu_lock, ex)
+
+            class _FakeTensor:
+                def __init__(self, arr: np.ndarray) -> None:
+                    self._arr = arr
+
+                def unsqueeze(self, _dim: int):
+                    return self
+
+                def to(self, **_kw):
+                    return self
+
+                def detach(self):
+                    return self
+
+                def float(self):
+                    return self
+
+                def cpu(self):
+                    return self
+
+                def numpy(self) -> np.ndarray:
+                    return self._arr
+
+            class _FakeTorch:
+                class _NoopCtx:
+                    def __enter__(self):
+                        return None
+
+                    def __exit__(self, *a):
+                        return False
+
+                def inference_mode(self):
+                    return self._NoopCtx()
+
+                def from_numpy(self, arr):
+                    return _FakeTensor(arr)
+
+            mod._model = lambda inp, id_idx=0, time_steps=64: [_FakeTensor(np.full((time_steps, 52), 0.25, dtype=np.float32))]
+            mod._device = "cpu"
+            mod._dtype = "float32"
+            mod.status = "ready"
+
+            pcm = np.zeros(3840, dtype=np.float32)  # 160 ms @ 24 kHz
+            with mock.patch.object(f3d, "torch", _FakeTorch()):
+                with gpu_lock:
+                    frames = mod.infer_pcm_float32_sync(pcm, sample_rate=24000, turn_id="t-lock")
+            self.assertEqual(len(frames), 5)
+            self.assertEqual(len(frames[0]), 52)
+
 
 if __name__ == "__main__":
     unittest.main()

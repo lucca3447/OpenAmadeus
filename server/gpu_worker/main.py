@@ -62,6 +62,7 @@ DEFAULT_PORT = 8005
 
 _gpu_lock = threading.Lock()
 _gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="amadeus_gpu")
+_face3d_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="amadeus_face3d")
 tts_module = TTSModule(_gpu_lock, _gpu_executor)
 face3d_module = Face3DModule(_gpu_lock, _gpu_executor)
 rag_gpu_module = RAGGPUModule(_gpu_lock, _gpu_executor)
@@ -167,6 +168,16 @@ async def health_check():
         "rag_gpu": rag_gpu_module.status,
         "turn_gpu": turn_gpu_module.status,
     }
+    module_errors = {
+        k: err
+        for k, err in (
+            ("tts", tts_module.load_error),
+            ("face3d", face3d_module.load_error),
+            ("rag_gpu", getattr(rag_gpu_module, "load_error", None)),
+            ("turn_gpu", getattr(turn_gpu_module, "load_error", None)),
+        )
+        if err
+    }
     return {
         "status": _aggregate_status(),
         "device": tts_module.device_name,
@@ -177,6 +188,7 @@ async def health_check():
         "model_id": tts_module.active_model_id,
         "warning": tts_module.warning,
         "modules": modules,
+        "module_errors": module_errors,
     }
 
 
@@ -443,7 +455,7 @@ async def motion_ws(websocket: WebSocket):
                 clock_ms = float(msg.get("audio_clock_ms") or 0.0)
                 try:
                     frames = await loop.run_in_executor(
-                        _gpu_executor,
+                        _face3d_executor,
                         lambda: face3d_module.infer_pcm24k_b64_sync(pcm_b64, turn_id=turn_id or None),
                     )
                     await websocket.send_json(

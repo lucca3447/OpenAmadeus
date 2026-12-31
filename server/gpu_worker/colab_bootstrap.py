@@ -974,12 +974,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             drive_hf_dir=drive_hf,
             local_hf_dir=args.hf_cache,
         )
+        hub_dir = Path(hf_info["local_hf_dir"]) / "hub"
+        preload_mods = {m.strip().lower() for m in str(args.preload or "").split(",") if m.strip() and m.strip() != "none"}
+        # Only enforce HF_HUB_OFFLINE=1 when newly requested preload modules are already present in local hub cache.
+        missing_face3d = "face3d" in preload_mods and not (hub_dir / "models--3DAIGC--LAM_audio2exp").is_dir()
         worker_env = {
             "HF_HOME": hf_info["local_hf_dir"],
-            "HUGGINGFACE_HUB_CACHE": str(Path(hf_info["local_hf_dir"]) / "hub"),
+            "HUGGINGFACE_HUB_CACHE": str(hub_dir),
         }
-        if hf_info["offline"]:
+        if hf_info["offline"] and not missing_face3d:
             worker_env["HF_HUB_OFFLINE"] = "1"
+        else:
+            worker_env["HF_HUB_OFFLINE"] = "0"
 
         worker_proc, token = start_worker_process(
             repo_root=args.repo_root,
