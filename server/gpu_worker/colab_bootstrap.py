@@ -374,63 +374,66 @@ def format_worker_connect_url(public_url: str, token: str) -> str:
     return f"{base}#token={tok}"
 
 
+_PROBE_STATE = threading.local()
+
+
+def _clear_last_probe_state() -> None:
+    _PROBE_STATE.last_err = None
+    _PROBE_STATE.last_http_status = None
+
+
+def _set_last_probe_state(err: Optional[str], http_status: Optional[int] = None) -> None:
+    _PROBE_STATE.last_err = err
+    _PROBE_STATE.last_http_status = http_status
+
+
+def _get_last_probe_error() -> Optional[str]:
+    return getattr(_PROBE_STATE, "last_err", None)
+
+
+def _get_last_probe_http_status() -> Optional[int]:
+    return getattr(_PROBE_STATE, "last_http_status", None)
+
+
 def _resolve_public_dns_a(host: str, timeout_sec: float = 2.0) -> Optional[str]:
-    """Resolves an IPv4 A record via 1.1.1.1 / 8.8.8.8 UDP DNS (bypasses Colab GCE NXDOMAIN cache)."""
-    labels = [lbl for lbl in host.strip(".").split(".") if lbl]
-    if not labels:
+    """Resolves an IPv4 A record via DNS-over-HTTPS (TCP 443) to bypass Colab GCE DNS & blocked UDP 53."""
+    clean_host = host.strip().strip(".")
+    if not clean_host:
         return None
-    txid = os.urandom(2)
-    qname = b"".join(bytes([len(lbl)]) + lbl.encode("ascii") for lbl in labels) + b"\x00"
-    query = txid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + qname + b"\x00\x01\x00\x01"
-    for resolver in ("1.1.1.1", "8.8.8.8"):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    encoded = urllib.parse.quote(clean_host, safe="")
+    endpoints = (
+        f"https://cloudflare-dns.com/dns-query?name={encoded}&type=A",
+        f"https://dns.google/resolve?name={encoded}&type=A",
+    )
+    headers = {
+        "Accept": "application/dns-json",
+        "User-Agent": "OpenAmadeus-ColabBootstrap/0.10.5",
+    }
+    for endpoint in endpoints:
+        req = urllib.request.Request(endpoint, headers=headers, method="GET")
         try:
-            sock.settimeout(timeout_sec)
-            sock.sendto(query, (resolver, 53))
-            resp, _ = sock.recvfrom(512)
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
         except Exception:
             continue
-        finally:
-            sock.close()
-        if len(resp) < 12 or resp[:2] != txid:
-            continue
-        qdcount = int.from_bytes(resp[4:6], "big")
-        ancount = int.from_bytes(resp[6:8], "big")
-        off = 12
-        for _ in range(qdcount):
-            while off < len(resp) and resp[off] != 0:
-                if (resp[off] & 0xC0) == 0xC0:
-                    off += 2
-                    break
-                off += resp[off] + 1
-            else:
-                off += 1
-            off += 4
-        for _ in range(ancount):
-            if off >= len(resp):
-                break
-            if (resp[off] & 0xC0) == 0xC0:
-                off += 2
-            else:
-                while off < len(resp) and resp[off] != 0:
-                    off += resp[off] + 1
-                off += 1
-            if off + 10 > len(resp):
-                break
-            rtype = int.from_bytes(resp[off : off + 2], "big")
-            rdlen = int.from_bytes(resp[off + 8 : off + 10], "big")
-            off += 10
-            if rtype == 1 and rdlen == 4 and off + 4 <= len(resp):
-                return socket.inet_ntoa(resp[off : off + 4])
-            off += rdlen
+        for ans in payload.get("Answer") or ():
+            if not isinstance(ans, dict) or ans.get("type") != 1:
+                continue
+            ip = str(ans.get("data") or "").strip()
+            try:
+                socket.inet_aton(ip)
+                return ip
+            except OSError:
+                continue
     return None
 
 
 def _probe_https_via_ip(host: str, port: int, path: str, ip: str, token: Optional[str], timeout_sec: float) -> bool:
     """Probes an HTTPS endpoint via explicit IP while preserving TLS SNI and Host header."""
     ctx = ssl.create_default_context()
-    raw_sock = socket.create_connection((ip, port), timeout=timeout_sec)
+    raw_sock: Optional[socket.socket] = None
     try:
+        raw_sock = socket.create_connection((ip, port), timeout=timeout_sec)
         with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
             tls_sock.settimeout(timeout_sec)
             hdrs = [
@@ -442,20 +445,32 @@ def _probe_https_via_ip(host: str, port: int, path: str, ip: str, token: Optiona
             if token:
                 hdrs.append(f"Authorization: Bearer {token}")
             tls_sock.sendall(("\r\n".join(hdrs) + "\r\n\r\n").encode("ascii"))
-            first_line = tls_sock.recv(256).decode("latin-1", errors="replace").splitlines()[0]
+            raw_resp = tls_sock.recv(256).decode("latin-1", errors="replace")
+            first_line = raw_resp.splitlines()[0] if raw_resp else ""
             parts = first_line.split()
-            return len(parts) >= 2 and parts[1] in ("200", "401")
-    except Exception:
+            if len(parts) >= 2 and parts[1].isdigit():
+                code = int(parts[1])
+                if code in (200, 401):
+                    _set_last_probe_state(None, code)
+                    return True
+                _set_last_probe_state(f"HTTP {code} via DoH IP {ip}", code)
+                return False
+            _set_last_probe_state(f"Malformed HTTP response via DoH IP {ip}: {first_line[:80]}", None)
+            return False
+    except Exception as exc:
+        _set_last_probe_state(f"{type(exc).__name__} via DoH IP {ip}: {exc}", None)
         return False
     finally:
-        try:
-            raw_sock.close()
-        except Exception:
-            pass
+        if raw_sock is not None:
+            try:
+                raw_sock.close()
+            except Exception:
+                pass
 
 
 def probe_http_health(url: str, token: Optional[str] = None, timeout_sec: float = 5.0) -> bool:
     """Returns True if ``GET {url}/health`` reaches the worker (HTTP 200 or 401)."""
+    _clear_last_probe_state()
     target = f"{url.rstrip('/')}/health"
     headers = {"User-Agent": "OpenAmadeus-ColabBootstrap/0.10.5"}
     if token:
@@ -463,12 +478,22 @@ def probe_http_health(url: str, token: Optional[str] = None, timeout_sec: float 
     req = urllib.request.Request(target, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            return int(resp.status) in (200, 401)
+            code = int(resp.status)
+            if code in (200, 401):
+                _set_last_probe_state(None, code)
+                return True
+            _set_last_probe_state(f"HTTP {code}", code)
+            return False
     except urllib.error.HTTPError as exc:
-        return int(exc.code) == 401
+        code = int(exc.code)
+        if code == 401:
+            _set_last_probe_state(None, 401)
+            return True
+        _set_last_probe_state(f"HTTP {code}: {exc.reason}", code)
+        return False
     except urllib.error.URLError as exc:
         # On Colab, GCE's resolver can negative-cache new *.trycloudflare.com subdomains.
-        # Fall back to public DNS (1.1.1.1 / 8.8.8.8) + direct TLS SNI probe.
+        # Fall back to DoH (TCP 443) + direct TLS SNI probe.
         parsed = urllib.parse.urlparse(target)
         if parsed.scheme == "https" and parsed.hostname and isinstance(exc.reason, socket.gaierror):
             ip = _resolve_public_dns_a(parsed.hostname, timeout_sec=min(2.5, timeout_sec))
@@ -481,8 +506,12 @@ def probe_http_health(url: str, token: Optional[str] = None, timeout_sec: float 
                     token,
                     timeout_sec,
                 )
+            _set_last_probe_state(f"DNS lookup failed ({exc.reason}; DoH returned no A record)", None)
+            return False
+        _set_last_probe_state(f"URLError: {exc.reason}", None)
         return False
-    except Exception:
+    except Exception as exc:
+        _set_last_probe_state(f"{type(exc).__name__}: {exc}", None)
         return False
 
 
@@ -559,6 +588,7 @@ def _read_url_from_process(
     proc: Any,
     pattern: re.Pattern[str],
     timeout_sec: float,
+    captured_lines: Optional[List[str]] = None,
 ) -> Optional[str]:
     """Reads lines from a subprocess stdout/stderr stream until ``pattern`` matches or timeout."""
     stream = getattr(proc, "stdout", None)
@@ -577,6 +607,8 @@ def _read_url_from_process(
                 break
             time.sleep(0.05)
             continue
+        if captured_lines is not None:
+            captured_lines.append(text.rstrip("\r\n"))
         match = pattern.search(text)
         if match:
             return match.group(0).rstrip(".,;)")
@@ -697,8 +729,9 @@ def _try_cloudflare_quick(
         "--url",
         f"http://{DEFAULT_WORKER_HOST}:{port}",
     ]
-    for attempt in range(1, max(1, max_attempts) + 1):
-        print(f"[ColabBootstrap] Trying cloudflare_quick (attempt {attempt}/{max(1, max_attempts)})...", flush=True)
+    attempts = max(1, max_attempts)
+    for attempt in range(1, attempts + 1):
+        print(f"[ColabBootstrap] Trying cloudflare_quick (attempt {attempt}/{attempts})...", flush=True)
         proc = popen_fn(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         url = _read_url_from_process(proc, _TRYCLOUDFLARE_RE, timeout_sec=probe_timeout_sec)
         if url:
@@ -708,13 +741,38 @@ def _try_cloudflare_quick(
             if registered and probe_timeout_sec >= 2.0:
                 time.sleep(2.0)
             probe_deadline = time.monotonic() + probe_timeout_sec
+            last_err: Optional[str] = None
+            last_http_status: Optional[int] = None
             while time.monotonic() < probe_deadline:
+                _clear_last_probe_state()
                 if probe_fn(url, token, 4.0):
                     return TunnelResult(provider="cloudflare_quick", public_url=url, process=proc)
+                last_err = _get_last_probe_error() or last_err
+                last_http_status = _get_last_probe_http_status()
                 if proc.poll() is not None:
                     break
                 time.sleep(1.5)
-            print(f"[ColabBootstrap] cloudflare_quick probe timed out for {url}.", flush=True)
+            print(
+                f"[ColabBootstrap] cloudflare_quick probe timed out for {url} (last_err={last_err or 'timeout'}).",
+                flush=True,
+            )
+            if (
+                attempt == attempts
+                and registered
+                and proc.poll() is None
+                and last_http_status not in (502, 503)
+                and probe_fn(f"http://{DEFAULT_WORKER_HOST}:{port}", token, 2.0)
+            ):
+                return TunnelResult(
+                    provider="cloudflare_quick",
+                    public_url=url,
+                    process=proc,
+                    warning=(
+                        f"Local Colab self-probe timed out ({last_err or 'DNS/timeout'}), "
+                        "but cloudflared registered the tunnel and local /health is 200 OK. "
+                        "Your PC should resolve trycloudflare.com normally."
+                    ),
+                )
         else:
             print("[ColabBootstrap] cloudflare_quick did not emit a trycloudflare.com URL.", flush=True)
         _terminate_proc(proc)
@@ -817,9 +875,11 @@ def _try_pinggy_ssh(
         "a.pinggy.io",
     ]
     proc = popen_fn(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    url = _read_url_from_process(proc, _PINGGY_URL_RE, timeout_sec=15.0)
+    captured_lines: List[str] = []
+    url = _read_url_from_process(proc, _PINGGY_URL_RE, timeout_sec=15.0, captured_lines=captured_lines)
     if url:
         print(f"[ColabBootstrap] pinggy_ssh URL: {url}", flush=True)
+        _clear_last_probe_state()
         if probe_fn(url, token, 5.0):
             return TunnelResult(
                 provider="pinggy_ssh",
@@ -827,9 +887,20 @@ def _try_pinggy_ssh(
                 process=proc,
                 warning="Pinggy free SSH tunnel expires after ~60 minutes; re-run Cell 3 to refresh.",
             )
-        print(f"[ColabBootstrap] pinggy_ssh health probe failed for {url}.", flush=True)
+        last_err = _get_last_probe_error() or "unknown"
+        print(f"[ColabBootstrap] pinggy_ssh health probe failed for {url} (last_err={last_err}).", flush=True)
     else:
-        print("[ColabBootstrap] pinggy_ssh did not emit a public URL.", flush=True)
+        tail = [ln.strip() for ln in captured_lines if ln.strip()][-6:]
+        if tail:
+            print(
+                f"[ColabBootstrap] pinggy_ssh did not emit a public URL. Last output: {' | '.join(tail)}",
+                flush=True,
+            )
+        else:
+            print(
+                f"[ColabBootstrap] pinggy_ssh did not emit a public URL (no output, rc={proc.poll()}).",
+                flush=True,
+            )
     _terminate_proc(proc)
     return None
 
@@ -997,31 +1068,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             preload_modules=args.preload,
             extra_env=worker_env,
         )
-        if not wait_for_local_worker(host=DEFAULT_WORKER_HOST, port=args.port, token=token, timeout_sec=30.0):
-            _terminate_proc(worker_proc)
-            raise RuntimeError(f"GPU Worker failed to bind on {DEFAULT_WORKER_HOST}:{args.port}")
-
-        ensure_cloudflared_binary()
-        tunnel = open_tunnel_chain(port=args.port, token=token)
-        connect_url = (
-            format_worker_connect_url(tunnel.public_url, token)
-            if tunnel.public_url.startswith("https://") and "<" not in tunnel.public_url
-            else f"{tunnel.public_url}#token={token}"
-        )
-        print("=" * 72, flush=True)
-        print(f"[OpenAmadeus GPU Worker] Provider: {tunnel.provider}", flush=True)
-        if tunnel.warning:
-            print(f"[WARNING] {tunnel.warning}", flush=True)
-        print("Paste this 1-click link in OpenAmadeus -> Setup -> VOICE:", flush=True)
-        print(f"  {connect_url}", flush=True)
-        print("=" * 72, flush=True)
-
+        tunnel: Optional[TunnelResult] = None
         try:
+            if not wait_for_local_worker(host=DEFAULT_WORKER_HOST, port=args.port, token=token, timeout_sec=30.0):
+                raise RuntimeError(f"GPU Worker failed to bind on {DEFAULT_WORKER_HOST}:{args.port}")
+
+            ensure_cloudflared_binary()
+            tunnel = open_tunnel_chain(port=args.port, token=token)
+            connect_url = (
+                format_worker_connect_url(tunnel.public_url, token)
+                if tunnel.public_url.startswith("https://") and "<" not in tunnel.public_url
+                else f"{tunnel.public_url}#token={token}"
+            )
+            print("=" * 72, flush=True)
+            print(f"[OpenAmadeus GPU Worker] Provider: {tunnel.provider}", flush=True)
+            if tunnel.warning:
+                print(f"[WARNING] {tunnel.warning}", flush=True)
+            print("Paste this 1-click link in OpenAmadeus -> Setup -> VOICE:", flush=True)
+            print(f"  {connect_url}", flush=True)
+            print("=" * 72, flush=True)
+
             worker_proc.wait()
         except KeyboardInterrupt:
             pass
         finally:
-            _terminate_proc(tunnel.process)
+            if tunnel is not None:
+                _terminate_proc(tunnel.process)
             _terminate_proc(worker_proc)
             if drive_hf is not None:
                 sync_hf_cache_to_drive(local_hf_dir=args.hf_cache, drive_hf_dir=drive_hf)

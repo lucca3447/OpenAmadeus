@@ -222,6 +222,147 @@ class TestColabBootstrap(unittest.TestCase):
             mock_dns.assert_called_once()
             mock_ip_probe.assert_called_once_with("demo.trycloudflare.com", 443, "/health", "104.16.1.1", "tok", 2.0)
 
+    def test_doh_resolver_uses_cloudflare_then_google_fallback(self) -> None:
+        from unittest import mock
+
+        seen_reqs: list[tuple[str, str | None]] = []
+
+        class _FakeResp:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=2.0):
+            seen_reqs.append((req.full_url, req.get_header("Accept")))
+            if "cloudflare-dns.com" in req.full_url:
+                raise OSError("cf doh blocked")
+            return _FakeResp({"Status": 0, "Answer": [{"type": 1, "data": "104.16.2.3"}]})
+
+        with mock.patch.object(cb.urllib.request, "urlopen", side_effect=fake_urlopen):
+            ip = cb._resolve_public_dns_a("demo.trycloudflare.com", timeout_sec=1.5)
+
+        self.assertEqual(ip, "104.16.2.3")
+        self.assertEqual(len(seen_reqs), 2)
+        self.assertIn("cloudflare-dns.com/dns-query?name=demo.trycloudflare.com&type=A", seen_reqs[0][0])
+        self.assertEqual(seen_reqs[0][1], "application/dns-json")
+        self.assertIn("dns.google/resolve?name=demo.trycloudflare.com&type=A", seen_reqs[1][0])
+
+    def test_cf_quick_keeps_registered_tunnel_on_local_dns_timeout_but_rejects_502(self) -> None:
+        import contextlib
+        import urllib.error
+        from unittest import mock
+
+        # Case 1: registered=True, local /health 200 OK, external probe fails due to DNS/timeout -> keep alive
+        procs_ok: list[_FakeProc] = []
+
+        def popen_ok(cmd, **kwargs):
+            p = _FakeProc(["https://alive.trycloudflare.com", "INF Registered tunnel connection connIndex=0"])
+            procs_ok.append(p)
+            return p
+
+        def probe_dns_fail(url: str, tok: str | None, timeout: float) -> bool:
+            if url.startswith("http://127.0.0.1:"):
+                return True
+            cb._set_last_probe_state("DNS lookup failed (NXDOMAIN)", None)
+            return False
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = cb._try_cloudflare_quick(
+                port=8005,
+                token="tok",
+                popen_fn=popen_ok,
+                probe_fn=probe_dns_fail,
+                which_fn=lambda b: "/usr/bin/cloudflared",
+                probe_timeout_sec=0.05,
+                max_attempts=2,
+            )
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res.provider, "cloudflare_quick")
+        self.assertEqual(res.public_url, "https://alive.trycloudflare.com")
+        self.assertIn("self-probe timed out", res.warning or "")
+        self.assertTrue(procs_ok[0].terminated)
+        self.assertFalse(procs_ok[1].terminated)
+        self.assertIn("last_err=DNS lookup failed", buf.getvalue())
+
+        # Case 2: external probe returns HTTP 502 -> do NOT keep tunnel alive
+        procs_502: list[_FakeProc] = []
+
+        def popen_502(cmd, **kwargs):
+            p = _FakeProc(["https://bad502.trycloudflare.com", "INF Registered tunnel connection connIndex=0"])
+            procs_502.append(p)
+            return p
+
+        def probe_502(url: str, tok: str | None, timeout: float) -> bool:
+            if url.startswith("http://127.0.0.1:"):
+                return True
+            with mock.patch.object(
+                cb.urllib.request,
+                "urlopen",
+                side_effect=urllib.error.HTTPError(url, 502, "Bad Gateway", {}, None),
+            ):
+                return cb.probe_http_health(url, tok, timeout)
+
+        res_502 = cb._try_cloudflare_quick(
+            port=8005,
+            token="tok",
+            popen_fn=popen_502,
+            probe_fn=probe_502,
+            which_fn=lambda b: "/usr/bin/cloudflared",
+            probe_timeout_sec=0.05,
+            max_attempts=1,
+        )
+        self.assertIsNone(res_502)
+        self.assertTrue(procs_502[0].terminated)
+
+    def test_pinggy_uses_port_443_and_logs_tail_on_missing_url(self) -> None:
+        import contextlib
+
+        cmds: list[list[str]] = []
+
+        def fake_popen(cmd, **kwargs):
+            cmds.append(list(cmd))
+            return _FakeProc(["ssh: connect to host a.pinggy.io port 443: Connection refused"], returncode=255)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = cb._try_pinggy_ssh(
+                port=8005,
+                token="tok",
+                popen_fn=fake_popen,
+                probe_fn=lambda u, t, s: False,
+                which_fn=lambda b: "/usr/bin/ssh",
+            )
+        self.assertIsNone(res)
+        self.assertIn("-p", cmds[0])
+        self.assertEqual(cmds[0][cmds[0].index("-p") + 1], "443")
+        self.assertIn("a.pinggy.io", cmds[0])
+        self.assertIn("Connection refused", buf.getvalue())
+
+    def test_main_terminates_worker_when_tunnel_chain_raises(self) -> None:
+        from unittest import mock
+
+        worker = _FakeProc([])
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(cb, "start_worker_process", return_value=(worker, "tok")),
+            mock.patch.object(cb, "wait_for_local_worker", return_value=True),
+            mock.patch.object(cb, "ensure_cloudflared_binary", return_value="/usr/bin/cloudflared"),
+            mock.patch.object(cb, "open_tunnel_chain", side_effect=RuntimeError("all tunnels failed")),
+        ):
+            with self.assertRaises(RuntimeError):
+                cb.main(["--step", "start", "--no-drive", "--hf-cache", str(Path(td) / "hf")])
+        self.assertTrue(worker.terminated)
+
 
 if __name__ == "__main__":
     unittest.main()
