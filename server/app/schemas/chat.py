@@ -116,6 +116,7 @@ VramProfileLiteral = Literal[
     "tier_8gb",
     "tier_12gb",
     "tier_16gb",
+    "tier_24gb",
     "balanced_8gb",
     "gpu_abundant",
     "cloud_cpu",

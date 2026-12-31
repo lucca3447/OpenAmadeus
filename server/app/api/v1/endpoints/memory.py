@@ -192,12 +192,16 @@ def get_session_messages(session_id: str):
 @router.delete("/sessions/{session_id}")
 def delete_session(session_id: str):
     memory_store.delete_session(session_id)
+    from app.services.llm.orchestrator import orchestrator
+    orchestrator.invalidate_session_zone1_cache(session_id)
     return {"ok": True, "deleted": session_id}
 
 
 @router.post("/sessions/{session_id}/close")
 async def close_session(session_id: str):
     summary = await asyncio.to_thread(memory_store.close_session, session_id)
+    from app.services.llm.orchestrator import orchestrator
+    orchestrator.invalidate_session_zone1_cache(session_id)
     enqueued = cognitive_worker.enqueue_session(session_id, reason="hangup")
     return {
         "ok": True,

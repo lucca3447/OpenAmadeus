@@ -1401,6 +1401,75 @@ class TestModelHubAndEngines(unittest.TestCase):
                 self.assertEqual(manifest["requirements_file"], "requirements-openani-cu128.txt")
                 self.assertTrue(manifest["cuda_available"])
 
+    def test_catalog_contextual_ux_tiers_zh_languages_and_bundle(self):
+        # 1) All 4 previously missing packs now declare "zh" support
+        for iid in (
+            model_hub.QWEN_GPU_ITEM_ID,
+            model_hub.LIPSYNC_2D_ITEM_ID,
+            model_hub.DEPTH_ANYTHING_ITEM_ID,
+            model_hub.CALLABLE_LIPSYNC_ITEM_ID,
+        ):
+            self.assertIn("zh", model_hub.MODEL_HUB_CATALOG[iid].languages, f"{iid} missing zh")
+
+        fake_probe = {
+            "recommended_voice_tier": "kokoro_onnx",
+            "storage": {"weights_dir": {"free_mb": 50000}},
+            "gpu": {"available": True, "name": "RTX 4070", "vram_total_mb": 12288, "vram_free_mb": 11000},
+            "uv_available": True,
+        }
+
+        with (
+            patch.object(model_hub, "get_system_probe", return_value=fake_probe),
+            patch.object(model_hub, "is_item_installed", side_effect=lambda iid: iid == "kokoro_onnx"),
+            patch.object(model_hub, "inspect_qwen_ready_state", return_value={"installed": False, "needs_repair": False, "drift_reasons": [], "manifest": None}),
+            patch.object(model_hub, "inspect_openani_ready_state", return_value={"installed": False, "needs_repair": False, "drift_reasons": [], "manifest": None}),
+        ):
+            client = TestClient(server_main.app)
+
+            # zh + vrm_3d + auto -> kokoro + whisper_local + duplex_turn_nano + callable_lipsync_tiny + multilingual_e5_small
+            res_zh = client.get("/api/voice/hub/catalog?lang=zh&avatar_mode=vrm_3d&tts_route=auto")
+            self.assertEqual(res_zh.status_code, 200)
+            cat_zh = res_zh.json()
+            bundle_zh = cat_zh["recommendation_bundle"]
+            self.assertEqual(bundle_zh["lang"], "zh")
+            self.assertEqual(bundle_zh["avatar_mode"], "vrm_3d")
+            self.assertEqual(bundle_zh["hardware_envelope"], "E2")
+            self.assertEqual(
+                bundle_zh["item_ids"],
+                ["kokoro_onnx", "whisper_local", "duplex_turn_nano", "callable_lipsync_tiny", "multilingual_e5_small"],
+            )
+            self.assertEqual(bundle_zh["installed_item_ids"], ["kokoro_onnx"])
+            self.assertNotIn("kokoro_onnx", bundle_zh["pending_item_ids"])
+            self.assertFalse(bundle_zh["all_installed"])
+
+            by_id_zh = {it["id"]: it for it in cat_zh["items"]}
+            self.assertEqual(by_id_zh["whisper_local"]["ux_tier"], "essential")
+            self.assertEqual(by_id_zh["callable_lipsync_tiny"]["ux_tier"], "essential")
+            self.assertEqual(by_id_zh["lipsync_2d"]["ux_tier"], "optional")
+            self.assertEqual(by_id_zh["openani_1"]["ux_tier"], "experimental")
+            self.assertTrue(by_id_zh["openani_1"]["experimental"])
+            self.assertEqual(by_id_zh["qwen3-tts-gpu"]["ux_tier"], "gpu_upgrade")
+            self.assertFalse(by_id_zh["kokoro_onnx"]["experimental"])
+
+            # en + 2d + auto -> pocket_tts_en_int8 (mutually exclusive with kokoro_onnx!) + moonshine + duplex + lipsync_2d + e5
+            cat_en = client.get("/api/voice/hub/catalog?lang=en&avatar_mode=2d&tts_route=auto").json()
+            bundle_en = cat_en["recommendation_bundle"]
+            self.assertIn("pocket_tts_en_int8", bundle_en["item_ids"])
+            self.assertNotIn("kokoro_onnx", bundle_en["item_ids"])
+            self.assertIn("lipsync_2d", bundle_en["item_ids"])
+            self.assertNotIn("callable_lipsync_tiny", bundle_en["item_ids"])
+            by_id_en = {it["id"]: it for it in cat_en["items"]}
+            self.assertEqual(by_id_en["whisper_local"]["ux_tier"], "optional")
+            self.assertEqual(by_id_en["lipsync_2d"]["ux_tier"], "essential")
+            self.assertEqual(by_id_en["callable_lipsync_tiny"]["ux_tier"], "optional")
+
+            # pt + remote TTS -> 4 packs (no local TTS)
+            cat_pt_remote = client.get("/api/voice/hub/catalog?lang=pt&avatar_mode=2.5d&tts_route=remote").json()
+            bundle_pt = cat_pt_remote["recommendation_bundle"]
+            self.assertEqual(len(bundle_pt["item_ids"]), 4)
+            self.assertNotIn("kokoro_onnx", bundle_pt["item_ids"])
+            self.assertNotIn("pocket_tts_en_int8", bundle_pt["item_ids"])
+
 
 if __name__ == "__main__":
     unittest.main()

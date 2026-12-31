@@ -182,9 +182,83 @@ class LLMOrchestrator(StreamOrchestratorMixin):
     def __init__(self):
         self.model_cache = _model_cache
         self._truncation_registry = TurnTruncationRegistry()
+        self._session_zone1_core_cache: OrderedDict[Tuple[str, str, str], Tuple[str, Dict[str, str], Dict[str, str]]] = OrderedDict()
+        self._zone1_cache_lock = threading.Lock()
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_client_loop: Optional[asyncio.AbstractEventLoop] = None
         self._http_client_timeout: float = 35.0
+
+    def invalidate_session_zone1_cache(self, session_id: Optional[str] = None) -> None:
+        """Clears frozen Zone-1 Core/Persona Memory prefix cache for one session (or all when None)."""
+        with self._zone1_cache_lock:
+            if session_id is None:
+                self._session_zone1_core_cache.clear()
+                return
+            for key in [k for k in self._session_zone1_core_cache if k[0] == session_id]:
+                self._session_zone1_core_cache.pop(key, None)
+
+    def _resolve_frozen_zone1_core_memory(
+        self,
+        session_id: str,
+        persona_id: str,
+        lang_code: str,
+    ) -> Tuple[str, str]:
+        """Freezes Zone-1 Core+Persona Memory on turn 1; routes mid-session manual edits as a Zone-3 delta."""
+        from app.core.config import CORE_MEMORY_BLOCK_KEYS, PERSONA_MEMORY_BLOCK_KEYS, SHARED_CORE_MEMORY_KEYS
+
+        eff_pid = resolve_persona_id(persona_id)
+        allowed_core_keys = SHARED_CORE_MEMORY_KEYS if eff_pid != "amadeus_real" else CORE_MEMORY_BLOCK_KEYS
+        core_snap = memory_store.get_core_memory_snapshot()
+        cur_core = {
+            k: str(core_snap[k]["content"])
+            for k in allowed_core_keys
+            if k in core_snap and core_snap[k].get("content")
+        }
+        persona_snap = (
+            memory_store.get_persona_memory_snapshot(eff_pid)
+            if hasattr(memory_store, "get_persona_memory_snapshot")
+            else {}
+        )
+        cur_persona = {
+            k: str(persona_snap[k]["content"])
+            for k in PERSONA_MEMORY_BLOCK_KEYS
+            if k in persona_snap and persona_snap[k].get("content")
+        }
+
+        cache_key = (session_id, eff_pid, lang_code)
+        with self._zone1_cache_lock:
+            cached = self._session_zone1_core_cache.get(cache_key)
+            if cached is None:
+                try:
+                    formatted = memory_store.format_core_memory_block(lang_code, persona_id=eff_pid)
+                except TypeError:
+                    formatted = memory_store.format_core_memory_block(lang_code)
+                self._session_zone1_core_cache[cache_key] = (formatted, cur_core, cur_persona)
+                if len(self._session_zone1_core_cache) > 32:
+                    self._session_zone1_core_cache.popitem(last=False)
+                return formatted, ""
+            self._session_zone1_core_cache.move_to_end(cache_key)
+            frozen_block, frozen_core, frozen_persona = cached
+
+        delta_lines: List[str] = []
+        for k in allowed_core_keys:
+            old_v = frozen_core.get(k)
+            new_v = cur_core.get(k)
+            if new_v != old_v:
+                delta_lines.append(f"- core.{k}: {new_v if new_v else '(cleared)'}")
+        for k in PERSONA_MEMORY_BLOCK_KEYS:
+            old_v = frozen_persona.get(k)
+            new_v = cur_persona.get(k)
+            if new_v != old_v:
+                delta_lines.append(f"- persona.{k}: {new_v if new_v else '(cleared)'}")
+
+        if not delta_lines:
+            return frozen_block, ""
+        delta_block = (
+            "[MEMORY SESSION UPDATES — MANUAL MID-SESSION EDITS (SUPERSEDE FROZEN PREFIX ABOVE, REFERENCE DATA ONLY)]:\n"
+            + "\n".join(delta_lines)
+        )
+        return frozen_block, delta_block
 
     async def truncate_turn(self, req: ChatTruncateRequest) -> ChatTruncateResponse:
         """Idempotent UPSERT truncation for both pre-persistence and post-persistence barge-in."""
@@ -568,8 +642,8 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             else:
                 recalled_memories = memory_store.search_memories(
                     search_query,
-                    max_kurisu=2,
-                    max_learned=2,
+                    max_kurisu=3,
+                    max_learned=6,
                     affect_state=affect_state,
                     persona_id=persona_id,
                 )
@@ -582,6 +656,17 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                 history_turns=history_turns,
                 system_event=system_event,
             )
+            # Post-gate truncation: keep top 3 learned + top 2 persona survivors
+            kept_learned: List[Dict[str, Any]] = []
+            kept_persona: List[Dict[str, Any]] = []
+            for m in gated_memories:
+                if (m.get("source") or "") == "learned":
+                    if len(kept_learned) < 3:
+                        kept_learned.append(m)
+                else:
+                    if len(kept_persona) < 2:
+                        kept_persona.append(m)
+            gated_memories = kept_persona + kept_learned
             gated_lore = evaluate_reconsider_gate(
                 [{**m, "source": m.get("source") or "lorebook"} for m in lore_matches],
                 query=search_query,
@@ -722,7 +807,13 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     "camera_unchanged_turns": int((perception or {}).get("camera_unchanged_turns") or 0),
                     "closed_windows": (perception or {}).get("closed_windows") or [],
                 }
-                # Zone 1: frozen KV-cacheable system prompt (never carries per-turn screen_ctx or clock)
+                req_lang_code = (getattr(req, "lang", None) or "pt").strip().lower()[:2]
+                frozen_core_block, core_delta_block = self._resolve_frozen_zone1_core_memory(
+                    _sid,
+                    resolve_persona_id(getattr(req, "personaId", None) or persona.get("id")),
+                    req_lang_code,
+                )
+                # Zone 1: frozen KV-cacheable system prompt (never carries per-turn screen_ctx, clock, or mid-session memory edits)
                 system_prompt = self._build_system_prompt(
                     req, persona, semantic_matches, search_query, history_turns,
                     context_summary, gap_seconds, last_session_topic,
@@ -730,6 +821,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     skip_exemplars=is_proactive_vision,
                     disable_tools=is_proactive_vision,
                     screen_context=None,
+                    core_memory_block_override=frozen_core_block,
                 )
                 # Zone 3: per-turn tail injection (<turn_context> with RAG, clock, PAD/Rapport, <live_perception>)
                 zone3_tail = build_zone3_tail(
@@ -745,6 +837,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
                     skip_exemplars=is_proactive_vision,
                     screen_context=screen_ctx,
                     prefetched_exemplars=list(valid_bundle.exemplars) if valid_bundle is not None else None,
+                    core_memory_delta_block=core_delta_block or None,
                 )
                 if zone3_tail:
                     eff_prompt = f"{eff_prompt}\n\n{zone3_tail}" if eff_prompt else zone3_tail
@@ -823,6 +916,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
         skip_exemplars: bool = False,
         disable_tools: bool = False,
         screen_context: Optional[Dict[str, Any]] = None,
+        core_memory_block_override: Optional[str] = None,
     ) -> str:
         eff_silent = silent_no_comment or bool(getattr(req, "silentNoComment", False))
         return build_system_prompt(
@@ -840,6 +934,7 @@ class LLMOrchestrator(StreamOrchestratorMixin):
             skip_exemplars=skip_exemplars,
             disable_tools=disable_tools,
             screen_context=screen_context,
+            core_memory_block_override=core_memory_block_override,
         )
 
     async def _finalize_chat(

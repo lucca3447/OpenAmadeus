@@ -151,7 +151,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {(['pt', 'en', 'ja', 'zh'] as AppLanguage[]).map((lCode) => {
             const isSelected = currentUiLang === lCode;
-            const shortName = { pt: 'Português (BR)', en: 'English (US)', ja: '日本語', zh: '简体中文 · Beta' }[lCode];
+            const shortName = { pt: 'Português (BR)', en: 'English (US)', ja: '日本語', zh: '简体中文' }[lCode];
             return (
               <button
                 key={`ui-${lCode}`}
@@ -189,7 +189,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {(['pt', 'en', 'ja', 'zh'] as AppLanguage[]).map((lCode) => {
             const isSelected = currentConvLang === lCode;
-            const shortName = { pt: 'Português (BR)', en: 'English (US)', ja: '日本語', zh: '简体中文 · Beta' }[lCode];
+            const shortName = { pt: 'Português (BR)', en: 'English (US)', ja: '日本語', zh: '简体中文' }[lCode];
             return (
               <button
                 key={`conv-${lCode}`}

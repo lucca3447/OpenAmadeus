@@ -118,3 +118,28 @@ export function stripThinkingTagsText(
   }
   return text.trim();
 }
+
+export function getUniqueEntityTags(
+  entityTags?: string[],
+  triggerKeywords?: string[],
+  maxTags = 6
+): string[] {
+  if (!Array.isArray(entityTags) || entityTags.length === 0 || maxTags <= 0) return [];
+  const seen = new Set(
+    (Array.isArray(triggerKeywords) ? triggerKeywords : [])
+      .map((kw) => String(kw ?? '').trim().replace(/^#+/, '').toLowerCase())
+      .filter(Boolean)
+  );
+  const out: string[] = [];
+  for (const raw of entityTags) {
+    if (typeof raw !== 'string') continue;
+    const cleaned = raw.trim().replace(/^#+/, '');
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= maxTags) break;
+  }
+  return out;
+}

@@ -26,6 +26,17 @@
       "dominance": 0.22
     },
     "teasingSensitivity": 0.6,
+    "teasingPatterns": [
+      "\\bchristina\\b",
+      "\\bassistente\\b",
+      "\\bzombie\\b",
+      "\\btsundere\\b",
+      "クリスティーナ",
+      "助手",
+      "ツンデレ",
+      "克里斯蒂娜",
+      "傲娇"
+    ],
     "allowAmbivalence": true,
     "ambivalenceLabel": {
       "pt": "Desconcerto leve com espírito da Kurisu — fica um pouco sem graça com elogios inesperados e responde com humor seco afiado e franqueza, nunca bajulação de assistente.",

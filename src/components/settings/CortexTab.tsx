@@ -1457,7 +1457,7 @@ export const CortexTab: React.FC<CortexTabProps> = ({
         </div>
 
         <details
-          open={['tier_6gb', 'tier_8gb', 'balanced_8gb', 'tier_12gb', 'tier_16gb', 'gpu_abundant', 'manual'].includes(
+          open={['tier_6gb', 'tier_8gb', 'balanced_8gb', 'tier_12gb', 'tier_16gb', 'tier_24gb', 'gpu_abundant', 'manual'].includes(
             activeVramProfile
           )}
           className="border border-amber-900/30 bg-black/35 px-2.5 py-1.5"
@@ -1465,13 +1465,14 @@ export const CortexTab: React.FC<CortexTabProps> = ({
           <summary className="cursor-pointer text-[10px] font-mono text-zinc-400 hover:text-amber-200 select-none">
             {t.cortexSec.vramAdvancedSummary}
           </summary>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-2">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 pt-2">
             {(
               [
                 { id: 'tier_6gb', label: t.cortexSec.vramProfiles.tier_6gb },
                 { id: 'tier_8gb', label: t.cortexSec.vramProfiles.tier_8gb, aliases: ['balanced_8gb'] },
                 { id: 'tier_12gb', label: t.cortexSec.vramProfiles.tier_12gb },
-                { id: 'tier_16gb', label: t.cortexSec.vramProfiles.tier_16gb, aliases: ['gpu_abundant'] },
+                { id: 'tier_16gb', label: t.cortexSec.vramProfiles.tier_16gb },
+                { id: 'tier_24gb', label: t.cortexSec.vramProfiles.tier_24gb, aliases: ['gpu_abundant'] },
                 { id: 'manual', label: t.cortexSec.vramProfiles.manual },
               ] as ReadonlyArray<{ id: VramProfileMode; label: string; aliases?: VramProfileMode[] }>
             ).map((opt) => {

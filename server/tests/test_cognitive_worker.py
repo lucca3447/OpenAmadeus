@@ -725,6 +725,98 @@ class TestPromptOrderingAndEndpoints(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_async_cognitive_appraisal_mood_only_staleness_and_reset_guard(self):
+        from app.schemas.cognitive import AffectAppraisal, CheckpointConsolidation
+        from app.services.llm.background import BackgroundResult
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as td:
+                store = MemoryStore(sqlite_path=Path(td) / "appraisal.db", chroma_dir=None)
+                sid = store.create_session(persona_id="amadeus_kurisu")
+                store.save_message(sid, "user", "Gostei muito dessa conversa técnica.", persona_id="amadeus_kurisu")
+                store.save_message(sid, "amadeus", "Que bom que ajudou.", persona_id="amadeus_kurisu")
+
+                # 1. Fresh appraisal (staleness_turns == 0): shifts moodPad, keeps acutePad/lastEmotion untouched
+                before = store.get_affect_state("amadeus_kurisu")
+
+                async def _fresh_complete(_prompt, _model, **_kwargs):
+                    return BackgroundResult(
+                        data=CheckpointConsolidation(
+                            session_summary="Warm technical chat",
+                            affect_appraisal=AffectAppraisal(
+                                user_tone="warm", valence_delta=0.35, friction_delta=-0.05, sincerity_check="sincere"
+                            ),
+                        ),
+                        provider="mock",
+                        model="mock-bg",
+                        latency_ms=5.0,
+                        schema_retries=0,
+                        failovers=0,
+                    )
+
+                worker = CognitiveWorker(store=store, complete_fn=_fresh_complete)
+                res = await worker.process_session(sid, reason="turn_checkpoint")
+                self.assertEqual(res["status"], "ok")
+                after_fresh = store.get_affect_state("amadeus_kurisu")
+                self.assertGreater(after_fresh["moodPad"]["pleasure"], before["moodPad"]["pleasure"])
+                self.assertAlmostEqual(after_fresh["acutePad"]["pleasure"], before["acutePad"]["pleasure"], places=3)
+                self.assertEqual(after_fresh["lastEmotion"], before["lastEmotion"])
+
+                # 2. Stale appraisal (2 new user turns arrive mid-flight -> staleness_turns >= 2 -> noop)
+                store.save_message(sid, "user", "Novo turno para liberar consolidação.", persona_id="amadeus_kurisu")
+                store.save_message(sid, "amadeus", "Certo.", persona_id="amadeus_kurisu")
+                before_stale = store.get_affect_state("amadeus_kurisu")
+
+                async def _stale_complete(_prompt, _model, **_kwargs):
+                    store.save_message(sid, "user", "Turno extra 1 durante LLM.", persona_id="amadeus_kurisu")
+                    store.save_message(sid, "user", "Turno extra 2 durante LLM.", persona_id="amadeus_kurisu")
+                    return BackgroundResult(
+                        data=CheckpointConsolidation(
+                            session_summary="Stale appraisal",
+                            affect_appraisal=AffectAppraisal(
+                                user_tone="hostile", valence_delta=-0.4, friction_delta=0.3, sincerity_check="sincere"
+                            ),
+                        ),
+                        provider="mock",
+                        model="mock-bg",
+                        latency_ms=5.0,
+                        schema_retries=0,
+                        failovers=0,
+                    )
+
+                worker_stale = CognitiveWorker(store=store, complete_fn=_stale_complete)
+                await worker_stale.process_session(sid, reason="turn_checkpoint")
+                after_stale = store.get_affect_state("amadeus_kurisu")
+                self.assertAlmostEqual(after_stale["friction"], before_stale["friction"], places=4)
+                self.assertAlmostEqual(after_stale["moodPad"]["pleasure"], before_stale["moodPad"]["pleasure"], places=3)
+
+                # 3. Reset mid-flight (resetAt > appraisal_started_at -> noop)
+                store.save_message(sid, "user", "Mais um turno antes do reset.", persona_id="amadeus_kurisu")
+                store.save_message(sid, "amadeus", "Ok.", persona_id="amadeus_kurisu")
+
+                async def _reset_complete(_prompt, _model, **_kwargs):
+                    store.reset_affect_state("amadeus_kurisu", reset_rapport=True)
+                    return BackgroundResult(
+                        data=CheckpointConsolidation(
+                            session_summary="Post-reset appraisal",
+                            affect_appraisal=AffectAppraisal(
+                                user_tone="hostile", valence_delta=-0.4, friction_delta=0.3, sincerity_check="sincere"
+                            ),
+                        ),
+                        provider="mock",
+                        model="mock-bg",
+                        latency_ms=5.0,
+                        schema_retries=0,
+                        failovers=0,
+                    )
+
+                worker_reset = CognitiveWorker(store=store, complete_fn=_reset_complete)
+                await worker_reset.process_session(sid, reason="turn_checkpoint")
+                after_reset = store.get_affect_state("amadeus_kurisu")
+                self.assertAlmostEqual(after_reset["friction"], 0.0, places=4)
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

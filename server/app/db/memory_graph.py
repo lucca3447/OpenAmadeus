@@ -274,12 +274,22 @@ class MemoryGraphIndex:
             ).fetchall()
             edge_rows = conn.execute(
                 """
-                SELECT e.src_id, e.dst_id, SUM(e.weight) AS total_weight
+                SELECT e.src_id, e.dst_id,
+                       SUM(
+                           e.weight * CASE e.rel_type
+                               WHEN 'caused_by' THEN 1.0
+                               WHEN 'supports' THEN 0.9
+                               WHEN 'same_entity' THEN 0.85
+                               WHEN 'temporal_next' THEN 0.65
+                               ELSE 0.0
+                           END
+                       ) AS total_weight
                 FROM memory_edges e
                 JOIN memories ms ON ms.id = e.src_id AND ms.valid_to IS NULL AND ms.persona_id = ?
                 JOIN memories md ON md.id = e.dst_id AND md.valid_to IS NULL AND md.persona_id = ?
-                WHERE e.weight > 0
+                WHERE e.weight > 0 AND e.rel_type != 'contradicts'
                 GROUP BY e.src_id, e.dst_id
+                HAVING total_weight > 0
                 """,
                 (persona_id, persona_id),
             ).fetchall()
@@ -289,12 +299,22 @@ class MemoryGraphIndex:
             ).fetchall()
             edge_rows = conn.execute(
                 """
-                SELECT e.src_id, e.dst_id, SUM(e.weight) AS total_weight
+                SELECT e.src_id, e.dst_id,
+                       SUM(
+                           e.weight * CASE e.rel_type
+                               WHEN 'caused_by' THEN 1.0
+                               WHEN 'supports' THEN 0.9
+                               WHEN 'same_entity' THEN 0.85
+                               WHEN 'temporal_next' THEN 0.65
+                               ELSE 0.0
+                           END
+                       ) AS total_weight
                 FROM memory_edges e
                 JOIN memories ms ON ms.id = e.src_id AND ms.valid_to IS NULL
                 JOIN memories md ON md.id = e.dst_id AND md.valid_to IS NULL
-                WHERE e.weight > 0
+                WHERE e.weight > 0 AND e.rel_type != 'contradicts'
                 GROUP BY e.src_id, e.dst_id
+                HAVING total_weight > 0
                 """
             ).fetchall()
 

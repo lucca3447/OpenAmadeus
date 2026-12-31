@@ -657,6 +657,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <ModelHubPanel
                 t={t}
                 filter={modelHubFilter}
+                lang={uiLang || lang}
+                avatarMode={
+                  avatarRenderer === 'vrm_3d'
+                    ? 'vrm_3d'
+                    : avatarRenderer === 'live2d'
+                      ? 'live2d'
+                      : '2d'
+                }
+                ttsRoute={
+                  voiceSettings.engine === 'kokoro'
+                    ? 'kokoro'
+                    : voiceSettings.engine === 'pocket'
+                      ? 'pocket'
+                      : voiceSettings.engine === 'qwen3' && voiceSettings.qwenMode === 'local'
+                        ? 'qwen_local'
+                        : 'auto'
+                }
                 onFilterChange={setModelHubFilter}
                 onOpenStorage={() => setActiveSection('system')}
               />

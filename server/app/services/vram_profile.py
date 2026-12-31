@@ -26,6 +26,7 @@ VALID_VRAM_PROFILES = (
     "tier_8gb",
     "tier_12gb",
     "tier_16gb",
+    "tier_24gb",
     "balanced_8gb",
     "gpu_abundant",
     "cloud_cpu",
@@ -192,7 +193,7 @@ def build_llamacpp_server_flags(
     vram_tier: str = "6gb",
 ) -> Tuple[str, ...]:
     """Builds hardened llama-server flags with KV cache quantization and --no-mmproj under CPU vision."""
-    kv_quant = "f16" if vram_tier == "16gb_plus" else "q8_0"
+    kv_quant = "f16" if vram_tier in ("16gb", "16gb_plus", "24gb_plus") else "q8_0"
     flags: List[str] = [
         "--jinja",
         "--kv-unified",
@@ -245,8 +246,22 @@ VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
         "coexistence": True,
         "kv_cache_quant": "q8_0",
     },
+    "16gb": {
+        "llm": ["Qwen3.5-9B (~7.7 GB Q4) + Qwen3-TTS 1.7B", "MiniCPM-V 4.5 8B (~7.3 GB Q4)"],
+        "tts": "qwen3_local_coexist",
+        "continuous_perception": "cpu_0gb_vram",
+        "coexistence": True,
+        "kv_cache_quant": "f16",
+    },
     "16gb_plus": {
         "llm": ["Qwen3.5-9B (~7.7 GB Q4) + Qwen3-TTS 1.7B", "MiniCPM-V 4.5 8B (~7.3 GB Q4)"],
+        "tts": "qwen3_local_coexist",
+        "continuous_perception": "cpu_0gb_vram",
+        "coexistence": True,
+        "kv_cache_quant": "f16",
+    },
+    "24gb_plus": {
+        "llm": ["Qwen3.5-14B / 27B (Q4) + Qwen3-TTS 1.7B", "Full local LLM + VLM + TTS coexistence"],
         "tts": "qwen3_local_coexist",
         "continuous_perception": "cpu_0gb_vram",
         "coexistence": True,
@@ -264,8 +279,10 @@ def classify_vram_tier(vram_total_mb: int, has_gpu: bool, requested_profile: str
         return "8gb"
     if requested_profile == "tier_12gb":
         return "12gb"
-    if requested_profile in ("tier_16gb", "gpu_abundant"):
-        return "16gb_plus"
+    if requested_profile in ("tier_16gb", "16gb_plus"):
+        return "16gb"
+    if requested_profile in ("tier_24gb", "24gb_plus", "gpu_abundant"):
+        return "24gb_plus"
     if not has_gpu or vram_total_mb <= 0:
         return "cpu_only"
     if vram_total_mb < 7500:
@@ -274,7 +291,9 @@ def classify_vram_tier(vram_total_mb: int, has_gpu: bool, requested_profile: str
         return "8gb"
     if vram_total_mb < 15500:
         return "12gb"
-    return "16gb_plus"
+    if vram_total_mb < 22000:
+        return "16gb"
+    return "24gb_plus"
 
 
 def classify_hardware_envelope(vram_total_mb: int, has_gpu: bool, requested_profile: str = "auto") -> str:
@@ -349,13 +368,21 @@ class VramPolicyDecision:
     local_neural_committed_mb: int = 0
     tts_is_remote: bool = True
     motion_profile_alias: Optional[str] = None
+    remote_gpu_worker: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
+_PROFILE_ALIASES: Dict[str, str] = {
+    "16gb_plus": "tier_16gb",
+    "24gb_plus": "tier_24gb",
+}
+
+
 def _normalize_profile(profile: Optional[str]) -> str:
     clean = (profile or "").strip().lower().replace("-", "_")
+    clean = _PROFILE_ALIASES.get(clean, clean)
     if clean in VALID_VRAM_PROFILES:
         return clean
     return "auto"
@@ -480,6 +507,7 @@ def evaluate_vram_policy(
     openani_mode: str = "off",
     current_openani_device: Optional[str] = None,
     openani_locked_device: Optional[str] = None,
+    remote_gpu_worker: bool = False,
     env: Optional[Mapping[str, str]] = None,
 ) -> VramPolicyDecision:
     """Pure deterministic policy evaluation for local TTS & Vision VRAM safety (6/8/12/16 GB co-residency)."""
@@ -586,7 +614,7 @@ def evaluate_vram_policy(
         effective = "cloud_cpu"
     elif req_profile in ("tier_6gb", "tier_8gb", "e1_a", "e1_b", "e1_c", "e1_d"):
         effective = "balanced_8gb"
-    elif req_profile in ("tier_12gb", "tier_16gb"):
+    elif req_profile in ("tier_12gb", "tier_16gb", "tier_24gb"):
         effective = "gpu_abundant"
     else:
         effective = req_profile
@@ -627,6 +655,7 @@ def evaluate_vram_policy(
             local_neural_committed_mb=local_neural_committed_mb,
             tts_is_remote=tts_is_remote,
             motion_profile_alias=motion_profile_alias,
+            remote_gpu_worker=bool(remote_gpu_worker),
         )
 
     tts_pressure = False
@@ -728,6 +757,7 @@ def evaluate_vram_policy(
         local_neural_committed_mb=local_neural_committed_mb,
         tts_is_remote=tts_is_remote,
         motion_profile_alias=motion_profile_alias,
+        remote_gpu_worker=bool(remote_gpu_worker),
     )
 
 

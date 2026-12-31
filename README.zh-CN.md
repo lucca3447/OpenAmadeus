@@ -12,7 +12,7 @@
 [![Discord](https://img.shields.io/badge/Discord-Join_Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/8J985sacP)
 
 <p align="center">
-  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文 (Beta)</strong>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 
 # OpenAmadeus Companion
 
-> **一款开源、非商业的《命运石之门 0》（*Steins;Gate 0*）同人致敬项目**，将 **Amadeus 系统**带到你的桌面——支持 **PT-BR / EN / JA / 简体中文 (Beta)** 的本地优先多模态语音与视觉伙伴，集成单文件 ACID 向量记忆、ALMA 情感连续性与 **0 GB 神经显存**的 Avatar Studio。
+> **一款开源、非商业的《命运石之门 0》（*Steins;Gate 0*）同人致敬项目**，将 **Amadeus 系统**带到你的桌面——支持 **PT-BR / EN / JA / 简体中文** 的本地优先多模态语音与视觉伙伴，集成单文件 ACID 向量记忆、ALMA 情感连续性与 **0 GB 神经显存**的 Avatar Studio。
 
 <p align="center">
   <a href="https://www.openamadeus.tech/"><strong>openamadeus.tech</strong></a> &nbsp;·&nbsp;
@@ -33,11 +33,11 @@
 
 ---
 
-## 简体中文 (`zh-CN`) Beta 支持说明
+## 简体中文 (`zh-CN`) 稳定版支持说明
 
 - **已完整支持：** 简体中文界面、三套角色原生中文系统提示词与语域配置、`multilingual-e5-small` + FTS5 trigram/CJK 混合记忆检索、ALMA/ZifaMem 情感轨迹、`Reconsider` 记忆礼仪门控、HITL 工具确认文案、`Kokoro ONNX`（本地中文音色 `zf_xiaobei`）、`Edge-TTS`（`zh-CN-XiaoxiaoNeural` / `zh-CN-XiaoyiNeural`）、`Qwen3-TTS 1.7B`（中文与**中文字幕 + 原版日语语音**混合模式）、`faster-whisper` 中文离线识别、`DuplexTurn Nano` 14 语种话轮检测，以及 `RapidOCR PP-OCRv5` 本地中文屏幕 OCR。
 - **实用技巧 — 模型中心 `HF_ENDPOINT` 镜像源：** 如果你的网络访问 Hugging Face 较慢或受限，可直接打开 **设置 → 语音（或 听觉）→ 本地模型中心**，在 **HF 镜像源** 中选择 `hf-mirror.com`（或填入任意 HTTPS 镜像地址，也可通过环境变量 `HF_ENDPOINT` 统一配置）。所有下载均执行 **HTTPS + SSRF 防护 + SHA-256 强制校验（fail-closed）**，即使切换镜像也绝不跳过完整性验证。
-- **Beta 已知边界 — 本地唤醒词 (KWS)：** 模型中心内置的轻量级离线唤醒词模型 `kws_zipformer_en_int8` 侧重 **EN/PT 拼读**（如 `"amadeus"` / `"kurisu"`）；在中文 Beta 阶段，建议中文用户直接使用 **Silero VAD 免提连续收音** 或 **全局按键通话 (PTT，`Ctrl+Shift+Space`)**。
+- **本地唤醒词 (KWS) 说明：** 模型中心内置的轻量级离线唤醒词模型 `kws_zipformer_en_int8` 侧重 **EN/PT 拼读**（如 `"amadeus"` / `"kurisu"`）；中文用户建议直接使用 **Silero VAD 免提连续收音** 或 **全局按键通话 (PTT，`Ctrl+Shift+Space`)**。
 - **已有 `amadeus.db` 用户零迁移升级：** `server/personas/` 下的三套标准角色 JSON 每次启动都会直接从磁盘加载，升级后已有数据库中的记忆与会话会立即获得中文提示词与中文描述支持，无需重建数据库。
 
 ---
@@ -119,7 +119,7 @@ npm install
 npm run dev
 ```
 
-浏览器打开 `http://localhost:5173`，首次启动向导中即可选择 **简体中文 (Beta)**；也可随时通过顶部 `界面` / `对话` 下拉菜单或 **设置 → 语音** 切换语言与 **原版日语语音 + 中文字幕** 模式。
+浏览器打开 `http://localhost:5173`，首次启动向导中即可选择 **简体中文**；也可随时通过顶部 `界面` / `对话` 下拉菜单或 **设置 → 语音** 切换语言与 **原版日语语音 + 中文字幕** 模式。
 
 ### 方式三：Docker（可选 — CPU / 云端模式）
 

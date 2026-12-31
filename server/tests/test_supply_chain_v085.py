@@ -168,7 +168,7 @@ class TestSupplyChainAndVramV085(unittest.TestCase):
         d16 = evaluate_vram_policy(
             profile="auto", gpu=gpu_16gb, local_llm_active=True, local_llm_model="qwen3.5-9b"
         )
-        self.assertEqual(d16.vram_tier, "16gb_plus")
+        self.assertEqual(d16.vram_tier, "16gb")
         self.assertTrue(d16.allow_local_qwen_tts)
 
         # Continuous CPU perception (local_vlm_requested=False) NEVER triggers offload even on 6 GB GPU!

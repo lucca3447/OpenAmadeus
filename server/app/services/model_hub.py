@@ -310,7 +310,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         id=QWEN_GPU_ITEM_ID,
         tier="tts",
         size_mb=9500,
-        languages=("pt", "en", "ja"),
+        languages=("pt", "en", "ja", "zh"),
         weight_subdir="qwen3",
         requires_gpu=True,
         min_free_mb=QWEN_MIN_FREE_MB,
@@ -442,7 +442,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         id=LIPSYNC_2D_ITEM_ID,
         tier="avatar",
         size_mb=7,
-        languages=("pt", "en", "ja"),
+        languages=("pt", "en", "ja", "zh"),
         weight_subdir="lipsync_2d",
         requires_gpu=False,
         files=(
@@ -457,7 +457,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         id=DEPTH_ANYTHING_ITEM_ID,
         tier="avatar",
         size_mb=26,
-        languages=("pt", "en", "ja"),
+        languages=("pt", "en", "ja", "zh"),
         weight_subdir="depth_anything_v2_small",
         requires_gpu=False,
         files=(
@@ -472,7 +472,7 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
         id=CALLABLE_LIPSYNC_ITEM_ID,
         tier="avatar",
         size_mb=18,
-        languages=("pt", "en", "ja"),
+        languages=("pt", "en", "ja", "zh"),
         weight_subdir="callable_lipsync",
         requires_gpu=False,
         files=(
@@ -1248,7 +1248,102 @@ def is_item_installed(item_id: str) -> bool:
     return False
 
 
-def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
+def _normalize_catalog_lang(lang: Optional[str]) -> str:
+    clean = (lang or "pt").strip().lower()
+    if clean.startswith("zh"):
+        return "zh"
+    if clean.startswith("ja"):
+        return "ja"
+    if clean.startswith("en"):
+        return "en"
+    return "pt"
+
+
+def _normalize_catalog_avatar_mode(avatar_mode: Optional[str]) -> str:
+    clean = (avatar_mode or "2d").strip().lower().replace("-", "_")
+    if clean in ("2.5d", "2_5d", "2d_parallax", "parallax"):
+        return "2.5d"
+    if clean in ("live2d", "live_2d"):
+        return "live2d"
+    if clean in ("vrm_3d", "vrm", "3d"):
+        return "vrm_3d"
+    return "2d"
+
+
+def _normalize_catalog_tts_route(tts_route: Optional[str]) -> str:
+    clean = (tts_route or "auto").strip().lower().replace("-", "_")
+    if clean in ("kokoro", "kokoro_onnx"):
+        return "kokoro"
+    if clean in ("pocket", "pocket_tts", "pocket_tts_en_int8"):
+        return "pocket"
+    if clean in ("qwen_local", "qwen3_local", "qwen3_tts_gpu"):
+        return "qwen_local"
+    if clean in ("remote", "cloud", "edge", "edge_rvc", "web_speech", "browser"):
+        return "remote"
+    return "auto"
+
+
+def _build_recommendation_bundle_ids(
+    *,
+    lang: str,
+    hardware_envelope: str,
+    avatar_mode: str,
+    tts_route: str,
+    gpu_compatible_qwen: bool,
+) -> List[str]:
+    """Selects 3-5 exact packs for (lang, hardware_envelope, avatar_mode, tts_route).
+
+    Enforces RAM mutual exclusion between Kokoro ONNX and Pocket TTS EN.
+    """
+    bundle: List[str] = []
+
+    # 1) TTS (strictly at most one local CPU TTS engine to avoid double RAM residency)
+    if tts_route == "kokoro":
+        bundle.append("kokoro_onnx")
+    elif tts_route == "pocket":
+        bundle.append(POCKET_TTS_EN_ITEM_ID if lang == "en" else "kokoro_onnx")
+    elif tts_route == "qwen_local":
+        bundle.append(QWEN_GPU_ITEM_ID if gpu_compatible_qwen else "kokoro_onnx")
+    elif tts_route == "remote":
+        pass  # Cloud/remote TTS selected; no local TTS weight needed in bundle
+    else:  # auto
+        if lang == "en":
+            bundle.append(POCKET_TTS_EN_ITEM_ID)
+        else:
+            bundle.append("kokoro_onnx")
+
+    # 2) STT
+    if lang in ("ja", "zh"):
+        bundle.append("whisper_local")
+    elif lang == "en":
+        bundle.append(MOONSHINE_BASE_EN_ITEM_ID)
+    else:
+        bundle.append(PARAKEET_TDT_V3_ITEM_ID)
+
+    # 3) Turn detection (always essential)
+    bundle.append(DUPLEX_TURN_NANO_ITEM_ID)
+
+    # 4) Avatar lip-sync matched to avatar_mode
+    if avatar_mode in ("live2d", "vrm_3d"):
+        bundle.append(CALLABLE_LIPSYNC_ITEM_ID)
+    else:
+        bundle.append(LIPSYNC_2D_ITEM_ID)
+
+    # 5) Multilingual memory embeddings (Mind v2 core, always essential)
+    bundle.append(MULTILINGUAL_E5_ITEM_ID)
+
+    return bundle
+
+
+def get_hub_catalog(
+    force_probe: bool = False,
+    *,
+    lang: Optional[str] = None,
+    avatar_mode: Optional[str] = None,
+    tts_route: Optional[str] = None,
+) -> Dict[str, Any]:
+    from app.services.vram_profile import classify_hardware_envelope
+
     probe = get_system_probe(force=force_probe)
     recommended_tier = probe.get("recommended_voice_tier", "kokoro_onnx")
     weights_disk = (probe.get("storage") or {}).get("weights_dir") or {}
@@ -1261,6 +1356,22 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
     }
     gpu_ok = bool(gpu.get("available"))
     gpu_vram = int(gpu.get("vram_total_mb") or 0)
+    norm_lang = _normalize_catalog_lang(lang)
+    norm_avatar_mode = _normalize_catalog_avatar_mode(avatar_mode)
+    norm_tts_route = _normalize_catalog_tts_route(tts_route)
+    hardware_envelope = classify_hardware_envelope(gpu_vram, gpu_ok, "auto")
+
+    qwen_item = MODEL_HUB_CATALOG[QWEN_GPU_ITEM_ID]
+    gpu_compatible_qwen = gpu_ok and gpu_vram >= (qwen_item.min_vram_mb or 0)
+    bundle_ids = _build_recommendation_bundle_ids(
+        lang=norm_lang,
+        hardware_envelope=hardware_envelope,
+        avatar_mode=norm_avatar_mode,
+        tts_route=norm_tts_route,
+        gpu_compatible_qwen=gpu_compatible_qwen,
+    )
+    bundle_id_set = set(bundle_ids)
+
     qwen_state = inspect_qwen_ready_state()
     qwen_manifest = qwen_state["manifest"] if qwen_state["installed"] else None
     openani_state = inspect_openani_ready_state()
@@ -1268,6 +1379,7 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
     active_jobs = get_active_jobs_by_item()
 
     items: List[Dict[str, Any]] = []
+    item_by_id: Dict[str, Dict[str, Any]] = {}
     for item in MODEL_HUB_CATALOG.values():
         if item.id == QWEN_GPU_ITEM_ID:
             installed = bool(qwen_state["installed"])
@@ -1282,14 +1394,24 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
             size_mb_eff = item.size_mb
             min_free = item.min_free_mb if item.min_free_mb is not None else (item.size_mb + 150)
         gpu_compatible = (not item.requires_gpu) or (gpu_ok and gpu_vram >= (item.min_vram_mb or 0))
-        recommended = (
-            (recommended_tier == "qwen3_local" and item.id == QWEN_GPU_ITEM_ID)
-            or (recommended_tier == "kokoro_onnx" and item.id == "kokoro_onnx")
-            or item.id in ("whisper_local", LIPSYNC_2D_ITEM_ID)
+        is_experimental = item.id == OPENANI_ITEM_ID
+        if is_experimental:
+            ux_tier = "experimental"
+        elif item.requires_gpu:
+            ux_tier = "gpu_upgrade"
+        elif item.id in bundle_id_set or item.id in (DUPLEX_TURN_NANO_ITEM_ID, MULTILINGUAL_E5_ITEM_ID):
+            ux_tier = "essential"
+        else:
+            ux_tier = "optional"
+
+        recommended = (item.id in bundle_id_set) or (
+            recommended_tier == "qwen3_local" and item.id == QWEN_GPU_ITEM_ID and gpu_compatible
         )
         entry: Dict[str, Any] = {
             "id": item.id,
             "tier": item.tier,
+            "ux_tier": ux_tier,
+            "experimental": is_experimental,
             "size_mb": size_mb_eff,
             "languages": list(item.languages),
             "installed": installed,
@@ -1331,12 +1453,32 @@ def get_hub_catalog(force_probe: bool = False) -> Dict[str, Any]:
                     "weights_present": bool(qwen_state["weights_present"]),
                 }
         items.append(entry)
+        item_by_id[item.id] = entry
+
+    pending_bundle_ids = [iid for iid in bundle_ids if not item_by_id[iid]["installed"]]
+    installed_bundle_ids = [iid for iid in bundle_ids if item_by_id[iid]["installed"]]
+    total_bundle_mb = sum(int(item_by_id[iid]["size_mb"]) for iid in bundle_ids)
+    pending_bundle_mb = sum(int(item_by_id[iid]["size_mb"]) for iid in pending_bundle_ids)
+
+    recommendation_bundle = {
+        "lang": norm_lang,
+        "hardware_envelope": hardware_envelope,
+        "avatar_mode": norm_avatar_mode,
+        "tts_route": norm_tts_route,
+        "item_ids": bundle_ids,
+        "pending_item_ids": pending_bundle_ids,
+        "installed_item_ids": installed_bundle_ids,
+        "total_size_mb": total_bundle_mb,
+        "pending_size_mb": pending_bundle_mb,
+        "all_installed": len(pending_bundle_ids) == 0,
+    }
 
     hf_endpoint, hf_endpoint_source = config.get_hf_endpoint_info()
 
     return {
         "items": items,
         "recommended_voice_tier": recommended_tier,
+        "recommendation_bundle": recommendation_bundle,
         "weights_dir": weights_disk,
         "gpu": gpu,
         "uv_available": bool(probe.get("uv_available")),

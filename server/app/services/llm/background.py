@@ -493,6 +493,7 @@ async def _call_gemini(
     timeout_sec: float,
     *,
     base_url: str = API_BASE_GEMINI,
+    max_tokens: int = 2048,
 ) -> Tuple[int, str, str]:
     url = f"{(base_url or API_BASE_GEMINI).rstrip('/')}/models/{model}:generateContent"
     headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
@@ -500,7 +501,7 @@ async def _call_gemini(
         "contents": contents,
         "generationConfig": {
             "temperature": 0.2,
-            "maxOutputTokens": 2048,
+            "maxOutputTokens": max(256, int(max_tokens)),
             "responseMimeType": "application/json",
             "responseSchema": gemini_schema,
         },
@@ -531,6 +532,8 @@ async def _call_openai_compat_bg(
     model: str,
     messages: List[Dict[str, str]],
     timeout_sec: float,
+    *,
+    max_tokens: int = 2048,
 ) -> Tuple[int, str, str]:
     base_url = target.base_url.rstrip("/")
     if target.is_local or not base_url.startswith("https://"):
@@ -548,7 +551,7 @@ async def _call_openai_compat_bg(
         "model": model,
         "messages": messages,
         "temperature": 0.2,
-        "max_tokens": 2048,
+        "max_tokens": max(256, int(max_tokens)),
         "response_format": {"type": "json_object"},
     }
     if target.dialect == "groq":
@@ -586,6 +589,7 @@ async def complete_background(
     system_prompt: str = "",
     timeout_sec: float = 15.0,
     max_retries: int = 1,
+    max_tokens: int = 2048,
     client: Optional[httpx.AsyncClient] = None,
 ) -> BackgroundResult[T]:
     """Executes a low-priority structured-output call with validation retry, provider failover, and VRAM guard."""
@@ -688,6 +692,7 @@ async def complete_background(
                                 gemini_schema,
                                 eff_timeout,
                                 base_url=target.base_url,
+                                max_tokens=max_tokens,
                             )
                         else:
                             status, raw_text, err_body = await _call_openai_compat_bg(
@@ -696,6 +701,7 @@ async def complete_background(
                                 model,
                                 openai_messages,
                                 eff_timeout,
+                                max_tokens=max_tokens,
                             )
                     except Exception as exc:
                         last_error = _sanitize_error_message(f"{target.provider}:{model} request error: {exc}")
