@@ -62,7 +62,7 @@
 
 ### 覆盖全硬件档位
 
-- **覆盖全硬件档位：** `0 GB` 纯 CPU 模式开箱即用（含 `wav2arkit_cpu` ARKit-52、`hs-rerank-1`、`DuplexTurn Nano` 与 Avatar Studio）；本地 NVIDIA GPU 或 Google Colab 3 单元格快速启动笔记本通过独立的 **[`server/gpu_worker/`](server/gpu_worker/README.md)** 运行（强制 `Bearer` 认证、`#token=` 仅存于 `sessionStorage`、DoH TCP `443` 隧道探测、默认保留 Kurisu `1.7B` SFT 语音模型）。
+- **覆盖全硬件档位：** `0 GB` 纯 CPU 模式开箱即用（含 `wav2arkit_cpu` ~404 MB ARKit-52、`hs-rerank-1` ~186 MB、`DuplexTurn Nano` ~21 MB 与 Avatar Studio）；本地 NVIDIA GPU 或 Google Colab 3 单元格快速启动笔记本通过独立的 **[`server/gpu_worker/`](server/gpu_worker/README.md)** 运行（强制 `Bearer` 认证、`#token=` 仅存于 `sessionStorage`、DoH TCP `443` 隧道探测、默认保留 Kurisu `1.7B` SFT 语音模型）。详见 [Avatar Studio 指南](docs/AVATAR_STUDIO_GUIDE.md)（含 *STEINS;GATE 0* `chara.mpk` 本地提取与社区 BYOM 模型外部链接）。
 - **无独显 / 纯 CPU 笔记本（包络 `E0`）：** 开箱即用 0 GB 神经显存 Avatar Studio、CPU 屏幕/摄像头感知、免费云端 LLM（或本地离线模拟器）、Edge-TTS、本地 Silero VAD + `DuplexTurn Nano`，以及一键安装的离线 `Kokoro ONNX`（含中文 `zf_xiaobei`）、`Pocket TTS EN`、`faster-whisper` 与 `RapidOCR PP-OCRv5`。
 - **本地 NVIDIA GPU（包络 `E1`–`E3` / `E1-A`–`E1-D`）：** 支持隔离虚拟环境运行 `Qwen3-TTS 1.7B`（CUDA 12.8 / CUDA Graphs）、可选 `RVC v2` 音色转换、以及本地 Ollama / LM Studio / `llama.cpp` LLM/VLM——由自动显存守护（ADR-05）、`E1-A` 单槽（`-np 1`）后台认知整理延迟保护、`--cache-reuse 256` KV-cache 护栏与 `/api/health` 的 `activeSubprofile` 遥测统一协调。
 - **远程 Google Colab GPU：** 将 `Qwen3-TTS` 托管至 Colab 隧道（`L4`/`A100`），保持桌面端轻量流畅。
