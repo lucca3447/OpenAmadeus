@@ -25,12 +25,17 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_WORKER_HOST = "127.0.0.1"
@@ -54,7 +59,7 @@ CF_QUICK_MAX_ATTEMPTS = 2
 _HTTPS_URL_RE = re.compile(r"https://[a-zA-Z0-9._-]+(?:\.[a-zA-Z]{2,})(?::\d+)?(?:/[^\s\"'<>]*)?")
 _TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 _ZROK_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.share\.zrok\.io")
-_PINGGY_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.(?:a\.free\.)?pinggy\.(?:link|io|online)")
+_PINGGY_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.pinggy\.(?:link|io|online)")
 
 
 @dataclass(frozen=True)
@@ -369,6 +374,86 @@ def format_worker_connect_url(public_url: str, token: str) -> str:
     return f"{base}#token={tok}"
 
 
+def _resolve_public_dns_a(host: str, timeout_sec: float = 2.0) -> Optional[str]:
+    """Resolves an IPv4 A record via 1.1.1.1 / 8.8.8.8 UDP DNS (bypasses Colab GCE NXDOMAIN cache)."""
+    labels = [lbl for lbl in host.strip(".").split(".") if lbl]
+    if not labels:
+        return None
+    txid = os.urandom(2)
+    qname = b"".join(bytes([len(lbl)]) + lbl.encode("ascii") for lbl in labels) + b"\x00"
+    query = txid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + qname + b"\x00\x01\x00\x01"
+    for resolver in ("1.1.1.1", "8.8.8.8"):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.settimeout(timeout_sec)
+            sock.sendto(query, (resolver, 53))
+            resp, _ = sock.recvfrom(512)
+        except Exception:
+            continue
+        finally:
+            sock.close()
+        if len(resp) < 12 or resp[:2] != txid:
+            continue
+        qdcount = int.from_bytes(resp[4:6], "big")
+        ancount = int.from_bytes(resp[6:8], "big")
+        off = 12
+        for _ in range(qdcount):
+            while off < len(resp) and resp[off] != 0:
+                if (resp[off] & 0xC0) == 0xC0:
+                    off += 2
+                    break
+                off += resp[off] + 1
+            else:
+                off += 1
+            off += 4
+        for _ in range(ancount):
+            if off >= len(resp):
+                break
+            if (resp[off] & 0xC0) == 0xC0:
+                off += 2
+            else:
+                while off < len(resp) and resp[off] != 0:
+                    off += resp[off] + 1
+                off += 1
+            if off + 10 > len(resp):
+                break
+            rtype = int.from_bytes(resp[off : off + 2], "big")
+            rdlen = int.from_bytes(resp[off + 8 : off + 10], "big")
+            off += 10
+            if rtype == 1 and rdlen == 4 and off + 4 <= len(resp):
+                return socket.inet_ntoa(resp[off : off + 4])
+            off += rdlen
+    return None
+
+
+def _probe_https_via_ip(host: str, port: int, path: str, ip: str, token: Optional[str], timeout_sec: float) -> bool:
+    """Probes an HTTPS endpoint via explicit IP while preserving TLS SNI and Host header."""
+    ctx = ssl.create_default_context()
+    raw_sock = socket.create_connection((ip, port), timeout=timeout_sec)
+    try:
+        with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+            tls_sock.settimeout(timeout_sec)
+            hdrs = [
+                f"GET {path} HTTP/1.1",
+                f"Host: {host}",
+                "User-Agent: OpenAmadeus-ColabBootstrap/0.10.5",
+                "Connection: close",
+            ]
+            if token:
+                hdrs.append(f"Authorization: Bearer {token}")
+            tls_sock.sendall(("\r\n".join(hdrs) + "\r\n\r\n").encode("ascii"))
+            first_line = tls_sock.recv(256).decode("latin-1", errors="replace").splitlines()[0]
+            parts = first_line.split()
+            return len(parts) >= 2 and parts[1] in ("200", "401")
+    except Exception:
+        return False
+    finally:
+        try:
+            raw_sock.close()
+        except Exception:
+            pass
+
+
 def probe_http_health(url: str, token: Optional[str] = None, timeout_sec: float = 5.0) -> bool:
     """Returns True if ``GET {url}/health`` reaches the worker (HTTP 200 or 401)."""
     target = f"{url.rstrip('/')}/health"
@@ -381,6 +466,22 @@ def probe_http_health(url: str, token: Optional[str] = None, timeout_sec: float 
             return int(resp.status) in (200, 401)
     except urllib.error.HTTPError as exc:
         return int(exc.code) == 401
+    except urllib.error.URLError as exc:
+        # On Colab, GCE's resolver can negative-cache new *.trycloudflare.com subdomains.
+        # Fall back to public DNS (1.1.1.1 / 8.8.8.8) + direct TLS SNI probe.
+        parsed = urllib.parse.urlparse(target)
+        if parsed.scheme == "https" and parsed.hostname and isinstance(exc.reason, socket.gaierror):
+            ip = _resolve_public_dns_a(parsed.hostname, timeout_sec=min(2.5, timeout_sec))
+            if ip:
+                return _probe_https_via_ip(
+                    parsed.hostname,
+                    parsed.port or 443,
+                    parsed.path or "/health",
+                    ip,
+                    token,
+                    timeout_sec,
+                )
+        return False
     except Exception:
         return False
 
@@ -436,6 +537,24 @@ def start_worker_process(
     return proc, resolved_token
 
 
+def _readline_with_timeout(stream: Any, timeout_sec: float) -> Optional[str]:
+    """Reads one line from ``stream`` without hanging past ``timeout_sec`` on POSIX pipes."""
+    if timeout_sec <= 0:
+        return None
+    if sys.platform != "win32" and hasattr(stream, "fileno"):
+        try:
+            fd = stream.fileno()
+            ready, _, _ = select.select([fd], [], [], timeout_sec)
+            if not ready:
+                return None
+        except Exception:
+            pass
+    line = stream.readline()
+    if not line:
+        return ""
+    return line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line)
+
+
 def _read_url_from_process(
     proc: Any,
     pattern: re.Pattern[str],
@@ -447,17 +566,57 @@ def _read_url_from_process(
         return None
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
-        line = stream.readline()
-        if not line:
+        remaining = max(0.05, deadline - time.monotonic())
+        text = _readline_with_timeout(stream, min(0.5, remaining))
+        if text is None:
             if proc.poll() is not None:
                 break
-            time.sleep(0.1)
             continue
-        text = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line)
+        if text == "":
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+            continue
         match = pattern.search(text)
         if match:
             return match.group(0).rstrip(".,;)")
     return None
+
+
+def _wait_for_log_token(proc: Any, token: str, timeout_sec: float) -> bool:
+    """Waits up to ``timeout_sec`` for a substring in ``proc.stdout`` (non-fatal on EOF/timeout)."""
+    stream = getattr(proc, "stdout", None)
+    if stream is None or timeout_sec <= 0:
+        return False
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        remaining = max(0.05, deadline - time.monotonic())
+        text = _readline_with_timeout(stream, min(0.5, remaining))
+        if text is None:
+            if proc.poll() is not None:
+                return False
+            continue
+        if text == "":
+            return False
+        if token in text:
+            return True
+    return False
+
+
+def _drain_proc_stdout_bg(proc: Any) -> None:
+    """Drains a live tunnel subprocess pipe in a daemon thread so the 64 KB pipe buffer never stalls."""
+    stream = getattr(proc, "stdout", None)
+    if stream is None or not hasattr(stream, "fileno"):
+        return
+
+    def _drain() -> None:
+        try:
+            while stream.readline():
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_drain, daemon=True).start()
 
 
 def _terminate_proc(proc: Any) -> None:
@@ -538,17 +697,26 @@ def _try_cloudflare_quick(
         "--url",
         f"http://{DEFAULT_WORKER_HOST}:{port}",
     ]
-    for _attempt in range(max(1, max_attempts)):
+    for attempt in range(1, max(1, max_attempts) + 1):
+        print(f"[ColabBootstrap] Trying cloudflare_quick (attempt {attempt}/{max(1, max_attempts)})...", flush=True)
         proc = popen_fn(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         url = _read_url_from_process(proc, _TRYCLOUDFLARE_RE, timeout_sec=probe_timeout_sec)
         if url:
+            # Wait for Cloudflare edge registration before first DNS/HTTP probe so GCE doesn't cache NXDOMAIN.
+            registered = _wait_for_log_token(proc, "Registered tunnel connection", min(8.0, probe_timeout_sec))
+            print(f"[ColabBootstrap] cloudflare_quick URL: {url} (registered={registered})", flush=True)
+            if registered and probe_timeout_sec >= 2.0:
+                time.sleep(2.0)
             probe_deadline = time.monotonic() + probe_timeout_sec
             while time.monotonic() < probe_deadline:
                 if probe_fn(url, token, 4.0):
                     return TunnelResult(provider="cloudflare_quick", public_url=url, process=proc)
                 if proc.poll() is not None:
                     break
-                time.sleep(1.0)
+                time.sleep(1.5)
+            print(f"[ColabBootstrap] cloudflare_quick probe timed out for {url}.", flush=True)
+        else:
+            print("[ColabBootstrap] cloudflare_quick did not emit a trycloudflare.com URL.", flush=True)
         _terminate_proc(proc)
     return None
 
@@ -633,26 +801,35 @@ def _try_pinggy_ssh(
 ) -> Optional[TunnelResult]:
     if not which_fn("ssh"):
         return None
+    print("[ColabBootstrap] Trying pinggy_ssh fallback...", flush=True)
     cmd = [
         "ssh",
         "-p",
         "443",
+        "-T",
         "-o",
         "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
         "-o",
         "ServerAliveInterval=30",
         f"-R0:{DEFAULT_WORKER_HOST}:{port}",
         "a.pinggy.io",
     ]
-    proc = popen_fn(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    proc = popen_fn(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     url = _read_url_from_process(proc, _PINGGY_URL_RE, timeout_sec=15.0)
-    if url and probe_fn(url, token, 5.0):
-        return TunnelResult(
-            provider="pinggy_ssh",
-            public_url=url,
-            process=proc,
-            warning="Pinggy free SSH tunnel expires after ~60 minutes; re-run Cell 3 to refresh.",
-        )
+    if url:
+        print(f"[ColabBootstrap] pinggy_ssh URL: {url}", flush=True)
+        if probe_fn(url, token, 5.0):
+            return TunnelResult(
+                provider="pinggy_ssh",
+                public_url=url,
+                process=proc,
+                warning="Pinggy free SSH tunnel expires after ~60 minutes; re-run Cell 3 to refresh.",
+            )
+        print(f"[ColabBootstrap] pinggy_ssh health probe failed for {url}.", flush=True)
+    else:
+        print("[ColabBootstrap] pinggy_ssh did not emit a public URL.", flush=True)
     _terminate_proc(proc)
     return None
 
@@ -735,6 +912,7 @@ def open_tunnel_chain(
             print(f"[ColabBootstrap] Tunnel '{name}' failed: {exc}")
             res = None
         if res is not None:
+            _drain_proc_stdout_bg(res.process)
             return res
 
     raise RuntimeError(
@@ -752,10 +930,12 @@ def ensure_cloudflared_binary() -> Optional[str]:
     dest = Path("/usr/local/bin/cloudflared")
     url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
     try:
+        print(f"[ColabBootstrap] Downloading cloudflared -> {dest}...", flush=True)
         urllib.request.urlretrieve(url, str(dest))
         os.chmod(dest, 0o755)
         return str(dest)
-    except Exception:
+    except Exception as exc:
+        print(f"[ColabBootstrap] cloudflared download failed: {exc}", flush=True)
         return None
 
 

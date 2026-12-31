@@ -201,6 +201,27 @@ class TestColabBootstrap(unittest.TestCase):
         self.assertEqual(len(legacy_nb["cells"]), 1)
         self.assertIn("Amadeus_GPU_Worker_Colab.ipynb", "".join(legacy_nb["cells"][0]["source"]))
 
+    def test_pinggy_url_regex_and_dns_fallback_probe(self) -> None:
+        import socket
+        import urllib.error
+        from unittest import mock
+
+        for sample in (
+            "https://rnxyz-12-34.a.pinggy.link",
+            "https://ok.a.free.pinggy.link",
+            "https://demo.pinggy.io",
+        ):
+            self.assertIsNotNone(cb._PINGGY_URL_RE.search(sample), sample)
+
+        with (
+            mock.patch.object(cb.urllib.request, "urlopen", side_effect=urllib.error.URLError(socket.gaierror(-2, "NXDOMAIN"))),
+            mock.patch.object(cb, "_resolve_public_dns_a", return_value="104.16.1.1") as mock_dns,
+            mock.patch.object(cb, "_probe_https_via_ip", return_value=True) as mock_ip_probe,
+        ):
+            self.assertTrue(cb.probe_http_health("https://demo.trycloudflare.com", token="tok", timeout_sec=2.0))
+            mock_dns.assert_called_once()
+            mock_ip_probe.assert_called_once_with("demo.trycloudflare.com", 443, "/health", "104.16.1.1", "tok", 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
