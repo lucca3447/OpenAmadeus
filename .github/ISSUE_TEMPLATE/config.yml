@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/lucca3447/OpenAmadeus/security/advisories/new
+    about: Please report security issues privately instead of opening a public issue.
+  - name: Discord Community
+    url: https://discord.com/invite/kSjHuBnD9
+    about: Questions, troubleshooting, setup tips, and showcase discussions.

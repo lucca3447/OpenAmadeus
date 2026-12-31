@@ -1,6 +1,8 @@
 # OpenAmadeus Backend (`v0.10.5`)
 
-Python **FastAPI** backend for OpenAmadeus. It handles multilingual (**PT-BR / EN / JA / `zh-CN` Beta**) chat and SSE streaming, loopback full-duplex voice WebSockets (`WS /api/voice/ws`), single-file ACID memory with bitemporal export (`MEMORY.md`, Obsidian `.zip`, Anki `.tsv`, JSON) and ALMA affect modeling, multi-provider LLM routing with voice/cognitive slot separation and VRAM envelopes (`E0` / `E1-A`–`E1-D`–`E3`, including single-slot `E1-A` cognitive deferral), `sherpa-onnx` local speech (STT, KWS, Pocket TTS EN), `DuplexTurn Nano` turn detection, CPU screen/camera perception, Kreuzberg document extraction, Live2D/VRM/Sprite asset management, approval-gated MCP tools, desktop sensors, and the SHA-256 verified Model Hub with fail-closed `HF_ENDPOINT` mirror support.
+Python **FastAPI** backend for OpenAmadeus. It handles multilingual (**PT-BR / EN / JA / `zh-CN`**) chat and SSE streaming, loopback full-duplex voice WebSockets (`WS /api/voice/ws`), **Mind v2** single-file ACID memory (`amadeus.db` schema v3, dynamic `sqlite-vec` dimensions, `hs-rerank-1` CPU / `rag_gpu` reranking, bitemporal export `MEMORY.md` / Obsidian `.zip` / Anki `.tsv` / JSON) and ALMA v2 affect modeling, multi-provider LLM routing with voice/cognitive slot separation and VRAM envelopes (`E0` / `E1-A`–`E1-D`–`E3`), `sherpa-onnx` local speech (STT, KWS, Pocket TTS EN), `DuplexTurn Nano` (and optional `DuplexTurn Small` GPU), CPU `wav2arkit_cpu` ARKit-52 + `MotionBroker` (bridging optional GPU `face3d` LAM), CPU screen/camera perception, Kreuzberg document extraction, Live2D/VRM/Sprite asset management, approval-gated MCP tools, desktop sensors, and the SHA-256 verified Model Hub with fail-closed `HF_ENDPOINT` mirror support.
+
+> Optional PyTorch/CUDA workloads (Qwen3-TTS, GPU `face3d`, `rag_gpu`, `DuplexTurn Small`, BYO-NIM gRPC) live in the isolated **[`server/gpu_worker/`](gpu_worker/README.md)** microservice — never in the desktop sidecar lockfiles.
 
 ---
 
@@ -135,8 +137,8 @@ Run from `server/` with `.venv` active:
 # Unit & integration tests
 python -m unittest discover -s tests -p "test_*.py"
 
-# Offline golden evaluation suites (13/13; add --no-save to skip report files)
-python scripts/run_evals.py --offline
+# Offline golden evaluation suites (16/16; add --no-save to skip report files)
+AMADEUS_EMBEDDING_MODEL=minilm python scripts/run_evals.py --offline --no-save
 
 # Offline latency & health benchmark (writes reports to server/data/benchmarks/)
 python scripts/benchmark_amadeus.py --offline
