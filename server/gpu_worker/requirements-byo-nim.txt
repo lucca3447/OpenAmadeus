@@ -1,5 +1,5 @@
 # Optional isolated gRPC dependencies for BYO-NIM (Audio2Face-3D NIM) inside DATA_DIR/venvs/gpu_worker.
 # NEVER add grpcio to server/requirements-desktop.txt.
-grpcio==1.71.0
-grpcio-tools==1.71.0
-protobuf==5.29.4
+grpcio==1.86.1
+grpcio-tools==1.86.1
+protobuf==5.29.6
