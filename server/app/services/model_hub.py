@@ -838,6 +838,102 @@ def validate_hub_download_url(url: str, *, extra_allowed_host: Optional[str] = N
     return result
 
 
+def get_gpu_worker_venv_dir() -> Path:
+    return config.DATA_DIR / "venvs" / "gpu_worker"
+
+
+def get_gpu_worker_venv_python(venv_dir: Optional[Path] = None) -> Path:
+    base = venv_dir or get_gpu_worker_venv_dir()
+    if sys.platform == "win32":
+        return base / "Scripts" / "python.exe"
+    return base / "bin" / "python"
+
+
+def get_gpu_worker_ready_manifest_path(venv_dir: Optional[Path] = None) -> Path:
+    return (venv_dir or get_gpu_worker_venv_dir()) / ".ready.json"
+
+
+def get_gpu_worker_requirements_path() -> Path:
+    return config.SERVER_DIR / "gpu_worker" / "requirements-cu128.txt"
+
+
+def get_gpu_worker_requirements_hash() -> str:
+    h = hashlib.sha256()
+    found = False
+    for rel in (
+        config.SERVER_DIR / "gpu_worker" / "requirements-cu128.txt",
+        config.SERVER_DIR / "gpu_worker" / "requirements-base.txt",
+    ):
+        if rel.is_file():
+            h.update(rel.read_bytes())
+            found = True
+    return h.hexdigest() if found else ""
+
+
+def inspect_gpu_worker_ready_state() -> Dict[str, Any]:
+    """Checks readiness of unified DATA_DIR/venvs/gpu_worker (requirements hash + Python minor)."""
+    venv_dir = get_gpu_worker_venv_dir()
+    manifest_path = get_gpu_worker_ready_manifest_path(venv_dir)
+    py_exe = get_gpu_worker_venv_python(venv_dir)
+    expected_hash = get_gpu_worker_requirements_hash()
+    expected_py_minor = get_expected_python_minor()
+
+    if not venv_dir.exists() and not manifest_path.exists():
+        return {"installed": False, "needs_repair": False, "drift_reasons": [], "manifest": None}
+
+    manifest: Optional[Dict[str, Any]] = None
+    drift_reasons: List[str] = []
+    if manifest_path.is_file():
+        try:
+            parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and parsed.get("venv_kind") in ("gpu_worker", QWEN_GPU_ITEM_ID):
+                manifest = parsed
+            else:
+                drift_reasons.append("manifest_corrupt")
+        except Exception:
+            drift_reasons.append("manifest_corrupt")
+    else:
+        drift_reasons.append("manifest_missing")
+
+    if manifest is not None:
+        saved_hash = str(manifest.get("requirements_sha256") or "")
+        if expected_hash and saved_hash and saved_hash != expected_hash:
+            drift_reasons.append("requirements_changed")
+        saved_py = _extract_python_minor(manifest.get("python_minor") or manifest.get("python_version"))
+        if saved_py and saved_py != expected_py_minor:
+            drift_reasons.append("python_version_changed")
+
+    if not py_exe.is_file():
+        drift_reasons.append("venv_missing")
+
+    installed = not drift_reasons and manifest is not None
+    return {
+        "installed": installed,
+        "needs_repair": bool(drift_reasons),
+        "drift_reasons": drift_reasons,
+        "manifest": manifest if installed else None,
+    }
+
+
+def read_gpu_worker_ready_manifest() -> Optional[Dict[str, Any]]:
+    state = inspect_gpu_worker_ready_state()
+    return state["manifest"] if state["installed"] else None
+
+
+def has_other_gpu_worker_dependents(excluding_item_id: str) -> bool:
+    """Ref-counting guard: returns True if any other GPU pack still has weights installed."""
+    for item_id in (QWEN_GPU_ITEM_ID, OPENANI_ITEM_ID):
+        if item_id == excluding_item_id:
+            continue
+        if item_id == QWEN_GPU_ITEM_ID:
+            if any(_dir_has_safetensors(root / "qwen3") for root in config.get_weights_search_roots()):
+                return True
+        elif item_id == OPENANI_ITEM_ID:
+            if get_openani_weight_paths() is not None:
+                return True
+    return False
+
+
 def get_qwen_venv_dir() -> Path:
     return config.DATA_DIR / "venvs" / "qwen3"
 
@@ -915,11 +1011,23 @@ def get_openani_weight_paths() -> Optional[Tuple[Path, Path]]:
 
 
 def inspect_openani_ready_state() -> Dict[str, Any]:
+    weights = get_openani_weight_paths()
+    weights_ok = weights is not None
+
+    # Prefer unified DATA_DIR/venvs/gpu_worker when installed + weights intact
+    unified = inspect_gpu_worker_ready_state()
+    if unified["installed"] and weights_ok:
+        return {
+            "installed": True,
+            "needs_repair": False,
+            "drift_reasons": [],
+            "manifest": unified["manifest"],
+            "using_legacy_venv": False,
+        }
+
     venv_dir = get_openani_venv_dir()
     manifest_path = get_openani_ready_manifest_path(venv_dir)
     venv_py = get_openani_venv_python(venv_dir)
-    weights = get_openani_weight_paths()
-    weights_ok = weights is not None
 
     manifest: Optional[Dict[str, Any]] = None
     if manifest_path.is_file():
@@ -992,11 +1100,29 @@ def get_expected_python_minor() -> str:
 
 def inspect_qwen_ready_state() -> Dict[str, Any]:
     """Single source of truth for Qwen3 GPU venv readiness and SHA-256 / Python drift."""
+    expected_py_minor = get_expected_python_minor()
+    weights_present_default = any(_dir_has_safetensors(root / "qwen3") for root in config.get_weights_search_roots())
+    unified = inspect_gpu_worker_ready_state()
+    if unified["installed"] and weights_present_default:
+        u_man = unified["manifest"] or {}
+        return {
+            "status": "ready",
+            "installed": True,
+            "needs_repair": False,
+            "drift_reasons": [],
+            "weights_present": True,
+            "manifest": u_man,
+            "using_legacy_venv": False,
+            "saved_requirements_sha256": str(u_man.get("requirements_sha256") or ""),
+            "expected_requirements_sha256": get_gpu_worker_requirements_hash(),
+            "saved_python_version": str(u_man.get("python_version") or u_man.get("python_minor") or ""),
+            "expected_python_version": expected_py_minor,
+        }
+
     venv_dir = get_qwen_venv_dir()
     manifest_path = get_qwen_ready_manifest_path(venv_dir)
     py_exe = get_qwen_venv_python(venv_dir)
     expected_hash = get_qwen_requirements_hash()
-    expected_py_minor = get_expected_python_minor()
 
     manifest_data: Optional[Dict[str, Any]] = None
     manifest_corrupt = False
@@ -2891,6 +3017,11 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
         if venv_dir.is_dir():
             shutil.rmtree(venv_dir)
             removed = True
+        if not has_other_gpu_worker_dependents(QWEN_GPU_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
     elif item_id == OPENANI_ITEM_ID:
         data_root = config.DATA_DIR.resolve()
         venv_dir = get_openani_venv_dir().resolve()
@@ -2899,6 +3030,11 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
         if venv_dir.is_dir():
             shutil.rmtree(venv_dir)
             removed = True
+        if not has_other_gpu_worker_dependents(OPENANI_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
 
     for root in config.get_weights_search_roots():
         root_resolved = root.resolve()

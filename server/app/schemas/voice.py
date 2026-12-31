@@ -34,16 +34,33 @@ class TTSRequest(BaseModel):
 class QwenPingRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     remote_url: Optional[str] = Field(None, alias="remoteUrl")
+    worker_token: Optional[str] = Field(None, alias="workerToken")
+
+
+class GpuWorkerConfigRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    remote_url: Optional[str] = Field(None, alias="remoteUrl")
+    token: Optional[str] = Field(None, alias="workerToken")
+    clear_token: bool = Field(False, alias="clearToken")
+
+
+class GpuWorkerConfigResponse(BaseModel):
+    status: str = "ok"
+    remote_url: str = ""
+    token_configured: bool = False
 
 
 class QwenWorkerStatus(BaseModel):
-    status: str  # "ready", "initializing", "offline", "error"
+    status: str  # "ready", "warming_up", "initializing", "offline", "error"
     device: Optional[str] = None
     vram_allocated_mb: Optional[float] = None
     ping_ms: Optional[float] = None
     mode: str = "remote"  # "remote" or "local"
     url: Optional[str] = None
     error: Optional[str] = None
+    modules: Optional[Dict[str, str]] = None
+    model_id: Optional[str] = None
+    warning: Optional[str] = None
 
 
 class VoiceEngineStatus(BaseModel):

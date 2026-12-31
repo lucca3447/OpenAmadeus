@@ -1,0 +1,23 @@
+# Shared pinned dependencies for OpenAmadeus Unified GPU Worker (Python 3.12)
+# PyTorch wheels are pinned separately in requirements-cu128.txt (local) and requirements-cu124.txt (Colab T4).
+# Never add PyTorch or GPU worker packages to server/requirements-desktop.txt.
+
+# Qwen3-TTS CUDA Graphs runtime + optional LoRA support
+# Pin transformers==5.15.1 prevents MimiConfig.rope_theta / upsample regressions with faster-qwen3-tts==0.5.4
+transformers==5.15.1
+faster-qwen3-tts==0.5.4
+peft==0.15.2
+accelerate==1.6.0
+safetensors==0.5.3
+huggingface-hub==0.30.2
+
+# Audio, numerical, and OpenANI-1 compatibility
+numpy==2.2.6
+scipy==1.15.3
+soundfile==0.13.1
+
+# FastAPI HTTP + WebSocket server
+fastapi==0.115.12
+uvicorn==0.34.2
+websockets==15.0.1
+pydantic==2.11.4

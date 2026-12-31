@@ -1,9 +1,12 @@
 import os
+import re
+import secrets
 import sys
 import subprocess
 import asyncio
+import threading
 import time
-from typing import Optional, Tuple, AsyncGenerator
+from typing import Optional, Tuple, AsyncGenerator, Dict, Any
 from urllib.parse import urlparse
 import httpx
 
@@ -12,6 +15,9 @@ from .emotion_mapper import resolve_acoustic_instruct
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", ".."))
+GPU_WORKER_SCRIPT = os.path.join(SERVER_DIR, "gpu_worker", "main.py")
+_URL_TOKEN_FRAGMENT_RE = re.compile(r"(#(?:[^#\s]*&)?token=)[^&\s]+", re.IGNORECASE)
+_URL_TOKEN_QUERY_RE = re.compile(r"([?&]token=)[^&#\s]+", re.IGNORECASE)
 
 # Candidate virtual environments with qwen-tts and torch+cu124 installed
 CANDIDATE_PYTHONS = [
@@ -38,6 +44,18 @@ WORKER_URL = f"http://127.0.0.1:{WORKER_PORT}"
 
 _worker_process: Optional[subprocess.Popen] = None
 _spawn_lock: Optional[asyncio.Lock] = None
+_worker_config_lock = threading.Lock()
+_configured_remote_url: str = ""
+_configured_remote_token: str = ""
+_local_session_token: Optional[str] = None
+
+
+def mask_url_for_log(text: Optional[str]) -> str:
+    """Masks any #token=... or ?token=... before printing/logging."""
+    if not text:
+        return ""
+    masked = _URL_TOKEN_FRAGMENT_RE.sub(r"\1[REDACTED]", str(text))
+    return _URL_TOKEN_QUERY_RE.sub(r"\1[REDACTED]", masked)
 
 
 def _get_spawn_lock() -> asyncio.Lock:
@@ -223,8 +241,66 @@ class QwenTTSManager:
         return os.environ.get("AMADEUS_DESKTOP", "0").strip().lower() in ("1", "true", "yes")
 
     @classmethod
+    def set_remote_config(
+        cls,
+        remote_url: Optional[str] = None,
+        token: Optional[str] = None,
+        *,
+        clear_token: bool = False,
+    ) -> Dict[str, Any]:
+        """Stores remote GPU worker (url, token) in sidecar RAM (shared by TTS and MotionBroker)."""
+        global _configured_remote_url, _configured_remote_token
+        with _worker_config_lock:
+            if remote_url is not None:
+                _configured_remote_url = remote_url.strip().rstrip("/")
+            if clear_token:
+                _configured_remote_token = ""
+            elif token is not None:
+                _configured_remote_token = token.strip()
+            return {
+                "remote_url": _configured_remote_url,
+                "token_configured": bool(_configured_remote_token),
+            }
+
+    @classmethod
+    def get_remote_config(cls) -> Tuple[str, str]:
+        with _worker_config_lock:
+            return _configured_remote_url, _configured_remote_token
+
+    @classmethod
+    def get_or_create_local_token(cls) -> str:
+        global _local_session_token
+        env_tok = (os.environ.get("AMADEUS_WORKER_TOKEN") or "").strip()
+        if env_tok:
+            return env_tok
+        with _worker_config_lock:
+            if not _local_session_token:
+                _local_session_token = secrets.token_urlsafe(32)
+            return _local_session_token
+
+    @classmethod
+    def build_auth_headers(
+        cls,
+        target_url: str,
+        explicit_token: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Builds Authorization: Bearer headers for local or remote GPU worker requests."""
+        tok = (explicit_token or "").strip()
+        if not tok:
+            if cls.is_remote_url(target_url):
+                _, saved_tok = cls.get_remote_config()
+                tok = saved_tok or (os.environ.get("AMADEUS_WORKER_TOKEN") or "").strip()
+            else:
+                tok = cls.get_or_create_local_token()
+        return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+    @classmethod
     def get_managed_venv_python(cls) -> Optional[str]:
         from app.services import model_hub
+
+        unified_py = model_hub.get_gpu_worker_venv_python()
+        if model_hub.read_gpu_worker_ready_manifest() is not None and unified_py.is_file():
+            return str(unified_py)
 
         if model_hub.read_qwen_ready_manifest() is None:
             return None
@@ -354,6 +430,9 @@ class QwenTTSManager:
                 return url
 
         if mode in ("remote", "auto"):
+            saved_remote, _ = cls.get_remote_config()
+            if saved_remote and cls.is_allowed_worker_url(saved_remote):
+                return saved_remote
             env_remote = os.environ.get("QWEN_REMOTE_URL", "").strip().rstrip("/")
             if env_remote and (env_remote.startswith("http://") or env_remote.startswith("https://")):
                 return env_remote
@@ -381,10 +460,33 @@ class QwenTTSManager:
         return await asyncio.to_thread(cls.resolve_target_url, qwen_mode, custom_url)
 
     @classmethod
-    async def ping_worker(cls, target_url: Optional[str] = None) -> dict:
+    def _extract_tts_health(cls, data: Dict[str, Any]) -> Tuple[str, bool]:
+        """Distinguishes warming_up / per-module readiness from offline/error."""
+        raw_status = str(data.get("status") or "unknown")
+        modules = data.get("modules")
+        if isinstance(modules, dict) and "tts" in modules:
+            tts_st = str(modules.get("tts") or "idle")
+            if tts_st == "ready":
+                return "ready", True
+            if tts_st in ("loading", "idle") or raw_status in ("warming_up", "initializing"):
+                return "warming_up", False
+            if tts_st == "error":
+                return raw_status if raw_status.startswith("error") else "error: tts module failed", False
+        if raw_status == "ready":
+            return "ready", True
+        if raw_status in ("warming_up", "initializing"):
+            return "warming_up", False
+        return raw_status, False
+
+    @classmethod
+    async def ping_worker(
+        cls,
+        target_url: Optional[str] = None,
+        worker_token: Optional[str] = None,
+    ) -> dict:
         """
         Probes the target worker /health endpoint, returning status, device telemetry,
-        and latency in milliseconds.
+        per-module states, and latency in milliseconds.
         """
         url = (target_url or await cls.resolve_target_url_async()).strip().rstrip("/")
         if not await cls.is_allowed_worker_url_async(url):
@@ -393,7 +495,7 @@ class QwenTTSManager:
                 "device": None,
                 "vram_allocated_mb": None,
                 "ping_ms": 0.0,
-                "url": url,
+                "url": mask_url_for_log(url),
                 "mode": "remote" if cls.is_remote_url(url) else "local",
                 "error": "URL de worker não permitida.",
             }
@@ -402,31 +504,41 @@ class QwenTTSManager:
         try:
             client = cls.get_client()
             probe_timeout = 3.5 if cls.is_remote_url(url) else 0.75
-            res = await client.get(f"{url}/health", timeout=probe_timeout)
+            headers = cls.build_auth_headers(url, explicit_token=worker_token)
+            res = await client.get(f"{url}/health", headers=headers, timeout=probe_timeout)
             ping_ms = round((time.perf_counter() - t0) * 1000, 1)
             if res.status_code == 200:
                 data = res.json()
+                eff_status, _ = cls._extract_tts_health(data)
                 return {
-                    "status": data.get("status", "unknown"),
+                    "status": eff_status,
                     "device": data.get("device", "unknown"),
                     "vram_allocated_mb": data.get("vram_allocated_mb"),
                     "ping_ms": ping_ms,
-                    "url": url,
+                    "url": mask_url_for_log(url),
                     "mode": "remote" if cls.is_remote_url(url) else "local",
                     "error": None,
+                    "modules": data.get("modules") if isinstance(data.get("modules"), dict) else None,
+                    "model_id": data.get("model_id"),
+                    "warning": data.get("warning"),
                 }
+            err_detail = (
+                "Unauthorized (verifique o token Bearer do GPU Worker)"
+                if res.status_code == 401
+                else f"HTTP {res.status_code}: {res.text[:100]}"
+            )
             return {
                 "status": "error",
                 "device": None,
                 "vram_allocated_mb": None,
                 "ping_ms": ping_ms,
-                "url": url,
+                "url": mask_url_for_log(url),
                 "mode": "remote" if cls.is_remote_url(url) else "local",
-                "error": f"HTTP {res.status_code}: {res.text[:100]}",
+                "error": err_detail,
             }
         except Exception as e:
             ping_ms = round((time.perf_counter() - t0) * 1000, 1)
-            err_msg = str(e)
+            err_msg = mask_url_for_log(str(e))
             if not cls.is_remote_url(url):
                 ready, reason = cls.check_local_readiness()
                 if not ready and reason:
@@ -436,21 +548,27 @@ class QwenTTSManager:
                 "device": None,
                 "vram_allocated_mb": None,
                 "ping_ms": ping_ms,
-                "url": url,
+                "url": mask_url_for_log(url),
                 "mode": "remote" if cls.is_remote_url(url) else "local",
                 "error": err_msg,
             }
 
     @classmethod
-    async def is_worker_healthy(cls, target_url: Optional[str] = None) -> bool:
+    async def is_worker_healthy(
+        cls,
+        target_url: Optional[str] = None,
+        worker_token: Optional[str] = None,
+    ) -> bool:
         url = (target_url or cls.resolve_target_url()).rstrip("/")
         timeout_sec = 4.0 if cls.is_remote_url(url) else 1.5
         try:
             client = cls.get_client()
-            res = await client.get(f"{url}/health", timeout=timeout_sec)
+            headers = cls.build_auth_headers(url, explicit_token=worker_token)
+            res = await client.get(f"{url}/health", headers=headers, timeout=timeout_sec)
             if res.status_code == 200:
                 data = res.json()
-                return data.get("status") == "ready"
+                _, is_ready = cls._extract_tts_health(data)
+                return is_ready
         except Exception:
             pass
         return False
@@ -463,12 +581,13 @@ class QwenTTSManager:
             return True
 
         py_exe = cls.get_python_executable()
-        if not py_exe or not os.path.exists(WORKER_SCRIPT):
+        target_script = GPU_WORKER_SCRIPT if os.path.exists(GPU_WORKER_SCRIPT) else WORKER_SCRIPT
+        if not py_exe or not os.path.exists(target_script):
             print(f"[Qwen3 Manager] Cannot start worker: python binary ({py_exe}) or script not found.")
             return False
 
         try:
-            print(f"[Qwen3 Manager] Spawning Qwen3 background worker via {py_exe} on port {WORKER_PORT}...")
+            print(f"[Qwen3 Manager] Spawning unified GPU worker via {py_exe} on 127.0.0.1:{WORKER_PORT}...")
             creationflags = 0
             if sys.platform == "win32":
                 creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -481,13 +600,16 @@ class QwenTTSManager:
 
             env = sanitize_subprocess_env(os.environ)
             # Prevent host/sidecar Python paths from leaking into the isolated GPU venv
-            env.pop("PYTHONPATH", None)
+            env["PYTHONPATH"] = SERVER_DIR
             env.pop("PYTHONHOME", None)
             weights_dir = app_config.get_weights_dir()
             env["PYTHONUNBUFFERED"] = "1"
             env["PYTHONNOUSERSITE"] = "1"
             env["PYTHONUTF8"] = "1"
+            env["AMADEUS_WORKER_HOST"] = "127.0.0.1"
+            env["AMADEUS_WORKER_PORT"] = str(WORKER_PORT)
             env["QWEN_WORKER_PORT"] = str(WORKER_PORT)
+            env["AMADEUS_WORKER_TOKEN"] = cls.get_or_create_local_token()
             env["AMADEUS_DATA_DIR"] = str(app_config.DATA_DIR)
             env["AMADEUS_WEIGHTS_DIR"] = str(weights_dir)
             env["HF_HOME"] = str(weights_dir / "qwen3" / ".hf_cache")
@@ -496,8 +618,8 @@ class QwenTTSManager:
 
             with open(log_file, "a", encoding="utf-8") as log_handle:
                 _worker_process = subprocess.Popen(
-                    [py_exe, WORKER_SCRIPT],
-                    cwd=CURRENT_DIR,
+                    [py_exe, target_script],
+                    cwd=SERVER_DIR,
                     creationflags=creationflags,
                     stdout=log_handle,
                     stderr=log_handle,
@@ -543,15 +665,21 @@ class QwenTTSManager:
         return await asyncio.to_thread(cls.shutdown_sync)
 
     @classmethod
-    async def get_worker_status(cls, target_url: Optional[str] = None) -> Optional[str]:
+    async def get_worker_status(
+        cls,
+        target_url: Optional[str] = None,
+        worker_token: Optional[str] = None,
+    ) -> Optional[str]:
         url = (target_url or cls.resolve_target_url()).rstrip("/")
         timeout_sec = 4.0 if cls.is_remote_url(url) else 2.0
         try:
             client = cls.get_client()
-            res = await client.get(f"{url}/health", timeout=timeout_sec)
+            headers = cls.build_auth_headers(url, explicit_token=worker_token)
+            res = await client.get(f"{url}/health", headers=headers, timeout=timeout_sec)
             if res.status_code == 200:
                 data = res.json()
-                return data.get("status")
+                eff_status, _ = cls._extract_tts_health(data)
+                return eff_status
         except Exception:
             pass
         return None
@@ -575,12 +703,12 @@ class QwenTTSManager:
                 status = await cls.get_worker_status(url)
                 if status == "ready":
                     return True
-                if status != "initializing":
+                if status not in ("initializing", "warming_up"):
                     print(f"[Qwen3 Manager] Port {WORKER_PORT} occupied by unresponsive process. Clearing stale port...")
                     await asyncio.to_thread(kill_process_on_port, WORKER_PORT)
                     await asyncio.sleep(0.5)
 
-            if status != "initializing" and not cls.start_worker_process():
+            if status not in ("initializing", "warming_up") and not cls.start_worker_process():
                 return False
 
             print("[Qwen3 Manager] Waiting for local model to load into GPU memory...")
@@ -615,8 +743,9 @@ class QwenTTSManager:
         """
         target_url = await cls.resolve_target_url_async(qwen_mode=qwen_mode, custom_url=qwen_remote_url)
         is_remote = cls.is_remote_url(target_url)
+        safe_url = mask_url_for_log(target_url)
 
-        print(f"[Qwen3 Manager] Selected target: {target_url} (mode: {'remote' if is_remote else 'local'})")
+        print(f"[Qwen3 Manager] Selected target: {safe_url} (mode: {'remote' if is_remote else 'local'})")
 
         if not is_remote:
             # Local worker management
@@ -632,10 +761,12 @@ class QwenTTSManager:
         instruct = resolve_acoustic_instruct(emotion=emotion, custom_instruct=custom_instruct)
 
         try:
-            print(f"[Qwen3 Manager] Dispatching synthesis to {target_url} (chars: {len(text)})...")
+            print(f"[Qwen3 Manager] Dispatching synthesis to {safe_url} (chars: {len(text)})...")
             client = cls.get_client()
+            headers = cls.build_auth_headers(target_url)
             res = await client.post(
                 f"{target_url}/synthesize",
+                headers=headers,
                 json={
                     "text": text,
                     "language": language or "Portuguese",
@@ -650,11 +781,11 @@ class QwenTTSManager:
             )
             if res.status_code == 200:
                 return res.content
-            print(f"[Qwen3 Manager] Worker at {target_url} returned error {res.status_code}: {res.text[:150]}")
+            print(f"[Qwen3 Manager] Worker at {safe_url} returned error {res.status_code}: {res.text[:150]}")
         except httpx.TimeoutException:
-            print(f"[Qwen3 Manager] Synthesis timed out after 90s at {target_url} (utterance: {len(text)} chars).")
+            print(f"[Qwen3 Manager] Synthesis timed out after 90s at {safe_url} (utterance: {len(text)} chars).")
         except Exception as e:
-            print(f"[Qwen3 Manager] Communication error with {target_url}: {e}")
+            print(f"[Qwen3 Manager] Communication error with {safe_url}: {mask_url_for_log(str(e))}")
 
         return None
 
@@ -675,8 +806,9 @@ class QwenTTSManager:
         """
         target_url = await cls.resolve_target_url_async(qwen_mode=qwen_mode, custom_url=qwen_remote_url)
         is_remote = cls.is_remote_url(target_url)
+        safe_url = mask_url_for_log(target_url)
 
-        print(f"[Qwen3 Manager] Selected streaming target: {target_url} (mode: {'remote' if is_remote else 'local'})")
+        print(f"[Qwen3 Manager] Selected streaming target: {safe_url} (mode: {'remote' if is_remote else 'local'})")
 
         if not is_remote:
             ready, reason = await asyncio.to_thread(cls.check_local_readiness)
@@ -688,10 +820,12 @@ class QwenTTSManager:
 
         instruct = resolve_acoustic_instruct(emotion=emotion, custom_instruct=custom_instruct)
         client = cls.get_client()
+        headers = cls.build_auth_headers(target_url)
 
         req = client.build_request(
             "POST",
             f"{target_url}/synthesize_stream",
+            headers=headers,
             json={
                 "text": text,
                 "language": language or "Portuguese",
@@ -708,7 +842,7 @@ class QwenTTSManager:
         try:
             res = await client.send(req, stream=True)
         except Exception as conn_err:
-            raise RuntimeError(f"Qwen3 worker ({target_url}) stream handshake failed: {conn_err}") from conn_err
+            raise RuntimeError(f"Qwen3 worker ({safe_url}) stream handshake failed: {mask_url_for_log(str(conn_err))}") from conn_err
 
         if res.status_code != 200:
             body = await res.aread()

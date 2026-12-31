@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useModalDialog } from '../hooks/useModalDialog';
+import { getStoredWorkerToken } from '../utils/workerEndpoint';
 import { OpenAmadeusMark } from './OpenAmadeusBrand';
 import {
   Volume2,
@@ -222,7 +223,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
 
     // 2. Slower voice sub-engine ping runs independently without delaying MCP/Telemetry UI
-    const voicePromise = BackendService.getVoiceStatus(remoteUrl).then((v) => {
+    const voicePromise = BackendService.getVoiceStatus(remoteUrl, getStoredWorkerToken()).then((v) => {
       if (!mountedRef.current) return;
       setDiagVoice(v);
     });
@@ -299,7 +300,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
     setIsPinging(true);
-    const res = await BackendService.pingQwenWorker(url);
+    const res = await BackendService.pingQwenWorker(url, getStoredWorkerToken());
     if (!mountedRef.current) return;
     setQwenPingStatus(res);
     setIsPinging(false);
