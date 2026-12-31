@@ -28,6 +28,7 @@ import {
   filterHubItems,
   formatHubDriftReasons,
   formatHubProgressLine,
+  formatHubVramTooLowDesc,
   getHubItemBlockReason,
   getHubItemMinDiskMb,
   isHubItemLowVramWarning,
@@ -656,9 +657,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           <div className="flex items-start gap-2 p-2 border border-rose-500/40 bg-rose-950/25 text-rose-200 text-[11px] font-sans">
             <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
             <span>
-              {hub.gpuVramTooLowDesc
-                .replace('{vram}', formatMb(gpu?.vram_total_mb))
-                .replace('{min}', formatMb(item.min_vram_mb))}
+              {formatHubVramTooLowDesc(
+                hub.gpuVramTooLowDesc,
+                gpu?.vram_total_mb,
+                item.min_vram_mb,
+                title,
+              )}
             </span>
           </div>
         )}

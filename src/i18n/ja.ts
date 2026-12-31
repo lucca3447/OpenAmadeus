@@ -635,6 +635,9 @@ export const JA_UI_TEXT = {
       streamToggle: 'ストリーム (~500MS)',
       wavToggle: 'WAV全体',
       endpointLabel: 'ワーカー公開エンドポイント (Cloudflare Tunnel):',
+      workerTokenLabel: 'GPUワーカー Bearer トークン (現在のセッション):',
+      workerTokenPlaceholder: '上に https://...#token=... を貼付、またはトークンを入力',
+      workerTokenExtractedNotice: 'URLとBearerトークンを自動分離しました。',
       pingBtn: 'PING テスト',
       loopbackLabel: 'Qwen3 ローカルループバック:',
       checkLocalWorkerBtn: 'ローカルワーカーを確認',
@@ -809,7 +812,7 @@ export const JA_UI_TEXT = {
       gpuMissingTitle: 'NVIDIA GPU が検出されません',
       gpuMissingDesc: 'ローカル Qwen3-TTS には NVIDIA CUDA GPU が必要です。Kokoro ONNX (CPU)・Edge-TTS・またはリモート Google Colab ワーカーをご利用ください。',
       gpuLowVramWarn: 'VRAM が推奨の 6 GB 未満です（{vram}）。ローカル合成が不安定な場合はリモート Colab をお勧めします。',
-      gpuVramTooLowDesc: 'VRAM 不足です（{vram}）。Qwen3-TTS 1.7B には最低 {min} の VRAM が必要です。',
+      gpuVramTooLowDesc: 'VRAM 不足です（{vram}）。{name} には最低 {min} の VRAM が必要です。',
       lowDiskWarn: 'ディスク空き容量が不足しています（空き {free} / 最低 {min}）。',
       diskRequiredPrefix: '必要空き容量',
       stages: {
@@ -855,6 +858,10 @@ export const JA_UI_TEXT = {
           title: 'DuplexTurn Nano EoU INT8（CPU）',
           desc: 'PT/EN/JA/ZH を含む 14 言語対応のローカル CPU 発話終了（EoU）検出モデル（Apache-2.0・約21 MB ONNX INT8・SHA-256検証済み）。',
         },
+        duplex_turn_small: {
+          title: 'DuplexTurn Small v2.1（ローカル GPU 16 GB+）',
+          desc: 'ローカル GPU 向け高精度発話終了検出モデル（Apache-2.0・約 1.53 GB safetensors・SHA-256 検証・80 ms タイムアウトで即座に Nano へフォールバック）。',
+        },
         whisper_local: {
           title: 'ローカル Whisper（faster-whisper INT8 CPU）',
           desc: 'Groq キー不要の完全オフライン文字起こし（MIT）。JA / ZH の既定エンジンおよび汎用フォールバック。',
@@ -871,6 +878,14 @@ export const JA_UI_TEXT = {
           title: 'callable-lipsync Tiny（ARKit-52 WASM · CPU）',
           desc: 'VRM の口・顎を高表現に駆動する CPU ニューラルドライバ（Apache-2.0、約 18 MB、SHA-256 検証付きオンデマンド取得）。',
         },
+        wav2arkit_cpu: {
+          title: 'wav2arkit CPU（ARKit-52 表情推論 · VRAM 0 GB）',
+          desc: '音声から 52 個の ARKit 表情ブレンドシェイプを 30 FPS で生成する CPU ONNX モデル（Apache-2.0、約 404 MB、SHA-256 検証・60 秒アイドル自動解放）。',
+        },
+        face3d_lam: {
+          title: 'LAM Audio2Expression（ARKit-52 表情推論 · GPU 約 425 MB VRAM）',
+          desc: 'GPU Worker 上で動作する Apache-2.0 PyTorch モデル（約 390 MB、SHA-256 検証）。30 FPS で表現豊かな ARKit-52 表情を生成し、障害時は wav2arkit CPU に自動フォールバックします。',
+        },
         openani_1: {
           title: 'OpenANI-1（3D モーション + ARKit-52 · GPU/CPU）',
           desc: 'オプトインの Apache-2.0 ニューラル 3D モーション生成器（140 MB .safetensors + 分離 venv）。GPU（153 MB）または自動 CPU フォールバック（189 FPS）で 30 FPS 動作。',
@@ -886,6 +901,10 @@ export const JA_UI_TEXT = {
         multilingual_e5_small: {
           title: 'Multilingual-E5-Small（PT/EN/JA/ZH 埋め込み · CPU）',
           desc: '多言語ハイブリッド記憶検索向け MIT ONNX INT8 埋め込みモデル（約 135 MB・SHA-256 検証・amadeus.db 自動再インデックス対応）。',
+        },
+        hs_rerank_1: {
+          title: 'hs-rerank-1（クロスエンコーダ・リランカー · CPU ONNX）',
+          desc: '多言語対応の検索後リランカー（MIT・約 186 MB CPU ONNX・SHA-256 検証・120 ms フェイルオープン）。記憶検索精度を向上します。',
         },
       },
     },

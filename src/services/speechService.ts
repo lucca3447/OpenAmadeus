@@ -164,6 +164,10 @@ export class SpeechService {
     audioEngine.setCallableLipsyncAvailable(available);
   }
 
+  static setCallableLipsyncSuspended(suspended: boolean): void {
+    audioEngine.setCallableLipsyncSuspended(suspended);
+  }
+
   static setSpeechDriverPreference(preference: SpeechToFaceDriverPreference): void {
     audioEngine.setSpeechDriverPreference(preference);
   }

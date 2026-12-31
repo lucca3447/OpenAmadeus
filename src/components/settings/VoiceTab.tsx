@@ -9,6 +9,11 @@ import { PlasmaMeter } from './PlasmaMeter';
 import { ModelHubShortcut } from './ModelHubPanel';
 import { modelHubMonitor } from '../../services/modelHubMonitor';
 import type { ModelHubFilter } from '../../services/modelHub';
+import {
+  getStoredWorkerToken,
+  parseWorkerEndpointInput,
+  setStoredWorkerToken,
+} from '../../utils/workerEndpoint';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -60,6 +65,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const [hubCatalog, setHubCatalog] = useState<ModelHubCatalogSnapshot | null>(
     () => modelHubMonitor.getState().catalog,
   );
+  const [workerToken, setWorkerToken] = useState<string>(() => getStoredWorkerToken());
+  const [tokenExtractedNotice, setTokenExtractedNotice] = useState<boolean>(false);
   useEffect(() => {
     const unsub = modelHubMonitor.subscribe((s) => setHubCatalog(s.catalog));
     return unsub;
@@ -322,14 +329,24 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="url"
-                placeholder="https://seu-tunel.trycloudflare.com"
+                placeholder="https://seu-tunel.trycloudflare.com#token=..."
                 value={voiceSettings.qwenRemoteUrl || ''}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const parsed = parseWorkerEndpointInput(e.target.value);
                   onSaveVoiceSettings({
                     ...voiceSettings,
-                    qwenRemoteUrl: e.target.value.trim(),
-                  })
-                }
+                    qwenRemoteUrl: parsed.url,
+                  });
+                  if (parsed.extractedToken && parsed.token) {
+                    setWorkerToken(parsed.token);
+                    setStoredWorkerToken(parsed.token);
+                    setTokenExtractedNotice(true);
+                    void BackendService.configureGpuWorker(parsed.url, parsed.token);
+                  } else {
+                    setTokenExtractedNotice(false);
+                    void BackendService.configureGpuWorker(parsed.url, undefined);
+                  }
+                }}
                 className="flex-1 h-9 px-3 bg-black/85 border border-amber-900/60 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none"
               />
               <button
@@ -345,6 +362,32 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 )}
                 <span className="engraved-serif text-[11px] font-bold">{t.voiceSec.pingBtn}</span>
               </button>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] text-zinc-400 block">{t.voiceSec.workerTokenLabel}</label>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder={t.voiceSec.workerTokenPlaceholder}
+                value={workerToken}
+                onChange={(e) => {
+                  const nextTok = e.target.value.trim();
+                  setWorkerToken(nextTok);
+                  setStoredWorkerToken(nextTok);
+                  setTokenExtractedNotice(false);
+                  void BackendService.configureGpuWorker(
+                    voiceSettings.qwenRemoteUrl || '',
+                    nextTok,
+                    !nextTok,
+                  );
+                }}
+                className="w-full h-8 px-3 bg-black/85 border border-amber-900/50 focus:border-orange-400 text-amber-100 font-mono text-xs outline-none"
+              />
+              {tokenExtractedNotice && (
+                <p className="text-[10px] text-emerald-400 font-sans">
+                  {t.voiceSec.workerTokenExtractedNotice}
+                </p>
+              )}
             </div>
           </div>
         ) : (
@@ -388,7 +431,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                 {t.voiceSec.statusReady} • {qwenPingStatus.device || 'GPU'} ({qwenPingStatus.ping_ms}ms)
               </span>
-            ) : qwenPingStatus.status === 'initializing' ? (
+            ) : qwenPingStatus.status === 'initializing' || qwenPingStatus.status === 'warming_up' ? (
               <span className="text-amber-400 font-bold flex items-center gap-1.5">
                 <Loader2 className="w-3 h-3 animate-spin" />
                 {t.voiceSec.statusLoading} ({qwenPingStatus.ping_ms}ms)

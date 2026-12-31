@@ -634,6 +634,9 @@ export const ZH_UI_TEXT = {
       streamToggle: '流式传输 (~500MS)',
       wavToggle: '完整 WAV',
       endpointLabel: '远程 Worker 地址 (Cloudflare Tunnel)：',
+      workerTokenLabel: 'GPU Worker Bearer 令牌（当前会话）：',
+      workerTokenPlaceholder: '在上方粘贴 https://...#token=... 或在此输入令牌',
+      workerTokenExtractedNotice: '已自动分离地址与 Bearer 令牌。',
       pingBtn: '测试连通性',
       loopbackLabel: 'Qwen3 本地回环地址：',
       checkLocalWorkerBtn: '检查本地 Worker',
@@ -808,7 +811,7 @@ export const ZH_UI_TEXT = {
       gpuMissingTitle: '未检测到 NVIDIA GPU',
       gpuMissingDesc: '本地 Qwen3-TTS 需要 NVIDIA CUDA 显卡。可使用 Kokoro ONNX (CPU)、Edge-TTS 或远程 Google Colab Worker。',
       gpuLowVramWarn: '显存低于推荐的 6 GB ({vram})。本地合成可能受限，建议优先远程 Colab 或 Kokoro CPU。',
-      gpuVramTooLowDesc: '显存不足 ({vram})。运行 Qwen3-TTS 1.7B 至少需要 {min} 显存。',
+      gpuVramTooLowDesc: '显存不足 ({vram})。运行 {name} 至少需要 {min} 显存。',
       lowDiskWarn: '可用磁盘空间不足（剩余 {free}，至少需要 {min}）。',
       diskRequiredPrefix: '最低磁盘',
       stages: {
@@ -854,6 +857,10 @@ export const ZH_UI_TEXT = {
           title: 'DuplexTurn Nano 话轮结束检测 INT8 (CPU)',
           desc: '覆盖中/日/英/葡等 14 种语言的语义话轮结束检测（Apache-2.0，约 21 MB CPU INT8 ONNX，SHA-256 校验）。',
         },
+        duplex_turn_small: {
+          title: 'DuplexTurn Small v2.1（本地 GPU 16 GB+）',
+          desc: '本地 16 GB+ GPU 加速的语义话轮结束检测（Apache-2.0，约 1.53 GB safetensors，SHA-256 校验，80 ms 超时自动回退 Nano CPU）。',
+        },
         whisper_local: {
           title: '本地 Whisper (faster-whisper INT8 CPU)',
           desc: '100% 离线多语言转写（MIT），支持中/日/英/葡，也是中文与日语默认本地识别引擎。',
@@ -870,6 +877,14 @@ export const ZH_UI_TEXT = {
           title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
           desc: '按需加载的 Apache-2.0 神经 CPU 驱动（约 18 MB，SHA-256 校验），用于高表现力 VRM 唇形/下颌同步。',
         },
+        wav2arkit_cpu: {
+          title: 'wav2arkit CPU（ARKit-52 表情推理 · 0 GB 显存）',
+          desc: '按需加载的 Apache-2.0 CPU ONNX 模型（约 404 MB，SHA-256 校验），以 30 FPS 输出 52 通道 ARKit VRM 面部表情，空闲 60 秒自动释放。',
+        },
+        face3d_lam: {
+          title: 'LAM Audio2Expression（ARKit-52 表情推理 · GPU 约 425 MB 显存）',
+          desc: '运行在 GPU Worker 中的 Apache-2.0 PyTorch 神经模型（约 390 MB，SHA-256 校验），以 30 FPS 输出高表现力 ARKit-52 面部动画，异常时自动回退至 wav2arkit CPU。',
+        },
         openani_1: {
           title: 'OpenANI-1（3D 动作 + ARKit-52 · GPU/CPU）',
           desc: '可选 Apache-2.0 神经 3D 动作生成器（140 MB .safetensors + 独立 venv），支持 GPU（153 MB）或自动 CPU 回退（189 FPS）30 FPS 运行。',
@@ -885,6 +900,10 @@ export const ZH_UI_TEXT = {
         multilingual_e5_small: {
           title: 'Multilingual-E5-Small（中/日/英/葡向量嵌入 · CPU）',
           desc: 'MIT ONNX INT8 多语言嵌入模型（约 135 MB，SHA-256 校验），支持跨语种混合记忆检索与原子重建索引。',
+        },
+        hs_rerank_1: {
+          title: 'hs-rerank-1（跨编码器重排器 · CPU ONNX）',
+          desc: '多语言检索后重排模型（MIT，约 186 MB CPU ONNX，SHA-256 校验，120 ms 超时自动放行回退），显著提升记忆召回精度。',
         },
       },
     },

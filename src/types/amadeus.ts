@@ -386,13 +386,16 @@ export interface VoiceSettings {
 }
 
 export interface QwenWorkerStatus {
-  status: 'ready' | 'initializing' | 'offline' | 'error' | string;
+  status: 'ready' | 'warming_up' | 'initializing' | 'offline' | 'error' | string;
   device?: string | null;
   vram_allocated_mb?: number | null;
   ping_ms?: number | null;
   mode: 'remote' | 'local';
   url?: string | null;
   error?: string | null;
+  modules?: Record<string, string> | null;
+  model_id?: string | null;
+  warning?: string | null;
 }
 
 export interface VoiceEngineStatus {

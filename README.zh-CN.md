@@ -1,4 +1,4 @@
-[![Version](https://img.shields.io/badge/version-0.9.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.10.5-blue.svg)](CHANGELOG.md)
 [![Releases](https://img.shields.io/github/v/release/lucca3447/OpenAmadeus?include_prereleases&label=releases&color=orange)](https://github.com/lucca3447/OpenAmadeus/releases)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![CI](https://github.com/lucca3447/OpenAmadeus/actions/workflows/ci.yml/badge.svg)](https://github.com/lucca3447/OpenAmadeus/actions/workflows/ci.yml)
@@ -9,7 +9,7 @@
 [![Electron](https://img.shields.io/badge/Desktop-Electron_Windows_x64-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![sqlite-vec](https://img.shields.io/badge/sqlite--vec-Single--File_ACID_RAG-orange)](https://github.com/asg017/sqlite-vec)
 [![Website](https://img.shields.io/badge/web-openamadeus.tech-f97316)](https://www.openamadeus.tech/)
-[![Discord](https://img.shields.io/badge/Discord-Join_Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/8J985sacP)
+[![Discord](https://img.shields.io/badge/Discord-Join_Community-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/kSjHuBnD9)
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
@@ -25,8 +25,8 @@
 
 <p align="center">
   <a href="https://www.openamadeus.tech/"><strong>openamadeus.tech</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>下载 v0.9.1 (Releases)</strong></a> &nbsp;·&nbsp;
-  <a href="https://discord.gg/8J985sacP"><strong>Discord</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/lucca3447/OpenAmadeus/releases"><strong>下载 v0.10.5 (Releases)</strong></a> &nbsp;·&nbsp;
+  <a href="https://discord.com/invite/kSjHuBnD9"><strong>Discord</strong></a> &nbsp;·&nbsp;
   <a href="docs/AVATAR_STUDIO_GUIDE.md"><strong>Avatar Studio 指南</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md"><strong>更新日志</strong></a>
 </p>
@@ -62,6 +62,7 @@
 
 ### 覆盖全硬件档位
 
+- **覆盖全硬件档位：** `0 GB` 纯 CPU 模式开箱即用（含 `wav2arkit_cpu` ARKit-52、`hs-rerank-1`、`DuplexTurn Nano` 与 Avatar Studio）；本地 NVIDIA GPU 或 Google Colab 3 单元格快速启动笔记本通过独立的 **[`server/gpu_worker/`](server/gpu_worker/README.md)** 运行（强制 `Bearer` 认证、`#token=` 仅存于 `sessionStorage`、DoH TCP `443` 隧道探测、默认保留 Kurisu `1.7B` SFT 语音模型）。
 - **无独显 / 纯 CPU 笔记本（包络 `E0`）：** 开箱即用 0 GB 神经显存 Avatar Studio、CPU 屏幕/摄像头感知、免费云端 LLM（或本地离线模拟器）、Edge-TTS、本地 Silero VAD + `DuplexTurn Nano`，以及一键安装的离线 `Kokoro ONNX`（含中文 `zf_xiaobei`）、`Pocket TTS EN`、`faster-whisper` 与 `RapidOCR PP-OCRv5`。
 - **本地 NVIDIA GPU（包络 `E1`–`E3` / `E1-A`–`E1-D`）：** 支持隔离虚拟环境运行 `Qwen3-TTS 1.7B`（CUDA 12.8 / CUDA Graphs）、可选 `RVC v2` 音色转换、以及本地 Ollama / LM Studio / `llama.cpp` LLM/VLM——由自动显存守护（ADR-05）、`E1-A` 单槽（`-np 1`）后台认知整理延迟保护、`--cache-reuse 256` KV-cache 护栏与 `/api/health` 的 `activeSubprofile` 遥测统一协调。
 - **远程 Google Colab GPU：** 将 `Qwen3-TTS` 托管至 Colab 隧道（`L4`/`A100`），保持桌面端轻量流畅。
@@ -154,14 +155,23 @@ npm run test:frontend
 # 后端单元测试（在 server/.venv 下）
 python -m unittest discover -s server/tests -p "test_*.py"
 
-# 离线黄金回归评测套件（13/13）
-server\.venv\Scripts\python.exe server/scripts/run_evals.py --offline --no-save
+# 离线黄金回归评测套件（16/16）
+AMADEUS_EMBEDDING_MODEL=minilm server\.venv\Scripts\python.exe server/scripts/run_evals.py --offline --no-save
 
 # 离线延迟与健康基准测试（可选 --hardware-gate t1|t2|t5|t6）
 server\.venv\Scripts\python.exe server/scripts/benchmark_amadeus.py --offline --no-save
 ```
 
 ---
+
+## 目录导航（Repository Map）
+
+- [`src/README.md`](src/README.md) — React 19 前端、Avatar Studio（0 GB 显存）、设置与四语 `i18n/`
+- [`electron/README.md`](electron/README.md) — Electron 桌面端、安全边界与 Python 3.12 CPU sidecar
+- [`server/README.md`](server/README.md) — FastAPI 后端、Mind v2（`sqlite-vec`）、MCP 工具与评测
+- [`server/gpu_worker/README.md`](server/gpu_worker/README.md) — 独立可选 GPU Worker（Qwen3-TTS、`face3d`、`rag_gpu`、`DuplexTurn Small`）
+- [`notebooks/README.md`](notebooks/README.md) — Colab 3 单元格快速启动笔记本（`REPO_REF="main"`）与训练脚本
+- [`docs/README.md`](docs/README.md) — Avatar Studio 指南、路线图、截图与合规文档索引
 
 ## 隐私、合规与开源协议
 

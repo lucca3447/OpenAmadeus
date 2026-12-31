@@ -635,6 +635,9 @@ export const EN_UI_TEXT = {
       streamToggle: 'STREAM (~500MS)',
       wavToggle: 'COMPLETE WAV',
       endpointLabel: 'Public Worker Endpoint (Cloudflare Tunnel):',
+      workerTokenLabel: 'GPU Worker Bearer Token (current session):',
+      workerTokenPlaceholder: 'Paste https://...#token=... above or enter token here',
+      workerTokenExtractedNotice: 'URL and Bearer token extracted automatically.',
       pingBtn: 'TEST PING',
       loopbackLabel: 'Qwen3 Local Loopback:',
       checkLocalWorkerBtn: 'Check Local Worker',
@@ -809,7 +812,7 @@ export const EN_UI_TEXT = {
       gpuMissingTitle: 'No NVIDIA GPU detected',
       gpuMissingDesc: 'Local Qwen3-TTS requires an NVIDIA CUDA GPU. Use Kokoro ONNX (CPU), Edge-TTS, or a remote Google Colab worker.',
       gpuLowVramWarn: 'VRAM is below the recommended 6 GB ({vram}). Local synthesis may be constrained or prefer Remote Colab.',
-      gpuVramTooLowDesc: 'Insufficient VRAM ({vram}). At least {min} VRAM is required for Qwen3-TTS 1.7B.',
+      gpuVramTooLowDesc: 'Insufficient VRAM ({vram}). At least {min} VRAM is required for {name}.',
       lowDiskWarn: 'Insufficient free disk space ({free} free; minimum {min}).',
       diskRequiredPrefix: 'Min. disk',
       stages: {
@@ -855,6 +858,10 @@ export const EN_UI_TEXT = {
           title: 'DuplexTurn Nano EoU INT8 (CPU)',
           desc: 'Local semantic end-of-utterance turn detector across 14 languages incl. PT/EN/JA/ZH (Apache-2.0, ~21 MB CPU INT8 ONNX, SHA-256 verified).',
         },
+        duplex_turn_small: {
+          title: 'DuplexTurn Small v2.1 (Local 16 GB+ GPU)',
+          desc: 'Local GPU-accelerated semantic turn detector (Apache-2.0, ~1.53 GB safetensors, SHA-256 verified, 80 ms timeout with instant Nano fallback).',
+        },
         whisper_local: {
           title: 'Local Whisper (faster-whisper INT8 CPU)',
           desc: '100% offline transcription (MIT) for PT/EN/JA/ZH — default engine for JA/ZH and universal fallback without a Groq key.',
@@ -871,6 +878,14 @@ export const EN_UI_TEXT = {
           title: 'callable-lipsync Tiny (ARKit-52 WASM · CPU)',
           desc: 'On-demand Apache-2.0 neural CPU driver (~18 MB, SHA-256 verified) for expressive VRM mouth/jaw lip-sync.',
         },
+        wav2arkit_cpu: {
+          title: 'wav2arkit CPU (ARKit-52 Facial Expression · 0 GB VRAM)',
+          desc: 'On-demand Apache-2.0 CPU ONNX model (~404 MB, SHA-256 verified) driving 52 ARKit facial channels at 30 FPS on VRM with 60 s idle unload.',
+        },
+        face3d_lam: {
+          title: 'LAM Audio2Expression (ARKit-52 Facial Expression · GPU ~425 MB VRAM)',
+          desc: 'Apache-2.0 PyTorch neural model (~390 MB, SHA-256 verified) running in the GPU Worker for expressive 30 FPS ARKit-52 facial animation with automatic wav2arkit CPU fallback.',
+        },
         openani_1: {
           title: 'OpenANI-1 (3D Motion + ARKit-52 · GPU/CPU)',
           desc: 'Opt-in Apache-2.0 neural 3D motion producer (140 MB .safetensors + isolated venv) at 30 FPS on GPU (153 MB) or automatic CPU fallback (189 FPS).',
@@ -886,6 +901,10 @@ export const EN_UI_TEXT = {
         multilingual_e5_small: {
           title: 'Multilingual-E5-Small (PT/EN/JA/ZH Embeddings · CPU)',
           desc: 'MIT ONNX INT8 embeddings (~135 MB, SHA-256 verified) for hybrid multilingual memory recall with atomic amadeus.db re-indexing.',
+        },
+        hs_rerank_1: {
+          title: 'hs-rerank-1 (Cross-Encoder Reranker · CPU ONNX)',
+          desc: 'Multilingual post-retrieval reranker (MIT, ~186 MB CPU ONNX, SHA-256 verified, 120 ms fail-open timeout) for sharper memory precision.',
         },
       },
     },

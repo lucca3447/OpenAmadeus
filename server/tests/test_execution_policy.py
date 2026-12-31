@@ -63,6 +63,13 @@ class TestExecutionPolicy(unittest.TestCase):
         self.assertEqual(b.intra_op_threads, 1)
         self.assertEqual(b.inter_op_threads, 1)
 
+    def test_face_3d_bounded_threads_and_no_spinning(self):
+        b = resolve_execution_budget(WorkloadClass.FACE_3D, physical_cores=16)
+        self.assertLessEqual(b.intra_op_threads, 2)
+        self.assertEqual(b.inter_op_threads, 1)
+        self.assertFalse(b.allow_spinning)
+        self.assertEqual(b.providers, ("CPUExecutionProvider",))
+
     def test_graph_opt_all_and_string_workload(self):
         providers, so = build_ort_session_config(
             "depth_map",

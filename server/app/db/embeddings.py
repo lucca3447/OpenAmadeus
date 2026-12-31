@@ -23,7 +23,11 @@ import numpy as np
 
 from app.core.config import (
     DEFAULT_EMBEDDING_MODEL_ID,
+    EMBEDDING_DIM_BY_MODEL,
     MULTILINGUAL_E5_MODEL_ID,
+    QWEN3_EMBEDDING_06B_MODEL_ID,
+    QWEN3_EMBEDDING_4B_MODEL_ID,
+    QWEN3_EMBEDDING_DIM,
     get_weights_dir,
     get_weights_search_roots,
 )
@@ -380,6 +384,20 @@ def get_embedder_model_id(embedding_fn: Any) -> str:
     return DEFAULT_EMBEDDING_MODEL_ID
 
 
+def get_embedder_dim(embedding_fn: Any) -> int:
+    if embedding_fn is not None:
+        raw_dim = getattr(embedding_fn, "dim", None)
+        if isinstance(raw_dim, int) and raw_dim > 0:
+            return raw_dim
+    mid = get_embedder_model_id(embedding_fn)
+    return int(EMBEDDING_DIM_BY_MODEL.get(mid, EMBEDDING_DIM))
+
+
+def is_gpu_embedding_model_id(model_id: Optional[str]) -> bool:
+    clean = (model_id or "").strip().lower()
+    return clean.startswith("qwen3-embedding")
+
+
 class _BaseONNXEmbedder:
     """Shared persistent CPU ONNX mean-pooling embedder with zero-padding single-query fast path."""
 
@@ -546,6 +564,65 @@ class ONNXMultilingualE5Small(_BaseONNXEmbedder):
 
     def embed_passages(self, texts: Sequence[str]) -> np.ndarray:
         return self._encode_raw([format_e5_passage(t) for t in texts])
+
+
+class LocalGPUWorkerEmbedder:
+    """Client embedder backed strictly by local gpu_worker (/v1/rag/embed, MRL 1024-d, Bearer auth)."""
+
+    prefix_mode: str = "qwen3_instruct"
+
+    def __init__(
+        self,
+        *,
+        worker_url: str,
+        model_id: str = QWEN3_EMBEDDING_06B_MODEL_ID,
+        dim: int = QWEN3_EMBEDDING_DIM,
+        timeout_sec: float = 5.0,
+    ) -> None:
+        self.worker_url = (worker_url or "").strip().rstrip("/")
+        self.model_id = (model_id or QWEN3_EMBEDDING_06B_MODEL_ID).strip()
+        self.dim = int(dim)
+        self.timeout_sec = max(0.5, float(timeout_sec))
+
+    def name(self) -> str:
+        return self.model_id
+
+    def _post_embed(self, texts: List[str], *, is_query: bool) -> np.ndarray:
+        if not texts:
+            return np.empty((0, self.dim), dtype=np.float32)
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+        if not self.worker_url or QwenTTSManager.is_remote_url(self.worker_url):
+            raise RuntimeError("LocalGPUWorkerEmbedder only permits local loopback gpu_worker URLs.")
+        headers = QwenTTSManager.build_auth_headers(self.worker_url)
+        with httpx.Client(timeout=httpx.Timeout(self.timeout_sec, connect=1.0), follow_redirects=False) as client:
+            resp = client.post(
+                f"{self.worker_url}/v1/rag/embed",
+                json={
+                    "texts": texts,
+                    "is_query": bool(is_query),
+                    "model_id": self.model_id,
+                    "mrl_dim": self.dim,
+                },
+                headers=headers,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        vecs = np.asarray(data.get("embeddings") or [], dtype=np.float32)
+        if vecs.ndim != 2 or vecs.shape[0] != len(texts) or vecs.shape[1] != self.dim:
+            raise ValueError(
+                f"Unexpected embedding shape from gpu_worker: expected ({len(texts)}, {self.dim}), got {vecs.shape}"
+            )
+        return _normalize_l2(vecs)
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return self._post_embed([str(text or "")], is_query=True)
+
+    def embed_passages(self, texts: Sequence[str]) -> np.ndarray:
+        return self._post_embed([str(t or "") for t in texts], is_query=False)
+
+    def __call__(self, input: Sequence[str]) -> np.ndarray:
+        return self.embed_passages(input)
 
 
 def build_default_embedder() -> _BaseONNXEmbedder:

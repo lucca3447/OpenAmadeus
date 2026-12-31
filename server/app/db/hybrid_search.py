@@ -21,6 +21,7 @@ from app.core.config import (
 )
 from app.db.embeddings import serialize_f32
 from app.services.persona_service import resolve_persona_id
+from app.services.reranker_service import apply_optional_rerank
 
 _FTS_STOPWORDS = frozenset({
     "qual", "quais", "como", "para", "onde", "quem", "que", "por", "porque", "com", "sem",
@@ -353,6 +354,8 @@ class HybridSearchMixin:
 
         vec = query_embedding if query_embedding is not None else self._embed_query(query)
         if vec is None:
+            return []
+        if hasattr(self, "is_vector_dimension_compatible") and not self.is_vector_dimension_compatible(vec):
             return []
         vec_bytes = serialize_f32(vec)
         learned_flag = 1 if is_learned else 0
@@ -975,7 +978,12 @@ class HybridSearchMixin:
         vec_l_limit = max(max_learned, 4) if max_learned > 0 else 0
 
         with self.connection_scope():
-            has_vectors = self.get_vector_count() > 0
+            vec_dim_ok = (
+                self.is_vector_dimension_compatible(query_vec)
+                if (query_vec is not None and hasattr(self, "is_vector_dimension_compatible"))
+                else True
+            )
+            has_vectors = vec_dim_ok and self.get_vector_count() > 0
             if not has_vectors and not terms and not cjk_trigram and not cjk_short:
                 return []
 
@@ -1129,7 +1137,7 @@ class HybridSearchMixin:
 
         combined = kurisu_fused + learned_fused
         combined.sort(key=lambda m: (-float(m.get("rrfScore") or 0.0), float(m.get("distance") or 999.0)))
-        return combined
+        return apply_optional_rerank(query, combined)
 
     def prepare_rag_bundle(
         self,

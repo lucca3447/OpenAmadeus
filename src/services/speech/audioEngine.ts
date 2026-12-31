@@ -101,6 +101,10 @@ export class SpeechAudioEngine {
     );
   }
 
+  setCallableLipsyncSuspended(suspended: boolean): void {
+    this.callableLipsyncDriver.setSuspended(suspended);
+  }
+
   getLatestSpeechFrame(): SpeechToFaceFrame | null {
     return this.latestSpeechFrame;
   }

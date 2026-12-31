@@ -63,11 +63,17 @@ def _seed_and_status_sync() -> None:
                 print(f"[Amadeus Core] Error seeding fine-tuning exemplars: {e}")
 
     try:
-        mig = memory_store.sync_embedding_schema_if_needed(create_backup=True)
+        mig = memory_store.sync_embedding_schema_if_needed(create_backup=True, allow_downgrade=False)
         if mig.get("migrated"):
             print(
-                f"[Amadeus Core] Re-indexed vectors {mig.get('from_model')} -> {mig.get('to_model')} "
+                f"[Amadeus Core] Re-indexed vectors {mig.get('from_model')} ({mig.get('from_dim')}-d) "
+                f"-> {mig.get('to_model')} ({mig.get('to_dim')}-d) "
                 f"({mig.get('memories_reindexed')} memories, {mig.get('exemplars_reindexed')} exemplars)."
+            )
+        elif mig.get("skipped_reason") == "gpu_worker_warming_up_no_downgrade":
+            print(
+                f"[Amadeus Core] Preserved {mig.get('from_model')} ({mig.get('from_dim')}-d) vector index "
+                f"while local gpu_worker warms up (FTS5 + graph recall active)."
             )
     except Exception as e:
         print(f"[Amadeus Core] Embedding schema migration note: {e}")

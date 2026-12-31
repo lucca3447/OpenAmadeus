@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-OpenAmadeus is pre-`1.0.0`. Security fixes are provided only for the **latest `0.9.x` minor release**.
+OpenAmadeus is pre-`1.0.0`. Security fixes are provided only for the **latest `0.10.x` minor release**.
 
 | Version | Supported |
 | :--- | :---: |
-| `0.9.x` (latest) | Yes |
-| `< 0.9.0` | No |
+| `0.10.x` (latest) | Yes |
+| `< 0.10.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -37,6 +37,7 @@ If you are auditing OpenAmadeus, the primary trust boundaries include:
 
 - **SSRF & Download Guards:** `server/app/core/ssrf.py` and the allowlisted Model Hub downloader (`server/app/services/model_hub.py`).
 - **Local HTTP / WebSocket & CSRF Protections:** Origin, `Sec-Fetch-Site`, and content-type checks in `server/main.py`, plus loopback-only host/origin enforcement and KWS frame/session bounds on `WS /api/voice/ws` (`server/app/services/voice_duplex.py`). Keep the backend bound to `127.0.0.1` unless intentionally placed behind proper access controls.
+- **Unified GPU Worker (`server/gpu_worker/`):** Loopback `127.0.0.1` default, mandatory `Authorization: Bearer` (`hmac.compare_digest`) on HTTP & WebSocket routes, and ephemeral client-side `#token=` extraction into `sessionStorage` (zero tokens in query strings or logs).
 - **Pinned Sidecar & Opt-In Manifests:** Hash-pinned Python 3.12 desktop lockfile (`server/requirements-desktop.txt`, enforced with `--require-hashes --no-deps`), multi-arch hash-pinned opt-in vision lockfiles (`server/requirements-vision-optin.txt` + `server/requirements-vision-mediapipe.txt`, enforced with `--require-hashes --no-deps --only-binary :all:`), and commit-pinned GPU requirements (`server/requirements-qwen-gpu.txt`, `--index-strategy first-index`).
 - **MCP Tool Execution:** Fail-closed JSON-RPC 2.0 client and single-use SQLite HITL approval flow in `server/app/services/mcp/`.
 - **Backup & Import Paths:** Archive extraction and validation in `server/app/api/v1/endpoints/setup.py` and sprite imports in `server/app/api/v1/endpoints/sprites.py`.

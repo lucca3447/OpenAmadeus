@@ -549,14 +549,18 @@ export interface ModelHubItem {
     | 'moonshine_base_en_int8'
     | 'kws_zipformer_en_int8'
     | 'duplex_turn_nano'
+    | 'duplex_turn_small'
     | 'whisper_local'
     | 'lipsync_2d'
     | 'depth_anything_v2_small'
     | 'callable_lipsync_tiny'
+    | 'wav2arkit_cpu'
+    | 'face3d_lam'
     | 'openani_1'
     | 'rapidocr_ppocrv5'
     | 'camera_local_telemetry'
     | 'multilingual_e5_small'
+    | 'hs_rerank_1'
     | string;
   tier: 'tts' | 'stt' | 'avatar' | 'vision' | 'memory' | string;
   ux_tier?: ModelHubUxTier | string;
@@ -1946,13 +1950,49 @@ export class BackendService {
   }
 
   /**
-   * Pings Qwen-TTS worker (remote or local) via backend proxy
+   * Stores remote GPU worker URL and Bearer token in sidecar RAM (token sent via header, never query string).
    */
-  static async pingQwenWorker(remoteUrl?: string): Promise<QwenWorkerStatus> {
+  static async configureGpuWorker(
+    remoteUrl?: string,
+    workerToken?: string,
+    clearToken = false,
+  ): Promise<{ status: string; remote_url: string; token_configured: boolean } | null> {
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const cleanToken = (workerToken || '').trim();
+      if (cleanToken) {
+        headers['X-Amadeus-Worker-Token'] = cleanToken;
+      }
+      const res = await fetch(`${BACKEND_URL}/api/gpu-worker/config`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          remoteUrl: remoteUrl !== undefined ? remoteUrl.trim() : undefined,
+          clearToken,
+        }),
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Pings Qwen-TTS / Unified GPU worker (remote or local) via backend proxy
+   */
+  static async pingQwenWorker(remoteUrl?: string, workerToken?: string): Promise<QwenWorkerStatus> {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const cleanToken = (workerToken || '').trim();
+      if (cleanToken) {
+        headers['X-Amadeus-Worker-Token'] = cleanToken;
+      }
       const res = await fetch(`${BACKEND_URL}/api/voice/ping`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ remoteUrl }),
       });
       if (res.ok) {
@@ -2001,12 +2041,17 @@ export class BackendService {
   }
 
   /**
-   * Checks full modular voice engine status
+   * Checks full modular voice engine status (token sent via header, never query string)
    */
-  static async getVoiceStatus(remoteUrl?: string): Promise<VoiceEngineStatus | null> {
+  static async getVoiceStatus(remoteUrl?: string, workerToken?: string): Promise<VoiceEngineStatus | null> {
     try {
       const q = remoteUrl ? `?remote_url=${encodeURIComponent(remoteUrl)}` : '';
-      const res = await fetch(`${BACKEND_URL}/api/voice/status${q}`);
+      const headers: Record<string, string> = {};
+      const cleanToken = (workerToken || '').trim();
+      if (cleanToken) {
+        headers['X-Amadeus-Worker-Token'] = cleanToken;
+      }
+      const res = await fetch(`${BACKEND_URL}/api/voice/status${q}`, { headers });
       if (res.ok) {
         return await res.json();
       }

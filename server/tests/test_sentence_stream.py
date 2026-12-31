@@ -245,7 +245,7 @@ class TestSentenceStream(unittest.TestCase):
         self.assertGreaterEqual(len(memories), 30)
         self.assertTrue(all(any(ord(ch) > 0x3000 for kw in m["triggerKeywords"] for ch in kw) for m in memories))
 
-        worker_src = (root / "server" / "app" / "services" / "qwen_tts" / "qwen_worker.py").read_text(encoding="utf-8")
+        worker_src = (root / "server" / "gpu_worker" / "modules" / "tts.py").read_text(encoding="utf-8")
         self.assertIn("lucca3447/Makise_Kurisu_Qwen3_TTS_PTBR_added", worker_src)
 
     def test_think_nested_comment_bold_gt_comment_and_ja_mode_reset(self):

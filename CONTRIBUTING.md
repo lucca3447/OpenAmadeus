@@ -1,74 +1,74 @@
 # Contributing to OpenAmadeus
 
-Thank you for your interest in contributing to **OpenAmadeus Companion**! Contributions, bug reports, docs fixes, and voice/UI improvements are welcome.
-
-By participating in this project, you agree to abide by the [Code of Conduct](CODE_OF_CONDUCT.md). To report a security issue, please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+Contributions, bug reports, docs fixes, translations, and OSI-clean Model Hub packs are welcome. By participating, you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). For security issues, **do not open a public issue** — follow [SECURITY.md](SECURITY.md).
 
 ## Licensing (Inbound = Outbound)
 
-OpenAmadeus is licensed under the **[GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)](LICENSE)**.
+OpenAmadeus is licensed under **[`AGPL-3.0-or-later`](LICENSE)**. No CLA or DCO sign-off is required; by submitting a pull request you agree your contribution is licensed under `AGPL-3.0-or-later`.
 
-No CLA or DCO (`Signed-off-by`) sign-off is required. By submitting a pull request, you agree that your contribution will be licensed under `AGPL-3.0-or-later` and that you have the right to submit it.
+## Two-Layer Architecture & Hard Guardrails
 
-## Project Guardrails
+OpenAmadeus enforces a strict split so CPU-only laptops stay lightweight and supply-chain-clean:
 
-Please keep these constraints in mind when proposing changes or new dependencies:
+1. **Desktop Core (`src/`, `electron/`, `server/app/`):** `AGPL-3.0-or-later`, Python 3.12 CPU-only sidecar, **0 GB extra neural VRAM** default Avatar Studio.
+   - `server/requirements-desktop.txt` and `server/requirements-vision-optin.txt` are SHA-256 hash-pinned lockfiles and must contain **zero `torch` and zero `grpcio`**.
+2. **Isolated GPU Worker (`server/gpu_worker/`):** Optional PyTorch/CUDA microservice (local `DATA_DIR/venvs/gpu_worker` or 3-cell Google Colab notebook) protected by mandatory `Authorization: Bearer` (`hmac.compare_digest`).
 
-- **OSI-compatible dependencies only:** Do not add dependencies with non-OSI or incompatible licenses.
-- **No copyrighted third-party assets:** Never commit commercial *Steins;Gate* game assets, extracted sprites, proprietary runtime binaries, or voice weights to the repository.
-- **3-tier hardware guarantee:** Keep the default visual stage at **0 GB VRAM** and keep the packaged desktop sidecar in **Python 3.12 CPU-only** (no PyTorch in `server/requirements.txt` or `server/requirements-desktop.txt`).
-- **No secrets or local state:** Never commit `.env` files, API keys, `server/data/`, `server/weights/`, databases (`*.db*`), or model weights.
+Additional rules:
+- **OSI-clean repository:** Never commit copyrighted *Steins;Gate* assets, extracted sprites, voice weights, or proprietary Live2D SDK binaries (`live2dcubismcore.min.js`).
+- **Fail-closed packs:** Every Model Hub download must be commit-pinned with SHA-256 verification and **zero `pickle`**.
+- **No secrets or local state:** Never commit `.env`, API keys, Bearer tokens (never pass tokens in query strings or logs), `server/data/`, `server/weights/`, or `*.db*`.
 
-## Getting Started
+## Minimal Local Setup
 
-1. Fork `https://github.com/lucca3447/OpenAmadeus` and clone your fork.
-2. Follow the native setup steps in [README.md](README.md#prerequisites--quick-start) (Node.js 18+/22 recommended and Python 3.12+).
-3. Create a branch from `main` using a descriptive prefix:
-   - `feat/<topic>` for new features
-   - `fix/<topic>` for bug fixes
-   - `docs/<topic>` for documentation
-   - `refactor/<topic>`, `test/<topic>`, or `chore/<topic>` as appropriate
-
-## Commit Conventions
-
-Keep commits focused and atomic using [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Examples from this repository:
-
-- `feat(voice): ...`
-- `feat(model-hub): ...`
-- `feat(desktop): ...`
-- `feat(sensors): ...`
-- `fix(deps): ...`
-- `fix(tests): ...`
-- `refactor(avatar): ...`
-- `chore(runtime): ...`
-- `docs(readme): ...`
-
-## Verification Before Opening a Pull Request
-
-Run the checks relevant to your change (these mirror [.github/workflows/ci.yml](.github/workflows/ci.yml)):
+Requirements: **Node.js 22+** and **Python 3.12+** ([`uv`](https://docs.astral.sh/uv/) recommended).
 
 ```bash
-# Frontend & Electron
-npm run typecheck
-npm run test:frontend
-npm run build
-npm run build:electron   # when changing electron/
+# 1. Frontend & Electron dependencies
+npm install
 
-# Backend (with server/.venv active)
-python -m unittest discover -s server/tests -p "test_*.py"
-
-# Optional Python lint check (configured in server/pyproject.toml; not yet run in CI)
-ruff check server
-
-# Offline eval gates (when changing RAG, prompts, memory, or MCP tooling)
-python server/scripts/run_evals.py --offline
-
-# Docker frontend check (when changing Dockerfile or frontend build config)
-docker build -f Dockerfile -t openamadeus-frontend:ci .
+# 2. Backend CPU sidecar environment
+cd server
+uv venv .venv --python 3.12
+uv pip install --python .venv -r requirements.txt
 ```
 
-## Opening Pull Requests & Issues
+See folder guides before diving in: [`src/README.md`](src/README.md) · [`electron/README.md`](electron/README.md) · [`server/README.md`](server/README.md) · [`server/gpu_worker/README.md`](server/gpu_worker/README.md) · [`notebooks/README.md`](notebooks/README.md) · [`docs/README.md`](docs/README.md).
 
-- **Bug reports:** Include your OS, runtime mode (Electron desktop / web dev / Docker), Python & Node versions, active LLM/voice tier, and minimal steps to reproduce.
-- **Pull requests:** Keep changes scoped to one logical topic, summarize *why* the change is needed, and list which checks you ran. If your change affects voice, vision, or desktop behavior, mention which hardware tier you tested (CPU-only, local NVIDIA GPU, or Colab tunnel).
-- **Roadmap:** Check [docs/ROADMAP.md](docs/ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md) for current scope and recent releases.
+## Validation Before Opening a PR
+
+Run the checks matching what you touched (these mirror [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+
+```bash
+# Frontend, Electron & production bundle
+npm run typecheck
+npm run test:frontend
+npx vite build
+npm run build:electron   # when changing electron/
+
+# Backend unit suite (run from server/ with .venv active)
+AMADEUS_EMBEDDING_MODEL=minilm python -m unittest discover -s tests
+
+# Offline eval gates (16/16 — run when changing RAG, memory, prompts, or MCP)
+AMADEUS_EMBEDDING_MODEL=minilm python server/scripts/run_evals.py --offline --no-save
+
+# Optional lint check
+ruff check server
+```
+
+## PR Checklist
+
+- [ ] **4-language parity:** Updated `src/i18n/{en,pt,ja,zh}.ts` together when adding/changing UI strings (`i18n.check.ts` passes).
+- [ ] **Pack safety:** Any Model Hub pack is commit-pinned, SHA-256 verified (*fail-closed*), and loads with zero `pickle`.
+- [ ] **Desktop lockfiles clean:** Zero `torch`, zero `grpcio` added to `server/requirements-desktop.txt` or `server/requirements-vision-optin.txt`.
+- [ ] **Asset & secret hygiene:** Zero copyrighted media, private notes, API keys, or tokens in commits, logs, or query strings.
+- [ ] **Hardware tier noted:** Mention which tier you tested (CPU-only, local NVIDIA GPU, or Colab GPU Worker).
+
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (`feat(voice): ...`, `fix(model-hub): ...`, `docs(readme): ...`).
+
+## High-Impact Areas Open for Contributors
+
+- **macOS & Linux packaging:** Electron builds, native audio/sensor adapters, and cross-platform sidecar packaging.
+- **OSI-clean Model Hub packs:** Community-licensed voices, STT/turn models, `.vrma` motion clips, and open-license `.vrm` demo avatars.
+- **Automated tests & evals:** Frontend `*.check.ts` coverage, backend edge-case unit tests, and multilingual eval scenarios.
+- **Translations & docs:** Polishing `pt`, `en`, `ja`, and `zh` UI wording, persona nuances, and contributor guides.

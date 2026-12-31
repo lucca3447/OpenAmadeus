@@ -63,23 +63,29 @@ _SECRET_ENV_KEYS = (
 _SECRET_ENV_KEY_RE = re.compile(r"(?:_API_KEYS?|_SECRET|_TOKEN|PASSWORD|PASSWD)$", re.IGNORECASE)
 _MAX_RETAINED_JOBS = 24
 _KWS_ZIPFORMER_EN_MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
-_DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB hard fallback cap for direct Model Hub files
+_DEFAULT_MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB hard fallback cap for direct Model Hub files
 
 QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 LIPSYNC_2D_ITEM_ID = "lipsync_2d"
 DEPTH_ANYTHING_ITEM_ID = "depth_anything_v2_small"
 CALLABLE_LIPSYNC_ITEM_ID = "callable_lipsync_tiny"
+WAV2ARKIT_CPU_ITEM_ID = "wav2arkit_cpu"
+FACE3D_LAM_ITEM_ID = "face3d_lam"
 OPENANI_ITEM_ID = "openani_1"
 RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
 CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
 MULTILINGUAL_E5_ITEM_ID = "multilingual_e5_small"
+HS_RERANK_1_ITEM_ID = "hs_rerank_1"
 PARAKEET_TDT_V3_ITEM_ID = "parakeet_tdt_v3_int8"
 MOONSHINE_BASE_EN_ITEM_ID = "moonshine_base_en_int8"
 KWS_ZIPFORMER_EN_ITEM_ID = "kws_zipformer_en_int8"
 POCKET_TTS_EN_ITEM_ID = "pocket_tts_en_int8"
 DUPLEX_TURN_NANO_ITEM_ID = "duplex_turn_nano"
+DUPLEX_TURN_SMALL_ITEM_ID = "duplex_turn_small"
 _E5_SMALL_COMMIT = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 _E5_SMALL_HF_BASE = f"https://huggingface.co/Xenova/multilingual-e5-small/resolve/{_E5_SMALL_COMMIT}"
+_HS_RERANK_1_COMMIT = "6bc7caf42bfcd5873ed76309cd0785cb1f550f51"
+_HS_RERANK_1_HF_BASE = f"https://huggingface.co/hindsight-ai/hs-rerank-1/resolve/{_HS_RERANK_1_COMMIT}"
 _PARAKEET_TDT_V3_COMMIT = "1b9656b62082e659d631466eedad15e7fa75b2e0"
 _PARAKEET_TDT_V3_HF_BASE = (
     f"https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/{_PARAKEET_TDT_V3_COMMIT}"
@@ -105,6 +111,11 @@ _DEPTH_ANYTHING_COMMIT = "4472b7362082ad9968fee890ca0f1e5aca36b93d"
 _YUNET_COMMIT = "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
 _OPENANI_COMMIT = "8e2d10e43d4991cb364c48a1cedb2f8d77518f3b"
 _OPENANI_HF_BASE = f"https://huggingface.co/howdeploy/OpenANI-1/resolve/{_OPENANI_COMMIT}"
+_WAV2ARKIT_CPU_COMMIT = "48b7d27a147d4dfcce4c8225b11209ce4cd76e05"
+_WAV2ARKIT_CPU_HF_BASE = f"https://huggingface.co/myned-ai/wav2arkit_cpu/resolve/{_WAV2ARKIT_CPU_COMMIT}"
+_FACE3D_LAM_COMMIT = "0fe5f4dbb283ec7d9c01688681e6e4b6ac314858"
+_FACE3D_LAM_HF_BASE = f"https://huggingface.co/3DAIGC/LAM_audio2exp/resolve/{_FACE3D_LAM_COMMIT}"
+_FACE3D_LAM_ARCHIVE_SHA256 = "0877f419b1b7b6856479b743b71625ad478f97434404e91288f9f0d6d516b97a"
 _OPENANI_SELFTEST_SCRIPT = (
     "import json, numpy, scipy, torch; "
     "print(json.dumps({"
@@ -165,6 +176,7 @@ _SAFE_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 # ADR-08 Zero-pickle allowlist & explicit non-OSI / non-commercial blocklist
 ALLOWED_WEIGHT_EXTENSIONS = frozenset({".onnx", ".safetensors", ".gguf", ".tflite", ".task", ".qvoice", ".bin", ".json", ".txt", ".vocab", ".wav"})
+_PINNED_SAFE_TAR_FILENAMES = frozenset({"lam_audio2exp_streaming.tar"})
 BLOCKED_PICKLE_EXTENSIONS = frozenset({".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"})
 BLOCKED_SUPPLY_CHAIN_TOKENS = (
     "rapidocrlite",
@@ -408,6 +420,24 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    DUPLEX_TURN_SMALL_ITEM_ID: HubCatalogItem(
+        id=DUPLEX_TURN_SMALL_ITEM_ID,
+        tier="stt",
+        size_mb=1530,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="duplex_turn_small",
+        requires_gpu=True,
+        min_vram_mb=16000,
+        recommended_vram_mb=16000,
+        min_free_mb=2000,
+        files=(
+            HubDownloadFile(
+                url=f"{_DUPLEX_TURN_NANO_HF_BASE}/weights/duplexturn-small-v2.1/model.safetensors",
+                rel_dest="duplex_turn_small/duplexturn_small_v21.safetensors",
+                sha256="698581a3fe415fc7b476a1d051e0495f29d194dc90c55316ca2e163c2cc63b4b",
+            ),
+        ),
+    ),
     "whisper_local": HubCatalogItem(
         id="whisper_local",
         tier="stt",
@@ -583,6 +613,48 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    WAV2ARKIT_CPU_ITEM_ID: HubCatalogItem(
+        id=WAV2ARKIT_CPU_ITEM_ID,
+        tier="avatar",
+        size_mb=404,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="wav2arkit_cpu",
+        requires_gpu=False,
+        min_free_mb=600,
+        files=(
+            HubDownloadFile(
+                url=f"{_WAV2ARKIT_CPU_HF_BASE}/wav2arkit_cpu.onnx",
+                rel_dest="wav2arkit_cpu/wav2arkit_cpu.onnx",
+                sha256="cdecbfad3915dd20b2f0718942d0b8894b2ee11edcc5a9a9da45d29a46af2ed9",
+            ),
+            HubDownloadFile(
+                url=f"{_WAV2ARKIT_CPU_HF_BASE}/wav2arkit_cpu.onnx.data",
+                rel_dest="wav2arkit_cpu/wav2arkit_cpu.onnx.data",
+                sha256="c0f0364673c6e50be126b193e2b56809c16ac6bee4805aea9b8251ce53429bf8",
+            ),
+            HubDownloadFile(
+                url=f"{_WAV2ARKIT_CPU_HF_BASE}/config.json",
+                rel_dest="wav2arkit_cpu/config.json",
+                sha256="281cdabf83258d3bbb4954452e55e9c68abe579e130de107d2b16b10a6320151",
+            ),
+        ),
+    ),
+    FACE3D_LAM_ITEM_ID: HubCatalogItem(
+        id=FACE3D_LAM_ITEM_ID,
+        tier="avatar",
+        size_mb=390,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="face3d_lam",
+        requires_gpu=True,
+        min_free_mb=900,
+        files=(
+            HubDownloadFile(
+                url=f"{_FACE3D_LAM_HF_BASE}/LAM_audio2exp_streaming.tar",
+                rel_dest="face3d_lam/LAM_audio2exp_streaming.tar",
+                sha256=_FACE3D_LAM_ARCHIVE_SHA256,
+            ),
+        ),
+    ),
     OPENANI_ITEM_ID: HubCatalogItem(
         id=OPENANI_ITEM_ID,
         tier="avatar",
@@ -669,6 +741,26 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
                 url=f"{_E5_SMALL_HF_BASE}/tokenizer.json",
                 rel_dest="embeddings/multilingual-e5-small/tokenizer.json",
                 sha256="0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+            ),
+        ),
+    ),
+    HS_RERANK_1_ITEM_ID: HubCatalogItem(
+        id=HS_RERANK_1_ITEM_ID,
+        tier="memory",
+        size_mb=186,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="reranker/hs-rerank-1",
+        requires_gpu=False,
+        files=(
+            HubDownloadFile(
+                url=f"{_HS_RERANK_1_HF_BASE}/onnx/model.onnx",
+                rel_dest="reranker/hs-rerank-1/model.onnx",
+                sha256="c866580692c6bf274b11ca622db4329f4cbfd6f08f96af964badc31d748ef243",
+            ),
+            HubDownloadFile(
+                url=f"{_HS_RERANK_1_HF_BASE}/tokenizer.json",
+                rel_dest="reranker/hs-rerank-1/tokenizer.json",
+                sha256="609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f",
             ),
         ),
     ),
@@ -796,6 +888,8 @@ def validate_weight_filename_safe(dest_or_name: str) -> None:
     for tok in BLOCKED_SUPPLY_CHAIN_TOKENS:
         if tok in low:
             raise ValueError(f"Blocked non-OSI / restricted artifact '{dest_or_name}' (matched '{tok}').")
+    if low.endswith(".onnx.data") or Path(low).name in _PINNED_SAFE_TAR_FILENAMES:
+        return
     ext = Path(low).suffix
     if ext in BLOCKED_PICKLE_EXTENSIONS or (ext and ext not in ALLOWED_WEIGHT_EXTENSIONS):
         raise ValueError(f"Unsafe or disallowed model file extension '{ext}' (zero-pickle policy).")
@@ -836,6 +930,108 @@ def validate_hub_download_url(url: str, *, extra_allowed_host: Optional[str] = N
     ):
         raise ValueError("storage.googleapis.com downloads are restricted to pinned MediaPipe model paths.")
     return result
+
+
+def get_gpu_worker_venv_dir() -> Path:
+    return config.DATA_DIR / "venvs" / "gpu_worker"
+
+
+def get_gpu_worker_venv_python(venv_dir: Optional[Path] = None) -> Path:
+    base = venv_dir or get_gpu_worker_venv_dir()
+    if sys.platform == "win32":
+        return base / "Scripts" / "python.exe"
+    return base / "bin" / "python"
+
+
+def get_gpu_worker_ready_manifest_path(venv_dir: Optional[Path] = None) -> Path:
+    return (venv_dir or get_gpu_worker_venv_dir()) / ".ready.json"
+
+
+def get_gpu_worker_requirements_path() -> Path:
+    return config.SERVER_DIR / "gpu_worker" / "requirements-cu128.txt"
+
+
+def get_gpu_worker_requirements_hash() -> str:
+    h = hashlib.sha256()
+    found = False
+    for rel in (
+        config.SERVER_DIR / "gpu_worker" / "requirements-cu128.txt",
+        config.SERVER_DIR / "gpu_worker" / "requirements-base.txt",
+    ):
+        if rel.is_file():
+            h.update(rel.read_bytes())
+            found = True
+    return h.hexdigest() if found else ""
+
+
+def inspect_gpu_worker_ready_state() -> Dict[str, Any]:
+    """Checks readiness of unified DATA_DIR/venvs/gpu_worker (requirements hash + Python minor)."""
+    venv_dir = get_gpu_worker_venv_dir()
+    manifest_path = get_gpu_worker_ready_manifest_path(venv_dir)
+    py_exe = get_gpu_worker_venv_python(venv_dir)
+    expected_hash = get_gpu_worker_requirements_hash()
+    expected_py_minor = get_expected_python_minor()
+
+    if not venv_dir.exists() and not manifest_path.exists():
+        return {"installed": False, "needs_repair": False, "drift_reasons": [], "manifest": None}
+
+    manifest: Optional[Dict[str, Any]] = None
+    drift_reasons: List[str] = []
+    if manifest_path.is_file():
+        try:
+            parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and parsed.get("venv_kind") in ("gpu_worker", QWEN_GPU_ITEM_ID):
+                manifest = parsed
+            else:
+                drift_reasons.append("manifest_corrupt")
+        except Exception:
+            drift_reasons.append("manifest_corrupt")
+    else:
+        drift_reasons.append("manifest_missing")
+
+    if manifest is not None:
+        saved_hash = str(manifest.get("requirements_sha256") or "")
+        if expected_hash and saved_hash and saved_hash != expected_hash:
+            drift_reasons.append("requirements_changed")
+        saved_py = _extract_python_minor(manifest.get("python_minor") or manifest.get("python_version"))
+        if saved_py and saved_py != expected_py_minor:
+            drift_reasons.append("python_version_changed")
+
+    if not py_exe.is_file():
+        drift_reasons.append("venv_missing")
+
+    installed = not drift_reasons and manifest is not None
+    return {
+        "installed": installed,
+        "needs_repair": bool(drift_reasons),
+        "drift_reasons": drift_reasons,
+        "manifest": manifest if installed else None,
+    }
+
+
+def read_gpu_worker_ready_manifest() -> Optional[Dict[str, Any]]:
+    state = inspect_gpu_worker_ready_state()
+    return state["manifest"] if state["installed"] else None
+
+
+def has_other_gpu_worker_dependents(excluding_item_id: str) -> bool:
+    """Ref-counting guard: returns True if any other GPU pack still has weights installed."""
+    for item_id in (QWEN_GPU_ITEM_ID, OPENANI_ITEM_ID, DUPLEX_TURN_SMALL_ITEM_ID, FACE3D_LAM_ITEM_ID):
+        if item_id == excluding_item_id:
+            continue
+        if item_id == QWEN_GPU_ITEM_ID:
+            if any(_dir_has_safetensors(root / "qwen3") for root in config.get_weights_search_roots()):
+                return True
+        elif item_id == OPENANI_ITEM_ID:
+            if get_openani_weight_paths() is not None:
+                return True
+        elif item_id == DUPLEX_TURN_SMALL_ITEM_ID:
+            if is_duplex_turn_small_installed():
+                return True
+        elif item_id == FACE3D_LAM_ITEM_ID:
+            if is_face3d_lam_installed():
+                return True
+    return False
 
 
 def get_qwen_venv_dir() -> Path:
@@ -915,11 +1111,23 @@ def get_openani_weight_paths() -> Optional[Tuple[Path, Path]]:
 
 
 def inspect_openani_ready_state() -> Dict[str, Any]:
+    weights = get_openani_weight_paths()
+    weights_ok = weights is not None
+
+    # Prefer unified DATA_DIR/venvs/gpu_worker when installed + weights intact
+    unified = inspect_gpu_worker_ready_state()
+    if unified["installed"] and weights_ok:
+        return {
+            "installed": True,
+            "needs_repair": False,
+            "drift_reasons": [],
+            "manifest": unified["manifest"],
+            "using_legacy_venv": False,
+        }
+
     venv_dir = get_openani_venv_dir()
     manifest_path = get_openani_ready_manifest_path(venv_dir)
     venv_py = get_openani_venv_python(venv_dir)
-    weights = get_openani_weight_paths()
-    weights_ok = weights is not None
 
     manifest: Optional[Dict[str, Any]] = None
     if manifest_path.is_file():
@@ -992,11 +1200,29 @@ def get_expected_python_minor() -> str:
 
 def inspect_qwen_ready_state() -> Dict[str, Any]:
     """Single source of truth for Qwen3 GPU venv readiness and SHA-256 / Python drift."""
+    expected_py_minor = get_expected_python_minor()
+    weights_present_default = any(_dir_has_safetensors(root / "qwen3") for root in config.get_weights_search_roots())
+    unified = inspect_gpu_worker_ready_state()
+    if unified["installed"] and weights_present_default:
+        u_man = unified["manifest"] or {}
+        return {
+            "status": "ready",
+            "installed": True,
+            "needs_repair": False,
+            "drift_reasons": [],
+            "weights_present": True,
+            "manifest": u_man,
+            "using_legacy_venv": False,
+            "saved_requirements_sha256": str(u_man.get("requirements_sha256") or ""),
+            "expected_requirements_sha256": get_gpu_worker_requirements_hash(),
+            "saved_python_version": str(u_man.get("python_version") or u_man.get("python_minor") or ""),
+            "expected_python_version": expected_py_minor,
+        }
+
     venv_dir = get_qwen_venv_dir()
     manifest_path = get_qwen_ready_manifest_path(venv_dir)
     py_exe = get_qwen_venv_python(venv_dir)
     expected_hash = get_qwen_requirements_hash()
-    expected_py_minor = get_expected_python_minor()
 
     manifest_data: Optional[Dict[str, Any]] = None
     manifest_corrupt = False
@@ -1166,6 +1392,21 @@ def is_duplex_turn_nano_installed() -> bool:
     return get_duplex_turn_nano_model_path() is not None
 
 
+def get_duplex_turn_small_model_path() -> Optional[Path]:
+    return resolve_hub_item_file(DUPLEX_TURN_SMALL_ITEM_ID, 0)
+
+
+def is_duplex_turn_small_installed() -> bool:
+    return get_duplex_turn_small_model_path() is not None
+
+
+def is_hs_rerank_1_installed() -> bool:
+    item = MODEL_HUB_CATALOG.get(HS_RERANK_1_ITEM_ID)
+    if not item:
+        return False
+    return all(resolve_hub_item_file(HS_RERANK_1_ITEM_ID, i) is not None for i in range(len(item.files)))
+
+
 def get_kws_en_model_dir() -> Optional[Path]:
     item = MODEL_HUB_CATALOG.get(KWS_ZIPFORMER_EN_ITEM_ID)
     if not item:
@@ -1210,6 +1451,33 @@ def get_callable_lipsync_asset_path(subdir: str, filename: str) -> Optional[Path
     return None
 
 
+def get_wav2arkit_model_path() -> Optional[Path]:
+    """Resolves wav2arkit_cpu.onnx only when both graph and external .data weights exist."""
+    onnx_path = resolve_hub_item_file(WAV2ARKIT_CPU_ITEM_ID, 0)
+    data_path = resolve_hub_item_file(WAV2ARKIT_CPU_ITEM_ID, 1)
+    if onnx_path is None or data_path is None:
+        return None
+    return onnx_path
+
+
+def is_wav2arkit_installed() -> bool:
+    return get_wav2arkit_model_path() is not None
+
+
+def get_face3d_lam_weight_path() -> Optional[Path]:
+    """Resolves SHA-256 verified LAM_audio2exp_streaming.tar (or converted safetensors cache)."""
+    for root in config.get_weights_search_roots():
+        for fname in ("lam_audio2exp_streaming.safetensors", "LAM_audio2exp_streaming.tar", "lam_audio2exp_streaming.tar"):
+            cand = root / "face3d_lam" / fname
+            if cand.is_file():
+                return cand
+    return resolve_hub_item_file(FACE3D_LAM_ITEM_ID, 0)
+
+
+def is_face3d_lam_installed() -> bool:
+    return get_face3d_lam_weight_path() is not None
+
+
 def is_item_installed(item_id: str) -> bool:
     if item_id == "kokoro_onnx":
         return KokoroTTSManager.is_onnx_available()
@@ -1225,6 +1493,8 @@ def is_item_installed(item_id: str) -> bool:
         return is_kws_en_installed()
     if item_id == DUPLEX_TURN_NANO_ITEM_ID:
         return is_duplex_turn_nano_installed()
+    if item_id == DUPLEX_TURN_SMALL_ITEM_ID:
+        return is_duplex_turn_small_installed()
     if item_id == POCKET_TTS_EN_ITEM_ID:
         return is_pocket_tts_en_installed()
     if item_id == LIPSYNC_2D_ITEM_ID:
@@ -1233,6 +1503,10 @@ def is_item_installed(item_id: str) -> bool:
         return get_depth_anything_model_path() is not None
     if item_id == CALLABLE_LIPSYNC_ITEM_ID:
         return is_callable_lipsync_installed()
+    if item_id == WAV2ARKIT_CPU_ITEM_ID:
+        return is_wav2arkit_installed()
+    if item_id == FACE3D_LAM_ITEM_ID:
+        return is_face3d_lam_installed()
     if item_id == OPENANI_ITEM_ID:
         return is_openani_installed()
     if item_id == RAPIDOCR_PPOCRV5_ITEM_ID:
@@ -1245,6 +1519,8 @@ def is_item_installed(item_id: str) -> bool:
         return weights_ok and importlib.util.find_spec("cv2") is not None and importlib.util.find_spec("mediapipe") is not None
     if item_id == MULTILINGUAL_E5_ITEM_ID:
         return is_multilingual_e5_installed()
+    if item_id == HS_RERANK_1_ITEM_ID:
+        return is_hs_rerank_1_installed()
     return False
 
 
@@ -2455,6 +2731,12 @@ def _unload_item_runtime(item_id: str) -> None:
             openani_manager.shutdown_sync()
         except Exception:
             pass
+    elif item_id == WAV2ARKIT_CPU_ITEM_ID:
+        try:
+            from app.services.wav2arkit_service import wav2arkit_service
+            wav2arkit_service.unload()
+        except Exception:
+            pass
     elif item_id == DEPTH_ANYTHING_ITEM_ID:
         try:
             from app.services.sprites import depth_generator
@@ -2465,6 +2747,12 @@ def _unload_item_runtime(item_id: str) -> None:
         try:
             from app.db.memory_store import memory_store
             memory_store.unload_embedder()
+        except Exception:
+            pass
+    elif item_id == HS_RERANK_1_ITEM_ID:
+        try:
+            from app.services.reranker_service import reranker_service
+            reranker_service.unload()
         except Exception:
             pass
 
@@ -2827,6 +3115,8 @@ def _start_job(item_id: str, repair: bool = False) -> str:
                     logger.warning("Post-install E5 re-index skipped: %s", exc)
             elif item_id == DUPLEX_TURN_NANO_ITEM_ID:
                 _unload_item_runtime(DUPLEX_TURN_NANO_ITEM_ID)
+            elif item_id == HS_RERANK_1_ITEM_ID:
+                _unload_item_runtime(HS_RERANK_1_ITEM_ID)
             job.stage = "done"
             job.percent = 100
             job.eta_s = 0
@@ -2891,6 +3181,11 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
         if venv_dir.is_dir():
             shutil.rmtree(venv_dir)
             removed = True
+        if not has_other_gpu_worker_dependents(QWEN_GPU_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
     elif item_id == OPENANI_ITEM_ID:
         data_root = config.DATA_DIR.resolve()
         venv_dir = get_openani_venv_dir().resolve()
@@ -2899,6 +3194,25 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
         if venv_dir.is_dir():
             shutil.rmtree(venv_dir)
             removed = True
+        if not has_other_gpu_worker_dependents(OPENANI_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
+    elif item_id == DUPLEX_TURN_SMALL_ITEM_ID:
+        data_root = config.DATA_DIR.resolve()
+        if not has_other_gpu_worker_dependents(DUPLEX_TURN_SMALL_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
+    elif item_id == FACE3D_LAM_ITEM_ID:
+        data_root = config.DATA_DIR.resolve()
+        if not has_other_gpu_worker_dependents(FACE3D_LAM_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
 
     for root in config.get_weights_search_roots():
         root_resolved = root.resolve()

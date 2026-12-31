@@ -70,6 +70,7 @@ export class CallableLipsyncSpeechDriver implements SpeechToFaceDriver {
   private modelAvailable = false;
   private modelBaseUrl = '';
   private enabled = false;
+  private suspended = false;
   private seq = 0;
   private readonly timeline = new SpeechFrameTimelineBuffer();
 
@@ -78,7 +79,16 @@ export class CallableLipsyncSpeechDriver implements SpeechToFaceDriver {
   }
 
   isActive(): boolean {
-    return this.enabled && this.modelAvailable && this.status === 'ready';
+    return !this.suspended && this.enabled && this.modelAvailable && this.status === 'ready';
+  }
+
+  /** Temporarily pauses callable-lipsync while MotionBroker delivers active ARKit-52 frames. */
+  setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
+    if (suspended) {
+      this.timeline.clear();
+    }
   }
 
   setModelAvailability(available: boolean, modelBaseUrl?: string): void {
@@ -114,7 +124,7 @@ export class CallableLipsyncSpeechDriver implements SpeechToFaceDriver {
   }
 
   pushPcm(pcm: Float32Array, sampleRate: number, startTimeSec: number): void {
-    if (!this.enabled || !this.modelAvailable || pcm.length === 0) return;
+    if (this.suspended || !this.enabled || !this.modelAvailable || pcm.length === 0) return;
     if (!this.worker && this.status === 'idle') {
       this.ensureWorker();
     }

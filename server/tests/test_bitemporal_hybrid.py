@@ -142,19 +142,21 @@ class TestBitemporalAndHybridRAG(unittest.TestCase):
                 self.assertEqual(store.search_memories(noise_q), [], msg=f"Noise leaked for {noise_q!r}")
 
     def test_04_actr_confidence_and_recency_tie_breaker(self):
-        with tempfile.TemporaryDirectory(prefix="amadeus_actr_", ignore_cleanup_errors=True) as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            store = MemoryStore(sqlite_path=tmp_path / "actr.db", chroma_dir=tmp_path / "chroma")
+        # Isolate ACT-R RRF tie-breaker from host-installed optional hs-rerank-1 weights
+        with patch.dict(os.environ, {"AMADEUS_RERANKER_ENABLED": "0"}):
+            with tempfile.TemporaryDirectory(prefix="amadeus_actr_", ignore_cleanup_errors=True) as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                store = MemoryStore(sqlite_path=tmp_path / "actr.db", chroma_dir=tmp_path / "chroma")
 
-            # Add two custom memories with identical lexical salience on 'telemetria'
-            low_b = store.add_memory("research", "Telemetria Alpha", "Protocolo alpha de telemetria.", source="custom", confidence=0.20)
-            high_b = store.add_memory("research", "Telemetria Beta", "Protocolo beta de telemetria.", source="custom", confidence=0.98)
+                # Add two custom memories with identical lexical salience on 'telemetria'
+                low_b = store.add_memory("research", "Telemetria Alpha", "Protocolo alpha de telemetria.", source="custom", confidence=0.20)
+                high_b = store.add_memory("research", "Telemetria Beta", "Protocolo beta de telemetria.", source="custom", confidence=0.98)
 
-            hits = store.search_memories("protocolo telemetria", max_kurisu=2, max_learned=0)
-            self.assertEqual(len(hits), 2)
-            self.assertEqual(hits[0]["id"], high_b["id"])
-            self.assertGreater(hits[0]["rrfScore"], hits[1]["rrfScore"])
-            self.assertEqual(hits[1]["id"], low_b["id"])
+                hits = store.search_memories("protocolo telemetria", max_kurisu=2, max_learned=0)
+                self.assertEqual(len(hits), 2)
+                self.assertEqual(hits[0]["id"], high_b["id"])
+                self.assertGreater(hits[0]["rrfScore"], hits[1]["rrfScore"])
+                self.assertEqual(hits[1]["id"], low_b["id"])
 
     def test_05_temporal_backend_adapter_and_history_endpoints(self):
         # 1. Pluggable backend defaults to sqlite and fails open from unreachable Graphiti HTTP bridge

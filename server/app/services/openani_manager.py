@@ -59,6 +59,10 @@ class OpenANIManager:
 
     def _build_launch_command(self, target_device: str) -> Optional[list[str]]:
         venv_py = model_hub.get_openani_venv_python()
+        if target_device == "gpu":
+            unified_py = model_hub.get_gpu_worker_venv_python()
+            if unified_py.is_file() and model_hub.read_gpu_worker_ready_manifest() is not None:
+                venv_py = unified_py
         weights = model_hub.get_openani_weight_paths()
         producer_script = config.SERVER_DIR / "scripts" / "openani_producer.py"
         if not venv_py.is_file() or weights is None or not producer_script.is_file():

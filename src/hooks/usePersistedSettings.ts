@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { getStoredWorkerToken } from '../utils/workerEndpoint';
 import {
   AffectState,
   AppLanguage,
@@ -279,6 +280,8 @@ export function usePersistedSettings({
 
   useEffect(() => {
     if (!backendHealth) return;
+    const remoteUrl = voiceSettings.qwenMode === 'local' ? '' : (voiceSettings.qwenRemoteUrl || '');
+    void BackendService.configureGpuWorker(remoteUrl, getStoredWorkerToken() || undefined);
     void BackendService.updateVramProfile({
       profile: llmSettings.vramProfile || 'auto',
       autoOffloadLocalTts: llmSettings.autoOffloadLocalTts !== false,
@@ -286,7 +289,7 @@ export function usePersistedSettings({
       openAniMode: llmSettings.openAniMode || 'off',
       ttsEngine: voiceSettings.engine || 'qwen3',
       qwenMode: voiceSettings.qwenMode || 'remote',
-      qwenRemoteUrl: voiceSettings.qwenMode === 'local' ? '' : (voiceSettings.qwenRemoteUrl || ''),
+      qwenRemoteUrl: remoteUrl,
     });
   }, [
     backendHealth,

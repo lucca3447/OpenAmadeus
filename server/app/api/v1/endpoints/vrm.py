@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from app.core.ws_guard import validate_loopback_ws
 from app.services import vrm_manager
-from app.services.openani_manager import openani_manager
+from app.services.motion_broker import motion_broker
 
 router = APIRouter()
 
@@ -155,12 +155,12 @@ async def serve_vrm_asset(kind: str, filename: str, v: Optional[str] = Query(def
 
 @router.get("/avatars/vrm/motion/status")
 async def get_vrm_motion_status() -> Dict[str, Any]:
-    return openani_manager.status_snapshot()
+    return motion_broker.status_snapshot()
 
 
 @router.websocket("/avatars/vrm/motion/ws")
 async def vrm_motion_ws(websocket: WebSocket) -> None:
-    """Loopback-only WebSocket bridge for opt-in OpenANI-1 neural 3D motion (Section 4.3)."""
+    """Loopback-only WebSocket bridge routed via unified MotionBroker (face3d_lam / BYO-NIM / wav2arkit_cpu / OpenANI-1)."""
     global _motion_ws_active
     ok, reason = validate_loopback_ws(websocket)
     if not ok:
@@ -175,7 +175,7 @@ async def vrm_motion_ws(websocket: WebSocket) -> None:
 
     await websocket.accept()
     try:
-        status = openani_manager.status_snapshot()
+        status = motion_broker.status_snapshot()
         await websocket.send_json({"type": "status", **status})
         while True:
             raw_text = await websocket.receive_text()
@@ -192,9 +192,9 @@ async def vrm_motion_ws(websocket: WebSocket) -> None:
 
             kind = str(msg.get("type") or "")
             if kind == "ping":
-                await websocket.send_json({"type": "pong", **openani_manager.status_snapshot()})
+                await websocket.send_json({"type": "pong", **motion_broker.status_snapshot()})
             elif kind == "cancel":
-                await openani_manager.cancel(
+                await motion_broker.cancel(
                     turn_id=str(msg.get("turn_id") or ""),
                     barge_in_nonce=int(msg.get("barge_in_nonce") or 0),
                 )
@@ -207,7 +207,7 @@ async def vrm_motion_ws(websocket: WebSocket) -> None:
                 )
             elif kind == "audio_window":
                 try:
-                    result = await openani_manager.infer_audio_window(msg)
+                    result = await motion_broker.infer_audio_window(msg)
                     await websocket.send_json(result)
                 except Exception as exc:
                     await websocket.send_json({"type": "error", "detail": str(exc)[:240]})
@@ -216,3 +216,7 @@ async def vrm_motion_ws(websocket: WebSocket) -> None:
     finally:
         with _motion_ws_lock:
             _motion_ws_active = max(0, _motion_ws_active - 1)
+            remaining = _motion_ws_active
+        if remaining == 0:
+            motion_broker.on_vrm_inactive()
+            await motion_broker.close_upstream_ws()

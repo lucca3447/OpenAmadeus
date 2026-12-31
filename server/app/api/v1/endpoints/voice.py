@@ -11,6 +11,8 @@ from fastapi.responses import StreamingResponse
 from app.schemas.voice import (
     TTSRequest,
     QwenPingRequest,
+    GpuWorkerConfigRequest,
+    GpuWorkerConfigResponse,
     QwenWorkerStatus,
     VoiceEngineStatus,
     TurnCheckResponse,
@@ -99,11 +101,42 @@ async def text_to_speech(req: TTSRequest):
     return StreamingResponse(_tracked_audio_stream(), media_type=content_type, headers=headers)
 
 
+@router.post("/gpu-worker/config", response_model=GpuWorkerConfigResponse)
+async def configure_gpu_worker(req: GpuWorkerConfigRequest, request: Request):
+    """Stores remote GPU worker (remote_url, token) in sidecar RAM (shared by TTS and MotionBroker).
+
+    Accepts token via JSON body (`token`) or `X-Amadeus-Worker-Token` header — never query string.
+    """
+    header_token = (request.headers.get("x-amadeus-worker-token") or "").strip() or None
+    eff_token = req.token if req.token is not None else header_token
+
+    if req.remote_url is not None and req.remote_url.strip():
+        clean_url = req.remote_url.strip().rstrip("/")
+        if not await QwenTTSManager.is_allowed_worker_url_async(clean_url):
+            raise HTTPException(
+                status_code=400,
+                detail="Worker URL rejected by SSRF policy (use clean https:// root URL without #fragment or ?query).",
+            )
+    else:
+        clean_url = req.remote_url
+
+    saved = QwenTTSManager.set_remote_config(
+        remote_url=clean_url,
+        token=eff_token,
+        clear_token=bool(req.clear_token),
+    )
+    return GpuWorkerConfigResponse(
+        status="ok",
+        remote_url=saved["remote_url"],
+        token_configured=saved["token_configured"],
+    )
+
+
 @router.post("/voice/ping", response_model=QwenWorkerStatus)
 @router.post("/ping", response_model=QwenWorkerStatus)
-async def ping_qwen_endpoint(req: QwenPingRequest):
+async def ping_qwen_endpoint(req: QwenPingRequest, request: Request):
     """
-    Pings the Qwen-TTS worker (remote or local) and returns latency, status and hardware info.
+    Pings the Qwen-TTS / Unified GPU worker (remote or local) and returns latency, status and hardware info.
     """
     if req.remote_url is not None and not req.remote_url.strip():
         return {
@@ -115,12 +148,14 @@ async def ping_qwen_endpoint(req: QwenPingRequest):
             "mode": "remote",
             "error": "Remote Colab URL not configured",
         }
-    return await QwenTTSManager.ping_worker(target_url=req.remote_url)
+    header_token = (request.headers.get("x-amadeus-worker-token") or "").strip() or None
+    eff_token = (req.worker_token or "").strip() or header_token
+    return await QwenTTSManager.ping_worker(target_url=req.remote_url, worker_token=eff_token)
 
 
 @router.get("/voice/status", response_model=VoiceEngineStatus)
 @router.get("/status", response_model=VoiceEngineStatus)
-async def get_voice_status(remote_url: Optional[str] = None):
+async def get_voice_status(request: Request, remote_url: Optional[str] = None):
     """
     Returns full diagnostics of all audio sub-engines:
     - Remote Qwen-TTS status
@@ -128,9 +163,11 @@ async def get_voice_status(remote_url: Optional[str] = None):
     - Kokoro-TTS local availability
     - RVC available models
     """
+    saved_remote, _ = QwenTTSManager.get_remote_config()
     explicit_remote = (remote_url or "").strip().rstrip("/")
     env_remote = os.environ.get("QWEN_REMOTE_URL", "").strip().rstrip("/")
-    target_remote = explicit_remote or env_remote
+    target_remote = explicit_remote or saved_remote or env_remote
+    header_token = (request.headers.get("x-amadeus-worker-token") or "").strip() or None
     local_url = QWEN_LOCAL_URL
     if not target_remote or not QwenTTSManager.is_remote_url(target_remote):
         local_status = await QwenTTSManager.ping_worker(target_url=local_url)
@@ -145,7 +182,7 @@ async def get_voice_status(remote_url: Optional[str] = None):
         }
     else:
         remote_status, local_status = await asyncio.gather(
-            QwenTTSManager.ping_worker(target_url=target_remote),
+            QwenTTSManager.ping_worker(target_url=target_remote, worker_token=header_token),
             QwenTTSManager.ping_worker(target_url=local_url),
         )
 

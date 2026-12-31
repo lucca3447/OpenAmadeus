@@ -5,6 +5,7 @@ import {
   formatHubEta,
   formatHubProgressLine,
   formatHubStageLabel,
+  formatHubVramTooLowDesc,
   getHubItemBlockReason,
   getHubItemMinDiskMb,
   isHubItemLowVramWarning,
@@ -13,6 +14,7 @@ import type { ModelHubItem } from './backendService.ts';
 import { PT_UI_TEXT } from '../i18n/pt.ts';
 import { EN_UI_TEXT } from '../i18n/en.ts';
 import { JA_UI_TEXT } from '../i18n/ja.ts';
+import { ZH_UI_TEXT } from '../i18n/zh.ts';
 
 const sampleItems: ModelHubItem[] = [
   { id: 'kokoro_onnx', tier: 'tts', size_mb: 310, languages: ['pt', 'en', 'ja'], installed: true, recommended: true },
@@ -179,5 +181,25 @@ assert.deepEqual(ptVisionKeys, Object.keys(JA_UI_TEXT.vision).sort());
 const ptVisionSettingsKeys = Object.keys(PT_UI_TEXT.vision.settings).sort();
 assert.deepEqual(ptVisionSettingsKeys, Object.keys(EN_UI_TEXT.vision.settings).sort());
 assert.deepEqual(ptVisionSettingsKeys, Object.keys(JA_UI_TEXT.vision.settings).sort());
+
+for (const [lang, dict] of [
+  ['en', EN_UI_TEXT],
+  ['pt', PT_UI_TEXT],
+  ['ja', JA_UI_TEXT],
+  ['zh', ZH_UI_TEXT],
+] as const) {
+  const packName = dict.settingsModal.modelHub.items.duplex_turn_small.title;
+  const rendered = formatHubVramTooLowDesc(
+    dict.settingsModal.modelHub.gpuVramTooLowDesc,
+    6144,
+    16000,
+    packName,
+  );
+  assert.ok(rendered.includes(packName), `${lang}: expected dynamic pack name in ${rendered}`);
+  assert.ok(rendered.includes('6.0 GB'), `${lang}: expected formatted GPU VRAM in ${rendered}`);
+  assert.ok(rendered.includes('15.6 GB'), `${lang}: expected formatted min VRAM in ${rendered}`);
+  assert.ok(!rendered.includes('Qwen3-TTS 1.7B'), `${lang}: hardcoded Qwen3-TTS 1.7B leaked in ${rendered}`);
+  assert.ok(!/\{(vram|min|name)\}/.test(rendered), `${lang}: unreplaced placeholder in ${rendered}`);
+}
 
 console.log('modelHub.check.ts OK');
