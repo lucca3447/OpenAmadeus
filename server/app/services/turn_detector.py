@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import math
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
+import httpx
 import numpy as np
 
 from app.core import config as app_config
@@ -33,6 +35,8 @@ N_MELS = 80
 NB_MAX_FRAMES = 800
 DUPLEX_TURN_WINDOW_SECONDS = 6.0
 DUPLEX_TURN_MAX_FRAMES = 600
+DUPLEX_TURN_SMALL_TIMEOUT_MS = 80.0
+DUPLEX_TURN_SMALL_ALLOWED_TIERS = frozenset({"16gb", "16gb_plus", "24gb_plus"})
 
 SMART_TURN_REPO = "pipecat-ai/smart-turn-v3"
 SMART_TURN_FILENAME = "smart-turn-v3.2-cpu.onnx"
@@ -223,6 +227,106 @@ class SmartTurnDetector:
         self._failed_paths: set[str] = set()
         self._downloading = False
         self._next_download_retry_at = 0.0
+        self._gpu_turn_timeout_ms: float = DUPLEX_TURN_SMALL_TIMEOUT_MS
+        self._gpu_turn_worker_url_override: Optional[str] = None
+        self._gpu_turn_tier_override: Optional[str] = None
+
+    def configure_gpu_turn_small(
+        self,
+        *,
+        worker_url: Optional[str] = None,
+        vram_tier: Optional[str] = None,
+        timeout_ms: Optional[float] = None,
+    ) -> None:
+        if worker_url is not None:
+            self._gpu_turn_worker_url_override = worker_url.strip().rstrip("/") or None
+        if vram_tier is not None:
+            self._gpu_turn_tier_override = vram_tier.strip().lower() or None
+        if timeout_ms is not None:
+            self._gpu_turn_timeout_ms = max(10.0, float(timeout_ms))
+
+    def _resolve_local_duplex_turn_small_url(self) -> Optional[str]:
+        """Returns local loopback gpu_worker URL only on 16gb/24gb_plus local GPUs (!is_remote_url)."""
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+        if self._gpu_turn_tier_override is not None:
+            tier = self._gpu_turn_tier_override
+        else:
+            try:
+                from app.services.vram_profile import vram_profile_coordinator
+
+                tier = str(vram_profile_coordinator.evaluate().vram_tier or "cpu_only").lower()
+            except Exception:
+                tier = "cpu_only"
+        if tier not in DUPLEX_TURN_SMALL_ALLOWED_TIERS:
+            return None
+
+        if self._gpu_turn_worker_url_override:
+            url = self._gpu_turn_worker_url_override
+        else:
+            if os.environ.get("AMADEUS_DUPLEX_TURN_SMALL_ENABLED", "0").strip().lower() not in ("1", "true", "yes"):
+                return None
+            remote_url, _ = QwenTTSManager.get_remote_config()
+            if remote_url or not QwenTTSManager.is_running_local():
+                return None
+            url = QwenTTSManager.resolve_target_url(qwen_mode="local")
+
+        if not url or QwenTTSManager.is_remote_url(url):
+            return None
+        return url.rstrip("/")
+
+    def _try_predict_duplex_turn_small(
+        self,
+        wav: np.ndarray,
+        *,
+        thresh: float,
+        hold_ms: int,
+        media_playing: bool,
+        start_ts: float,
+    ) -> Optional[TurnPrediction]:
+        worker_url = self._resolve_local_duplex_turn_small_url()
+        if not worker_url:
+            return None
+        from app.services.qwen_tts.qwen_manager import QwenTTSManager
+
+        clipped = np.clip(wav, -1.0, 1.0)
+        pcm16 = (clipped * 32767.0).astype("<i2").tobytes()
+        audio_b64 = base64.b64encode(pcm16).decode("ascii")
+        timeout_sec = max(0.01, float(self._gpu_turn_timeout_ms) / 1000.0)
+        headers = QwenTTSManager.build_auth_headers(worker_url)
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(timeout_sec, connect=min(timeout_sec, 0.04)),
+                follow_redirects=False,
+            ) as client:
+                resp = client.post(
+                    f"{worker_url}/v1/turn/predict",
+                    json={
+                        "audio_pcm16_b64": audio_b64,
+                        "sample_rate": SAMPLE_RATE,
+                        "threshold": thresh,
+                    },
+                    headers=headers,
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+            prob = float(payload["probability"])
+            if not math.isfinite(prob):
+                return None
+            prob = max(0.0, min(1.0, prob))
+            latency_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
+            return TurnPrediction(
+                complete=prob >= thresh,
+                probability=round(prob, 4),
+                backend="duplex_turn_small_gpu",
+                latency_ms=latency_ms,
+                threshold=thresh,
+                media_calibrated=bool(media_playing),
+                recommended_hold_ms=hold_ms,
+            )
+        except Exception as exc:
+            logger.debug("DuplexTurn Small GPU unavailable/timed out (>%.0f ms), falling back to Nano CPU: %s", self._gpu_turn_timeout_ms, exc)
+            return None
 
     def _find_duplex_turn_nano_path(self) -> Optional[Path]:
         try:
@@ -516,6 +620,16 @@ class SmartTurnDetector:
         thresh = self.resolve_effective_threshold(threshold, media_playing=media_playing)
         hold_ms = MEDIA_PLAYING_HOLD_MS if media_playing else DEFAULT_HOLD_MS
         wav = np.asarray(audio, dtype=np.float32).reshape(-1)
+
+        gpu_pred = self._try_predict_duplex_turn_small(
+            wav,
+            thresh=thresh,
+            hold_ms=hold_ms,
+            media_playing=media_playing,
+            start_ts=start,
+        )
+        if gpu_pred is not None:
+            return gpu_pred
 
         session = self._ensure_session()
         if session is not None:

@@ -858,6 +858,10 @@ export const PT_UI_TEXT = {
           title: 'DuplexTurn Nano EoU INT8 (CPU)',
           desc: 'Detecção semântica local de fim de turno em 14 idiomas incl. PT/EN/JA/ZH (Apache-2.0, ONNX INT8 CPU ~21 MB, SHA-256 verificado).',
         },
+        duplex_turn_small: {
+          title: 'DuplexTurn Small v2.1 (GPU Local 16 GB+)',
+          desc: 'Detecção semântica de fim de turno acelerada na GPU local (Apache-2.0, ~1,53 GB safetensors, SHA-256 verificado, timeout 80 ms com fallback Nano).',
+        },
         whisper_local: {
           title: 'Whisper Local (faster-whisper INT8 CPU)',
           desc: 'Transcrição 100% offline (MIT) para PT/EN/JA/ZH — motor padrão para JA/ZH e fallback universal sem chave Groq.',
@@ -893,6 +897,10 @@ export const PT_UI_TEXT = {
         multilingual_e5_small: {
           title: 'Multilingual-E5-Small (Embeddings PT/EN/JA/ZH · CPU)',
           desc: 'Embeddings ONNX INT8 (MIT, ~135 MB, SHA-256 verificado) para memória híbrida multilíngue com re-indexação segura do amadeus.db.',
+        },
+        hs_rerank_1: {
+          title: 'hs-rerank-1 (Reranker Cross-Encoder · CPU ONNX)',
+          desc: 'Reranker multilíngue pós-recuperação (MIT, ~186 MB ONNX CPU, SHA-256 verificado, timeout 120 ms fail-open) para maior precisão no recall.',
         },
       },
     },

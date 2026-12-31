@@ -15,8 +15,10 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.core.config import (
+    CONSERVATIVE_UNKN_UPSERT_MAX_DISTANCE,
     DEFAULT_EMBEDDING_MODEL_ID,
     DEFAULT_PERSONA_ID,
+    EMBEDDING_DIM,
     ENTITY_TAG_STOPWORDS,
     EXEMPLAR_MAX_DISTANCE,
     EXEMPLAR_MAX_DISTANCE_BY_MODEL,
@@ -26,6 +28,7 @@ from app.core.config import (
     MAX_ENTITY_TAGS_PER_MEMORY,
     MEMORY_MAX_DISTANCE,
     MEMORY_MAX_DISTANCE_BY_MODEL,
+    QWEN3_EMBEDDING_CALIBRATED,
     SQLITE_PATH,
     CHROMA_DIR,
     UPSERT_MAX_DISTANCE,
@@ -42,7 +45,9 @@ from app.db.cognitive_store import CognitiveStateMixin
 from app.db.embeddings import (
     ONNXMiniLM_L6_V2,
     build_default_embedder,
+    get_embedder_dim,
     get_embedder_model_id,
+    is_gpu_embedding_model_id,
     serialize_f32,
 )
 from app.db.hybrid_search import (
@@ -54,6 +59,7 @@ from app.db.hybrid_search import (
 )
 from app.db.memory_graph import MemoryGraphIndex
 from app.db.schema import (
+    EMBEDDING_DIM_META_KEY,
     backup_sqlite_database,
     bump_memory_graph_revision,
     delete_exemplar_ids,
@@ -62,8 +68,10 @@ from app.db.schema import (
     delete_memory_vecs,
     get_schema_meta,
     get_sqlite_vec_version,
+    get_stored_embedding_dim,
     init_sqlite_schema,
     load_sqlite_vec,
+    recreate_vec_tables,
     rebuild_fts,
     set_schema_meta,
     sync_fts_row,
@@ -285,14 +293,38 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
     def get_embedding_model_id(self) -> str:
         return get_embedder_model_id(self.embedding_fn)
 
+    def get_embedding_dim(self) -> int:
+        return get_embedder_dim(self.embedding_fn)
+
+    def get_stored_embedding_dim(self) -> int:
+        with self._conn() as conn:
+            return get_stored_embedding_dim(conn)
+
+    def is_vector_dimension_compatible(self, vec: Optional[Sequence[float]] = None) -> bool:
+        stored_dim = self.get_stored_embedding_dim()
+        active_dim = len(vec) if vec is not None else self.get_embedding_dim()
+        return int(active_dim) == int(stored_dim)
+
     def get_memory_max_distance(self) -> float:
-        return float(MEMORY_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), MEMORY_MAX_DISTANCE))
+        mid = self.get_embedding_model_id()
+        if mid in MEMORY_MAX_DISTANCE_BY_MODEL:
+            return float(MEMORY_MAX_DISTANCE_BY_MODEL[mid])
+        return float(MEMORY_MAX_DISTANCE)
 
     def get_exemplar_max_distance(self) -> float:
-        return float(EXEMPLAR_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), EXEMPLAR_MAX_DISTANCE))
+        mid = self.get_embedding_model_id()
+        if mid in EXEMPLAR_MAX_DISTANCE_BY_MODEL:
+            return float(EXEMPLAR_MAX_DISTANCE_BY_MODEL[mid])
+        return float(EXEMPLAR_MAX_DISTANCE)
 
     def get_upsert_max_distance(self) -> float:
-        return float(UPSERT_MAX_DISTANCE_BY_MODEL.get(self.get_embedding_model_id(), UPSERT_MAX_DISTANCE))
+        mid = self.get_embedding_model_id()
+        if mid in UPSERT_MAX_DISTANCE_BY_MODEL:
+            return float(UPSERT_MAX_DISTANCE_BY_MODEL[mid])
+        if is_gpu_embedding_model_id(mid) and not QWEN3_EMBEDDING_CALIBRATED:
+            # Conservative dedup cutoff until empirical GPU calibration is run.
+            return float(CONSERVATIVE_UNKN_UPSERT_MAX_DISTANCE)
+        return float(UPSERT_MAX_DISTANCE)
 
     def unload_embedder(self) -> bool:
         """Releases any open ONNX session held by the active embedder (safe for Windows file deletion)."""
@@ -303,13 +335,22 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             return bool(unload_fn())
         return False
 
-    def switch_embedder(self, new_embedder: Any, *, create_backup: bool = True) -> Dict[str, Any]:
-        """Swaps the active embedder and atomically migrates vector indexes if model_id changed."""
+    def switch_embedder(
+        self,
+        new_embedder: Any,
+        *,
+        create_backup: bool = True,
+        allow_downgrade: bool = True,
+    ) -> Dict[str, Any]:
+        """Swaps the active embedder and atomically migrates vector indexes if model_id or dim changed."""
         previous_embedder = self.embedding_fn
         self.unload_embedder()
         self.embedding_fn = new_embedder
         try:
-            return self.sync_embedding_schema_if_needed(create_backup=create_backup)
+            return self.sync_embedding_schema_if_needed(
+                create_backup=create_backup,
+                allow_downgrade=allow_downgrade,
+            )
         except Exception:
             self.unload_embedder()
             self.embedding_fn = previous_embedder
@@ -413,7 +454,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
     def _init_sqlite(self, legacy_chroma_override: Optional[Path] = None):
         legacy_dir = legacy_chroma_override if legacy_chroma_override is not None else self.chroma_dir
         with self._conn() as conn:
-            init_sqlite_schema(conn)
+            init_sqlite_schema(conn, initial_dim=self.get_embedding_dim())
             self._migration_report = migrate_legacy_chroma_to_sqlite_vec(
                 conn,
                 legacy_dir,
@@ -604,7 +645,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         filters: Dict[str, Any],
     ) -> List[Dict[str, Any]]:
         vec = query_vec if query_vec is not None else self._embed_query(query)
-        if vec is None or limit <= 0:
+        if vec is None or limit <= 0 or not self.is_vector_dimension_compatible(vec):
             return []
         vec_bytes = serialize_f32(vec)
 
@@ -773,10 +814,15 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 docs.append(f"{doc_text} (keywords: {keywords})" if keywords else doc_text)
 
             vecs = self._embed_texts(docs) if docs else []
+            current_dim = len(vecs[0]) if vecs else self.get_embedding_dim()
 
             with self._conn() as conn:
                 self._rebuild_fts(conn)
-                conn.execute("DELETE FROM memories_vec")
+                stored_dim = get_stored_embedding_dim(conn)
+                if stored_dim != current_dim:
+                    recreate_vec_tables(conn, current_dim)
+                else:
+                    conn.execute("DELETE FROM memories_vec")
                 for row, vec in zip(rows, vecs):
                     upsert_memory_vec(
                         conn,
@@ -786,19 +832,29 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                         serialize_f32(vec),
                     )
                 set_schema_meta(conn, "embedding_model_id", self.get_embedding_model_id())
+                set_schema_meta(conn, EMBEDDING_DIM_META_KEY, str(current_dim))
                 set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
                 conn.commit()
             return len(rows)
 
-    def sync_embedding_schema_if_needed(self, *, create_backup: bool = True) -> Dict[str, Any]:
-        """Atomically re-embeds memories + exemplars when active embedding_model_id diverges from schema_meta.
+    def sync_embedding_schema_if_needed(
+        self,
+        *,
+        create_backup: bool = True,
+        allow_downgrade: bool = False,
+    ) -> Dict[str, Any]:
+        """Atomically re-embeds memories + exemplars when active embedding_model_id or dim diverges from schema_meta.
 
-        Computes all embeddings outside the write transaction and creates an online SQLite backup
-        before mutating vec0 tables so crashes or offline boots never corrupt existing indexes.
+        Supports dynamic sqlite-vec dimension changes (e.g. 384-d <-> 1024-d) via recreate_vec_tables(),
+        creates a .pre-<model>.bak backup before mutation, rolls back safely on re-embed/write error,
+        and refuses silent boot downgrades from GPU Qwen3-Embedding when gpu_worker is warming up/offline.
         """
         current_model = self.get_embedding_model_id()
+        current_dim = self.get_embedding_dim()
         with self._conn() as conn:
             stored_model = get_schema_meta(conn, "embedding_model_id")
+            stored_dim_meta = get_schema_meta(conn, EMBEDDING_DIM_META_KEY)
+            stored_dim = get_stored_embedding_dim(conn)
             stored_tri_ver = get_schema_meta(conn, "fts_trigram_version")
             vec_count = int(conn.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0])
             ex_vec_count = int(conn.execute("SELECT COUNT(*) FROM exemplars_vec").fetchone()[0])
@@ -809,37 +865,76 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
         if effective_stored is None:
             with self._write_lock:
                 with self._conn() as conn:
+                    if stored_dim != current_dim:
+                        recreate_vec_tables(conn, current_dim)
                     set_schema_meta(conn, "embedding_model_id", current_model)
+                    set_schema_meta(conn, EMBEDDING_DIM_META_KEY, str(current_dim))
                     set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
                     conn.commit()
             return {
                 "migrated": False,
                 "from_model": None,
                 "to_model": current_model,
+                "from_dim": stored_dim,
+                "to_dim": current_dim,
                 "memories_reindexed": 0,
                 "exemplars_reindexed": 0,
                 "backup_path": None,
             }
 
-        if effective_stored == current_model:
-            if stored_model != current_model or stored_tri_ver != FTS_TRIGRAM_SCHEMA_VERSION:
+        # Anti-downgrade guard: never silently downgrade a GPU Qwen3-Embedding index to CPU 384-d on boot.
+        if (
+            not allow_downgrade
+            and is_gpu_embedding_model_id(effective_stored)
+            and not is_gpu_embedding_model_id(current_model)
+        ):
+            logger.info(
+                "[Amadeus Core] Preserving %s (%d-d) vector index while local gpu_worker is warming up/offline "
+                "(active fallback %s is %d-d; FTS5 + graph recall active).",
+                effective_stored,
+                stored_dim,
+                current_model,
+                current_dim,
+            )
+            return {
+                "migrated": False,
+                "skipped_reason": "gpu_worker_warming_up_no_downgrade",
+                "from_model": effective_stored,
+                "to_model": current_model,
+                "from_dim": stored_dim,
+                "to_dim": current_dim,
+                "memories_reindexed": 0,
+                "exemplars_reindexed": 0,
+                "backup_path": None,
+            }
+
+        if effective_stored == current_model and stored_dim == current_dim:
+            if (
+                stored_model != current_model
+                or stored_tri_ver != FTS_TRIGRAM_SCHEMA_VERSION
+                or stored_dim_meta != str(current_dim)
+            ):
                 with self._write_lock:
                     with self._conn() as conn:
                         if stored_tri_ver != FTS_TRIGRAM_SCHEMA_VERSION:
                             self._rebuild_fts(conn)
                         set_schema_meta(conn, "embedding_model_id", current_model)
+                        set_schema_meta(conn, EMBEDDING_DIM_META_KEY, str(current_dim))
                         set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
                         conn.commit()
             return {
                 "migrated": False,
                 "from_model": effective_stored,
                 "to_model": current_model,
+                "from_dim": stored_dim,
+                "to_dim": current_dim,
                 "memories_reindexed": 0,
                 "exemplars_reindexed": 0,
                 "backup_path": None,
             }
 
         backup_path_str: Optional[str] = None
+        bak_path: Optional[Path] = None
         if create_backup and str(self.sqlite_path) != ":memory:" and self.sqlite_path.exists():
             safe_old = re.sub(r"[^A-Za-z0-9._-]+", "_", effective_stored).strip("_") or "legacy"
             bak_path = self.sqlite_path.with_name(f"{self.sqlite_path.name}.pre-{safe_old}.bak")
@@ -866,50 +961,77 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             mem_docs.append(f"{doc_text} (keywords: {keywords})" if keywords else doc_text)
         ex_docs = [str(r["user_text"] or "") for r in ex_rows]
 
-        # Compute all embeddings outside SQLite write lock to avoid blocking concurrent reads
+        # Compute & validate all embeddings outside SQLite write lock so failures never mutate vec0 tables.
         mem_vecs = self._embed_texts(mem_docs) if mem_docs else []
         ex_vecs = self._embed_texts(ex_docs) if ex_docs else []
+        if len(mem_vecs) != len(mem_rows):
+            raise RuntimeError(
+                f"Re-embed count mismatch for memories: expected {len(mem_rows)}, got {len(mem_vecs)}."
+            )
+        if len(ex_vecs) != len(ex_rows):
+            raise RuntimeError(
+                f"Re-embed count mismatch for exemplars: expected {len(ex_rows)}, got {len(ex_vecs)}."
+            )
+        target_dim = current_dim
+        for vec in (*mem_vecs, *ex_vecs):
+            if len(vec) != target_dim:
+                raise ValueError(
+                    f"Re-embed dimension mismatch: expected {target_dim}-d for {current_model}, got {len(vec)}-d."
+                )
 
         with self._write_lock:
             with self._conn() as conn:
-                self._rebuild_fts(conn)
-                conn.execute("DELETE FROM memories_vec")
-                for row, vec in zip(mem_rows, mem_vecs):
-                    upsert_memory_vec(
-                        conn,
-                        row["id"],
-                        resolve_persona_id(row["persona_id"]),
-                        row["source"] or "canonical",
-                        serialize_f32(vec),
-                    )
-                conn.execute("DELETE FROM exemplars_vec")
-                for row, vec in zip(ex_rows, ex_vecs):
-                    upsert_exemplar_row_and_vec(
-                        conn,
-                        {
-                            "id": row["id"],
-                            "persona_id": row["persona_id"],
-                            "source_tag": row["source_tag"],
-                            "lang": row["lang"],
-                            "intent": row["intent"],
-                            "has_ja": bool(row["has_ja"]),
-                            "dataset_hash": row["dataset_hash"],
-                            "user": row["user_text"],
-                            "assistant": row["assistant_text"],
-                        },
-                        serialize_f32(vec),
-                    )
-                set_schema_meta(conn, "embedding_model_id", current_model)
-                set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
-                conn.commit()
+                try:
+                    self._rebuild_fts(conn)
+                    if stored_dim != target_dim:
+                        recreate_vec_tables(conn, target_dim)
+                    else:
+                        conn.execute("DELETE FROM memories_vec")
+                        conn.execute("DELETE FROM exemplars_vec")
+                    for row, vec in zip(mem_rows, mem_vecs):
+                        upsert_memory_vec(
+                            conn,
+                            row["id"],
+                            resolve_persona_id(row["persona_id"]),
+                            row["source"] or "canonical",
+                            serialize_f32(vec),
+                        )
+                    for row, vec in zip(ex_rows, ex_vecs):
+                        upsert_exemplar_row_and_vec(
+                            conn,
+                            {
+                                "id": row["id"],
+                                "persona_id": row["persona_id"],
+                                "source_tag": row["source_tag"],
+                                "lang": row["lang"],
+                                "intent": row["intent"],
+                                "has_ja": bool(row["has_ja"]),
+                                "dataset_hash": row["dataset_hash"],
+                                "user": row["user_text"],
+                                "assistant": row["assistant_text"],
+                            },
+                            serialize_f32(vec),
+                        )
+                    set_schema_meta(conn, "embedding_model_id", current_model)
+                    set_schema_meta(conn, EMBEDDING_DIM_META_KEY, str(target_dim))
+                    set_schema_meta(conn, "fts_trigram_version", FTS_TRIGRAM_SCHEMA_VERSION)
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                    raise
 
         with self._embed_lock:
             self._embed_cache.clear()
 
         logger.info(
-            "[Amadeus Core] Migrated vector index %s -> %s (%d memories, %d exemplars).",
+            "[Amadeus Core] Migrated vector index %s (%d-d) -> %s (%d-d) (%d memories, %d exemplars).",
             effective_stored,
+            stored_dim,
             current_model,
+            target_dim,
             len(mem_rows),
             len(ex_rows),
         )
@@ -917,6 +1039,8 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
             "migrated": True,
             "from_model": effective_stored,
             "to_model": current_model,
+            "from_dim": stored_dim,
+            "to_dim": target_dim,
             "memories_reindexed": len(mem_rows),
             "exemplars_reindexed": len(ex_rows),
             "backup_path": backup_path_str,
@@ -1191,7 +1315,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 semantic_cand_id: Optional[str] = None
-                if clean_source == "learned" and doc_vec is not None:
+                if clean_source == "learned" and doc_vec is not None and self.is_vector_dimension_compatible(doc_vec):
                     try:
                         # MemGuard: inspect top-4 vector neighbors so a closer memory of another memory_type
                         # cannot mask or collide with a same-type belief.
@@ -1387,7 +1511,7 @@ class MemoryStore(HybridSearchMixin, SessionStoreMixin, CognitiveStateMixin, Too
                     final_conf = clean_conf
                     final_acc = 0
 
-                if doc_vec is not None:
+                if doc_vec is not None and len(doc_vec) == get_stored_embedding_dim(conn):
                     upsert_memory_vec(conn, mem_id, pid, clean_source, serialize_f32(doc_vec))
                 bump_memory_graph_revision(conn)
                 conn.commit()

@@ -230,6 +230,57 @@ class TestGpuWorkerAuthAndLifecycle(unittest.TestCase):
         self.assertIn("transformers==5.15.1", base_txt)
         self.assertIn("faster-qwen3-tts==0.5.4", base_txt)
 
+    def test_07_rag_and_turn_routes_require_bearer_and_report_health(self) -> None:
+        import base64
+        from fastapi.testclient import TestClient
+        import gpu_worker.main as gw_main
+
+        token = "test-rag-turn-bearer-token-999"
+        with (
+            patch.dict(os.environ, {"AMADEUS_WORKER_TOKEN": token, "AMADEUS_GPU_PRELOAD_MODULES": "none"}),
+            patch.object(gw_main.rag_gpu_module, "embed_sync", return_value=[[0.1] * 1024]),
+            patch.object(gw_main.rag_gpu_module, "rerank_sync", return_value=[0.88]),
+            patch.object(
+                gw_main.turn_gpu_module,
+                "predict_sync",
+                return_value={"complete": True, "probability": 0.9, "backend": "duplex_turn_small_gpu", "latency_ms": 12.0},
+            ),
+            TestClient(gw_main.app) as client,
+        ):
+            headers = {"Authorization": f"Bearer {token}"}
+            audio_b64 = base64.b64encode(b"\x00\x00" * 160).decode("ascii")
+
+            # Without Bearer -> 401 on every new route
+            self.assertEqual(client.post("/v1/rag/embed", json={"texts": ["hi"]}).status_code, 401)
+            self.assertEqual(client.post("/v1/rag/rerank", json={"query": "q", "documents": ["d"]}).status_code, 401)
+            self.assertEqual(client.post("/v1/turn/predict", json={"audio_pcm16_b64": audio_b64}).status_code, 401)
+
+            # Wrong Bearer -> 401
+            bad_h = {"Authorization": "Bearer wrong-token"}
+            self.assertEqual(client.post("/v1/rag/embed", headers=bad_h, json={"texts": ["hi"]}).status_code, 401)
+            self.assertEqual(client.post("/v1/rag/rerank", headers=bad_h, json={"query": "q", "documents": ["d"]}).status_code, 401)
+            self.assertEqual(client.post("/v1/turn/predict", headers=bad_h, json={"audio_pcm16_b64": audio_b64}).status_code, 401)
+
+            # Valid Bearer -> 200
+            r_emb = client.post("/v1/rag/embed", headers=headers, json={"texts": ["hi"], "is_query": True, "mrl_dim": 1024})
+            self.assertEqual(r_emb.status_code, 200)
+            self.assertEqual(r_emb.json()["dim"], 1024)
+
+            r_rer = client.post("/v1/rag/rerank", headers=headers, json={"query": "q", "documents": ["d"]})
+            self.assertEqual(r_rer.status_code, 200)
+            self.assertEqual(r_rer.json()["scores"], [0.88])
+
+            r_trn = client.post("/v1/turn/predict", headers=headers, json={"audio_pcm16_b64": audio_b64})
+            self.assertEqual(r_trn.status_code, 200)
+            self.assertEqual(r_trn.json()["backend"], "duplex_turn_small_gpu")
+
+            # GET /health reports rag_gpu and turn_gpu modules
+            r_hp = client.get("/health", headers=headers)
+            self.assertEqual(r_hp.status_code, 200)
+            mods = r_hp.json()["modules"]
+            self.assertIn("rag_gpu", mods)
+            self.assertIn("turn_gpu", mods)
+
 
 if __name__ == "__main__":
     unittest.main()

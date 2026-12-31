@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import os
 import threading
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -41,12 +41,14 @@ from gpu_worker.auth import (
     verify_bearer_token,
     verify_ws_bearer,
 )
+from gpu_worker.modules.rag_gpu import DEFAULT_EMBED_MODEL_KEY, DEFAULT_MRL_DIM, DEFAULT_RERANK_MODEL_KEY, RAGGPUModule
 from gpu_worker.modules.tts import (
     TTSModule,
     _enter_torch_inference,
     _to_pcm16,
     prepare_worker_segments,
 )
+from gpu_worker.modules.turn_gpu import TurnGPUModule
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8005
@@ -54,10 +56,30 @@ DEFAULT_PORT = 8005
 _gpu_lock = threading.Lock()
 _gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="amadeus_gpu")
 tts_module = TTSModule(_gpu_lock, _gpu_executor)
+rag_gpu_module = RAGGPUModule(_gpu_lock, _gpu_executor)
+turn_gpu_module = TurnGPUModule(_gpu_lock, _gpu_executor)
 _module_states: Dict[str, str] = {
     "face3d": "idle",
-    "rag_gpu": "idle",
 }
+
+
+class EmbedRequest(BaseModel):
+    texts: List[str]
+    is_query: bool = False
+    model_id: str = DEFAULT_EMBED_MODEL_KEY
+    mrl_dim: int = DEFAULT_MRL_DIM
+
+
+class RerankRequest(BaseModel):
+    query: str
+    documents: List[str]
+    model_id: str = DEFAULT_RERANK_MODEL_KEY
+
+
+class TurnPredictRequest(BaseModel):
+    audio_pcm16_b64: str
+    sample_rate: int = 16000
+    threshold: float = 0.5
 
 
 class SynthesizeRequest(BaseModel):
@@ -87,12 +109,12 @@ def _gpu_telemetry() -> Dict[str, Any]:
 
 
 def _aggregate_status() -> str:
-    tts_st = tts_module.status
-    if tts_st == "ready" or any(v == "ready" for v in _module_states.values()):
+    all_states = [tts_module.status, rag_gpu_module.status, turn_gpu_module.status, *_module_states.values()]
+    if any(v == "ready" for v in all_states):
         return "ready"
-    if tts_st == "loading" or any(v == "loading" for v in _module_states.values()):
+    if any(v == "loading" for v in all_states):
         return "warming_up"
-    if tts_st == "error":
+    if tts_module.status == "error":
         return f"error: {tts_module.load_error}"
     return "warming_up"
 
@@ -104,8 +126,14 @@ async def lifespan(_app: FastAPI):
     preload_set = {m.strip() for m in preload.split(",") if m.strip() and m.strip() != "none"}
     if "tts" in preload_set:
         tts_module.trigger_load_async()
+    if "rag_gpu" in preload_set:
+        rag_gpu_module.trigger_load_async()
+    if "turn_gpu" in preload_set:
+        turn_gpu_module.trigger_load_async()
     yield
     tts_module.unload()
+    rag_gpu_module.unload()
+    turn_gpu_module.unload()
 
 
 app = FastAPI(title="OpenAmadeus Unified GPU Worker", version="0.10.5", lifespan=lifespan)
@@ -128,7 +156,8 @@ async def health_check():
     modules = {
         "tts": tts_module.status,
         "face3d": _module_states["face3d"],
-        "rag_gpu": _module_states["rag_gpu"],
+        "rag_gpu": rag_gpu_module.status,
+        "turn_gpu": turn_gpu_module.status,
     }
     return {
         "status": _aggregate_status(),
@@ -149,6 +178,12 @@ async def load_module(module_name: str):
     if name == "tts":
         tts_module.trigger_load_async()
         return {"module": "tts", "status": tts_module.status}
+    if name == "rag_gpu":
+        rag_gpu_module.trigger_load_async()
+        return {"module": "rag_gpu", "status": rag_gpu_module.status}
+    if name == "turn_gpu":
+        turn_gpu_module.trigger_load_async()
+        return {"module": "turn_gpu", "status": turn_gpu_module.status}
     if name in _module_states:
         return {"module": name, "status": _module_states[name], "detail": "Module registered (lazy stub)."}
     raise HTTPException(status_code=404, detail=f"Unknown GPU worker module: {module_name}")
@@ -160,10 +195,79 @@ async def unload_module(module_name: str):
     if name == "tts":
         tts_module.unload()
         return {"module": "tts", "status": tts_module.status}
+    if name == "rag_gpu":
+        rag_gpu_module.unload()
+        return {"module": "rag_gpu", "status": rag_gpu_module.status}
+    if name == "turn_gpu":
+        turn_gpu_module.unload()
+        return {"module": "turn_gpu", "status": turn_gpu_module.status}
     if name in _module_states:
         _module_states[name] = "idle"
         return {"module": name, "status": "idle"}
     raise HTTPException(status_code=404, detail=f"Unknown GPU worker module: {module_name}")
+
+
+@app.post("/v1/rag/embed")
+async def rag_embed(req: EmbedRequest):
+    if not req.texts:
+        return {"embeddings": [], "dim": int(req.mrl_dim), "model_id": req.model_id}
+    loop = asyncio.get_running_loop()
+    try:
+        vecs = await loop.run_in_executor(
+            _gpu_executor,
+            lambda: rag_gpu_module.embed_sync(
+                req.texts,
+                is_query=bool(req.is_query),
+                model_id=req.model_id,
+                mrl_dim=int(req.mrl_dim),
+            ),
+        )
+        return {"embeddings": vecs, "dim": len(vecs[0]) if vecs else int(req.mrl_dim), "model_id": req.model_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"rag_gpu embed unavailable: {exc}") from exc
+
+
+@app.post("/v1/rag/rerank")
+async def rag_rerank(req: RerankRequest):
+    if not req.documents:
+        return {"scores": [], "model_id": req.model_id}
+    loop = asyncio.get_running_loop()
+    try:
+        scores = await loop.run_in_executor(
+            _gpu_executor,
+            lambda: rag_gpu_module.rerank_sync(
+                req.query,
+                req.documents,
+                model_id=req.model_id,
+            ),
+        )
+        return {"scores": scores, "model_id": req.model_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"rag_gpu rerank unavailable: {exc}") from exc
+
+
+@app.post("/v1/turn/predict")
+async def turn_predict(req: TurnPredictRequest):
+    if not (req.audio_pcm16_b64 or "").strip():
+        raise HTTPException(status_code=400, detail="audio_pcm16_b64 cannot be empty.")
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(
+            _gpu_executor,
+            lambda: turn_gpu_module.predict_sync(
+                req.audio_pcm16_b64,
+                sample_rate=int(req.sample_rate),
+                threshold=float(req.threshold),
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"turn_gpu predict unavailable: {exc}") from exc
 
 
 @app.post("/abort")

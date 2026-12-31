@@ -41,6 +41,9 @@ VALID_VRAM_PROFILES = (
 QWEN_LOCAL_VRAM_MB = 4600
 QWEN_06B_VRAM_MB = 2200
 LOCAL_VLM_VRAM_MB = 3500
+RAG_GPU_06B_VRAM_MB = 1400  # Qwen3-Embedding-0.6B + Qwen3-Reranker-0.6B fp16/bf16 on local GPU
+RAG_GPU_4B_VRAM_MB = 4200  # Qwen3-Embedding-4B + Qwen3-Reranker-0.6B on 24 GB+ local GPU
+DUPLEX_TURN_SMALL_VRAM_MB = 1650  # DuplexTurn Small v2.1 (~1.6 GB weights) on 16 GB/24 GB+ local GPU
 OPENANI_GPU_VRAM_MB = 154  # 153.2 MB measured peak VRAM (Body + Face ARKit)
 OPENANI_GPU_ENTER_HEADROOM_MB = 256  # Hysteresis entry threshold above ANTI_SYSMEM_MARGIN_MB
 OPENANI_GPU_EXIT_HEADROOM_MB = 154  # Hysteresis exit threshold above ANTI_SYSMEM_MARGIN_MB
@@ -243,6 +246,8 @@ VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
         "llm": ["Qwen3.5-4B (~4.1 GB Q4) + Qwen3-TTS 1.7B", "Qwen3.5-9B (~7.7 GB Q4) + Qwen3-TTS 0.6B"],
         "tts": "qwen3_local_coexist",
         "continuous_perception": "cpu_0gb_vram",
+        "rag_gpu": "qwen3_0.6b_optional",
+        "turn_detector": "duplex_turn_nano_cpu",
         "coexistence": True,
         "kv_cache_quant": "q8_0",
     },
@@ -250,6 +255,8 @@ VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
         "llm": ["Qwen3.5-9B (~7.7 GB Q4) + Qwen3-TTS 1.7B", "MiniCPM-V 4.5 8B (~7.3 GB Q4)"],
         "tts": "qwen3_local_coexist",
         "continuous_perception": "cpu_0gb_vram",
+        "rag_gpu": "qwen3_0.6b_local",
+        "turn_detector": "duplex_turn_small_gpu_optional",
         "coexistence": True,
         "kv_cache_quant": "f16",
     },
@@ -257,6 +264,8 @@ VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
         "llm": ["Qwen3.5-9B (~7.7 GB Q4) + Qwen3-TTS 1.7B", "MiniCPM-V 4.5 8B (~7.3 GB Q4)"],
         "tts": "qwen3_local_coexist",
         "continuous_perception": "cpu_0gb_vram",
+        "rag_gpu": "qwen3_0.6b_local",
+        "turn_detector": "duplex_turn_small_gpu_optional",
         "coexistence": True,
         "kv_cache_quant": "f16",
     },
@@ -264,10 +273,34 @@ VRAM_TIER_RECOMMENDATIONS: Dict[str, Dict[str, Any]] = {
         "llm": ["Qwen3.5-14B / 27B (Q4) + Qwen3-TTS 1.7B", "Full local LLM + VLM + TTS coexistence"],
         "tts": "qwen3_local_coexist",
         "continuous_perception": "cpu_0gb_vram",
+        "rag_gpu": "qwen3_4b_or_0.6b_local",
+        "turn_detector": "duplex_turn_small_gpu",
         "coexistence": True,
         "kv_cache_quant": "f16",
     },
 }
+
+
+def estimate_optional_gpu_modules_vram_mb(
+    vram_tier: str,
+    *,
+    rag_gpu_active: bool = False,
+    duplex_turn_small_active: bool = False,
+    rag_model_size: str = "0.6b",
+) -> int:
+    """Accounts for optional local GPU worker RAG and DuplexTurn Small budgets across E1/E2/E3."""
+    tier = (vram_tier or "cpu_only").strip().lower()
+    if tier in ("cpu_only", "6gb", "8gb"):
+        return 0
+    total = 0
+    if rag_gpu_active:
+        if tier == "24gb_plus" and (rag_model_size or "").strip().lower() == "4b":
+            total += RAG_GPU_4B_VRAM_MB
+        else:
+            total += RAG_GPU_06B_VRAM_MB
+    if duplex_turn_small_active and tier in ("16gb", "16gb_plus", "24gb_plus"):
+        total += DUPLEX_TURN_SMALL_VRAM_MB
+    return total
 
 
 def classify_vram_tier(vram_total_mb: int, has_gpu: bool, requested_profile: str = "auto") -> str:

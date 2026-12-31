@@ -63,7 +63,7 @@ _SECRET_ENV_KEYS = (
 _SECRET_ENV_KEY_RE = re.compile(r"(?:_API_KEYS?|_SECRET|_TOKEN|PASSWORD|PASSWD)$", re.IGNORECASE)
 _MAX_RETAINED_JOBS = 24
 _KWS_ZIPFORMER_EN_MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
-_DEFAULT_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024  # 1 GB hard fallback cap for direct Model Hub files
+_DEFAULT_MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB hard fallback cap for direct Model Hub files
 
 QWEN_GPU_ITEM_ID = "qwen3-tts-gpu"
 LIPSYNC_2D_ITEM_ID = "lipsync_2d"
@@ -74,13 +74,17 @@ OPENANI_ITEM_ID = "openani_1"
 RAPIDOCR_PPOCRV5_ITEM_ID = "rapidocr_ppocrv5"
 CAMERA_LOCAL_TELEMETRY_ITEM_ID = "camera_local_telemetry"
 MULTILINGUAL_E5_ITEM_ID = "multilingual_e5_small"
+HS_RERANK_1_ITEM_ID = "hs_rerank_1"
 PARAKEET_TDT_V3_ITEM_ID = "parakeet_tdt_v3_int8"
 MOONSHINE_BASE_EN_ITEM_ID = "moonshine_base_en_int8"
 KWS_ZIPFORMER_EN_ITEM_ID = "kws_zipformer_en_int8"
 POCKET_TTS_EN_ITEM_ID = "pocket_tts_en_int8"
 DUPLEX_TURN_NANO_ITEM_ID = "duplex_turn_nano"
+DUPLEX_TURN_SMALL_ITEM_ID = "duplex_turn_small"
 _E5_SMALL_COMMIT = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 _E5_SMALL_HF_BASE = f"https://huggingface.co/Xenova/multilingual-e5-small/resolve/{_E5_SMALL_COMMIT}"
+_HS_RERANK_1_COMMIT = "6bc7caf42bfcd5873ed76309cd0785cb1f550f51"
+_HS_RERANK_1_HF_BASE = f"https://huggingface.co/hindsight-ai/hs-rerank-1/resolve/{_HS_RERANK_1_COMMIT}"
 _PARAKEET_TDT_V3_COMMIT = "1b9656b62082e659d631466eedad15e7fa75b2e0"
 _PARAKEET_TDT_V3_HF_BASE = (
     f"https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/{_PARAKEET_TDT_V3_COMMIT}"
@@ -411,6 +415,24 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    DUPLEX_TURN_SMALL_ITEM_ID: HubCatalogItem(
+        id=DUPLEX_TURN_SMALL_ITEM_ID,
+        tier="stt",
+        size_mb=1530,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="duplex_turn_small",
+        requires_gpu=True,
+        min_vram_mb=16000,
+        recommended_vram_mb=16000,
+        min_free_mb=2000,
+        files=(
+            HubDownloadFile(
+                url=f"{_DUPLEX_TURN_NANO_HF_BASE}/weights/duplexturn-small-v2.1/model.safetensors",
+                rel_dest="duplex_turn_small/duplexturn_small_v21.safetensors",
+                sha256="698581a3fe415fc7b476a1d051e0495f29d194dc90c55316ca2e163c2cc63b4b",
+            ),
+        ),
+    ),
     "whisper_local": HubCatalogItem(
         id="whisper_local",
         tier="stt",
@@ -701,6 +723,26 @@ MODEL_HUB_CATALOG: Dict[str, HubCatalogItem] = {
             ),
         ),
     ),
+    HS_RERANK_1_ITEM_ID: HubCatalogItem(
+        id=HS_RERANK_1_ITEM_ID,
+        tier="memory",
+        size_mb=186,
+        languages=("pt", "en", "ja", "zh"),
+        weight_subdir="reranker/hs-rerank-1",
+        requires_gpu=False,
+        files=(
+            HubDownloadFile(
+                url=f"{_HS_RERANK_1_HF_BASE}/onnx/model.onnx",
+                rel_dest="reranker/hs-rerank-1/model.onnx",
+                sha256="c866580692c6bf274b11ca622db4329f4cbfd6f08f96af964badc31d748ef243",
+            ),
+            HubDownloadFile(
+                url=f"{_HS_RERANK_1_HF_BASE}/tokenizer.json",
+                rel_dest="reranker/hs-rerank-1/tokenizer.json",
+                sha256="609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f",
+            ),
+        ),
+    ),
 }
 
 
@@ -953,7 +995,7 @@ def read_gpu_worker_ready_manifest() -> Optional[Dict[str, Any]]:
 
 def has_other_gpu_worker_dependents(excluding_item_id: str) -> bool:
     """Ref-counting guard: returns True if any other GPU pack still has weights installed."""
-    for item_id in (QWEN_GPU_ITEM_ID, OPENANI_ITEM_ID):
+    for item_id in (QWEN_GPU_ITEM_ID, OPENANI_ITEM_ID, DUPLEX_TURN_SMALL_ITEM_ID):
         if item_id == excluding_item_id:
             continue
         if item_id == QWEN_GPU_ITEM_ID:
@@ -961,6 +1003,9 @@ def has_other_gpu_worker_dependents(excluding_item_id: str) -> bool:
                 return True
         elif item_id == OPENANI_ITEM_ID:
             if get_openani_weight_paths() is not None:
+                return True
+        elif item_id == DUPLEX_TURN_SMALL_ITEM_ID:
+            if is_duplex_turn_small_installed():
                 return True
     return False
 
@@ -1323,6 +1368,21 @@ def is_duplex_turn_nano_installed() -> bool:
     return get_duplex_turn_nano_model_path() is not None
 
 
+def get_duplex_turn_small_model_path() -> Optional[Path]:
+    return resolve_hub_item_file(DUPLEX_TURN_SMALL_ITEM_ID, 0)
+
+
+def is_duplex_turn_small_installed() -> bool:
+    return get_duplex_turn_small_model_path() is not None
+
+
+def is_hs_rerank_1_installed() -> bool:
+    item = MODEL_HUB_CATALOG.get(HS_RERANK_1_ITEM_ID)
+    if not item:
+        return False
+    return all(resolve_hub_item_file(HS_RERANK_1_ITEM_ID, i) is not None for i in range(len(item.files)))
+
+
 def get_kws_en_model_dir() -> Optional[Path]:
     item = MODEL_HUB_CATALOG.get(KWS_ZIPFORMER_EN_ITEM_ID)
     if not item:
@@ -1395,6 +1455,8 @@ def is_item_installed(item_id: str) -> bool:
         return is_kws_en_installed()
     if item_id == DUPLEX_TURN_NANO_ITEM_ID:
         return is_duplex_turn_nano_installed()
+    if item_id == DUPLEX_TURN_SMALL_ITEM_ID:
+        return is_duplex_turn_small_installed()
     if item_id == POCKET_TTS_EN_ITEM_ID:
         return is_pocket_tts_en_installed()
     if item_id == LIPSYNC_2D_ITEM_ID:
@@ -1417,6 +1479,8 @@ def is_item_installed(item_id: str) -> bool:
         return weights_ok and importlib.util.find_spec("cv2") is not None and importlib.util.find_spec("mediapipe") is not None
     if item_id == MULTILINGUAL_E5_ITEM_ID:
         return is_multilingual_e5_installed()
+    if item_id == HS_RERANK_1_ITEM_ID:
+        return is_hs_rerank_1_installed()
     return False
 
 
@@ -2645,6 +2709,12 @@ def _unload_item_runtime(item_id: str) -> None:
             memory_store.unload_embedder()
         except Exception:
             pass
+    elif item_id == HS_RERANK_1_ITEM_ID:
+        try:
+            from app.services.reranker_service import reranker_service
+            reranker_service.unload()
+        except Exception:
+            pass
 
 
 def _install_openani_job(job: HubJob, item: HubCatalogItem, repair: bool = False) -> None:
@@ -3005,6 +3075,8 @@ def _start_job(item_id: str, repair: bool = False) -> str:
                     logger.warning("Post-install E5 re-index skipped: %s", exc)
             elif item_id == DUPLEX_TURN_NANO_ITEM_ID:
                 _unload_item_runtime(DUPLEX_TURN_NANO_ITEM_ID)
+            elif item_id == HS_RERANK_1_ITEM_ID:
+                _unload_item_runtime(HS_RERANK_1_ITEM_ID)
             job.stage = "done"
             job.percent = 100
             job.eta_s = 0
@@ -3083,6 +3155,13 @@ def delete_item_weights(item_id: str) -> Dict[str, Any]:
             shutil.rmtree(venv_dir)
             removed = True
         if not has_other_gpu_worker_dependents(OPENANI_ITEM_ID):
+            unified_dir = get_gpu_worker_venv_dir().resolve()
+            if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
+                shutil.rmtree(unified_dir)
+                removed = True
+    elif item_id == DUPLEX_TURN_SMALL_ITEM_ID:
+        data_root = config.DATA_DIR.resolve()
+        if not has_other_gpu_worker_dependents(DUPLEX_TURN_SMALL_ITEM_ID):
             unified_dir = get_gpu_worker_venv_dir().resolve()
             if unified_dir.is_relative_to(data_root) and unified_dir != data_root and unified_dir.is_dir():
                 shutil.rmtree(unified_dir)

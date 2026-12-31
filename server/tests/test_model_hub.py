@@ -43,6 +43,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                 "moonshine_base_en_int8",
                 "kws_zipformer_en_int8",
                 "duplex_turn_nano",
+                "duplex_turn_small",
                 "whisper_local",
                 "lipsync_2d",
                 "depth_anything_v2_small",
@@ -52,6 +53,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                 "rapidocr_ppocrv5",
                 "camera_local_telemetry",
                 "multilingual_e5_small",
+                "hs_rerank_1",
             },
         )
         for avatar_id in ("lipsync_2d", "depth_anything_v2_small"):
@@ -365,6 +367,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "moonshine_base_en_int8",
                         "kws_zipformer_en_int8",
                         "duplex_turn_nano",
+                        "duplex_turn_small",
                         "whisper_local",
                         "lipsync_2d",
                         "depth_anything_v2_small",
@@ -374,6 +377,7 @@ class TestModelHubAndEngines(unittest.TestCase):
                         "rapidocr_ppocrv5",
                         "camera_local_telemetry",
                         "multilingual_e5_small",
+                        "hs_rerank_1",
                     },
                 )
                 self.assertIn("gpu", body)
@@ -1471,6 +1475,49 @@ class TestModelHubAndEngines(unittest.TestCase):
             self.assertEqual(len(bundle_pt["item_ids"]), 4)
             self.assertNotIn("kokoro_onnx", bundle_pt["item_ids"])
             self.assertNotIn("pocket_tts_en_int8", bundle_pt["item_ids"])
+
+    def test_gpu_worker_venv_ref_counting_includes_duplex_turn_small_and_excludes_hs_rerank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            weights_dir = root / "weights"
+            unified_venv = data_dir / "venvs" / "gpu_worker"
+            unified_venv.mkdir(parents=True, exist_ok=True)
+            (unified_venv / "marker").write_text("ok", encoding="utf-8")
+
+            # Install qwen3, duplex_turn_small (GPU), duplex_turn_nano (CPU), and hs_rerank_1 (CPU ONNX)
+            (weights_dir / "qwen3").mkdir(parents=True, exist_ok=True)
+            (weights_dir / "qwen3" / "model.safetensors").write_bytes(b"q")
+            (weights_dir / "duplex_turn_small").mkdir(parents=True, exist_ok=True)
+            (weights_dir / "duplex_turn_small" / "duplexturn_small_v21.safetensors").write_bytes(b"s")
+            (weights_dir / "duplex_turn").mkdir(parents=True, exist_ok=True)
+            (weights_dir / "duplex_turn" / "duplexturn_nano_eou_int8.onnx").write_bytes(b"n")
+            (weights_dir / "reranker" / "hs-rerank-1").mkdir(parents=True, exist_ok=True)
+            (weights_dir / "reranker" / "hs-rerank-1" / "model.onnx").write_bytes(b"r")
+            (weights_dir / "reranker" / "hs-rerank-1" / "tokenizer.json").write_bytes(b"{}")
+
+            with (
+                patch.object(config, "DATA_DIR", data_dir),
+                patch.object(config, "get_weights_dir", return_value=weights_dir),
+                patch.object(config, "get_weights_search_roots", return_value=[weights_dir]),
+                patch.object(model_hub, "_unload_item_runtime"),
+                patch.object(model_hub, "invalidate_probe_cache"),
+            ):
+                # 1. Deleting hs_rerank_1 (CPU ONNX) must NEVER touch gpu_worker venv
+                model_hub.delete_item_weights(model_hub.HS_RERANK_1_ITEM_ID)
+                self.assertTrue(unified_venv.is_dir())
+                self.assertFalse((weights_dir / "reranker" / "hs-rerank-1").exists())
+
+                # 2. Deleting qwen3-tts-gpu keeps gpu_worker venv while duplex_turn_small remains
+                self.assertTrue(model_hub.has_other_gpu_worker_dependents(model_hub.QWEN_GPU_ITEM_ID))
+                model_hub.delete_item_weights(model_hub.QWEN_GPU_ITEM_ID)
+                self.assertTrue(unified_venv.is_dir())
+
+                # 3. Deleting duplex_turn_small (last GPU dependent) removes gpu_worker venv but preserves duplex_turn_nano
+                self.assertFalse(model_hub.has_other_gpu_worker_dependents(model_hub.DUPLEX_TURN_SMALL_ITEM_ID))
+                model_hub.delete_item_weights(model_hub.DUPLEX_TURN_SMALL_ITEM_ID)
+                self.assertFalse(unified_venv.exists())
+                self.assertTrue((weights_dir / "duplex_turn" / "duplexturn_nano_eou_int8.onnx").is_file())
 
 
 if __name__ == "__main__":

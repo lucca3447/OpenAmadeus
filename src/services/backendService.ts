@@ -549,6 +549,7 @@ export interface ModelHubItem {
     | 'moonshine_base_en_int8'
     | 'kws_zipformer_en_int8'
     | 'duplex_turn_nano'
+    | 'duplex_turn_small'
     | 'whisper_local'
     | 'lipsync_2d'
     | 'depth_anything_v2_small'
@@ -558,6 +559,7 @@ export interface ModelHubItem {
     | 'rapidocr_ppocrv5'
     | 'camera_local_telemetry'
     | 'multilingual_e5_small'
+    | 'hs_rerank_1'
     | string;
   tier: 'tts' | 'stt' | 'avatar' | 'vision' | 'memory' | string;
   ux_tier?: ModelHubUxTier | string;

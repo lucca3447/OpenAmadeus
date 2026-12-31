@@ -1,6 +1,7 @@
 """SQLite schema initialization, sqlite-vec extension loading, incremental migrations, and FTS5/vec0 sync helpers."""
 
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -15,6 +16,67 @@ from app.core.config import (
 )
 
 MEMORY_GRAPH_REVISION_KEY = "memory_graph_revision"
+EMBEDDING_DIM_META_KEY = "embedding_dim"
+_VEC_DIM_DDL_RE = re.compile(r"float\[\s*(\d+)\s*\]", re.IGNORECASE)
+
+
+def _normalize_vec_dim(dim: int) -> int:
+    val = int(dim)
+    if val < 1 or val > 8192:
+        raise ValueError(f"Unsupported sqlite-vec embedding dimension: {dim}")
+    return val
+
+
+def get_stored_embedding_dim(conn: sqlite3.Connection) -> int:
+    """Returns persisted embedding_dim from schema_meta, falling back to vec0 DDL or default 384."""
+    raw = get_schema_meta(conn, EMBEDDING_DIM_META_KEY)
+    if raw is not None:
+        try:
+            return _normalize_vec_dim(int(raw))
+        except (TypeError, ValueError):
+            pass
+    try:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'"
+        ).fetchone()
+        if row and row[0]:
+            m = _VEC_DIM_DDL_RE.search(str(row[0]))
+            if m:
+                return _normalize_vec_dim(int(m.group(1)))
+    except sqlite3.Error:
+        pass
+    return EMBEDDING_DIM
+
+
+def recreate_vec_tables(conn: sqlite3.Connection, dim: int) -> int:
+    """Drops and recreates both memories_vec and exemplars_vec for the requested dimension."""
+    safe_dim = _normalize_vec_dim(dim)
+    conn.execute("DROP TABLE IF EXISTS memories_vec")
+    conn.execute(
+        f"""
+        CREATE VIRTUAL TABLE memories_vec USING vec0(
+            memory_id TEXT PRIMARY KEY,
+            persona_id TEXT,
+            is_learned INTEGER,
+            embedding float[{safe_dim}]
+        )
+        """
+    )
+    conn.execute("DROP TABLE IF EXISTS exemplars_vec")
+    conn.execute(
+        f"""
+        CREATE VIRTUAL TABLE exemplars_vec USING vec0(
+            exemplar_id TEXT PRIMARY KEY,
+            persona_id TEXT,
+            lang TEXT,
+            intent TEXT,
+            has_ja INTEGER,
+            embedding float[{safe_dim}]
+        )
+        """
+    )
+    set_schema_meta(conn, EMBEDDING_DIM_META_KEY, str(safe_dim))
+    return safe_dim
 
 
 def load_sqlite_vec(conn: sqlite3.Connection) -> None:
@@ -31,7 +93,7 @@ def get_sqlite_vec_version(conn: sqlite3.Connection) -> str:
     return str(row[0]) if row and row[0] else "unknown"
 
 
-def init_sqlite_schema(conn: sqlite3.Connection) -> None:
+def init_sqlite_schema(conn: sqlite3.Connection, *, initial_dim: Optional[int] = None) -> None:
     cursor = conn.cursor()
     cursor.execute("PRAGMA journal_mode=WAL;")
     cursor.execute("""
@@ -352,13 +414,21 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
         )
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_exemplars_persona_tag ON exemplars(persona_id, source_tag)")
+    existing_dim_meta = get_schema_meta(conn, EMBEDDING_DIM_META_KEY)
+    existing_vec_table = cursor.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'"
+    ).fetchone()
+    if existing_dim_meta is None and existing_vec_table is None and initial_dim is not None:
+        eff_dim = _normalize_vec_dim(initial_dim)
+    else:
+        eff_dim = get_stored_embedding_dim(conn)
     cursor.execute(
         f"""
         CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0(
             memory_id TEXT PRIMARY KEY,
             persona_id TEXT,
             is_learned INTEGER,
-            embedding float[{EMBEDDING_DIM}]
+            embedding float[{eff_dim}]
         )
         """
     )
@@ -370,10 +440,12 @@ def init_sqlite_schema(conn: sqlite3.Connection) -> None:
             lang TEXT,
             intent TEXT,
             has_ja INTEGER,
-            embedding float[{EMBEDDING_DIM}]
+            embedding float[{eff_dim}]
         )
         """
     )
+    if get_schema_meta(conn, EMBEDDING_DIM_META_KEY) is None:
+        set_schema_meta(conn, EMBEDDING_DIM_META_KEY, str(eff_dim))
     active_count = int(
         cursor.execute("SELECT COUNT(*) FROM memories WHERE valid_to IS NULL").fetchone()[0]
     )

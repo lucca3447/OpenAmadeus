@@ -155,6 +155,19 @@ CHROMA_DIR = DATA_DIR / "memory_db"
 EMBEDDING_DIM: int = 384
 DEFAULT_EMBEDDING_MODEL_ID: str = "all-minilm-l6-v2"
 MULTILINGUAL_E5_MODEL_ID: str = "multilingual-e5-small-int8"
+QWEN3_EMBEDDING_06B_MODEL_ID: str = "qwen3-embedding-0.6b"
+QWEN3_EMBEDDING_4B_MODEL_ID: str = "qwen3-embedding-4b"
+QWEN3_EMBEDDING_DIM: int = 1024
+EMBEDDING_DIM_BY_MODEL: Dict[str, int] = {
+    DEFAULT_EMBEDDING_MODEL_ID: EMBEDDING_DIM,
+    MULTILINGUAL_E5_MODEL_ID: EMBEDDING_DIM,
+    QWEN3_EMBEDDING_06B_MODEL_ID: QWEN3_EMBEDDING_DIM,
+    QWEN3_EMBEDDING_4B_MODEL_ID: QWEN3_EMBEDDING_DIM,
+}
+# Qwen3-Embedding distance thresholds are NOT guessed; run server/scripts/calibrate_qwen3_embedding.py on a real GPU
+# before setting calibrated values. Until calibrated, conservative fallbacks apply.
+QWEN3_EMBEDDING_CALIBRATED: bool = False
+CONSERVATIVE_UNKN_UPSERT_MAX_DISTANCE: float = 0.25
 FTS_TRIGRAM_SCHEMA_VERSION: str = "1"
 MEMORY_GRAPH_SCHEMA_VERSION: str = "3"
 VALID_MEMORY_TYPES: Tuple[str, ...] = ("semantic", "episodic", "procedural", "opinion")

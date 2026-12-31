@@ -857,6 +857,10 @@ export const ZH_UI_TEXT = {
           title: 'DuplexTurn Nano 话轮结束检测 INT8 (CPU)',
           desc: '覆盖中/日/英/葡等 14 种语言的语义话轮结束检测（Apache-2.0，约 21 MB CPU INT8 ONNX，SHA-256 校验）。',
         },
+        duplex_turn_small: {
+          title: 'DuplexTurn Small v2.1（本地 GPU 16 GB+）',
+          desc: '本地 16 GB+ GPU 加速的语义话轮结束检测（Apache-2.0，约 1.53 GB safetensors，SHA-256 校验，80 ms 超时自动回退 Nano CPU）。',
+        },
         whisper_local: {
           title: '本地 Whisper (faster-whisper INT8 CPU)',
           desc: '100% 离线多语言转写（MIT），支持中/日/英/葡，也是中文与日语默认本地识别引擎。',
@@ -892,6 +896,10 @@ export const ZH_UI_TEXT = {
         multilingual_e5_small: {
           title: 'Multilingual-E5-Small（中/日/英/葡向量嵌入 · CPU）',
           desc: 'MIT ONNX INT8 多语言嵌入模型（约 135 MB，SHA-256 校验），支持跨语种混合记忆检索与原子重建索引。',
+        },
+        hs_rerank_1: {
+          title: 'hs-rerank-1（跨编码器重排器 · CPU ONNX）',
+          desc: '多语言检索后重排模型（MIT，约 186 MB CPU ONNX，SHA-256 校验，120 ms 超时自动放行回退），显著提升记忆召回精度。',
         },
       },
     },

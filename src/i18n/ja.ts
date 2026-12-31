@@ -858,6 +858,10 @@ export const JA_UI_TEXT = {
           title: 'DuplexTurn Nano EoU INT8（CPU）',
           desc: 'PT/EN/JA/ZH を含む 14 言語対応のローカル CPU 発話終了（EoU）検出モデル（Apache-2.0・約21 MB ONNX INT8・SHA-256検証済み）。',
         },
+        duplex_turn_small: {
+          title: 'DuplexTurn Small v2.1（ローカル GPU 16 GB+）',
+          desc: 'ローカル GPU 向け高精度発話終了検出モデル（Apache-2.0・約 1.53 GB safetensors・SHA-256 検証・80 ms タイムアウトで即座に Nano へフォールバック）。',
+        },
         whisper_local: {
           title: 'ローカル Whisper（faster-whisper INT8 CPU）',
           desc: 'Groq キー不要の完全オフライン文字起こし（MIT）。JA / ZH の既定エンジンおよび汎用フォールバック。',
@@ -893,6 +897,10 @@ export const JA_UI_TEXT = {
         multilingual_e5_small: {
           title: 'Multilingual-E5-Small（PT/EN/JA/ZH 埋め込み · CPU）',
           desc: '多言語ハイブリッド記憶検索向け MIT ONNX INT8 埋め込みモデル（約 135 MB・SHA-256 検証・amadeus.db 自動再インデックス対応）。',
+        },
+        hs_rerank_1: {
+          title: 'hs-rerank-1（クロスエンコーダ・リランカー · CPU ONNX）',
+          desc: '多言語対応の検索後リランカー（MIT・約 186 MB CPU ONNX・SHA-256 検証・120 ms フェイルオープン）。記憶検索精度を向上します。',
         },
       },
     },
