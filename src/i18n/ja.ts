@@ -812,7 +812,7 @@ export const JA_UI_TEXT = {
       gpuMissingTitle: 'NVIDIA GPU が検出されません',
       gpuMissingDesc: 'ローカル Qwen3-TTS には NVIDIA CUDA GPU が必要です。Kokoro ONNX (CPU)・Edge-TTS・またはリモート Google Colab ワーカーをご利用ください。',
       gpuLowVramWarn: 'VRAM が推奨の 6 GB 未満です（{vram}）。ローカル合成が不安定な場合はリモート Colab をお勧めします。',
-      gpuVramTooLowDesc: 'VRAM 不足です（{vram}）。Qwen3-TTS 1.7B には最低 {min} の VRAM が必要です。',
+      gpuVramTooLowDesc: 'VRAM 不足です（{vram}）。{name} には最低 {min} の VRAM が必要です。',
       lowDiskWarn: 'ディスク空き容量が不足しています（空き {free} / 最低 {min}）。',
       diskRequiredPrefix: '必要空き容量',
       stages: {

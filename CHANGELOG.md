@@ -9,7 +9,8 @@ All notable changes to OpenAmadeus are documented in this file.
   - Consolidated optional GPU workloads into a single FastAPI worker (`server/gpu_worker/main.py`, loopback `127.0.0.1` default) with mandatory `Authorization: Bearer <AMADEUS_WORKER_TOKEN>` (`hmac.compare_digest`) across HTTP and WebSocket routes, `/health` module telemetry (`warming_up` / `ready`), and `POST /api/gpu-worker/config` + `X-Amadeus-Worker-Token` sidecar bridging (zero tokens in query strings or logs).
   - Added 1-click `#token=` endpoint parsing (`src/utils/workerEndpoint.ts`) storing tokens in `sessionStorage` by default (zero `localStorage` leakage) and unified `DATA_DIR/venvs/gpu_worker` installation with ref-counted cleanup and read-only legacy venv fallback in `model_hub.py`.
 - **Colab Fast-Boot Notebook (3 Cells) & Tunnel Chain:**
-  - Added `notebooks/Amadeus_GPU_Worker_Colab.ipynb` + `server/gpu_worker/colab_bootstrap.py` with `tar.zst` Drive venv caching (`py{M.m}-cuda{ver}-{hash12}`), local SSD `/content/hf_cache` sync (`HF_HUB_OFFLINE=1`), CUDA 12.8/13.0 reuse, and an automatic tunnel chain (`CF_TUNNEL_TOKEN` HTTP/2 → Cloudflare Quick HTTP/2 → `ZROK_TOKEN` → `NGROK_TOKEN` → Pinggy SSH) printing a single `https://...#token=...` link. Replaced `notebooks/Amadeus_Qwen3_TTS_Colab.ipynb` with a 1-cell redirect notice.
+  - Added `notebooks/Amadeus_GPU_Worker_Colab.ipynb` + `server/gpu_worker/colab_bootstrap.py` with `tar.zst` Drive venv caching (`py{M.m}-cuda{ver}-{hash12}`), local SSD `/content/hf_cache` sync (`HF_HUB_OFFLINE=1`), CUDA 12.8/13.0 reuse, and an automatic tunnel chain (`CF_TUNNEL_TOKEN` HTTP/2 → Cloudflare Quick HTTP/2 → `ZROK_TOKEN` → `NGROK_TOKEN` → Pinggy SSH port `443`) printing a single `https://...#token=...` link. Replaced `notebooks/Amadeus_Qwen3_TTS_Colab.ipynb` with a 1-cell redirect notice.
+  - Hardened tunnel startup with DoH TCP `443` + `1.1.1.1` SNI probing (avoiding GCE negative DNS caching), Pinggy SSH port `443`, and automatic `worker_proc` cleanup on tunnel failure (`51aba79`, `fd3695c`).
 - **CPU 3D Face (`wav2arkit_cpu`), `MotionBroker` & VRM `faceOnly` Mode (0 GB Neural VRAM):**
   - Added `WorkloadClass.FACE_3D` (`<= 2` ORT threads, zero spin-wait), `server/app/services/wav2arkit_service.py` (ONNX CPU ARKit-52 speech-to-face with 23-tap Hann FIR anti-aliasing `24 kHz → 16 kHz` downsampling and 60 s idle unload), `server/app/services/motion_broker.py`, SHA-256 Model Hub pack `wav2arkit_cpu`, `OpenAniRetargeter` `faceOnly` packets preserving `.vrma` / 6-layer body motion, and automatic `callable-lipsync` pause in `VrmAvatarStage`.
 - **Dynamic `sqlite-vec` Dimensions, Rerankers & `DuplexTurn Small`:**
@@ -17,10 +18,16 @@ All notable changes to OpenAmadeus are documented in this file.
   - Added `server/app/services/reranker_service.py` (`hs-rerank-1` CPU ONNX + local `gpu_worker/modules/rag_gpu.py` `Qwen3-Embedding` / `Qwen3-Reranker` with hard `120 ms` fail-open timeout wired into `hybrid_search.py` → `reconsider_gate.py:rerankScore`) and `gpu_worker/modules/turn_gpu.py` (`DuplexTurn Small` local `16gb`/`24gb_plus` with `80 ms` fail-open fallback to `DuplexTurn Nano`).
 - **GPU `face3d` (`LAM_Audio2Expression`) & BYO-NIM gRPC Client:**
   - Added `server/gpu_worker/modules/face3d.py` (minimal Apache-2.0 `Audio2Expression` PyTorch module with LAM→Apple ARKit-52 permutation, FIR `24 kHz → 16 kHz` resampler, fractional frame accumulator, and `WS /v1/motion/ws` barge-in cancellation) bridged into `MotionBroker` with transparent fallback to `wav2arkit_cpu`.
+  - Added SHA-256-pinned `LAM_Audio2Expression` auto-fetch on Colab and isolated `face3d` onto a dedicated `torch.cuda.Stream()` (`e2abbca`).
   - Added optional `server/gpu_worker/modules/byo_nim_grpc.py` + `server/gpu_worker/requirements-byo-nim.txt` (kept strictly outside the base CPU sidecar) for user-supplied Audio2Face-3D NIM gRPC endpoints.
 
 ### Changed
+- **Kurisu `1.7B` SFT Default Across All GPUs:** Kept `Makise_Kurisu_Qwen3_TTS_PTBR_added` (`1.7B` SFT) as the default `CustomVoice` model on all GPUs, keeping `0.6B-Base` / `1.7B-Base` strictly opt-in for Voice Clone (`a0a4bad`).
+- **Showcase & Documentation Refresh:** Updated `README.md`, `README.zh-CN.md`, `server/README.md`, `CONTRIBUTING.md`, and `SECURITY.md` to `v0.10.5`, refreshed the Discord invite, added clean Playwright showcase captures (`docs/screenshots/v0105_*.png`), concise folder guides (`src/`, `electron/`, `server/gpu_worker/`, `notebooks/`, `docs/`), and `.github/` PR/Issue templates.
 - **Release Version Sync:** Aligned `package.json`, `package-lock.json`, `server/pyproject.toml`, `APP_VERSION` (`server/app/core/config.py`), `server/app/services/turn_detector.py`, `electron/preload.ts`, `server/gpu_worker/main.py`, and `server/README.md` to `0.10.5`.
+
+### Fixed
+- **Dynamic Pack Name in Model Hub VRAM Warning:** Replaced hardcoded `"Qwen3-TTS 1.7B"` in `settingsModal.modelHub.gpuVramTooLowDesc` (`src/i18n/{en,pt,ja,zh}.ts`) with `{name}` via `formatHubVramTooLowDesc` (`src/services/modelHub.ts`) so GPU packs like `duplex_turn_small` display their own name and VRAM requirement (covered in `modelHub.check.ts`).
 
 ### Security
 - **Upstream Dependency Carry-Overs (Checked `2026-12-31`):**

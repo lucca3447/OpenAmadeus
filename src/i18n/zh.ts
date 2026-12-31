@@ -811,7 +811,7 @@ export const ZH_UI_TEXT = {
       gpuMissingTitle: '未检测到 NVIDIA GPU',
       gpuMissingDesc: '本地 Qwen3-TTS 需要 NVIDIA CUDA 显卡。可使用 Kokoro ONNX (CPU)、Edge-TTS 或远程 Google Colab Worker。',
       gpuLowVramWarn: '显存低于推荐的 6 GB ({vram})。本地合成可能受限，建议优先远程 Colab 或 Kokoro CPU。',
-      gpuVramTooLowDesc: '显存不足 ({vram})。运行 Qwen3-TTS 1.7B 至少需要 {min} 显存。',
+      gpuVramTooLowDesc: '显存不足 ({vram})。运行 {name} 至少需要 {min} 显存。',
       lowDiskWarn: '可用磁盘空间不足（剩余 {free}，至少需要 {min}）。',
       diskRequiredPrefix: '最低磁盘',
       stages: {

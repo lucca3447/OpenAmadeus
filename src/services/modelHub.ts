@@ -54,6 +54,18 @@ export function isHubItemLowVramWarning(
   return recVram > 0 && vram >= minVram && vram < recVram;
 }
 
+export function formatHubVramTooLowDesc(
+  template: string,
+  vramTotalMb: number | null | undefined,
+  minVramMb: number | null | undefined,
+  packName: string,
+): string {
+  return template
+    .replace('{vram}', formatMb(vramTotalMb))
+    .replace('{min}', formatMb(minVramMb))
+    .replace('{name}', packName);
+}
+
 export function filterHubItems(items: ModelHubItem[], filter: ModelHubFilter): ModelHubItem[] {
   if (filter === 'all') return items;
   return items.filter((item) => item.tier === filter);

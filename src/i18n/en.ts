@@ -812,7 +812,7 @@ export const EN_UI_TEXT = {
       gpuMissingTitle: 'No NVIDIA GPU detected',
       gpuMissingDesc: 'Local Qwen3-TTS requires an NVIDIA CUDA GPU. Use Kokoro ONNX (CPU), Edge-TTS, or a remote Google Colab worker.',
       gpuLowVramWarn: 'VRAM is below the recommended 6 GB ({vram}). Local synthesis may be constrained or prefer Remote Colab.',
-      gpuVramTooLowDesc: 'Insufficient VRAM ({vram}). At least {min} VRAM is required for Qwen3-TTS 1.7B.',
+      gpuVramTooLowDesc: 'Insufficient VRAM ({vram}). At least {min} VRAM is required for {name}.',
       lowDiskWarn: 'Insufficient free disk space ({free} free; minimum {min}).',
       diskRequiredPrefix: 'Min. disk',
       stages: {
