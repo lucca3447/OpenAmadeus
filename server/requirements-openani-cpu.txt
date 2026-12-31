@@ -5,5 +5,5 @@
 --extra-index-url https://download.pytorch.org/whl/cpu
 
 torch==2.10.0+cpu
-numpy==2.2.6
-scipy==1.15.3
+numpy==2.5.5
+scipy==1.18.1
