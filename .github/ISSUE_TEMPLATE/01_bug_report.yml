@@ -1,0 +1,121 @@
+name: Bug Report
+description: Report a reproducible bug in OpenAmadeus
+title: "fix: "
+labels: ["bug", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please search existing [Issues](https://github.com/lucca3447/OpenAmadeus/issues) and [Discussions](https://github.com/lucca3447/OpenAmadeus/discussions) first.
+        For setup help (Avatar Studio, BYOM assets, Colab worker), see [`docs/AVATAR_STUDIO_GUIDE.md`](https://github.com/lucca3447/OpenAmadeus/blob/main/docs/AVATAR_STUDIO_GUIDE.md) and [`CONTRIBUTING.md`](https://github.com/lucca3447/OpenAmadeus/blob/main/CONTRIBUTING.md).
+
+  - type: input
+    id: version
+    attributes:
+      label: OpenAmadeus version
+      description: Exact release tag or commit hash (do not write "latest").
+      placeholder: e.g. v0.10.5 or abc1234
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Docker (CPU)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime Mode
+      options:
+        - Electron Desktop Installer
+        - Electron Dev (npm run dev:electron)
+        - Web Dev (Vite + FastAPI)
+        - Docker Compose
+    validations:
+      required: true
+
+  - type: dropdown
+    id: hardware_tier
+    attributes:
+      label: Hardware Tier
+      options:
+        - E0 — CPU-only (0 GB neural VRAM)
+        - E1 — Local NVIDIA GPU (6–8 GB VRAM)
+        - E2 — Local NVIDIA GPU (12–16 GB VRAM)
+        - E3 — Local NVIDIA GPU (24 GB+ VRAM)
+        - Remote Google Colab GPU Worker
+    validations:
+      required: true
+
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Active Avatar Stage
+      options:
+        - Hologram
+        - Living 2.5D / 2D Sprites
+        - Live2D (Cubism Sandbox)
+        - 3D VRM (WIP)
+        - N/A (Backend / CLI / Setup)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: UI & Conversation Language
+      options:
+        - en
+        - pt
+        - ja
+        - zh-CN
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click / run ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Stack Trace
+      description: Paste only the relevant error lines. Redact API keys, Bearer tokens, #token= URLs, and personal paths!
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checks
+      options:
+        - label: I searched existing Issues and Discussions to make sure this is not a duplicate.
+          required: true
+        - label: I redacted all API keys, Authorization Bearer tokens, `#token=` fragments, and personal file paths from logs/screenshots.
+          required: true

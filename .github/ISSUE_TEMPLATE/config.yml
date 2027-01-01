@@ -1,8 +1,14 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: Security Vulnerability (Private Advisory)
+  - name: Security Vulnerability
     url: https://github.com/lucca3447/OpenAmadeus/security/advisories/new
     about: Please report security issues privately instead of opening a public issue.
+  - name: Questions & Setup Help (GitHub Discussions)
+    url: https://github.com/lucca3447/OpenAmadeus/discussions
+    about: Installation help, Colab/GPU Worker questions, HF mirror tips, and multilingual (EN / PT-BR / JA / zh-CN) Q&A.
+  - name: Avatar & Persona Showcase
+    url: https://github.com/lucca3447/OpenAmadeus/discussions/categories/avatar-persona-showcase
+    about: Share BYOM setups, shaders, open-license .vrma clips, and Character Card V3 tips (no copyrighted binaries).
   - name: Discord Community
     url: https://discord.com/invite/kSjHuBnD9
-    about: Questions, troubleshooting, setup tips, and showcase discussions.
+    about: Real-time chat, troubleshooting, and contributor coordination.

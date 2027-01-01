@@ -1,0 +1,55 @@
+name: Feature Request
+description: Suggest a capability aligned with OpenAmadeus's modular local-first design
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        OpenAmadeus is built around strict invariants: **0 GB extra neural VRAM** default floor, **CPU-only Python 3.12 desktop sidecar** (zero `torch`, zero `grpcio` in base lockfiles), optional isolated GPU workloads in `server/gpu_worker/`, and **100% OSI (`AGPL-3.0-or-later`)** hygiene.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Goal
+      description: What problem does this solve or what capability does it unlock?
+    validations:
+      required: true
+
+  - type: textarea
+    id: approach
+    attributes:
+      label: Proposed Approach
+      description: How could this fit cleanly into the existing architecture without bloating the core?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Subsystem Area
+      options:
+        - Avatar Studio (2.5D / Live2D / 3D VRM)
+        - Voice & Full-Duplex Audio
+        - Mind v2 & Memory
+        - Proactivity & Mobile Companion
+        - Model Hub & GPU Worker
+        - Platform / Packaging (Windows / Linux / macOS)
+        - UI / UX / i18n
+        - MCP & Tools
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: Hardware, Dependency & Contribution Impact
+      options:
+        - label: Works in CPU-only mode (0 GB extra neural VRAM)
+          required: false
+        - label: Optional GPU workload (belongs in `server/gpu_worker/`, not desktop lockfiles)
+          required: false
+        - label: Introduces a new Model Hub pack (OSI license, commit-pinned, SHA-256, zero pickle)
+          required: false
+        - label: I am interested in helping implement this via a PR
+          required: false

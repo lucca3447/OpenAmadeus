@@ -1,0 +1,43 @@
+name: Translation & Docs Polish
+description: Report awkward phrasing, i18n issues (en / pt / ja / zh-CN), or documentation fixes
+title: "docs(i18n): "
+labels: ["area: i18n", "documentation", "good first issue"]
+body:
+  - type: dropdown
+    id: lang
+    attributes:
+      label: Language / Scope
+      options:
+        - English (en)
+        - Portuguese (pt-BR)
+        - Japanese (ja)
+        - Simplified Chinese (zh-CN)
+        - Multiple / Docs
+    validations:
+      required: true
+
+  - type: input
+    id: location
+    attributes:
+      label: File Path or UI Screen
+      placeholder: e.g. src/i18n/zh.ts, Setup -> Display, README.zh-CN.md
+    validations:
+      required: true
+
+  - type: textarea
+    id: current_vs_suggested
+    attributes:
+      label: Current Text vs. Suggested Improvement
+      placeholder: |
+        Current: ...
+        Suggested: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context / Screenshot
+      description: Optional screenshot or note about UI truncation, tone, or persona consistency.
+    validations:
+      required: false

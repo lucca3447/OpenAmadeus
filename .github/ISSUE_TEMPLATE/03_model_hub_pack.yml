@@ -1,0 +1,83 @@
+name: Model Hub Pack Proposal
+description: Propose an OSI-clean, commit-pinned, SHA-256 verified Model Hub pack (voice, STT, face3d, motion, RAG, vision)
+title: "feat(model-hub): add "
+labels: ["area: model-hub", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every Model Hub pack must meet our fail-closed supply-chain policy: **commit-pinned SHA-40 revision**, **SHA-256 verification**, **zero `pickle`**, **OSI/permissive weights**, and clear SPDX attribution for `THIRD_PARTY_NOTICES.md`.
+
+  - type: input
+    id: pack_name
+    attributes:
+      label: Pack Name & Upstream Repo / Model ID
+      placeholder: e.g. owner/repo or huggingface-org/model-name
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - TTS
+        - STT / KWS / Turn
+        - Speech-to-Face / 3D Motion
+        - Embeddings / Reranker
+        - Vision / OCR
+        - Open-License .vrma / .vrm Starter
+    validations:
+      required: true
+
+  - type: input
+    id: revision
+    attributes:
+      label: Commit-Pinned URL / SHA-40 Revision
+      placeholder: https://huggingface.co/.../tree/<40-char-sha>
+    validations:
+      required: true
+
+  - type: input
+    id: license
+    attributes:
+      label: Upstream Code & Weights License (SPDX)
+      placeholder: e.g. Apache-2.0, MIT, CC0-1.0, CC-BY-4.0
+    validations:
+      required: true
+
+  - type: input
+    id: footprint
+    attributes:
+      label: Disk Size, Runtime & VRAM Budget
+      placeholder: e.g. 120 MB, CPU ONNX (0 GB VRAM) or GPU Worker (~2.5 GB VRAM)
+    validations:
+      required: true
+
+  - type: input
+    id: languages
+    attributes:
+      label: Supported Languages
+      placeholder: e.g. en, pt, ja, zh-CN or language-agnostic
+    validations:
+      required: false
+
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Why This Pack Improves OpenAmadeus
+      description: Compare quality, latency, disk/VRAM footprint, or language coverage against existing Model Hub packs.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Mandatory Supply-Chain & License Checks
+      options:
+        - label: Weights load with zero pickle (`.onnx`, `.safetensors`, `.vrma`, `.vrm`, etc.).
+          required: true
+        - label: License is OSI / commercially safe (no non-commercial `CC-BY-NC` or copyrighted third-party IP).
+          required: true
+        - label: Source can be commit-pinned (SHA-40) and SHA-256 verified fail-closed.
+          required: true

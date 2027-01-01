@@ -39,12 +39,17 @@ OpenAmadeus is a local-first, privacy-first multimodal AI companion built around
 
 ## Upcoming Releases
 
-### v0.11.0 — Context-Aware Proactivity & Dependency Hygiene
-- Context-aware proactivity refinements, prospective memory triggers, and `pillow==13.1.0` lockfile refresh once published on PyPI.
+### v0.11.0 — Living Proactivity & Pocket Companion (Phase 1)
+- **Prospective Memory & Focus-Aware Proactivity:** Scheduled/contextual future triggers in Mind v2, inner-thought timing gates, and non-intrusive activity awareness (typing, active mic/call, fullscreen focus) so Amadeus reaches out naturally without interrupting.
+- **Amadeus on Your Phone (Phase 1 — Zero-Server):** Responsive mobile `VN Call` web client with 1-click QR pairing over LAN / Tailscale HTTPS (`Bearer` session auth), plus allowlist-gated **Telegram** (text + voice notes + call deep-link) and generic **`ntfy`/Webhook** channel bridges sharing the same `amadeus.db` mind.
+- **Zero-Friction Adoption & Diagnostics:** Local opt-in memory importer (ChatGPT / Claude / SillyTavern exports → `amadeus.db` with human review), 1-click redacted diagnostic bundle in System Doctor, and stateless MCP (`2026-07-28`) updates.
 
-### v1.0.0 — Stable Release
-- Reliability, long-horizon evaluation, privacy, and licensing audit across supported hardware setups.
-- Polished documentation and release packaging.
+### v1.0.0 — Stable Windows x64 Release
+- **Living 3D VRM Graduation (WIP → Stable):** Natural, proportion-aware 3D body motion at `0 GB` extra neural VRAM (auto-rig proportion calibration with analytical torso anti-clipping, 2-bone arm IK with clavicle coupling, prosody-driven beat gestures + macro-stance shifts with second-order dynamics, and masked `.vrma` layering) alongside lighting/shader polish and ARKit-52 calibration across VRM 0.0 and 1.0.
+- **Long-Horizon Reliability & Verification:** Full automated hardware/latency/memory evaluation gates across CPU-only (`0 GB` VRAM), local NVIDIA GPUs, and remote Colab workers.
+- **Privacy, OSI Licensing & Packaging Polish:** Complete security/privacy audit, clean `winget` / NSIS installer polish, and finalized 4-language (`en`, `pt`, `ja`, `zh-CN`) documentation.
 
 ### Post-v1.0
-- Linux and macOS desktop builds, optional WebGPU rendering, and remote/high-VRAM multimodal connectors.
+- **Cross-Platform Desktop:** Native Linux (AppImage / `.deb`) and macOS (Apple Silicon) desktop builds with native screen/window/audio adapters.
+- **Pocket Companion (Phase 2 & 3):** Installable mobile PWA with Wake Lock, optional Always-On CPU Home Hub guide (Docker), and a thin Android companion wrapper (UnifiedPush/`ntfy` + native incoming-call screen via APK/F-Droid).
+- **Frontier Visuals & Extensibility:** Optional WebGPU rendering, optional GPU-worker streaming neural co-speech body motion routed through our anti-clipping/IK guardrails, community-maintained channel bridge templates, and high-VRAM / remote multimodal connectors.
