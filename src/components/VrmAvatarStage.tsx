@@ -19,9 +19,15 @@ import {
   buildAutoRigMetricsFromProfile,
   type VrmAutoRigMetrics,
 } from '../services/avatar/vrmAutoRigMetrics';
-import { PROCEDURAL_VRM_BONE_NAMES } from '../services/avatar/vrmBodyStances';
+import {
+  BODY_STANCE_IDS,
+  PROCEDURAL_VRM_BONE_NAMES,
+  type BodyStanceId,
+} from '../services/avatar/vrmBodyStances';
+import type { ArmSide } from '../services/avatar/vrmArmIk';
 import {
   VrmLivingBodyEngine,
+  type BeatGestureArchetype,
   type LivingBodyStepInput,
   type NeuralBodyOverlayInput,
 } from '../services/avatar/vrmLivingBodyEngine';
@@ -55,7 +61,7 @@ import {
   type VrmaClipDescriptor,
   type VrmaOneShotEventDetail,
 } from '../services/avatar/vrmaStateMachine';
-import { clamp01, clampRange } from '../services/avatar/types';
+import { clamp01, clampRange, type AvatarActivityState } from '../services/avatar/types';
 import {
   classifyVrmTouchZone,
   computeVrmCameraFraming,
@@ -220,6 +226,11 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   } | null>(null);
   const [vrmaLoopMode, setVrmaLoopMode] = useState<VrmaLoopMode>('once');
   const [vrmaReplayNonce, setVrmaReplayNonce] = useState(0);
+  const [devDebugStateText, setDevDebugStateText] = useState<string>('');
+  const devDebugEnabled =
+    import.meta.env.DEV &&
+    typeof window !== 'undefined' &&
+    window.location.search.includes('vrm_debug=1');
 
   const [uncontrolledCameraMode, setUncontrolledCameraMode] = useState<CameraMode>(() => {
     try {
@@ -337,6 +348,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const lookAtTargetRef = useRef<THREE.Object3D | null>(null);
+  const debugCameraYawRadRef = useRef<number>(0);
+  const debugActivityStateRef = useRef<AvatarActivityState | null>(null);
 
   // Trigger brief Amadeus holographic micro-glitch burst on memoryPulse or barge-in
   useEffect(() => {
@@ -482,6 +495,76 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       window.removeEventListener(VRMA_ONESHOT_EVENT, onOneShot);
     };
   }, []);
+
+  // Dev-only visual calibration hook for inspecting all 8 stances, beats, and 3/4 camera views
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const debugApi = {
+      listStances: () => BODY_STANCE_IDS,
+      setStance: (stanceId: BodyStanceId | null, opts?: { mirrored?: boolean; snap?: boolean }) => {
+        livingBodyEngineRef.current?.setDebugStance(
+          stanceId,
+          opts,
+          autoRigMetricsRef.current ?? DEFAULT_AUTO_RIG_METRICS,
+          metaVersionRef.current,
+        );
+        debugActivityStateRef.current =
+          stanceId === 'thinking_chin'
+            ? 'thinking'
+            : stanceId === 'energetic_open'
+              ? 'speaking'
+              : stanceId
+                ? 'idle'
+                : null;
+      },
+      triggerBeat: (archetype?: BeatGestureArchetype, side?: ArmSide) => {
+        debugActivityStateRef.current = 'speaking';
+        livingBodyEngineRef.current?.triggerDebugBeat(archetype, side);
+      },
+      setCameraMode: (mode: CameraMode) => {
+        if (onChangeCameraMode) {
+          onChangeCameraMode(mode);
+        } else {
+          setUncontrolledCameraMode(mode);
+        }
+        cameraSnapPendingRef.current = true;
+      },
+      setCameraYawDeg: (deg: number) => {
+        debugCameraYawRadRef.current = clampRange(deg, -75, 75) * (Math.PI / 180);
+        cameraSnapPendingRef.current = true;
+      },
+      clear: () => {
+        debugActivityStateRef.current = null;
+        debugCameraYawRadRef.current = 0;
+        cameraSnapPendingRef.current = true;
+        livingBodyEngineRef.current?.setDebugStance(null);
+      },
+      getState: () => {
+        const frame = livingBodyEngineRef.current?.getLastFrame();
+        return {
+          metaVersion: metaVersionRef.current,
+          hasVrm: Boolean(vrmRef.current),
+          activeStanceId: frame?.activeStanceId ?? null,
+          stanceMirrored: frame?.stanceMirrored ?? false,
+          beatActive: frame?.beatActive ?? false,
+          metrics: autoRigMetricsRef.current,
+          leftWristPos: frame?.stance.leftWristPos ?? null,
+          rightWristPos: frame?.stance.rightWristPos ?? null,
+          leftElbowPos: frame?.stance.leftElbowPos ?? null,
+          rightElbowPos: frame?.stance.rightElbowPos ?? null,
+          leftWristEuler: frame?.stance.leftWristEuler ?? null,
+          rightWristEuler: frame?.stance.rightWristEuler ?? null,
+        };
+      },
+    };
+    const win = window as unknown as Record<string, unknown>;
+    win.__AMADEUS_VRM_DEBUG__ = debugApi;
+    return () => {
+      if (win.__AMADEUS_VRM_DEBUG__ === debugApi) {
+        delete win.__AMADEUS_VRM_DEBUG__;
+      }
+    };
+  }, [onChangeCameraMode]);
 
   const activeModelUrl = vrmStatus?.active_model_url
     ? `${BACKEND_URL}${vrmStatus.active_model_url}`
@@ -816,7 +899,16 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       const props = latestPropsRef.current;
       const isPointerActive = nowMs < pointerRef.current.activeUntilMs;
       const isGlitchingNow = nowMs < glitchUntilMsRef.current;
-      if (props.isSpeaking || props.isListening || props.isProcessing || isPointerActive || isGlitchingNow) {
+      const hasDebugOverride =
+        import.meta.env.DEV && Boolean(livingBodyEngineRef.current?.hasDebugOverride());
+      if (
+        props.isSpeaking ||
+        props.isListening ||
+        props.isProcessing ||
+        isPointerActive ||
+        isGlitchingNow ||
+        hasDebugOverride
+      ) {
         lastActivityMs = nowMs;
       }
 
@@ -969,7 +1061,10 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
         livingInputScratch.metrics = rigMetrics;
         livingInputScratch.metaVersion = metaVer;
-        livingInputScratch.activityState = behaviorFrame.state;
+        livingInputScratch.activityState =
+          import.meta.env.DEV && debugActivityStateRef.current
+            ? debugActivityStateRef.current
+            : behaviorFrame.state;
         livingInputScratch.pose = props.pose;
         livingInputScratch.affect = props.affectState;
         livingInputScratch.breathSignal = behaviorFrame.posture.breath;
@@ -1144,11 +1239,20 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           landmarksRef.current,
           props.isFloating,
         );
-        desiredCamPos.set(
-          0,
-          camPose.cameraY + pointerRef.current.y * 0.015,
-          camPose.distance,
-        );
+        const dbgYaw = import.meta.env.DEV ? debugCameraYawRadRef.current : 0;
+        if (dbgYaw !== 0) {
+          desiredCamPos.set(
+            Math.sin(dbgYaw) * camPose.distance,
+            camPose.cameraY + pointerRef.current.y * 0.015,
+            Math.cos(dbgYaw) * camPose.distance,
+          );
+        } else {
+          desiredCamPos.set(
+            0,
+            camPose.cameraY + pointerRef.current.y * 0.015,
+            camPose.distance,
+          );
+        }
         if (cameraSnapPendingRef.current) {
           camera.position.copy(desiredCamPos);
           camTarget.set(0, camPose.targetY, 0);
@@ -1653,6 +1757,102 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       )}
       {scanlines && <div className="absolute inset-0 crt-scanlines pointer-events-none z-20" />}
       <div className="absolute inset-0 pointer-events-none z-20 shadow-[inset_0_0_85px_rgba(0,0,0,0.88)]" />
+      {devDebugEnabled && (
+        <div
+          onClick={(ev) => ev.stopPropagation()}
+          className="absolute bottom-1.5 inset-x-1.5 z-40 p-1 bg-black/85 border border-orange-500/60 text-[8px] font-mono text-amber-100 space-y-1 max-h-36 overflow-auto"
+        >
+          <div className="flex flex-wrap gap-1">
+            {BODY_STANCE_IDS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                data-vrm-stance={id}
+                onClick={() => {
+                  const dbg = (window as unknown as Record<string, any>).__AMADEUS_VRM_DEBUG__;
+                  dbg?.setStance(id);
+                  setDevDebugStateText(JSON.stringify(dbg?.getState?.() ?? {}));
+                }}
+                className="px-1 py-0.5 bg-zinc-900 border border-amber-700/60 hover:bg-orange-600/40"
+              >
+                {id.replace(/_/g, ' ')}
+              </button>
+            ))}
+            <button
+              type="button"
+              data-vrm-action="beat_open"
+              onClick={() => {
+                const dbg = (window as unknown as Record<string, any>).__AMADEUS_VRM_DEBUG__;
+                dbg?.setStance('energetic_open');
+                dbg?.triggerBeat('open_present', 'right');
+                setDevDebugStateText(JSON.stringify(dbg?.getState?.() ?? {}));
+              }}
+              className="px-1 py-0.5 bg-orange-950 border border-orange-400"
+            >
+              beat:open
+            </button>
+            <button
+              type="button"
+              data-vrm-action="beat_pinch"
+              onClick={() => {
+                const dbg = (window as unknown as Record<string, any>).__AMADEUS_VRM_DEBUG__;
+                dbg?.setStance('energetic_open');
+                dbg?.triggerBeat('pinch_point', 'right');
+                setDevDebugStateText(JSON.stringify(dbg?.getState?.() ?? {}));
+              }}
+              className="px-1 py-0.5 bg-orange-950 border border-orange-400"
+            >
+              beat:pinch
+            </button>
+            {[0, 32, -30].map((yaw) => (
+              <button
+                key={yaw}
+                type="button"
+                data-vrm-yaw={String(yaw)}
+                onClick={() => {
+                  const dbg = (window as unknown as Record<string, any>).__AMADEUS_VRM_DEBUG__;
+                  dbg?.setCameraYawDeg(yaw);
+                  setDevDebugStateText(JSON.stringify(dbg?.getState?.() ?? {}));
+                }}
+                className="px-1 py-0.5 bg-zinc-800 border border-cyan-500/60"
+              >
+                yaw:{yaw}
+              </button>
+            ))}
+            {(['full', 'medium'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-vrm-cam={mode}
+                onClick={() => {
+                  const dbg = (window as unknown as Record<string, any>).__AMADEUS_VRM_DEBUG__;
+                  dbg?.setCameraMode(mode);
+                  setDevDebugStateText(JSON.stringify(dbg?.getState?.() ?? {}));
+                }}
+                className="px-1 py-0.5 bg-zinc-800 border border-emerald-500/60"
+              >
+                cam:{mode}
+              </button>
+            ))}
+            <button
+              type="button"
+              data-vrm-action="refresh"
+              onClick={() => {
+                const dbg = (window as unknown as Record<string, any>).__AMADEUS_VRM_DEBUG__;
+                setDevDebugStateText(JSON.stringify(dbg?.getState?.() ?? {}));
+              }}
+              className="px-1 py-0.5 bg-zinc-800 border border-zinc-500"
+            >
+              state
+            </button>
+          </div>
+          {devDebugStateText && (
+            <pre data-vrm-debug-state className="text-[7px] text-emerald-300 whitespace-pre-wrap break-all leading-tight">
+              {devDebugStateText}
+            </pre>
+          )}
+        </div>
+      )}
     </div>
   );
 });

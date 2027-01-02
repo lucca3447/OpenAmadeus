@@ -402,29 +402,31 @@ function fillRelaxedLeftSpec(spec: StanceTargetSpec, metrics: VrmAutoRigMetrics,
   const clr = metrics.defaultClearance;
 
   spec.stanceId = 'relaxed_left_weight';
-  setEuler3(spec.hipsEuler, 0, 0.028, -0.022);
-  setEuler3(spec.spineEuler, 0.016 + breath * 0.012, 0, 0.028);
-  setEuler3(spec.chestEuler, 0.010 + breath * 0.010, -0.036, -0.014);
+  setEuler3(spec.hipsEuler, 0, 0.042, -0.044);
+  setEuler3(spec.spineEuler, 0.018 + breath * 0.012, 0, 0.048);
+  setEuler3(spec.chestEuler, 0.010 + breath * 0.010, -0.052, -0.022);
+  // Keep relaxed hands tucked close to hip/coat silhouette (avoid wide A-pose flare).
+  const sideX = Math.max(rx * 1.03, sw * 0.72);
   setVec3(
     spec.leftHandTarget,
-    Math.max(rx + clr + 0.055, sw * 0.56),
-    hipY - th * 0.05 + breath * 0.008,
-    frontZ * 0.45 + 0.04,
+    sideX + 0.010,
+    hipY - th * 0.08 + breath * 0.008,
+    frontZ * 0.28 + 0.022,
   );
   setVec3(
     spec.rightHandTarget,
-    -Math.max(rx + clr + 0.045, sw * 0.52),
-    hipY - th * 0.02 + breath * 0.006,
-    frontZ * 0.55 + 0.055,
+    -sideX,
+    hipY - th * 0.04 + breath * 0.006,
+    frontZ * 0.42 + 0.036,
   );
-  setVec3(spec.leftPoleDir, 0.72, -0.45, -0.52);
-  setVec3(spec.rightPoleDir, -0.68, -0.46, -0.56);
-  setEuler3(spec.leftWristEuler, 0.22, -0.06, -0.06);
-  setEuler3(spec.rightWristEuler, 0.20, 0.06, 0.06);
+  setVec3(spec.leftPoleDir, 0.32, -0.88, -0.34);
+  setVec3(spec.rightPoleDir, -0.32, -0.88, -0.34);
+  setEuler3(spec.leftWristEuler, 0.22, -0.06, -0.08);
+  setEuler3(spec.rightWristEuler, 0.20, 0.06, 0.08);
   spec.leftHandShape = 'rest';
   spec.rightHandShape = 'rest';
   spec.clearance = clr;
-  spec.clavicleCoupling = 0.24;
+  spec.clavicleCoupling = 0.20;
 }
 
 /** Builds relative AutoRigMetrics-driven hand targets, poles, wrists, and torso orientation (zero-GC with `out`). */
@@ -443,7 +445,6 @@ export function buildStanceTargetSpec(
   const hipY = metrics.hipsPos.y;
   const chestY = metrics.chestPos.y;
   const neckY = metrics.neckPos.y;
-  const headY = metrics.headPos.y;
   const th = metrics.torsoHeight;
   const clr = metrics.defaultClearance;
 
@@ -462,142 +463,151 @@ export function buildStanceTargetSpec(
 
     case 'hand_on_hip':
       spec.stanceId = 'hand_on_hip';
-      setEuler3(spec.hipsEuler, 0, -0.030, 0.025);
-      setEuler3(spec.spineEuler, 0.014 + b * 0.010, 0, -0.028);
-      setEuler3(spec.chestEuler, 0.012 + b * 0.010, 0.032, 0.014);
+      setEuler3(spec.hipsEuler, 0, -0.038, 0.036);
+      setEuler3(spec.spineEuler, 0.014 + b * 0.010, 0, -0.038);
+      setEuler3(spec.chestEuler, 0.012 + b * 0.010, 0.040, 0.018);
       setVec3(
         spec.leftHandTarget,
-        Math.max(rx + clr + 0.055, sw * 0.56),
-        hipY - th * 0.04 + b * 0.006,
-        frontZ * 0.45 + 0.04,
+        Math.max(rx * 1.03, sw * 0.72) + 0.008,
+        hipY - th * 0.06 + b * 0.006,
+        frontZ * 0.28 + 0.022,
       );
       setVec3(
         spec.rightHandTarget,
-        -(rx + clr + 0.035),
-        hipY + th * 0.16,
-        metrics.torsoCapsule.centerZ + 0.025,
+        -(rx + clr * 0.65),
+        hipY + th * 0.14,
+        metrics.torsoCapsule.centerZ + 0.022,
       );
-      setVec3(spec.leftPoleDir, 0.72, -0.45, -0.52);
-      setVec3(spec.rightPoleDir, -0.92, -0.18, -0.35);
-      setEuler3(spec.leftWristEuler, 0.22, -0.06, -0.06);
-      setEuler3(spec.rightWristEuler, 0.18, 0.16, 0.26);
+      setVec3(spec.leftPoleDir, 0.32, -0.88, -0.34);
+      setVec3(spec.rightPoleDir, -0.78, -0.42, -0.46);
+      setEuler3(spec.leftWristEuler, 0.22, -0.06, -0.08);
+      setEuler3(spec.rightWristEuler, 0.22, 0.18, 0.32);
       spec.leftHandShape = 'rest';
       spec.rightHandShape = 'semi_closed';
       spec.clearance = clr;
-      spec.clavicleCoupling = 0.26;
+      spec.clavicleCoupling = 0.24;
       break;
 
     case 'hands_clasped_front':
       spec.stanceId = 'hands_clasped_front';
-      setEuler3(spec.hipsEuler, 0, 0.010, 0);
-      setEuler3(spec.spineEuler, 0.022 + b * 0.010, 0, 0);
-      setEuler3(spec.chestEuler, 0.014 + b * 0.010, 0, 0);
-      setVec3(spec.leftHandTarget, 0.045, hipY + th * 0.18 + b * 0.006, frontZ + clr + 0.06);
-      setVec3(spec.rightHandTarget, -0.045, hipY + th * 0.20 + b * 0.006, frontZ + clr + 0.075);
-      setVec3(spec.leftPoleDir, 0.80, -0.38, -0.46);
-      setVec3(spec.rightPoleDir, -0.80, -0.38, -0.46);
-      setEuler3(spec.leftWristEuler, 0.24, -0.12, -0.14);
-      setEuler3(spec.rightWristEuler, 0.24, 0.12, 0.14);
-      spec.leftHandShape = 'relaxed_open';
+      setEuler3(spec.hipsEuler, 0, 0.014, -0.012);
+      setEuler3(spec.spineEuler, 0.022 + b * 0.010, 0, 0.012);
+      setEuler3(spec.chestEuler, 0.014 + b * 0.010, -0.014, -0.006);
+      setVec3(spec.leftHandTarget, 0.028, hipY + th * 0.16 + b * 0.006, frontZ + clr + 0.038);
+      setVec3(spec.rightHandTarget, -0.028, hipY + th * 0.18 + b * 0.006, frontZ + clr + 0.052);
+      setVec3(spec.leftPoleDir, 0.40, -0.84, -0.36);
+      setVec3(spec.rightPoleDir, -0.40, -0.84, -0.36);
+      setEuler3(spec.leftWristEuler, 0.26, -0.14, -0.22);
+      setEuler3(spec.rightWristEuler, 0.26, 0.14, 0.22);
+      spec.leftHandShape = 'semi_closed';
       spec.rightHandShape = 'semi_closed';
       spec.clearance = clr;
-      spec.clavicleCoupling = 0.25;
+      spec.clavicleCoupling = 0.22;
       break;
 
     case 'attentive_lean':
       spec.stanceId = 'attentive_lean';
-      setEuler3(spec.hipsEuler, 0.020, 0.012, -0.008);
-      setEuler3(spec.spineEuler, 0.055 + b * 0.012, 0, 0.010);
-      setEuler3(spec.chestEuler, 0.032 + b * 0.010, -0.016, -0.006);
+      setEuler3(spec.hipsEuler, 0.022, 0.016, -0.012);
+      setEuler3(spec.spineEuler, 0.062 + b * 0.012, 0, 0.014);
+      setEuler3(spec.chestEuler, 0.036 + b * 0.010, -0.020, -0.008);
+      // Warm attentive listening silhouette: hands gently angled inward at waist (distinct from energetic_open).
       setVec3(
         spec.leftHandTarget,
-        Math.max(rx + clr + 0.05, sw * 0.56),
-        hipY + th * 0.28 + b * 0.008,
-        frontZ + clr + 0.095,
+        Math.max(rx * 0.62, sw * 0.46),
+        hipY + th * 0.19 + b * 0.008,
+        frontZ + clr + 0.048,
       );
       setVec3(
         spec.rightHandTarget,
-        -Math.max(rx + clr + 0.05, sw * 0.56),
-        hipY + th * 0.31 + b * 0.008,
-        frontZ + clr + 0.105,
+        -Math.max(rx * 0.56, sw * 0.42),
+        hipY + th * 0.23 + b * 0.008,
+        frontZ + clr + 0.058,
       );
-      setVec3(spec.leftPoleDir, 0.72, -0.44, -0.54);
-      setVec3(spec.rightPoleDir, -0.72, -0.44, -0.54);
-      setEuler3(spec.leftWristEuler, 0.16, -0.08, -0.08);
-      setEuler3(spec.rightWristEuler, 0.16, 0.08, 0.08);
+      setVec3(spec.leftPoleDir, 0.38, -0.86, -0.34);
+      setVec3(spec.rightPoleDir, -0.38, -0.86, -0.34);
+      setEuler3(spec.leftWristEuler, 0.34, -0.10, -0.10);
+      setEuler3(spec.rightWristEuler, 0.34, 0.10, 0.10);
       spec.leftHandShape = 'relaxed_open';
-      spec.rightHandShape = 'explanatory';
+      spec.rightHandShape = 'relaxed_open';
       spec.clearance = clr;
-      spec.clavicleCoupling = 0.25;
+      spec.clavicleCoupling = 0.22;
       break;
 
     case 'thinking_chin': {
       const headFrontZ = metrics.headCapsule.centerZ + metrics.headCapsule.radiusZ;
       spec.stanceId = 'thinking_chin';
-      setEuler3(spec.hipsEuler, 0, -0.024, 0.018);
-      setEuler3(spec.spineEuler, 0.028 + b * 0.010, 0, -0.022);
-      setEuler3(spec.chestEuler, 0.018 + b * 0.010, 0.036, 0.012);
-      setVec3(spec.leftHandTarget, -(rx * 0.28), chestY - th * 0.06, frontZ + clr + 0.085);
+      setEuler3(spec.hipsEuler, 0, -0.028, 0.022);
+      setEuler3(spec.spineEuler, 0.030 + b * 0.010, 0, -0.026);
+      setEuler3(spec.chestEuler, 0.020 + b * 0.010, 0.040, 0.014);
+      // Left hand supports raised right elbow; right hand tucks softly right under jaw (palm up/in).
+      setVec3(
+        spec.leftHandTarget,
+        -(sw * 0.42),
+        chestY + th * 0.05,
+        frontZ + clr + 0.036,
+      );
       setVec3(
         spec.rightHandTarget,
-        -Math.max(0.055, sw * 0.16),
-        Math.max(neckY + 0.045, headY - 0.075),
-        Math.max(frontZ + clr + 0.06, headFrontZ + clr + 0.025),
+        -0.020,
+        neckY - 0.006,
+        Math.max(frontZ + clr * 0.4, headFrontZ - 0.012),
       );
-      setVec3(spec.leftPoleDir, 0.80, -0.32, -0.50);
-      setVec3(spec.rightPoleDir, -0.66, -0.22, 0.72);
-      setEuler3(spec.leftWristEuler, 0.20, -0.10, -0.10);
-      setEuler3(spec.rightWristEuler, -0.18, 0.14, 0.20);
+      setVec3(spec.leftPoleDir, 0.40, -0.84, -0.36);
+      setVec3(spec.rightPoleDir, -0.26, -0.90, 0.34);
+      setEuler3(spec.leftWristEuler, 0.22, -0.10, -0.14);
+      setEuler3(spec.rightWristEuler, 0.48, 0.12, 0.28);
       spec.leftHandShape = 'relaxed_open';
-      spec.rightHandShape = 'pinch_emphasis';
+      spec.rightHandShape = 'fist_soft';
       spec.clearance = clr;
-      spec.clavicleCoupling = 0.27;
+      spec.clavicleCoupling = 0.25;
       break;
     }
 
     case 'crossed_arms':
       spec.stanceId = 'crossed_arms';
-      setEuler3(spec.hipsEuler, 0, 0.018, -0.012);
-      setEuler3(spec.spineEuler, 0.020 + b * 0.010, 0, 0.016);
-      setEuler3(spec.chestEuler, 0.010 + b * 0.010, -0.022, -0.008);
-      setVec3(spec.leftHandTarget, -(rx * 0.56), chestY - th * 0.03 + b * 0.008, frontZ + clr + 0.095);
-      setVec3(spec.rightHandTarget, rx * 0.56, chestY - th * 0.07 + b * 0.008, frontZ + clr + 0.135);
-      setVec3(spec.leftPoleDir, 0.82, -0.22, 0.53);
-      setVec3(spec.rightPoleDir, -0.82, -0.22, 0.53);
-      setEuler3(spec.leftWristEuler, 0.16, -0.10, -0.12);
-      setEuler3(spec.rightWristEuler, 0.16, 0.10, 0.12);
-      spec.leftHandShape = 'semi_closed';
-      spec.rightHandShape = 'semi_closed';
-      spec.clearance = clr + 0.008;
-      spec.clavicleCoupling = 0.26;
+      setEuler3(spec.hipsEuler, 0, 0.024, -0.018);
+      setEuler3(spec.spineEuler, 0.022 + b * 0.010, 0, 0.022);
+      setEuler3(spec.chestEuler, 0.012 + b * 0.010, -0.028, -0.010);
+      // Horizontal stacked forearms across lower sternum with tucked soft-fist hands (no wide "X").
+      setVec3(spec.leftHandTarget, -(rx * 0.42), chestY - th * 0.01 + b * 0.006, frontZ + clr + 0.048);
+      setVec3(spec.rightHandTarget, rx * 0.42, chestY + th * 0.04 + b * 0.006, frontZ + clr + 0.088);
+      setVec3(spec.leftPoleDir, 0.46, -0.84, -0.28);
+      setVec3(spec.rightPoleDir, -0.46, -0.84, -0.28);
+      setEuler3(spec.leftWristEuler, 0.28, -0.18, -0.46);
+      setEuler3(spec.rightWristEuler, 0.28, 0.18, 0.46);
+      spec.leftHandShape = 'fist_soft';
+      spec.rightHandShape = 'fist_soft';
+      spec.clearance = clr + 0.006;
+      spec.clavicleCoupling = 0.24;
       break;
 
     case 'energetic_open': {
       const gesture = Math.sin(timeSec * 2.6) * amp;
       spec.stanceId = 'energetic_open';
-      setEuler3(spec.hipsEuler, 0, gesture * 0.020, -0.010);
-      setEuler3(spec.spineEuler, 0.024 + amp * 0.020 + b * 0.012, 0, 0.012);
-      setEuler3(spec.chestEuler, 0.014 + b * 0.010, gesture * 0.032, -0.008);
+      setEuler3(spec.hipsEuler, 0, gesture * 0.020, -0.012);
+      setEuler3(spec.spineEuler, 0.028 + amp * 0.020 + b * 0.012, 0, 0.014);
+      setEuler3(spec.chestEuler, 0.016 + b * 0.010, gesture * 0.032, -0.008);
+      // Asymmetric open presenting pose (palms rotated open/up, never double thumbs-up or T-pose).
       setVec3(
         spec.leftHandTarget,
-        Math.max(rx + clr + 0.10, sw * 0.72),
-        chestY + th * 0.02 + gesture * 0.045,
-        frontZ + clr + 0.13 + amp * 0.04,
+        Math.max(rx * 0.96, sw * 0.78),
+        chestY - th * 0.08 + gesture * 0.024,
+        frontZ + clr + 0.072 + amp * 0.020,
       );
       setVec3(
         spec.rightHandTarget,
-        -Math.max(rx + clr + 0.11, sw * 0.74),
-        chestY + th * 0.06 - gesture * 0.045,
-        frontZ + clr + 0.145 + amp * 0.05,
+        -Math.max(rx * 1.18, sw * 0.96),
+        chestY + th * 0.05 - gesture * 0.028,
+        frontZ + clr + 0.092 + amp * 0.025,
       );
-      setVec3(spec.leftPoleDir, 0.74, -0.44, -0.50);
-      setVec3(spec.rightPoleDir, -0.74, -0.44, -0.50);
-      setEuler3(spec.leftWristEuler, -0.12, -0.08, -0.08);
-      setEuler3(spec.rightWristEuler, -0.16, 0.08, 0.10);
-      spec.leftHandShape = 'explanatory';
+      setVec3(spec.leftPoleDir, 0.38, -0.86, -0.34);
+      setVec3(spec.rightPoleDir, -0.40, -0.86, -0.32);
+      setEuler3(spec.leftWristEuler, -0.42, -0.10, -0.06);
+      setEuler3(spec.rightWristEuler, -0.62, 0.14, 0.08);
+      spec.leftHandShape = 'relaxed_open';
       spec.rightHandShape = amp > 0.35 ? 'soft_point' : 'explanatory';
       spec.clearance = clr;
-      spec.clavicleCoupling = 0.28;
+      spec.clavicleCoupling = 0.24;
       break;
     }
   }
@@ -654,9 +664,10 @@ function solveArmWithElbowGuard(
     if (isOutsideBodyCapsules(ikOut.elbowPos, metrics, elbowClearance, 1e-4)) {
       break;
     }
+    // Bias elbows outward and slightly down/back so they never hike up into the armpits.
     _armIkPoleScratch.x += s * 0.45;
-    _armIkPoleScratch.y += 0.12;
-    _armIkPoleScratch.z += 0.40;
+    _armIkPoleScratch.y -= 0.08;
+    _armIkPoleScratch.z -= 0.12;
     if (attempt >= 1) {
       handTarget.x += s * 0.018;
       handTarget.z += 0.025;

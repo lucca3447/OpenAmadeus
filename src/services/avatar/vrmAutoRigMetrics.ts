@@ -172,9 +172,9 @@ export function buildAutoRigMetricsFromProfile(input: AutoRigProfileInput = {}):
   };
 
   const defaultClearance = clampRange(
-    Math.max(0.02, (chestHalfWidth - shoulderWidth * 0.38) * 0.25 + 0.02),
-    0.02,
-    0.045,
+    Math.max(0.015, (chestHalfWidth - shoulderWidth * 0.38) * 0.18 + 0.015),
+    0.015,
+    0.028,
   );
 
   return {

@@ -253,6 +253,11 @@ export class VrmLivingBodyEngine {
   private thinkingSign = 1;
   private wasThinking = false;
 
+  // Dev-only visual calibration override state (never active unless debug methods are called)
+  private debugStanceId: BodyStanceId | null = null;
+  private debugMirrored: boolean | null = null;
+  private debugHoldBeat = false;
+
   // Staggered hierarchical SecondOrderDynamics chain
   private readonly headDyn = new SecondOrderVec3(
     LIVING_BODY_DYNAMICS_PRESETS.head.f,
@@ -428,6 +433,9 @@ export class VrmLivingBodyEngine {
     this.nextListenNodSec = 4.5;
     this.thinkingSign = 1;
     this.wasThinking = false;
+    this.debugStanceId = null;
+    this.debugMirrored = null;
+    this.debugHoldBeat = false;
     this.headDyn.reset();
     this.neckDyn.reset();
     this.hipsDyn.reset();
@@ -529,6 +537,83 @@ export class VrmLivingBodyEngine {
     return this.output;
   }
 
+  /** Forces a macro-stance (or clears override with `null`) for dev visual calibration. */
+  setDebugStance(
+    stanceId: BodyStanceId | null,
+    options?: { mirrored?: boolean; snap?: boolean },
+    metrics?: VrmAutoRigMetrics,
+    metaVersion?: VrmMetaSpecVersion | string | null,
+  ): void {
+    this.debugHoldBeat = false;
+    if (stanceId === null) {
+      this.debugStanceId = null;
+      this.debugMirrored = null;
+      return;
+    }
+    this.debugStanceId = stanceId;
+    this.debugMirrored = Boolean(options?.mirrored);
+    this.activeStanceId = stanceId;
+    this.activeMirrored = this.debugMirrored;
+    this.beatActive = false;
+    this.beatArchetype = null;
+    if (options?.snap !== false && metrics) {
+      this.specOpts.mirrored = this.activeMirrored;
+      this.specOpts.breathSignal = 0;
+      this.specOpts.voiceAmp = 0;
+      this.specOpts.timeSec = this.timeSec;
+      const spec = buildStanceTargetSpec(stanceId, metrics, this.specOpts, this.rawSpec);
+      this.hipsDyn.reset(spec.hipsEuler);
+      this.spineDyn.reset(spec.spineEuler);
+      this.chestDyn.reset(spec.chestEuler);
+      this.leftHandDyn.reset(spec.leftHandTarget);
+      this.rightHandDyn.reset(spec.rightHandTarget);
+      this.leftPoleDyn.reset(spec.leftPoleDir);
+      this.rightPoleDyn.reset(spec.rightPoleDir);
+      this.leftWristDyn.reset(spec.leftWristEuler);
+      this.rightWristDyn.reset(spec.rightWristEuler);
+      this.clavicleCouplingDyn.reset(spec.clavicleCoupling);
+      copyEuler(this.smoothedSpec.hipsEuler, spec.hipsEuler);
+      copyEuler(this.smoothedSpec.spineEuler, spec.spineEuler);
+      copyEuler(this.smoothedSpec.chestEuler, spec.chestEuler);
+      copyVec3(this.smoothedSpec.leftHandTarget, spec.leftHandTarget);
+      copyVec3(this.smoothedSpec.rightHandTarget, spec.rightHandTarget);
+      copyVec3(this.smoothedSpec.leftPoleDir, spec.leftPoleDir);
+      copyVec3(this.smoothedSpec.rightPoleDir, spec.rightPoleDir);
+      copyEuler(this.smoothedSpec.leftWristEuler, spec.leftWristEuler);
+      copyEuler(this.smoothedSpec.rightWristEuler, spec.rightWristEuler);
+      this.smoothedSpec.stanceId = spec.stanceId;
+      this.smoothedSpec.leftHandShape = spec.leftHandShape;
+      this.smoothedSpec.rightHandShape = spec.rightHandShape;
+      this.smoothedSpec.clearance = spec.clearance;
+      this.smoothedSpec.clavicleCoupling = spec.clavicleCoupling;
+      this.evalOpts.metaVersion = metaVersion ?? '1';
+      this.evalOpts.mirrored = this.activeMirrored;
+      evaluateBodyStanceFromSpec(this.smoothedSpec, metrics, this.evalOpts, this.output.stance);
+      this.output.activeStanceId = this.activeStanceId;
+      this.output.stanceMirrored = this.activeMirrored;
+      this.warmStarted = true;
+    }
+  }
+
+  /** Holds a speaking beat gesture at its apex for dev visual calibration. */
+  triggerDebugBeat(archetype: BeatGestureArchetype = 'open_present', dominantSide: ArmSide = 'right'): void {
+    this.beatActive = true;
+    this.beatElapsedSec = 0.28;
+    this.beatDurationSec = 0.9;
+    this.beatRelaxGain = 1;
+    this.beatArchetype = archetype;
+    this.beatDominantSide = dominantSide;
+    this.debugHoldBeat = true;
+  }
+
+  hasDebugOverride(): boolean {
+    return this.debugStanceId !== null || this.debugHoldBeat;
+  }
+
+  getLastFrame(): LivingBodyFrame {
+    return this.output;
+  }
+
   private triggerBeat(affect: BehaviorAffectSignal | null | undefined, amp: number): void {
     this.beatActive = true;
     this.beatElapsedSec = 0;
@@ -584,7 +669,12 @@ export class VrmLivingBodyEngine {
       this.lastBargeInNonce = input.bargeInNonce!;
     }
 
-    if (desired.key !== this.activePoolKey) {
+    if (this.debugStanceId !== null) {
+      this.activeStanceId = this.debugStanceId;
+      this.activeMirrored = this.debugMirrored ?? false;
+      this.pendingPoolKey = null;
+      this.pendingHoldSec = 0;
+    } else if (desired.key !== this.activePoolKey) {
       if (this.pendingPoolKey !== desired.key) {
         this.pendingPoolKey = desired.key;
         this.pendingHoldSec = dt;
@@ -663,7 +753,9 @@ export class VrmLivingBodyEngine {
     }
 
     let beatEnv = 0;
-    if (this.beatActive) {
+    if (this.debugHoldBeat && this.beatActive) {
+      beatEnv = 0.95 * ampScale;
+    } else if (this.beatActive) {
       this.beatElapsedSec += dt;
       const u = this.beatElapsedSec / Math.max(0.2, this.beatDurationSec);
       if (u >= 1.0) {
@@ -755,36 +847,37 @@ export class VrmLivingBodyEngine {
       const domWrist =
         this.beatDominantSide === 'left' ? baseSpec.leftWristEuler : baseSpec.rightWristEuler;
 
-      let dOut = 0.045;
-      let dUp = 0.075;
-      let dFwd = 0.065;
+      const th = metrics.torsoHeight;
+      let dOut = sw * 0.12;
+      let dUp = th * 0.11;
+      let dFwd = sw * 0.22;
       let domShape: HandShapeId = 'explanatory';
 
       switch (this.beatArchetype) {
         case 'open_present':
-          dOut = sw * 0.18;
-          dUp = 0.07;
-          dFwd = 0.075;
+          dOut = sw * 0.14;
+          dUp = th * 0.11;
+          dFwd = sw * 0.26;
           domShape = 'explanatory';
           domWrist.x -= 0.18 * beatEnv;
           break;
         case 'pinch_point':
-          dOut = sw * 0.08;
-          dUp = 0.105;
-          dFwd = 0.095;
+          dOut = sw * 0.04;
+          dUp = th * 0.15;
+          dFwd = sw * 0.28;
           domShape = 'pinch_emphasis';
           domWrist.z -= domSign * 0.12 * beatEnv;
           break;
         case 'soft_arc':
-          dOut = sw * 0.14;
-          dUp = 0.055;
-          dFwd = 0.065;
+          dOut = sw * 0.10;
+          dUp = th * 0.09;
+          dFwd = sw * 0.22;
           domShape = 'relaxed_open';
           break;
         case 'gentle_point_accent':
-          dOut = sw * 0.12;
-          dUp = 0.11;
-          dFwd = 0.105;
+          dOut = sw * 0.08;
+          dUp = th * 0.16;
+          dFwd = sw * 0.30;
           domShape = 'soft_point';
           domWrist.x -= 0.14 * beatEnv;
           break;
