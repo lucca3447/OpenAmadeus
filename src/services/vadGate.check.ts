@@ -1,6 +1,11 @@
 // Self-check: node --experimental-strip-types src/services/vadGate.check.ts
 import assert from 'node:assert/strict';
-import { getEffectiveMinSpeechMs, isVoiced, shouldCommitUtterance } from './vadGate.ts';
+import {
+  getEffectiveMinSpeechMs,
+  isVoiced,
+  normalizeMicRmsToVoiceAmp,
+  shouldCommitUtterance,
+} from './vadGate.ts';
 
 const base = { prob: null, rms: 0.02, rmsThreshold: 0.03, sensitivity: 1, speaking: false, active: false };
 
@@ -26,5 +31,13 @@ assert.equal(shouldCommitUtterance({ voicedDurationMs: 420, minSpeechMs: 350, sa
 assert.equal(getEffectiveMinSpeechMs(350, false), 120, 'normal mode caps effective min speech at 120ms for brief replies');
 assert.equal(getEffectiveMinSpeechMs(350, true), 350, 'speakerphone mode keeps full minSpeechMs');
 assert.equal(getEffectiveMinSpeechMs(100, false), 100, 'respects lower user minSpeechMs');
+
+// normalizeMicRmsToVoiceAmp: silence -> 0, speech -> (0, 1], agent speaking / NaN -> 0
+assert.equal(normalizeMicRmsToVoiceAmp(0.01, 0.012, 0.02, false), 0);
+assert.equal(normalizeMicRmsToVoiceAmp(0.08, 0.012, 0.02, true), 0, 'mute userVoiceAmp during TTS echo window');
+assert.equal(normalizeMicRmsToVoiceAmp(Number.NaN, 0.012, 0.02, false), 0);
+const midAmp = normalizeMicRmsToVoiceAmp(0.04, 0.012, 0.02, false);
+assert.ok(midAmp > 0.3 && midAmp < 1.0, `Expected normalized mid speech amp in (0.3, 1), got ${midAmp}`);
+assert.equal(normalizeMicRmsToVoiceAmp(0.5, 0.012, 0.02, false), 1);
 
 console.log('vadGate: all checks passed');

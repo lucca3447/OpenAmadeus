@@ -1,7 +1,12 @@
 import type { MicVAD } from '@ricky0123/vad-web';
 import { BackendService } from '../backendService';
 import { encodePcm16Wav, isLowConfidenceWhisperOutput, normalizeTranscriptLore } from '../speechDsp';
-import { getEffectiveMinSpeechMs, isVoiced, shouldCommitUtterance } from '../vadGate';
+import {
+  getEffectiveMinSpeechMs,
+  isVoiced,
+  normalizeMicRmsToVoiceAmp,
+  shouldCommitUtterance,
+} from '../vadGate';
 import type { SpeechAudioEngine } from './audioEngine';
 import { PcmCaptureBuffer, SMART_TURN_MIN_SAMPLES } from './pcmCaptureBuffer';
 import { DEFAULT_WAKE_WORD_PHRASES, matchWakeWord, parseWakeWordPhrases } from './wakeWord';
@@ -103,6 +108,7 @@ export class MicCaptureController {
   private listenEpoch = 0;
   private groqAbortCtrl: AbortController | null = null;
   private lastSttMs: number | null = null;
+  private latestUserVoiceAmp = 0;
 
   // Callbacks stored from initRecognition
   private onResultCb: SpeechCallback | null = null;
@@ -128,6 +134,10 @@ export class MicCaptureController {
     const val = this.lastSttMs;
     this.lastSttMs = null;
     return val;
+  }
+
+  getLatestUserVoiceAmp(): number {
+    return this.isListening ? this.latestUserVoiceAmp : 0;
   }
 
   setDuplexBridge(bridge: VoiceDuplexMicBridge | null): void {
@@ -938,6 +948,7 @@ export class MicCaptureController {
   }
 
   private stopVadLoop(): void {
+    this.latestUserVoiceAmp = 0;
     if (this.vadTimer !== null) {
       window.clearInterval(this.vadTimer);
       this.vadTimer = null;
@@ -999,6 +1010,7 @@ export class MicCaptureController {
       const sensScale = 1 / Math.max(0.5, Math.min(2.0, this.vadSensitivity || 1.0));
       const onsetThreshold = Math.max(0.012, (noiseFloor * 2.1 + 0.009) * sensScale);
       const sustainThreshold = Math.max(0.009, (noiseFloor * 1.6 + 0.006) * sensScale);
+      this.latestUserVoiceAmp = normalizeMicRmsToVoiceAmp(rms, noiseFloor, onsetThreshold, isSpeaking);
       const baseThreshold = this.hasVocalActivity ? sustainThreshold : onsetThreshold;
       // Higher threshold while Kurisu is speaking to prevent speaker echo false barge-ins
       const threshold = isSpeaking ? Math.max(onsetThreshold * 2.2, 0.065 * sensScale) : baseThreshold;
@@ -1350,6 +1362,7 @@ export class MicCaptureController {
     this.silero = null;
     this.sileroLoading = false;
     this.sileroProb = null;
+    this.latestUserVoiceAmp = 0;
     this.voicedDurationMs = 0;
     this.pcmBuffer.resetAll();
 

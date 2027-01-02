@@ -20,6 +20,7 @@ import { projectOutsideTorsoCapsule, type VrmAutoRigMetrics } from './vrmAutoRig
 import {
   buildStanceTargetSpec,
   createEvaluatedBodyStance,
+  createStanceTargetSpec,
   evaluateBodyStanceFromSpec,
   PROCEDURAL_VRM_BONE_NAMES,
   type BodyStanceId,
@@ -28,7 +29,7 @@ import {
   type StanceTargetSpec,
 } from './vrmBodyStances.ts';
 import {
-  toVrmBoneEuler,
+  getVrmAxisSign,
   type BoneEulerTuple,
   type ProceduralVrmBoneName,
   type VrmMetaSpecVersion,
@@ -146,53 +147,54 @@ function copyEuler(dst: BoneEulerTuple, src: BoneEulerTuple): void {
   dst.z = src.z;
 }
 
+interface PoolSelection {
+  readonly key: string;
+  readonly pool: readonly BodyStanceId[];
+  readonly urgent: boolean;
+}
+
+const POOL_CROSSED: PoolSelection = { key: 'pose_crossed', pool: ['crossed_arms'], urgent: true };
+const POOL_BARGE_IN: PoolSelection = { key: 'barge_in', pool: ['attentive_lean'], urgent: true };
+const POOL_THINKING: PoolSelection = { key: 'thinking', pool: ['thinking_chin', 'crossed_arms', 'hand_on_hip'], urgent: false };
+const POOL_LISTENING: PoolSelection = {
+  key: 'listening',
+  pool: ['attentive_lean', 'hands_clasped_front', 'relaxed_left_weight', 'relaxed_right_weight'],
+  urgent: false,
+};
+const POOL_SPEAKING: PoolSelection = {
+  key: 'speaking',
+  pool: ['energetic_open', 'attentive_lean', 'hands_clasped_front', 'relaxed_left_weight'],
+  urgent: false,
+};
+const POOL_IDLE_GUARDED: PoolSelection = {
+  key: 'idle_guarded',
+  pool: ['hand_on_hip', 'crossed_arms', 'relaxed_right_weight', 'relaxed_left_weight'],
+  urgent: false,
+};
+const POOL_IDLE_UPBEAT: PoolSelection = {
+  key: 'idle_upbeat',
+  pool: ['energetic_open', 'hand_on_hip', 'relaxed_left_weight', 'relaxed_right_weight'],
+  urgent: false,
+};
+const POOL_IDLE_CALM: PoolSelection = {
+  key: 'idle_calm',
+  pool: ['relaxed_left_weight', 'relaxed_right_weight', 'hands_clasped_front', 'hand_on_hip'],
+  urgent: false,
+};
+
 function resolvePool(
   pose: CharacterPose,
   activityState: AvatarActivityState,
   affect: BehaviorAffectSignal | null | undefined,
-): { key: string; pool: readonly BodyStanceId[]; urgent: boolean } {
-  if (pose === 'crossed_arms') {
-    return { key: 'pose_crossed', pool: ['crossed_arms'], urgent: true };
-  }
-  if (activityState === 'barge_in') {
-    return { key: 'barge_in', pool: ['attentive_lean'], urgent: true };
-  }
-  if (activityState === 'thinking') {
-    return { key: 'thinking', pool: ['thinking_chin', 'crossed_arms', 'hand_on_hip'], urgent: false };
-  }
-  if (activityState === 'listening') {
-    return {
-      key: 'listening',
-      pool: ['attentive_lean', 'hands_clasped_front', 'relaxed_left_weight', 'relaxed_right_weight'],
-      urgent: false,
-    };
-  }
-  if (activityState === 'speaking') {
-    return {
-      key: 'speaking',
-      pool: ['energetic_open', 'attentive_lean', 'hands_clasped_front', 'relaxed_left_weight'],
-      urgent: false,
-    };
-  }
-  if (affect?.tsundereActive || (affect && affect.dominance > 0.35)) {
-    return {
-      key: 'idle_guarded',
-      pool: ['hand_on_hip', 'crossed_arms', 'relaxed_right_weight', 'relaxed_left_weight'],
-      urgent: false,
-    };
-  }
-  if (affect && affect.pleasure > 0.35 && affect.arousal > 0.15) {
-    return {
-      key: 'idle_upbeat',
-      pool: ['energetic_open', 'hand_on_hip', 'relaxed_left_weight', 'relaxed_right_weight'],
-      urgent: false,
-    };
-  }
-  return {
-    key: 'idle_calm',
-    pool: ['relaxed_left_weight', 'relaxed_right_weight', 'hands_clasped_front', 'hand_on_hip'],
-    urgent: false,
-  };
+): PoolSelection {
+  if (pose === 'crossed_arms') return POOL_CROSSED;
+  if (activityState === 'barge_in') return POOL_BARGE_IN;
+  if (activityState === 'thinking') return POOL_THINKING;
+  if (activityState === 'listening') return POOL_LISTENING;
+  if (activityState === 'speaking') return POOL_SPEAKING;
+  if (affect?.tsundereActive || (affect && affect.dominance > 0.35)) return POOL_IDLE_GUARDED;
+  if (affect && affect.pleasure > 0.35 && affect.arousal > 0.15) return POOL_IDLE_UPBEAT;
+  return POOL_IDLE_CALM;
 }
 
 // Module-scoped scratch objects for zero-GC neural overlay slerp.
@@ -317,21 +319,12 @@ export class VrmLivingBodyEngine {
   private readonly thinkingGazeYDyn = new SecondOrderDynamics(1.8, 0.95, 0, 0);
 
   // Pre-allocated zero-GC buffers
-  private readonly smoothedSpec: StanceTargetSpec = {
-    stanceId: 'relaxed_left_weight',
-    hipsEuler: { x: 0, y: 0, z: 0 },
-    spineEuler: { x: 0, y: 0, z: 0 },
-    chestEuler: { x: 0, y: 0, z: 0 },
-    leftHandTarget: { x: 0, y: 0, z: 0 },
-    rightHandTarget: { x: 0, y: 0, z: 0 },
-    leftPoleDir: { x: 0.7, y: -0.45, z: -0.5 },
-    rightPoleDir: { x: -0.7, y: -0.45, z: -0.5 },
-    leftWristEuler: { x: 0, y: 0, z: 0 },
-    rightWristEuler: { x: 0, y: 0, z: 0 },
-    leftHandShape: 'rest',
-    rightHandShape: 'rest',
-    clearance: 0.025,
-    clavicleCoupling: 0.25,
+  private readonly rawSpec: StanceTargetSpec = createStanceTargetSpec();
+  private readonly smoothedSpec: StanceTargetSpec = createStanceTargetSpec();
+  private readonly specOpts = { mirrored: false, breathSignal: 0, voiceAmp: 0, timeSec: 0 };
+  private readonly evalOpts: { metaVersion: VrmMetaSpecVersion | string; mirrored: boolean } = {
+    metaVersion: '1',
+    mirrored: false,
   };
   private readonly headDegTarget: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly neckDegTarget: Vec3Like = { x: 0, y: 0, z: 0 };
@@ -365,14 +358,31 @@ export class VrmLivingBodyEngine {
     return clampRange(base * PROFILE_DWELL_SCALE[profile], 8.5, 26.0);
   }
 
-  private pickFromPool(
+  private applyPickedFromPool(
     pool: readonly BodyStanceId[],
     avoidStance: BodyStanceId,
     avoidMirrored: boolean,
-  ): { stanceId: BodyStanceId; mirrored: boolean } {
-    const candidates =
-      pool.length > 1 ? pool.filter((id) => id !== avoidStance) : pool;
-    const chosen = candidates[Math.floor(this.rng() * candidates.length) % candidates.length];
+  ): void {
+    let eligible = 0;
+    if (pool.length > 1) {
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i] !== avoidStance) eligible += 1;
+      }
+    }
+    let chosen: BodyStanceId = pool[0];
+    if (eligible > 0) {
+      let targetIdx = Math.floor(this.rng() * eligible) % eligible;
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i] === avoidStance) continue;
+        if (targetIdx === 0) {
+          chosen = pool[i];
+          break;
+        }
+        targetIdx -= 1;
+      }
+    } else if (pool.length > 1) {
+      chosen = pool[Math.floor(this.rng() * pool.length) % pool.length];
+    }
     let mirrored = false;
     if (ASYMMETRIC_STANCES.has(chosen)) {
       mirrored = this.rng() < 0.35;
@@ -380,7 +390,8 @@ export class VrmLivingBodyEngine {
         mirrored = !avoidMirrored;
       }
     }
-    return { stanceId: chosen, mirrored };
+    this.activeStanceId = chosen;
+    this.activeMirrored = mirrored;
   }
 
   reset(seed = 1048596): void {
@@ -457,12 +468,11 @@ export class VrmLivingBodyEngine {
     this.pendingPoolKey = null;
     this.pendingHoldSec = 0;
 
-    const spec = buildStanceTargetSpec(this.activeStanceId, metrics, {
-      mirrored: this.activeMirrored,
-      breathSignal: 0,
-      voiceAmp: 0,
-      timeSec: 0,
-    });
+    this.specOpts.mirrored = this.activeMirrored;
+    this.specOpts.breathSignal = 0;
+    this.specOpts.voiceAmp = 0;
+    this.specOpts.timeSec = 0;
+    const spec = buildStanceTargetSpec(this.activeStanceId, metrics, this.specOpts, this.rawSpec);
 
     this.hipsDyn.reset(spec.hipsEuler);
     this.spineDyn.reset(spec.spineEuler);
@@ -494,12 +504,9 @@ export class VrmLivingBodyEngine {
     this.smoothedSpec.clearance = spec.clearance;
     this.smoothedSpec.clavicleCoupling = spec.clavicleCoupling;
 
-    evaluateBodyStanceFromSpec(
-      this.smoothedSpec,
-      metrics,
-      { metaVersion: options.metaVersion ?? '1', mirrored: this.activeMirrored },
-      this.output.stance,
-    );
+    this.evalOpts.metaVersion = options.metaVersion ?? '1';
+    this.evalOpts.mirrored = this.activeMirrored;
+    evaluateBodyStanceFromSpec(this.smoothedSpec, metrics, this.evalOpts, this.output.stance);
 
     this.output.activeStanceId = this.activeStanceId;
     this.output.stanceMirrored = this.activeMirrored;
@@ -588,10 +595,8 @@ export class VrmLivingBodyEngine {
       const cooldownOk =
         desired.urgent || isBargeIn || this.timeSinceLastSwitchSec >= MIN_SWITCH_COOLDOWN_SEC;
       if (this.pendingHoldSec >= reqDebounce && cooldownOk) {
-        const picked = this.pickFromPool(desired.pool, this.activeStanceId, this.activeMirrored);
+        this.applyPickedFromPool(desired.pool, this.activeStanceId, this.activeMirrored);
         this.activePoolKey = desired.key;
-        this.activeStanceId = picked.stanceId;
-        this.activeMirrored = picked.mirrored;
         this.dwellSec = 0;
         this.timeSinceLastSwitchSec = 0;
         this.pendingPoolKey = null;
@@ -602,9 +607,7 @@ export class VrmLivingBodyEngine {
       this.pendingPoolKey = null;
       this.pendingHoldSec = 0;
       if (desired.pool.length > 1 && this.dwellSec >= this.targetHoldSec) {
-        const picked = this.pickFromPool(desired.pool, this.activeStanceId, this.activeMirrored);
-        this.activeStanceId = picked.stanceId;
-        this.activeMirrored = picked.mirrored;
+        this.applyPickedFromPool(desired.pool, this.activeStanceId, this.activeMirrored);
         this.dwellSec = 0;
         this.timeSinceLastSwitchSec = 0;
         this.targetHoldSec = this.sampleHoldDuration(profile);
@@ -729,14 +732,13 @@ export class VrmLivingBodyEngine {
     const thinkGX = this.thinkingGazeXDyn.step(dt, isThinking ? 0.22 * this.thinkingSign : 0);
     const thinkGY = this.thinkingGazeYDyn.step(dt, isThinking ? 0.15 : 0);
 
-    // 4. Build desired target spec from active macro-stance + beat impulses
+    // 4. Build desired target spec from active macro-stance + beat impulses (zero-GC reuse)
     const metrics = input.metrics;
-    const baseSpec = buildStanceTargetSpec(this.activeStanceId, metrics, {
-      mirrored: this.activeMirrored,
-      breathSignal: input.breathSignal ?? 0,
-      voiceAmp: 0, // Zero continuous sine oscillation; prosody beats drive speaking arms.
-      timeSec: this.timeSec,
-    });
+    this.specOpts.mirrored = this.activeMirrored;
+    this.specOpts.breathSignal = input.breathSignal ?? 0;
+    this.specOpts.voiceAmp = 0; // Zero continuous sine oscillation; prosody beats drive speaking arms.
+    this.specOpts.timeSec = this.timeSec;
+    const baseSpec = buildStanceTargetSpec(this.activeStanceId, metrics, this.specOpts, this.rawSpec);
 
     const sw = metrics.shoulderWidth;
     const spinePitchRad = (input.spinePitchDeg ?? 0) * DEG2RAD;
@@ -855,12 +857,9 @@ export class VrmLivingBodyEngine {
     this.smoothedSpec.clavicleCoupling = clavCoupling;
 
     // 6. POST-dynamics IK + elliptical capsule anti-clipping (overshoot never clips torso/coat!)
-    evaluateBodyStanceFromSpec(
-      this.smoothedSpec,
-      metrics,
-      { metaVersion, mirrored: this.activeMirrored },
-      this.output.stance,
-    );
+    this.evalOpts.metaVersion = metaVersion;
+    this.evalOpts.mirrored = this.activeMirrored;
+    evaluateBodyStanceFromSpec(this.smoothedSpec, metrics, this.evalOpts, this.output.stance);
 
     // Optional non-faceOnly neural bone quaternion blend (e.g. opt-in OpenANI-1)
     if (overlay && !overlay.faceOnly && overlay.blendWeight > 0.005 && overlay.boneQuaternions) {
@@ -881,21 +880,13 @@ export class VrmLivingBodyEngine {
       }
     }
 
-    const headRad = toVrmBoneEuler(
-      this.headDegSmoothed.x * DEG2RAD,
-      this.headDegSmoothed.y * DEG2RAD,
-      this.headDegSmoothed.z * DEG2RAD,
-      metaVersion,
-    );
-    const neckRad = toVrmBoneEuler(
-      this.neckDegSmoothed.x * DEG2RAD,
-      this.neckDegSmoothed.y * DEG2RAD,
-      this.neckDegSmoothed.z * DEG2RAD,
-      metaVersion,
-    );
-
-    copyEuler(this.output.headDelta, headRad);
-    copyEuler(this.output.neckDelta, neckRad);
+    const xz = getVrmAxisSign(metaVersion);
+    this.output.headDelta.x = this.headDegSmoothed.x * DEG2RAD * xz;
+    this.output.headDelta.y = this.headDegSmoothed.y * DEG2RAD;
+    this.output.headDelta.z = this.headDegSmoothed.z * DEG2RAD * xz;
+    this.output.neckDelta.x = this.neckDegSmoothed.x * DEG2RAD * xz;
+    this.output.neckDelta.y = this.neckDegSmoothed.y * DEG2RAD;
+    this.output.neckDelta.z = this.neckDegSmoothed.z * DEG2RAD * xz;
     this.output.activeStanceId = this.activeStanceId;
     this.output.stanceMirrored = this.activeMirrored;
     this.output.beatActive = this.beatActive;

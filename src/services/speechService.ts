@@ -192,6 +192,10 @@ export class SpeechService {
     return micCapture.isUserSpeaking();
   }
 
+  static getLatestUserVoiceAmp(): number {
+    return micCapture.getLatestUserVoiceAmp();
+  }
+
   static initRecognition(
     onResult: SpeechCallback,
     onStateChange: SpeechStateCallback,

@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Film,
   Loader2,
+  Play,
   Scale,
   ShieldCheck,
   Trash2,
@@ -18,7 +19,11 @@ import {
   type VrmAssetsStatusSnapshot,
   type VrmModelInspection,
 } from '../../services/backendService';
-import { classifyVrmaClipSlot } from '../../services/avatar/vrmaStateMachine';
+import {
+  classifyVrmaClipSlot,
+  inferVrmaRegionMask,
+  VRMA_ONESHOT_EVENT,
+} from '../../services/avatar/vrmaStateMachine';
 
 type SettingsUi = ReturnType<typeof getUiText>['settingsModal'];
 
@@ -586,6 +591,23 @@ export const VrmAssetsPanel: React.FC<VrmAssetsPanelProps> = ({ t, onVrmUpdated 
                         })}
                       </select>
                     </label>
+
+                    {inferVrmaRegionMask(clip.display_name).includes('oneShot') && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent(VRMA_ONESHOT_EVENT, { detail: { clipId: clip.id } }),
+                          )
+                        }
+                        title="Test one-shot over IK"
+                        aria-label={`Play one-shot ${clip.display_name}`}
+                        className="p-1 text-zinc-400 hover:text-orange-300 transition-colors"
+                      >
+                        <Play className="w-3 h-3" />
+                      </button>
+                    )}
 
                     <button
                       type="button"

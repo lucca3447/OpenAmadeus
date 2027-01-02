@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import type { VRM } from '@pixiv/three-vrm';
+import { AvatarBehaviorEngine } from './avatarBehaviorEngine.ts';
 import {
   LIVING_BODY_DYNAMICS_PRESETS,
   SecondOrderDynamics,
+  SecondOrderVec3,
 } from './secondOrderDynamics.ts';
+import { SpringBoneStabilizer, SPRING_MAX_SUBSTEPS, SPRING_TARGET_STEP_SEC } from './springBoneStabilizer.ts';
 import type { QuatXYZW } from './openAniRetargeter.ts';
+import { arbitrateVrmExpressionWeights, detectVrmExpressionCapability } from './vrmExpressionMapper.ts';
 import { buildAutoRigMetricsFromProfile, isOutsideBodyCapsules } from './vrmAutoRigMetrics.ts';
 import { PROCEDURAL_VRM_BONE_NAMES } from './vrmBodyStances.ts';
-import { VrmLivingBodyEngine } from './vrmLivingBodyEngine.ts';
-import { createZeroVisemes } from './types.ts';
+import { VrmLivingBodyEngine, type MotionProfileLevel } from './vrmLivingBodyEngine.ts';
+import { ARKIT_52_NAMES, createZeroVisemes } from './types.ts';
 
 function assertUnitFiniteQuat(q: QuatXYZW, label: string): void {
   for (let i = 0; i < 4; i++) {
@@ -301,4 +307,193 @@ const bulky = buildAutoRigMetricsFromProfile({
   assert.ok(thinkGaze < 0.02, `Expected thinking gaze drift to decay on idle, got ${thinkGaze}`);
 }
 
-console.log('vrmLivingBodyEngine.check.ts OK');
+// 6. Real mic listening pause (userVoiceAmp) -> backchannel micro-nod
+{
+  const engine = new VrmLivingBodyEngine(909);
+  engine.snapToMetrics(slim, { metaVersion: '1', activityState: 'listening' });
+  for (let i = 0; i < 12; i++) {
+    engine.step({ metrics: slim, activityState: 'listening', userVoiceAmp: 0.55 }, 1 / 60);
+  }
+  const afterPause = engine.step(
+    { metrics: slim, activityState: 'listening', userVoiceAmp: 0.02 },
+    1 / 60,
+  );
+  assert.equal(afterPause.backchannelNodActive, true, 'User speech pause must trigger backchannel nod');
+  const pitchFollow = engine.step(
+    { metrics: slim, activityState: 'listening', userVoiceAmp: 0.01 },
+    0.05,
+  );
+  assert.ok(pitchFollow.headDelta.x > 0, 'Listening micro-nod must pitch head gently forward');
+}
+
+// 7. Gate T3: Repeated Alt-Tab dt shocks (5.0 s x 10) across VrmLivingBodyEngine + SecondOrderVec3 + SpringBoneStabilizer
+{
+  const engine = new VrmLivingBodyEngine(314);
+  engine.snapToMetrics(bulky, { metaVersion: '1', activityState: 'speaking' });
+  const vecDyn = new SecondOrderVec3(2.4, 0.86, 0.2, { x: 0, y: 1, z: 0 });
+  const stabilizer = new SpringBoneStabilizer();
+  let springResets = 0;
+  const mockVrm = {
+    humanoid: { update: () => {} },
+    lookAt: { update: () => {} },
+    expressionManager: { update: () => {} },
+    nodeConstraintManager: { update: () => {} },
+    springBoneManager: {
+      joints: new Set(),
+      update: () => {},
+      reset: () => {
+        springResets += 1;
+      },
+    },
+    materials: [],
+  } as unknown as VRM;
+  stabilizer.captureBaselines(mockVrm);
+
+  for (let i = 0; i < 10; i++) {
+    const f = engine.step(
+      {
+        metrics: bulky,
+        metaVersion: '1',
+        activityState: i % 2 === 0 ? 'speaking' : 'thinking',
+        voiceAmp: i % 2 === 0 ? 0.85 : 0,
+      },
+      5.0,
+    );
+    const v = vecDyn.step(5.0, { x: i * 0.2, y: 1.2, z: -0.1 });
+    assert.ok(Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z));
+    for (const name of PROCEDURAL_VRM_BONE_NAMES) {
+      assertUnitFiniteQuat(f.stance.boneQuaternions[name], `shock${i}:${name}`);
+    }
+    assert.ok(isOutsideBodyCapsules(f.stance.leftWristPos, bulky, 0, 1e-4));
+    assert.ok(isOutsideBodyCapsules(f.stance.rightWristPos, bulky, 0, 1e-4));
+    const plan = stabilizer.stepVrmFrame(mockVrm, 5.0, i * 5.0, 0.3);
+    assert.ok(plan.steps >= 1 && plan.steps <= SPRING_MAX_SUBSTEPS);
+    assert.ok(plan.subDt <= SPRING_TARGET_STEP_SEC + 1e-6);
+    stabilizer.handleVisibilityResume(mockVrm);
+  }
+  assert.equal(springResets, 10);
+}
+
+// 8. MotionProfile (low/medium/high) scales beat amplitude + stance cadence while keeping FacialArbitrator <= 1.00
+{
+  const measureProfile = (profile: MotionProfileLevel) => {
+    const engine = new VrmLivingBodyEngine(2027);
+    engine.snapToMetrics(bulky, { metaVersion: '1', activityState: 'speaking' });
+    let baseX = 0;
+    let baseY = 0;
+    let baseZ = 0;
+    for (let i = 0; i < 40; i++) {
+      const f = engine.step({ metrics: bulky, activityState: 'speaking', motionProfile: profile, voiceAmp: 0.03 }, 1 / 60);
+      baseX = f.stance.rightWristPos.x;
+      baseY = f.stance.rightWristPos.y;
+      baseZ = f.stance.rightWristPos.z;
+    }
+    let peakDisp = 0;
+    for (let i = 0; i < 55; i++) {
+      const amp = i < 20 ? 0.85 : 0.35;
+      const f = engine.step(
+        {
+          metrics: bulky,
+          activityState: 'speaking',
+          motionProfile: profile,
+          speechFrame: {
+            timeSec: 1 + i / 60,
+            mouth: 'open',
+            amplitude: amp,
+            visemes: { aa: 0.6, ih: 0.1, ou: 0, ee: 0, oh: 0.25 },
+            source: 'formant',
+          },
+        },
+        1 / 60,
+      );
+      const disp = Math.hypot(
+        f.stance.rightWristPos.x - baseX,
+        f.stance.rightWristPos.y - baseY,
+        f.stance.rightWristPos.z - baseZ,
+      );
+      if (disp > peakDisp) peakDisp = disp;
+    }
+
+    const idleEngine = new VrmLivingBodyEngine(2027);
+    idleEngine.snapToMetrics(slim, { metaVersion: '1', activityState: 'idle' });
+    let changes = 0;
+    let prev = '';
+    for (let i = 0; i < 60 * 20; i++) {
+      const f = idleEngine.step({ metrics: slim, activityState: 'idle', motionProfile: profile }, 0.05);
+      const key = `${f.activeStanceId}:${f.stanceMirrored}`;
+      if (key !== prev) {
+        if (prev) changes += 1;
+        prev = key;
+      }
+    }
+    return { peakDisp, changes };
+  };
+
+  const low = measureProfile('low');
+  const med = measureProfile('medium');
+  const high = measureProfile('high');
+  assert.ok(
+    low.peakDisp < med.peakDisp && med.peakDisp < high.peakDisp,
+    `Expected peak beat low(${low.peakDisp.toFixed(3)}) < med(${med.peakDisp.toFixed(3)}) < high(${high.peakDisp.toFixed(3)})`,
+  );
+  assert.ok(high.changes >= med.changes && med.changes >= low.changes);
+
+  // Verify FacialArbitrator stays strictly <= 1.00 under peak expressive speaking
+  const behavior = new AvatarBehaviorEngine({ seed: 42 });
+  const bf = behavior.step(
+    {
+      emotion: 'happy',
+      isSpeaking: true,
+      isListening: false,
+      isProcessing: false,
+      affect: { pleasure: 0.9, arousal: 0.8, dominance: 0.4, rapport: 0.9, tsundereActive: false },
+      speechFrame: {
+        timeSec: 1.0,
+        mouth: 'open',
+        amplitude: 0.95,
+        visemes: { aa: 0.9, ih: 0.1, ou: 0.1, ee: 0.1, oh: 0.5 },
+        arkit: { jawOpen: 0.9, mouthSmileLeft: 1.0, mouthSmileRight: 1.0 },
+        source: 'formant',
+      },
+    },
+    1 / 60,
+  );
+  const cap = detectVrmExpressionCapability([...ARKIT_52_NAMES, 'aa', 'ih', 'ou', 'ee', 'oh', 'blinkLeft', 'blinkRight']);
+  const arb = arbitrateVrmExpressionWeights(bf, cap);
+  assert.ok(arb.metrics.maxEyelidLoad <= 1.0 + 1e-6);
+  assert.ok(arb.metrics.mandibleLoad <= 1.0 + 1e-6);
+}
+
+// 9. Gate T1: Zero-GC buffer reuse & 60 FPS CPU budget (< 0.5 ms/frame across 1,200 active frames)
+{
+  const engine = new VrmLivingBodyEngine(12345);
+  const f0 = engine.snapToMetrics(bulky, { metaVersion: '1', activityState: 'speaking' });
+  const stanceRef = f0.stance;
+  const input = {
+    metrics: bulky,
+    metaVersion: '1' as const,
+    activityState: 'speaking' as const,
+    breathSignal: 0.2,
+    speechFrame: {
+      timeSec: 0,
+      mouth: 'open' as const,
+      amplitude: 0.5,
+      visemes: { aa: 0.4, ih: 0.1, ou: 0, ee: 0, oh: 0.2 },
+      source: 'formant' as const,
+    },
+    headTargetDeg: { yawDeg: 4, pitchDeg: -2, rollDeg: 1 },
+    motionProfile: 'medium' as const,
+  };
+  const t0 = performance.now();
+  for (let i = 0; i < 1200; i++) {
+    input.speechFrame.timeSec = i / 60;
+    input.speechFrame.amplitude = i % 60 < 20 ? 0.8 : 0.05;
+    input.breathSignal = Math.sin(i * 0.04);
+    const f = engine.step(input, 1 / 60);
+    assert.equal(f, f0, 'Must reuse LivingBodyFrame container (zero-GC)');
+    assert.equal(f.stance, stanceRef, 'Must reuse EvaluatedBodyStance container (zero-GC)');
+  }
+  const avgMs = (performance.now() - t0) / 1200;
+  assert.ok(avgMs < 0.5, `LivingBodyEngine 60 FPS budget exceeded: ${avgMs.toFixed(4)} ms/frame`);
+  console.log(`vrmLivingBodyEngine.check.ts OK (${avgMs.toFixed(4)} ms/frame)`);
+}

@@ -20,7 +20,11 @@ import {
   type VrmAutoRigMetrics,
 } from '../services/avatar/vrmAutoRigMetrics';
 import { PROCEDURAL_VRM_BONE_NAMES } from '../services/avatar/vrmBodyStances';
-import { VrmLivingBodyEngine } from '../services/avatar/vrmLivingBodyEngine';
+import {
+  VrmLivingBodyEngine,
+  type LivingBodyStepInput,
+  type NeuralBodyOverlayInput,
+} from '../services/avatar/vrmLivingBodyEngine';
 import {
   arbitrateVrmExpressionWeights,
   detectVrmExpressionCapability,
@@ -46,8 +50,10 @@ import {
 import {
   computeVrmaBoneBlendWeight,
   VRMA_DEFAULT_CROSSFADE_SEC,
+  VRMA_ONESHOT_EVENT,
   VrmaStateMachine,
   type VrmaClipDescriptor,
+  type VrmaOneShotEventDetail,
 } from '../services/avatar/vrmaStateMachine';
 import { clamp01, clampRange } from '../services/avatar/types';
 import {
@@ -69,6 +75,21 @@ const CAMERA_CYCLE: CameraMode[] = ['auto', 'closeup', 'medium', 'full'];
 const VRMA_CROSSFADE_SEC = VRMA_DEFAULT_CROSSFADE_SEC;
 const VRMA_AUTO_MODE_STORAGE_KEY = 'amadeus_vrma_auto_mode';
 const VRMA_AUTO_MODE_EVENT = 'amadeus:vrma-mode-changed';
+const DEFAULT_AUTO_RIG_METRICS = buildAutoRigMetricsFromProfile();
+
+function applyAdditiveBoneEuler(
+  humanoid: NonNullable<VRM['humanoid']>,
+  boneName: VRMHumanBoneName,
+  delta: { x: number; y: number; z: number },
+  tmpEuler: THREE.Euler,
+  tmpQuat: THREE.Quaternion,
+): void {
+  const node = humanoid.getNormalizedBoneNode(boneName);
+  if (!node) return;
+  tmpEuler.set(delta.x, delta.y, delta.z, 'YXZ');
+  tmpQuat.setFromEuler(tmpEuler);
+  node.quaternion.multiply(tmpQuat);
+}
 
 function readVrmaAutoMode(): boolean {
   try {
@@ -409,6 +430,9 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   }, [vrmRevision]);
 
   // Sync imported .vrma library into VrmaStateMachine (respecting persisted slot_tag, manual pinned clip & Procedural Idle)
+  const vrmStatusRef = useRef<VrmAssetsStatusSnapshot | null>(null);
+  vrmStatusRef.current = vrmStatus;
+
   useEffect(() => {
     const descriptors: VrmaClipDescriptor[] = (vrmStatus?.animations || []).map((a) => ({
       id: a.id,
@@ -425,8 +449,38 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     const onModeChanged = () => {
       vrmaAutoModeRef.current = readVrmaAutoMode();
     };
+    const onOneShot = (ev: Event) => {
+      const detail = (ev as CustomEvent<VrmaOneShotEventDetail>).detail;
+      const clipId = detail?.clipId;
+      if (!clipId || !vrmRef.current) return;
+      const cached = vrmaClipCacheRef.current.get(clipId);
+      if (cached) {
+        const dur = detail.durationSec ?? Math.max(0.6, cached.duration || 1.2);
+        vrmaStateMachineRef.current?.triggerOneShot(clipId, dur);
+        return;
+      }
+      const entry = vrmStatusRef.current?.animations.find((a) => a.id === clipId);
+      if (!entry) return;
+      requestVrmaClipTransitionRef.current(
+        {
+          id: entry.id,
+          displayName: entry.display_name,
+          url: `${BACKEND_URL}${entry.url}`,
+          tag: entry.slot_tag ?? null,
+        },
+        VRMA_CROSSFADE_SEC,
+        false,
+        false,
+        true,
+        detail.durationSec,
+      );
+    };
     window.addEventListener(VRMA_AUTO_MODE_EVENT, onModeChanged);
-    return () => window.removeEventListener(VRMA_AUTO_MODE_EVENT, onModeChanged);
+    window.addEventListener(VRMA_ONESHOT_EVENT, onOneShot);
+    return () => {
+      window.removeEventListener(VRMA_AUTO_MODE_EVENT, onModeChanged);
+      window.removeEventListener(VRMA_ONESHOT_EVENT, onOneShot);
+    };
   }, []);
 
   const activeModelUrl = vrmStatus?.active_model_url
@@ -443,6 +497,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     crossfadeSec: number,
     isPinned: boolean,
     forceReplay = false,
+    isOneShot = false,
   ) => {
     const vrm = vrmRef.current;
     const mixer = mixerRef.current;
@@ -454,9 +509,11 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       return;
     }
 
-    const mode: VrmaLoopMode = isPinned
-      ? inferVrmaLoopMode(clipDesc.displayName, clip.duration)
-      : 'loop';
+    const mode: VrmaLoopMode = isOneShot
+      ? 'once'
+      : isPinned
+        ? inferVrmaLoopMode(clipDesc.displayName, clip.duration)
+        : 'loop';
     vrmaLoopModeRef.current = mode;
     setVrmaLoopMode(mode);
 
@@ -487,6 +544,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     crossfadeSec: number,
     isPinned: boolean,
     forceReplay = false,
+    isOneShot = false,
+    oneShotDurationSec?: number,
   ) => {
     const vrm = vrmRef.current;
     if (!vrm || !mixerRef.current) return;
@@ -494,7 +553,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
     const cached = vrmaClipCacheRef.current.get(clipDesc.id);
     if (cached) {
-      activateVrmaClip(clipDesc, cached, crossfadeSec, isPinned, forceReplay);
+      activateVrmaClip(clipDesc, cached, crossfadeSec, isPinned, forceReplay, isOneShot);
       return;
     }
     if (vrmaLoadingIdsRef.current.has(clipDesc.id)) return;
@@ -517,7 +576,13 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         const clip = createVRMAnimationClip(firstAnim, targetVrm);
         stabilizeVrmaClipRoot(clip, targetVrm);
         vrmaClipCacheRef.current.set(clipDesc.id, clip);
-        activateVrmaClip(clipDesc, clip, crossfadeSec, isPinned, forceReplay);
+        if (isOneShot) {
+          vrmaStateMachineRef.current?.triggerOneShot(
+            clipDesc.id,
+            oneShotDurationSec ?? Math.max(0.6, clip.duration || 1.2),
+          );
+        }
+        activateVrmaClip(clipDesc, clip, crossfadeSec, isPinned, forceReplay, isOneShot);
       })
       .catch((err) => {
         vrmaLoadingIdsRef.current.delete(clipDesc.id);
@@ -717,6 +782,28 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     const desiredCamPos = new THREE.Vector3(0, 1.38, 1.52);
     const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     const tmpQuat = new THREE.Quaternion();
+    const neuralOverlayScratch: NeuralBodyOverlayInput = {
+      faceOnly: false,
+      blendWeight: 0,
+      boneQuaternions: undefined,
+    };
+    const livingInputScratch: LivingBodyStepInput = {
+      metrics: DEFAULT_AUTO_RIG_METRICS,
+      metaVersion: '1',
+      activityState: 'idle',
+      pose: 'default',
+      affect: null,
+      breathSignal: 0,
+      voiceAmp: 0,
+      speechFrame: null,
+      headTargetDeg: undefined,
+      spinePitchDeg: 0,
+      spineYawDeg: 0,
+      backchannel: null,
+      userVoiceAmp: 0,
+      bargeInNonce: 0,
+      neuralOverlay: null,
+    };
 
     const tick = (nowMs: number) => {
       if (disposed) return;
@@ -823,6 +910,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
               smStep.clip,
               smStep.crossfadeSec,
               smStep.mode === 'pinned_vrma',
+              smStep.oneShotActive,
+              smStep.oneShotActive,
             );
           }
         } else if (desiredClipIdRef.current !== null || activeActionRef.current) {
@@ -866,33 +955,33 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           props.experimentalNeuralMotion &&
           openAniSample.blendWeight > 0.005,
         );
-        const rigMetrics = autoRigMetricsRef.current ?? buildAutoRigMetricsFromProfile();
-        const livingFrame = livingBodyEngineRef.current!.step(
-          {
-            metrics: rigMetrics,
-            metaVersion: metaVer,
-            activityState: behaviorFrame.state,
-            pose: props.pose,
-            affect: props.affectState,
-            breathSignal: behaviorFrame.posture.breath,
-            voiceAmp: behaviorFrame.voiceAmp,
-            speechFrame,
-            headTargetDeg: behaviorFrame.head,
-            spinePitchDeg: behaviorFrame.posture.spinePitchDeg,
-            spineYawDeg: behaviorFrame.posture.spineYawDeg,
-            backchannel: backchannelRef?.current ?? null,
-            bargeInNonce: props.bargeInNonce,
-            neuralOverlay:
-              neuralBodyActive && openAniSample
-                ? {
-                    faceOnly: false,
-                    blendWeight: openAniSample.blendWeight,
-                    boneQuaternions: openAniSample.boneQuaternions,
-                  }
-                : null,
-          },
-          dtSec,
-        );
+        const rigMetrics = autoRigMetricsRef.current ?? DEFAULT_AUTO_RIG_METRICS;
+        const userVoiceAmp =
+          props.isListening && props.externalMouthState === undefined
+            ? SpeechService.getLatestUserVoiceAmp()
+            : 0;
+        if (neuralBodyActive && openAniSample) {
+          neuralOverlayScratch.blendWeight = openAniSample.blendWeight;
+          neuralOverlayScratch.boneQuaternions = openAniSample.boneQuaternions;
+          livingInputScratch.neuralOverlay = neuralOverlayScratch;
+        } else {
+          livingInputScratch.neuralOverlay = null;
+        }
+        livingInputScratch.metrics = rigMetrics;
+        livingInputScratch.metaVersion = metaVer;
+        livingInputScratch.activityState = behaviorFrame.state;
+        livingInputScratch.pose = props.pose;
+        livingInputScratch.affect = props.affectState;
+        livingInputScratch.breathSignal = behaviorFrame.posture.breath;
+        livingInputScratch.voiceAmp = behaviorFrame.voiceAmp;
+        livingInputScratch.speechFrame = speechFrame;
+        livingInputScratch.headTargetDeg = behaviorFrame.head;
+        livingInputScratch.spinePitchDeg = behaviorFrame.posture.spinePitchDeg;
+        livingInputScratch.spineYawDeg = behaviorFrame.posture.spineYawDeg;
+        livingInputScratch.backchannel = backchannelRef?.current ?? null;
+        livingInputScratch.userVoiceAmp = userVoiceAmp;
+        livingInputScratch.bargeInNonce = props.bargeInNonce;
+        const livingFrame = livingBodyEngineRef.current!.step(livingInputScratch, dtSec);
 
         if (hasActiveVrma) {
           mixerRef.current!.update(dtSec);
@@ -971,17 +1060,10 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
           if (torsoVrmaWeight >= 0.5) {
             const breathDeltas = computeAdditiveBreathingDeltas(metaVer, behaviorFrame.posture.breath, true);
-            const applyBreathBone = (boneName: VRMHumanBoneName, delta: { x: number; y: number; z: number }) => {
-              const node = h.getNormalizedBoneNode(boneName);
-              if (!node) return;
-              tmpEuler.set(delta.x, delta.y, delta.z, 'YXZ');
-              tmpQuat.setFromEuler(tmpEuler);
-              node.quaternion.multiply(tmpQuat);
-            };
-            applyBreathBone('spine', breathDeltas.spine);
-            applyBreathBone('chest', breathDeltas.chest);
-            applyBreathBone('leftShoulder', breathDeltas.leftShoulder);
-            applyBreathBone('rightShoulder', breathDeltas.rightShoulder);
+            applyAdditiveBoneEuler(h, 'spine', breathDeltas.spine, tmpEuler, tmpQuat);
+            applyAdditiveBoneEuler(h, 'chest', breathDeltas.chest, tmpEuler, tmpQuat);
+            applyAdditiveBoneEuler(h, 'leftShoulder', breathDeltas.leftShoulder, tmpEuler, tmpQuat);
+            applyAdditiveBoneEuler(h, 'rightShoulder', breathDeltas.rightShoulder, tmpEuler, tmpQuat);
           } else if (neckNode) {
             const neckScale = 1 - torsoVrmaWeight;
             tmpEuler.set(
@@ -999,9 +1081,11 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         // Route OpenANI-1 named ARKit-52 speech/face channels through FacialArbitrator (keeping eyes/blinks on EyesAliveController)
         if (openAniSample && openAniSample.active && openAniSample.blendWeight > 0.01) {
           const fw = openAniSample.blendWeight;
-          for (const [k, val] of Object.entries(openAniSample.arkit52)) {
+          const arkit = openAniSample.arkit52;
+          for (const k in arkit) {
             if (k.startsWith('eyeBlink') || k.startsWith('eyeLook')) continue;
             const key = k as keyof typeof behaviorFrame.blendshapes;
+            const val = arkit[key];
             if (typeof val === 'number' && key in behaviorFrame.blendshapes) {
               behaviorFrame.blendshapes[key] =
                 behaviorFrame.blendshapes[key] * (1 - fw) + val * fw;
@@ -1183,6 +1267,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
       managedVrmRef.current = null;
       autoRigMetricsRef.current = null;
+      vrmaStateMachineRef.current?.clearOneShot();
       livingBodyEngineRef.current?.reset(1048596);
       vrmRef.current = null;
       hukeRef.current = null;
@@ -1210,6 +1295,7 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
       disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
       managedVrmRef.current = null;
       autoRigMetricsRef.current = null;
+      vrmaStateMachineRef.current?.clearOneShot();
       livingBodyEngineRef.current?.reset(1048596);
       vrmRef.current = null;
       baseYawRef.current = 0;

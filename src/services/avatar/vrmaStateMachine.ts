@@ -27,12 +27,35 @@ export interface VrmaRegionWeights {
   hands: number;
 }
 
+export const VRMA_ONESHOT_EVENT = 'amadeus:vrma-oneshot';
+
+export interface VrmaOneShotEventDetail {
+  clipId: string;
+  durationSec?: number;
+}
+
 export const ZERO_VRMA_REGION_WEIGHTS: VrmaRegionWeights = {
   lowerBody: 0,
   torso: 0,
   leftArm: 0,
   rightArm: 0,
   hands: 0,
+};
+
+const LOWER_BODY_REGION_WEIGHTS: VrmaRegionWeights = {
+  lowerBody: 1,
+  torso: 0,
+  leftArm: 0,
+  rightArm: 0,
+  hands: 0,
+};
+
+const FULL_BODY_REGION_WEIGHTS: VrmaRegionWeights = {
+  lowerBody: 1,
+  torso: 1,
+  leftArm: 1,
+  rightArm: 1,
+  hands: 1,
 };
 
 const LOWER_BODY_CLIP_RE = /lower[_ -]?body|legs|footwork|hip[_ -]?sway|stand[_ -]?base/i;
@@ -72,7 +95,20 @@ export function resolveRegionWeights(
   oneShotEnvelope = 1,
 ): VrmaRegionWeights {
   const e = clampRange(oneShotEnvelope, 0, 1);
-  if (mask.length === 0) return { ...ZERO_VRMA_REGION_WEIGHTS };
+  if (mask.length === 0 || e <= 0) return ZERO_VRMA_REGION_WEIGHTS;
+  if (e >= 0.9999) {
+    if (mask.length === 1 && mask[0] === 'lowerBody') return LOWER_BODY_REGION_WEIGHTS;
+    if (
+      mask.length >= 5 &&
+      mask.includes('lowerBody') &&
+      mask.includes('torso') &&
+      mask.includes('leftArm') &&
+      mask.includes('rightArm') &&
+      mask.includes('hands')
+    ) {
+      return FULL_BODY_REGION_WEIGHTS;
+    }
+  }
   if (mask.includes('oneShot')) {
     return {
       lowerBody: 0.35 * e,
@@ -238,6 +274,7 @@ export class VrmaStateMachine {
   private rng: () => number;
 
   private clipsById = new Map<string, VrmaClipDescriptor>();
+  private clipMasks = new Map<string, readonly VrmaBodyRegion[]>();
   private pools: Record<VrmaSemanticState, VrmaClipDescriptor[]> = {
     idle: [],
     listening: [],
@@ -283,6 +320,7 @@ export class VrmaStateMachine {
 
   setClips(clips: readonly VrmaClipDescriptor[]): void {
     this.clipsById.clear();
+    this.clipMasks.clear();
     const nextPools: Record<VrmaSemanticState, VrmaClipDescriptor[]> = {
       idle: [],
       listening: [],
@@ -296,6 +334,7 @@ export class VrmaStateMachine {
       const clip = clips[i];
       if (!clip || !clip.id) continue;
       this.clipsById.set(clip.id, clip);
+      this.clipMasks.set(clip.id, clip.mask ?? inferVrmaRegionMask(clip.displayName, false));
       const slot = classifyVrmaClipSlot(clip.displayName, clip.tag);
       if (slot) {
         nextPools[slot].push(clip);
@@ -369,10 +408,21 @@ export class VrmaStateMachine {
   private pickFromPool(pool: readonly VrmaClipDescriptor[], avoidId: string | null): VrmaClipDescriptor | null {
     if (pool.length === 0) return null;
     if (pool.length === 1) return pool[0];
-    const candidates = avoidId ? pool.filter((c) => c.id !== avoidId) : pool;
-    const list = candidates.length > 0 ? candidates : pool;
-    const idx = Math.floor(this.rng() * list.length) % list.length;
-    return list[idx];
+    let eligible = 0;
+    if (avoidId) {
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i].id !== avoidId) eligible += 1;
+      }
+    }
+    if (eligible > 0 && avoidId) {
+      let targetIdx = Math.floor(this.rng() * eligible) % eligible;
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i].id === avoidId) continue;
+        if (targetIdx === 0) return pool[i];
+        targetIdx -= 1;
+      }
+    }
+    return pool[Math.floor(this.rng() * pool.length) % pool.length];
   }
 
   step(input: VrmaStateMachineInput, rawDtSec: number): VrmaStateMachineStep {
@@ -390,9 +440,9 @@ export class VrmaStateMachine {
         this.committedDesiredState = rawDesired;
         this.pendingState = null;
         this.pendingElapsedSec = 0;
-        const mask = pinned.mask ?? inferVrmaRegionMask(pinned.displayName, false);
+        const mask = this.clipMasks.get(pinned.id) ?? inferVrmaRegionMask(pinned.displayName, false);
         const weights = mask.includes('oneShot')
-          ? { lowerBody: 1, torso: 1, leftArm: 1, rightArm: 1, hands: 1 }
+          ? FULL_BODY_REGION_WEIGHTS
           : resolveRegionWeights(mask, 1);
         return {
           mode: 'pinned_vrma',
@@ -452,7 +502,7 @@ export class VrmaStateMachine {
         clip: null,
         crossfadeSec: this.crossfadeSec,
         changed,
-        regionWeights: { ...ZERO_VRMA_REGION_WEIGHTS },
+        regionWeights: ZERO_VRMA_REGION_WEIGHTS,
         oneShotActive: false,
       };
     }
@@ -502,7 +552,7 @@ export class VrmaStateMachine {
           clip: null,
           crossfadeSec: this.crossfadeSec,
           changed,
-          regionWeights: { ...ZERO_VRMA_REGION_WEIGHTS },
+          regionWeights: ZERO_VRMA_REGION_WEIGHTS,
           oneShotActive: false,
         };
       }
@@ -523,7 +573,7 @@ export class VrmaStateMachine {
           clip: null,
           crossfadeSec: this.crossfadeSec,
           changed,
-          regionWeights: { ...ZERO_VRMA_REGION_WEIGHTS },
+          regionWeights: ZERO_VRMA_REGION_WEIGHTS,
           oneShotActive: false,
         };
       }
@@ -562,9 +612,7 @@ export class VrmaStateMachine {
     this.activeResolvedState = resolvedState;
     this.activeClipId = nextId;
 
-    const clipMask = nextClip
-      ? (nextClip.mask ?? inferVrmaRegionMask(nextClip.displayName, false))
-      : [];
+    const clipMask = nextClip ? (this.clipMasks.get(nextClip.id) ?? inferVrmaRegionMask(nextClip.displayName, false)) : [];
 
     return {
       mode: 'vrma',

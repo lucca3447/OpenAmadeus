@@ -45,3 +45,17 @@ export function shouldCommitUtterance(o: {
   const minSamples = o.minSamples ?? 3600;
   return o.sampleCount >= minSamples && o.voicedDurationMs >= Math.max(0, o.minSpeechMs);
 }
+
+/** Normalizes live mic RMS above adaptive noise floor into [0, 1] (0 during agent TTS playback). */
+export function normalizeMicRmsToVoiceAmp(
+  rms: number,
+  noiseFloor: number,
+  onsetThreshold: number,
+  isAgentSpeaking: boolean,
+): number {
+  if (isAgentSpeaking || !Number.isFinite(rms)) return 0;
+  const floor = Number.isFinite(noiseFloor) ? noiseFloor : 0;
+  const span = Math.max(0.025, (Number.isFinite(onsetThreshold) ? onsetThreshold : 0.015) * 2.4);
+  const raw = (rms - floor) / span;
+  return raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
+}

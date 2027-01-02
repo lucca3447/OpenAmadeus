@@ -13,9 +13,11 @@ import {
 } from './vrmHukeConfig.ts';
 import { applyHukeShaderToVrm } from './vrmHukeShader.ts';
 import {
+  disposeVrmHandle,
   ensureDecoupledExpressions,
   prepareLoadedVrm,
 } from './vrmLifecycleManager.ts';
+import { VrmLivingBodyEngine } from './vrmLivingBodyEngine.ts';
 import {
   computeSpringSubsteps,
   SPRING_MAX_SUBSTEPS,
@@ -261,6 +263,75 @@ import { VrmTelemetryCollector } from './vrmTelemetry.ts';
   telem.reset();
   assert.equal(telem.getSnapshot().totalFrames, 0);
   assert.equal(telem.getSnapshot().maxPelvisDriftCm, 0);
+}
+
+// 7. Gate T3: 5 consecutive .vrm swaps (slim VRM 1.0 <-> bulky VRM 0.0) & clean disposal
+{
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(30, 1, 0.1, 10);
+  const living = new VrmLivingBodyEngine(1048596);
+  const makeRig = (metaVersion: '0' | '1', sw: number, tw: number, td: number) => {
+    const vrmScene = new THREE.Group();
+    const sSign = metaVersion === '0' ? -1 : 1;
+    const bones = new Map<string, THREE.Object3D>();
+    const add = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+      const n = new THREE.Group();
+      n.position.set(x * sSign, y, z * sSign);
+      parent.add(n);
+      bones.set(name, n);
+      return n;
+    };
+    const hips = add('hips', vrmScene, 0, 0.86, 0);
+    const spine = add('spine', hips, 0, 0.14, 0);
+    const chest = add('chest', spine, 0, 0.16, 0);
+    const neck = add('neck', chest, 0, 0.18, 0);
+    add('head', neck, 0, 0.12, 0);
+    const lSh = add('leftShoulder', chest, sw * 0.13, 0.12, 0);
+    const lUp = add('leftUpperArm', lSh, sw * 0.37, 0, 0);
+    const lLo = add('leftLowerArm', lUp, 0.26, 0, 0);
+    add('leftHand', lLo, 0.23, 0, 0);
+    const rSh = add('rightShoulder', chest, -sw * 0.13, 0.12, 0);
+    const rUp = add('rightUpperArm', rSh, -sw * 0.37, 0, 0);
+    const rLo = add('rightLowerArm', rUp, -0.26, 0, 0);
+    add('rightHand', rLo, -0.23, 0, 0);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(tw, 0.44, td, 4, 4, 4), new MToonMaterial());
+    mesh.position.set(0, 1.08, 0);
+    vrmScene.add(mesh);
+    const vrm = {
+      scene: vrmScene,
+      meta: { metaVersion },
+      expressionManager: { expressions: [] },
+      lookAt: null,
+      humanoid: {
+        getNormalizedBoneNode: (name: string) => bones.get(name) ?? null,
+        getRawBoneNode: (name: string) => bones.get(name) ?? null,
+        resetNormalizedPose: () => {},
+      },
+      update: () => {},
+    } as unknown as VRM;
+    return { scene: vrmScene, userData: { vrm } } as any;
+  };
+
+  for (let i = 0; i < 5; i++) {
+    const bulky = i % 2 === 1;
+    const gltf = makeRig(bulky ? '0' : '1', bulky ? 0.42 : 0.26, bulky ? 0.48 : 0.22, bulky ? 0.36 : 0.18);
+    const handle = await prepareLoadedVrm(gltf, { scene, camera: cam });
+    assert.ok(handle.autoRigMetrics !== null, `Swap ${i}: autoRigMetrics must be measured`);
+    if (bulky) {
+      assert.ok(handle.autoRigMetrics.chestHalfWidth > 0.20, `Swap ${i}: bulky width mismatch`);
+    } else {
+      assert.ok(handle.autoRigMetrics.chestHalfWidth < 0.15, `Swap ${i}: slim width leaked stale bulky width`);
+    }
+    const init = living.snapToMetrics(handle.autoRigMetrics, { metaVersion: handle.metaVersion, activityState: 'idle' });
+    assert.ok(Number.isFinite(init.stance.leftWristPos.x));
+    for (let f = 0; f < 30; f++) {
+      living.step({ metrics: handle.autoRigMetrics, metaVersion: handle.metaVersion, activityState: 'idle' }, 1 / 60);
+    }
+    disposeVrmHandle(scene, handle, null, null);
+    living.reset(1048596);
+    assert.equal(handle.autoRigMetrics, null, `Swap ${i}: autoRigMetrics must be cleared on dispose`);
+    assert.equal(scene.children.length, 0, `Swap ${i}: scene must have zero leftover VRM nodes`);
+  }
 }
 
 console.log('vrmLifecycle.check.ts OK');
