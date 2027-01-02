@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {
+  classifyVrmBoneRegion,
   classifyVrmaClipSlot,
+  computeVrmaBoneBlendWeight,
+  inferVrmaRegionMask,
   resolveDesiredVrmaState,
   VRMA_DEFAULT_CROSSFADE_SEC,
   VrmaStateMachine,
@@ -153,6 +156,65 @@ assert.equal(
   );
   assert.equal(procOnly.mode, 'procedural_fallback');
   assert.equal(procOnly.clip, null);
+}
+
+// 6. Masked .vrma layers (lowerBody loop preserves IK arms/torso; oneShot takes & releases arms smoothly)
+{
+  assert.equal(classifyVrmBoneRegion('hips'), 'lowerBody');
+  assert.equal(classifyVrmBoneRegion('leftUpperLeg'), 'lowerBody');
+  assert.equal(classifyVrmBoneRegion('chest'), 'torso');
+  assert.equal(classifyVrmBoneRegion('leftUpperArm'), 'leftArm');
+  assert.equal(classifyVrmBoneRegion('rightLowerArm'), 'rightArm');
+  assert.equal(classifyVrmBoneRegion('leftIndexIntermediate'), 'hands');
+
+  assert.deepEqual(inferVrmaRegionMask('idle_lower_body_loop.vrma'), ['lowerBody']);
+  assert.deepEqual(inferVrmaRegionMask('wave_greeting.vrma', true), ['oneShot']);
+
+  const clips: VrmaClipDescriptor[] = [
+    { id: 'lb_1', displayName: 'idle_lower_body_sway.vrma', url: '/lb' },
+    { id: 'wave_1', displayName: 'wave_greeting.vrma', url: '/w' },
+  ];
+  const sm = new VrmaStateMachine({ crossfadeSec: 0.4 });
+  sm.setClips(clips);
+
+  const lbStep = sm.step({ activityState: 'idle', pose: 'default', emotion: 'neutral' }, 0.05);
+  assert.equal(lbStep.mode, 'vrma');
+  assert.equal(lbStep.regionWeights.lowerBody, 1);
+  assert.equal(lbStep.regionWeights.torso, 0);
+  assert.equal(lbStep.regionWeights.leftArm, 0);
+  assert.equal(lbStep.regionWeights.rightArm, 0);
+  assert.equal(lbStep.regionWeights.hands, 0);
+  assert.equal(computeVrmaBoneBlendWeight('rightUpperArm', lbStep.regionWeights), 0);
+  assert.equal(computeVrmaBoneBlendWeight('hips', lbStep.regionWeights), 1);
+
+  assert.equal(sm.triggerOneShot('wave_1', 1.6), true);
+  const startOs = sm.step({ activityState: 'idle', pose: 'default', emotion: 'neutral' }, 0.1);
+  assert.equal(startOs.oneShotActive, true);
+  assert.equal(startOs.clip?.id, 'wave_1');
+  assert.ok(startOs.regionWeights.rightArm > 0 && startOs.regionWeights.rightArm < 1, 'One-shot must ramp in smoothly');
+
+  let midOs = startOs;
+  for (let i = 0; i < 7; i++) {
+    midOs = sm.step({ activityState: 'idle', pose: 'default', emotion: 'neutral' }, 0.1);
+  }
+  assert.equal(midOs.oneShotActive, true);
+  assert.equal(midOs.regionWeights.rightArm, 1);
+  assert.equal(midOs.regionWeights.leftArm, 1);
+
+  let tailOs = midOs;
+  for (let i = 0; i < 6; i++) {
+    tailOs = sm.step({ activityState: 'idle', pose: 'default', emotion: 'neutral' }, 0.1);
+  }
+  assert.equal(tailOs.oneShotActive, true);
+  assert.ok(tailOs.regionWeights.rightArm > 0 && tailOs.regionWeights.rightArm < 1, 'One-shot must ramp out smoothly');
+
+  let afterOs = tailOs;
+  for (let i = 0; i < 3; i++) {
+    afterOs = sm.step({ activityState: 'idle', pose: 'default', emotion: 'neutral' }, 0.1);
+  }
+  assert.equal(afterOs.oneShotActive, false);
+  assert.equal(afterOs.clip?.id, 'lb_1');
+  assert.equal(afterOs.regionWeights.rightArm, 0, 'After one-shot ends, arms must return cleanly to IK');
 }
 
 console.log('vrmaStateMachine.check.ts OK');

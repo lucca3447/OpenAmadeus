@@ -9,6 +9,7 @@ import {
 import { VRMLookAtQuaternionProxy } from '@pixiv/three-vrm-animation';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { HukeShaderController } from './vrmHukeShader.ts';
+import { measureVrmAutoRigMetrics, type VrmAutoRigMetrics } from './vrmAutoRigMetrics.ts';
 
 export type VrmSpecVersion = '0' | '1';
 
@@ -25,6 +26,7 @@ export interface ManagedVrmHandle {
   meshes: THREE.Object3D[];
   expressionNames: string[];
   decoupleResult: DecoupleExpressionsResult;
+  autoRigMetrics: VrmAutoRigMetrics | null;
 }
 
 export interface PrepareVrmOptions {
@@ -188,6 +190,13 @@ export async function prepareLoadedVrm(
 
   options.scene.add(vrm.scene);
 
+  // Measure canonical skeleton + torso/coat capsule once on load (T-pose normalized bones).
+  vrm.humanoid?.resetNormalizedPose?.();
+  if (typeof vrm.update === 'function') {
+    vrm.update(0);
+  }
+  const autoRigMetrics = measureVrmAutoRigMetrics(vrm);
+
   // 5. Pre-compile shaders off the hot path when WebGLRenderer supports compileAsync
   if (options.renderer && typeof options.renderer.compileAsync === 'function') {
     try {
@@ -209,6 +218,7 @@ export async function prepareLoadedVrm(
     meshes,
     expressionNames,
     decoupleResult,
+    autoRigMetrics,
   };
 }
 
@@ -224,6 +234,7 @@ export function disposeVrmHandle(
     mixer.stopAllAction();
   }
   if (!handle) return;
+  handle.autoRigMetrics = null;
   if (handle.lookAtProxy) {
     handle.vrm.scene.remove(handle.lookAtProxy);
   }

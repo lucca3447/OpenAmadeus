@@ -13,11 +13,14 @@ import { AvatarBehaviorEngine } from '../services/avatar/avatarBehaviorEngine';
 import { SecondOrderDynamics } from '../services/avatar/secondOrderDynamics';
 import { createExternalMouthSpeechFrame } from '../services/avatar/speechToFaceDriver';
 import { OpenAniMotionClient } from '../services/avatar/openAniClient';
-import {
-  OpenAniRetargeter,
-  type OpenAniVrmBoneName,
-} from '../services/avatar/openAniRetargeter';
+import { OpenAniRetargeter } from '../services/avatar/openAniRetargeter';
 import { SpringBoneStabilizer } from '../services/avatar/springBoneStabilizer';
+import {
+  buildAutoRigMetricsFromProfile,
+  type VrmAutoRigMetrics,
+} from '../services/avatar/vrmAutoRigMetrics';
+import { PROCEDURAL_VRM_BONE_NAMES } from '../services/avatar/vrmBodyStances';
+import { VrmLivingBodyEngine } from '../services/avatar/vrmLivingBodyEngine';
 import {
   arbitrateVrmExpressionWeights,
   detectVrmExpressionCapability,
@@ -35,21 +38,18 @@ import {
 } from '../services/avatar/vrmLifecycleManager';
 import {
   computeAdditiveBreathingDeltas,
-  computeAdditiveHeadDelta,
-  computeIdleHumanoidPose,
   guardVrmaUpperArmZ,
   inferVrmaLoopMode,
   isNonHumanoidVrmaTrackName,
-  toVrmBoneEuler,
-  type ProceduralVrmBoneName,
   type VrmaLoopMode,
 } from '../services/avatar/vrmPoseHelper';
 import {
+  computeVrmaBoneBlendWeight,
   VRMA_DEFAULT_CROSSFADE_SEC,
   VrmaStateMachine,
   type VrmaClipDescriptor,
 } from '../services/avatar/vrmaStateMachine';
-import { clampRange, type AvatarActivityState } from '../services/avatar/types';
+import { clamp01, clampRange } from '../services/avatar/types';
 import {
   classifyVrmTouchZone,
   computeVrmCameraFraming,
@@ -61,7 +61,7 @@ import {
 import { isVrmTelemetryEnabled, VrmTelemetryCollector } from '../services/avatar/vrmTelemetry';
 import { BACKEND_URL, BackendService, type VrmAssetsStatusSnapshot } from '../services/backendService';
 import { SpeechService } from '../services/speechService';
-import type { CameraFraming, CameraMode, CharacterPose } from '../types/amadeus';
+import type { CameraFraming, CameraMode } from '../types/amadeus';
 import type { AvatarStageProps } from '../types/avatar';
 import { OpenAmadeusMark } from './OpenAmadeusBrand';
 
@@ -69,7 +69,6 @@ const CAMERA_CYCLE: CameraMode[] = ['auto', 'closeup', 'medium', 'full'];
 const VRMA_CROSSFADE_SEC = VRMA_DEFAULT_CROSSFADE_SEC;
 const VRMA_AUTO_MODE_STORAGE_KEY = 'amadeus_vrma_auto_mode';
 const VRMA_AUTO_MODE_EVENT = 'amadeus:vrma-mode-changed';
-const DEG2RAD = Math.PI / 180;
 
 function readVrmaAutoMode(): boolean {
   try {
@@ -98,64 +97,6 @@ function extractBoneLandmarks(vrm: VRM): VrmBoneLandmarks {
     leftHand: readBone('leftHand'),
     rightHand: readBone('rightHand'),
   };
-}
-
-/** Applies natural procedural idle pose (hips, arms, wrists, fingers, subtle torso asymmetry) with smooth slerp. */
-function applyProceduralPoseSlerp(
-  vrm: VRM,
-  metaVersion: string,
-  pose: CharacterPose,
-  activityState: AvatarActivityState,
-  breathSignal: number,
-  timeSec: number,
-  voiceAmp: number,
-  slerpAlpha: number,
-  boneQuatCache: Map<ProceduralVrmBoneName, THREE.Quaternion>,
-  tmpEuler: THREE.Euler,
-  tmpQuat: THREE.Quaternion,
-  blendOntoExisting = 1.0,
-): void {
-  const h = vrm.humanoid;
-  if (!h) return;
-  if (blendOntoExisting >= 0.999) {
-    const resetZero = (bone: VRMHumanBoneName) => {
-      const node = h.getNormalizedBoneNode(bone);
-      if (node) node.quaternion.identity();
-    };
-    resetZero('upperChest');
-    resetZero('neck');
-    resetZero('head');
-  }
-
-  const targets = computeIdleHumanoidPose(
-    metaVersion,
-    pose,
-    breathSignal,
-    activityState,
-    timeSec,
-    voiceAmp,
-  );
-  const boneNames = Object.keys(targets) as ProceduralVrmBoneName[];
-  for (let i = 0; i < boneNames.length; i++) {
-    const name = boneNames[i];
-    const node = h.getNormalizedBoneNode(name);
-    if (!node) continue;
-    const t = targets[name];
-    tmpEuler.set(t.x, t.y, t.z, 'XYZ');
-    tmpQuat.setFromEuler(tmpEuler);
-    let current = boneQuatCache.get(name);
-    if (!current || slerpAlpha >= 0.999) {
-      current = tmpQuat.clone();
-      boneQuatCache.set(name, current);
-    } else {
-      current.slerp(tmpQuat, slerpAlpha);
-    }
-    if (blendOntoExisting >= 0.999) {
-      node.quaternion.copy(current);
-    } else if (blendOntoExisting > 0.001) {
-      node.quaternion.slerp(current, blendOntoExisting);
-    }
-  }
 }
 
 /** Keeps .vrma root hips centered on X/Z and applies soft upper-arm abduction clearance to prevent coat clipping. */
@@ -336,6 +277,11 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   if (!telemetryRef.current) {
     telemetryRef.current = new VrmTelemetryCollector(isVrmTelemetryEnabled());
   }
+  const livingBodyEngineRef = useRef<VrmLivingBodyEngine | null>(null);
+  if (!livingBodyEngineRef.current) {
+    livingBodyEngineRef.current = new VrmLivingBodyEngine(1048596);
+  }
+  const autoRigMetricsRef = useRef<VrmAutoRigMetrics | null>(null);
   const openAniRetargeterRef = useRef<OpenAniRetargeter | null>(null);
   if (!openAniRetargeterRef.current) {
     openAniRetargeterRef.current = new OpenAniRetargeter();
@@ -361,7 +307,6 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   const pinnedAnimIdRef = useRef<string | null>(null);
   const vrmaAutoModeRef = useRef<boolean>(readVrmaAutoMode());
   const vrmaLoopModeRef = useRef<VrmaLoopMode>('loop');
-  const proceduralQuatCacheRef = useRef<Map<ProceduralVrmBoneName, THREE.Quaternion>>(new Map());
   const cameraSnapPendingRef = useRef<boolean>(true);
   const prevSpeakingRef = useRef<boolean>(false);
   const landmarksRef = useRef<VrmBoneLandmarks>({});
@@ -491,21 +436,6 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     ? `${BACKEND_URL}${vrmStatus.active_animation_url}`
     : null;
 
-  /** Seeds procedural slerp cache from current normalized humanoid bones to prevent 1-frame popping when leaving .vrma. */
-  const seedProceduralCacheFromCurrentVrm = (vrm: VRM) => {
-    const h = vrm.humanoid;
-    if (!h) return;
-    const sampleTargets = computeIdleHumanoidPose(metaVersionRef.current, latestPropsRef.current.pose, 0, 'idle', 0, 0);
-    const boneNames = Object.keys(sampleTargets) as ProceduralVrmBoneName[];
-    for (let i = 0; i < boneNames.length; i++) {
-      const name = boneNames[i];
-      const node = h.getNormalizedBoneNode(name);
-      if (node) {
-        proceduralQuatCacheRef.current.set(name, node.quaternion.clone());
-      }
-    }
-  };
-
   /** Activates a cached or freshly loaded THREE.AnimationClip with 0.45 s crossFadeFrom (never popping). */
   const activateVrmaClip = (
     clipDesc: VrmaClipDescriptor,
@@ -596,8 +526,6 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
   };
   const requestVrmaClipTransitionRef = useRef(requestVrmaClipTransition);
   requestVrmaClipTransitionRef.current = requestVrmaClipTransition;
-  const seedProceduralCacheRef = useRef(seedProceduralCacheFromCurrentVrm);
-  seedProceduralCacheRef.current = seedProceduralCacheFromCurrentVrm;
 
   const handleCycleCamera = () => {
     const nextIdx = (CAMERA_CYCLE.indexOf(cameraMode) + 1) % CAMERA_CYCLE.length;
@@ -900,7 +828,6 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         } else if (desiredClipIdRef.current !== null || activeActionRef.current) {
           desiredClipIdRef.current = null;
           if (activeActionRef.current && vrmaBlendWeightRef.current > 0.05) {
-            seedProceduralCacheRef.current(vrm);
             activeActionRef.current.fadeOut(smStep.crossfadeSec);
           }
         }
@@ -931,81 +858,118 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             : null;
 
         // === STRICT rAF ORDER (1 -> 2 -> 3 -> 4) ===
-        // 1. AnimationMixer (.vrma) + root/abduction guards, smoothly blended with procedural fallback (zero popping)
+        // 1. Living 3D Body Engine (IK + SecondOrderDynamics + beat gestures + anti-clipping)
+        //    + optional masked .vrma regional blend (lowerBody preserves IK arms/torso).
+        const neuralBodyActive = Boolean(
+          openAniSample &&
+          !openAniSample.faceOnly &&
+          props.experimentalNeuralMotion &&
+          openAniSample.blendWeight > 0.005,
+        );
+        const rigMetrics = autoRigMetricsRef.current ?? buildAutoRigMetricsFromProfile();
+        const livingFrame = livingBodyEngineRef.current!.step(
+          {
+            metrics: rigMetrics,
+            metaVersion: metaVer,
+            activityState: behaviorFrame.state,
+            pose: props.pose,
+            affect: props.affectState,
+            breathSignal: behaviorFrame.posture.breath,
+            voiceAmp: behaviorFrame.voiceAmp,
+            speechFrame,
+            headTargetDeg: behaviorFrame.head,
+            spinePitchDeg: behaviorFrame.posture.spinePitchDeg,
+            spineYawDeg: behaviorFrame.posture.spineYawDeg,
+            backchannel: backchannelRef?.current ?? null,
+            bargeInNonce: props.bargeInNonce,
+            neuralOverlay:
+              neuralBodyActive && openAniSample
+                ? {
+                    faceOnly: false,
+                    blendWeight: openAniSample.blendWeight,
+                    boneQuaternions: openAniSample.boneQuaternions,
+                  }
+                : null,
+          },
+          dtSec,
+        );
+
         if (hasActiveVrma) {
           mixerRef.current!.update(dtSec);
           applyVrmaRuntimeGuards(vrm, metaVer, tmpEuler);
         }
-        if (vrmaBlend < 0.999) {
-          const poseSlerpAlpha = 1 - Math.exp(-dtSec * 5.5);
-          applyProceduralPoseSlerp(
-            vrm,
-            metaVer,
-            props.pose,
-            behaviorFrame.state,
-            behaviorFrame.posture.breath,
-            elapsedSec,
-            behaviorFrame.voiceAmp,
-            poseSlerpAlpha,
-            proceduralQuatCacheRef.current,
-            tmpEuler,
-            tmpQuat,
-            1 - vrmaBlend,
-          );
-          // Blend experimental opt-in OpenANI-1 neural body motion smoothly over procedural base (skipped for faceOnly)
-          if (
-            openAniSample &&
-            !openAniSample.faceOnly &&
-            props.experimentalNeuralMotion &&
-            openAniSample.blendWeight > 0.005 &&
-            vrm.humanoid
-          ) {
-            const w = openAniSample.blendWeight * (1 - vrmaBlend);
-            const boneEntries = Object.entries(openAniSample.boneQuaternions) as Array<
-              [OpenAniVrmBoneName, [number, number, number, number]]
-            >;
-            for (let i = 0; i < boneEntries.length; i++) {
-              const [boneName, q] = boneEntries[i];
-              const node = vrm.humanoid.getNormalizedBoneNode(boneName);
-              if (!node) continue;
-              tmpQuat.set(q[0], q[1], q[2], q[3]);
-              if (w >= 0.995) {
-                node.quaternion.copy(tmpQuat);
-              } else {
-                node.quaternion.slerp(tmpQuat, w);
-              }
+
+        const h = vrm.humanoid;
+        const torsoVrmaWeight = hasActiveVrma
+          ? clamp01(vrmaBlend * smStep.regionWeights.torso)
+          : 0;
+        if (h) {
+          // Deterministic per-bone regional blend: w = clamp01(vrmaBlend * regionWeight).
+          // When w === 0 (e.g. arms/torso during a lowerBody .vrma), 100% livingQ applies.
+          for (let i = 0; i < PROCEDURAL_VRM_BONE_NAMES.length; i++) {
+            const boneName = PROCEDURAL_VRM_BONE_NAMES[i];
+            const node = h.getNormalizedBoneNode(boneName);
+            if (!node) continue;
+            const w = hasActiveVrma
+              ? clamp01(vrmaBlend * computeVrmaBoneBlendWeight(boneName, smStep.regionWeights))
+              : 0;
+            if (w >= 0.999) continue;
+            const lq = livingFrame.stance.boneQuaternions[boneName];
+            tmpQuat.set(lq[0], lq[1], lq[2], lq[3]);
+            if (w <= 0.001) {
+              node.quaternion.copy(tmpQuat);
+            } else {
+              node.quaternion.slerp(tmpQuat, 1 - w);
             }
-            // Apply pelvis-locked (< 2 cm) & auto-grounded (Y=0) hip offset
-            const hipsNode = vrm.humanoid.getNormalizedBoneNode('hips');
-            const restHips = vrm.humanoid.normalizedRestPose?.hips?.position;
-            if (hipsNode && restHips) {
+          }
+
+          if (neuralBodyActive && openAniSample) {
+            const lowerVrmaW = hasActiveVrma
+              ? clamp01(vrmaBlend * smStep.regionWeights.lowerBody)
+              : 0;
+            const hipW = openAniSample.blendWeight * (1 - lowerVrmaW);
+            const hipsNode = h.getNormalizedBoneNode('hips');
+            const restHips = h.normalizedRestPose?.hips?.position;
+            if (hipsNode && restHips && hipW > 0.005) {
               hipsNode.position.set(
-                restHips[0] + openAniSample.hipsOffset[0] * w,
-                restHips[1] + openAniSample.hipsOffset[1] * w,
-                restHips[2] + openAniSample.hipsOffset[2] * w,
+                restHips[0] + openAniSample.hipsOffset[0] * hipW,
+                restHips[1] + openAniSample.hipsOffset[1] * hipW,
+                restHips[2] + openAniSample.hipsOffset[2] * hipW,
               );
             }
           }
         }
 
-        // 2. Additive AvatarBehaviorEngine humanoid bone offsets via sign-corrected quaternions
-        //    Keep Layer 1 ALMA breathing + gaze/head offsets alive additively on top of .vrma clips.
-        const h = vrm.humanoid;
+        // 2. Additive head/neck (SecondOrderDynamics + backchannel nods) & Layer 1 ALMA breathing on .vrma torso
         if (h) {
           const headNode = h.getNormalizedBoneNode('head');
           const neckNode = h.getNormalizedBoneNode('neck');
-          const spineNode = h.getNormalizedBoneNode('chest') ?? h.getNormalizedBoneNode('spine');
+          const upperChestNode = h.getNormalizedBoneNode('upperChest');
 
-          const headScale = 0.68 - 0.33 * vrmaBlend;
+          if (torsoVrmaWeight <= 0.001) {
+            upperChestNode?.quaternion.identity();
+            neckNode?.quaternion.identity();
+            headNode?.quaternion.identity();
+          } else if (torsoVrmaWeight < 0.999) {
+            tmpQuat.identity();
+            upperChestNode?.quaternion.slerp(tmpQuat, 1 - torsoVrmaWeight);
+            neckNode?.quaternion.slerp(tmpQuat, 1 - torsoVrmaWeight);
+            headNode?.quaternion.slerp(tmpQuat, 1 - torsoVrmaWeight);
+          }
+
+          const headScale = 0.68 - 0.33 * torsoVrmaWeight;
           if (headNode) {
-            const dHead = computeAdditiveHeadDelta(metaVer, behaviorFrame.head, headScale);
-            tmpEuler.set(dHead.x, dHead.y, dHead.z, 'YXZ');
+            tmpEuler.set(
+              livingFrame.headDelta.x * headScale,
+              livingFrame.headDelta.y * headScale,
+              livingFrame.headDelta.z * headScale,
+              'YXZ',
+            );
             tmpQuat.setFromEuler(tmpEuler);
             headNode.quaternion.multiply(tmpQuat);
           }
 
-          if (vrmaBlend >= 0.5) {
-            // Layer 1: keep ALMA breathing alive additively on torso & shoulders during active .vrma clips
+          if (torsoVrmaWeight >= 0.5) {
             const breathDeltas = computeAdditiveBreathingDeltas(metaVer, behaviorFrame.posture.breath, true);
             const applyBreathBone = (boneName: VRMHumanBoneName, delta: { x: number; y: number; z: number }) => {
               const node = h.getNormalizedBoneNode(boneName);
@@ -1018,24 +982,16 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
             applyBreathBone('chest', breathDeltas.chest);
             applyBreathBone('leftShoulder', breathDeltas.leftShoulder);
             applyBreathBone('rightShoulder', breathDeltas.rightShoulder);
-          } else {
-            if (neckNode) {
-              const dNeck = computeAdditiveHeadDelta(metaVer, behaviorFrame.head, 0.32 * (1 - vrmaBlend));
-              tmpEuler.set(dNeck.x, dNeck.y, dNeck.z, 'YXZ');
-              tmpQuat.setFromEuler(tmpEuler);
-              neckNode.quaternion.multiply(tmpQuat);
-            }
-            if (spineNode) {
-              const dSpine = toVrmBoneEuler(
-                behaviorFrame.posture.spinePitchDeg * DEG2RAD * (1 - vrmaBlend),
-                behaviorFrame.posture.spineYawDeg * DEG2RAD * (1 - vrmaBlend),
-                0,
-                metaVer,
-              );
-              tmpEuler.set(dSpine.x, dSpine.y, dSpine.z, 'YXZ');
-              tmpQuat.setFromEuler(tmpEuler);
-              spineNode.quaternion.multiply(tmpQuat);
-            }
+          } else if (neckNode) {
+            const neckScale = 1 - torsoVrmaWeight;
+            tmpEuler.set(
+              livingFrame.neckDelta.x * neckScale,
+              livingFrame.neckDelta.y * neckScale,
+              livingFrame.neckDelta.z * neckScale,
+              'YXZ',
+            );
+            tmpQuat.setFromEuler(tmpEuler);
+            neckNode.quaternion.multiply(tmpQuat);
           }
         }
 
@@ -1067,9 +1023,19 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
         }
         if (vrm.lookAt && lookAtTargetRef.current) {
           const headY = landmarksRef.current.head?.y ?? 1.46;
+          const gazeX = clampRange(
+            behaviorFrame.gaze.normX + livingFrame.thinkingGazeOffset.normX,
+            -1,
+            1,
+          );
+          const gazeY = clampRange(
+            behaviorFrame.gaze.normY + livingFrame.thinkingGazeOffset.normY,
+            -1,
+            1,
+          );
           lookAtTargetRef.current.position.set(
-            behaviorFrame.gaze.normX * 0.85,
-            headY + behaviorFrame.gaze.normY * 0.45,
+            gazeX * 0.85,
+            headY + gazeY * 0.45,
             2.2,
           );
         }
@@ -1216,6 +1182,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
 
       disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
       managedVrmRef.current = null;
+      autoRigMetricsRef.current = null;
+      livingBodyEngineRef.current?.reset(1048596);
       vrmRef.current = null;
       hukeRef.current = null;
       mixerRef.current = null;
@@ -1241,6 +1209,8 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
     const cleanupCurrent = () => {
       disposeVrmHandle(scene, managedVrmRef.current, mixerRef.current, hukeRef.current);
       managedVrmRef.current = null;
+      autoRigMetricsRef.current = null;
+      livingBodyEngineRef.current?.reset(1048596);
       vrmRef.current = null;
       baseYawRef.current = 0;
       hukeRef.current = null;
@@ -1297,26 +1267,32 @@ export const VrmAvatarStage: React.FC<AvatarStageProps> = React.memo(({
           return;
         }
 
-        const { vrm, metaVersion, baseYaw, meshes, expressionNames } = handle;
+        const { vrm, metaVersion, baseYaw, meshes, expressionNames, autoRigMetrics } = handle;
         managedVrmRef.current = handle;
         metaVersionRef.current = metaVersion;
         baseYawRef.current = baseYaw;
+        autoRigMetricsRef.current = autoRigMetrics;
 
-        proceduralQuatCacheRef.current.clear();
+        // Warm-start SecondOrderVec3 integrators directly on the new avatar's initial stance (zero SpringBone whiplash).
         vrm.humanoid?.resetNormalizedPose();
-        applyProceduralPoseSlerp(
-          vrm,
-          metaVersion,
-          latestPropsRef.current.pose,
-          'idle',
-          0,
-          0,
-          0,
-          1.0,
-          proceduralQuatCacheRef.current,
-          new THREE.Euler(),
-          new THREE.Quaternion(),
+        const initFrame = livingBodyEngineRef.current!.snapToMetrics(
+          autoRigMetrics ?? buildAutoRigMetricsFromProfile(),
+          {
+            metaVersion,
+            pose: latestPropsRef.current.pose,
+            activityState: 'idle',
+            affect: latestPropsRef.current.affectState,
+          },
         );
+        if (vrm.humanoid) {
+          for (let i = 0; i < PROCEDURAL_VRM_BONE_NAMES.length; i++) {
+            const name = PROCEDURAL_VRM_BONE_NAMES[i];
+            const node = vrm.humanoid.getNormalizedBoneNode(name);
+            if (!node) continue;
+            const q = initFrame.stance.boneQuaternions[name];
+            node.quaternion.set(q[0], q[1], q[2], q[3]);
+          }
+        }
         vrm.update(0);
         vrm.springBoneManager?.reset();
         springStabilizerRef.current?.captureBaselines(vrm);

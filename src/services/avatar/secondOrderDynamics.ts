@@ -1,4 +1,22 @@
 import { clampRange } from './types.ts';
+import type { Vec3Like } from './vrmRaycastZones.ts';
+
+export interface SecondOrderParams {
+  readonly f: number;
+  readonly z: number;
+  readonly r: number;
+}
+
+/** Staggered hierarchical frequency/damping presets for Living 3D Body (eyes/head lead, extremities trail). */
+export const LIVING_BODY_DYNAMICS_PRESETS = {
+  head: { f: 4.2, z: 0.88, r: 0.35 },
+  neck: { f: 3.3, z: 0.90, r: 0.15 },
+  clavicle: { f: 2.7, z: 0.90, r: 0.10 },
+  armTarget: { f: 2.4, z: 0.86, r: 0.20 },
+  torso: { f: 2.1, z: 0.94, r: 0.0 },
+  wrist: { f: 1.9, z: 0.84, r: -0.10 },
+  fingers: { f: 3.6, z: 0.92, r: 0.0 },
+} as const satisfies Record<string, SecondOrderParams>;
 
 /**
  * Pole-clamped, sub-stepped Second-Order Dynamics integrator (f, z, r).
@@ -75,5 +93,43 @@ export class SecondOrderDynamics {
       this.yd = 0;
     }
     return this.y;
+  }
+}
+
+/**
+ * 3-axis pole-clamped SecondOrderDynamics wrapper (zero-GC when `out` is provided).
+ * Inherits strict `dt <= 0.05 s` clamping per axis for Alt-Tab / tab-resume safety.
+ */
+export class SecondOrderVec3 {
+  private readonly dx: SecondOrderDynamics;
+  private readonly dy: SecondOrderDynamics;
+  private readonly dz: SecondOrderDynamics;
+
+  constructor(f: number, z: number, r: number, init?: Vec3Like) {
+    this.dx = new SecondOrderDynamics(f, z, r, init?.x ?? 0);
+    this.dy = new SecondOrderDynamics(f, z, r, init?.y ?? 0);
+    this.dz = new SecondOrderDynamics(f, z, r, init?.z ?? 0);
+  }
+
+  reset(v?: Vec3Like): void {
+    this.dx.reset(v?.x ?? 0);
+    this.dy.reset(v?.y ?? 0);
+    this.dz.reset(v?.z ?? 0);
+  }
+
+  getValue(out?: Vec3Like): Vec3Like {
+    const res = out ?? { x: 0, y: 0, z: 0 };
+    res.x = this.dx.getValue();
+    res.y = this.dy.getValue();
+    res.z = this.dz.getValue();
+    return res;
+  }
+
+  step(rawDtSec: number, target: Vec3Like, out?: Vec3Like): Vec3Like {
+    const res = out ?? { x: 0, y: 0, z: 0 };
+    res.x = this.dx.step(rawDtSec, target.x);
+    res.y = this.dy.step(rawDtSec, target.y);
+    res.z = this.dz.step(rawDtSec, target.z);
+    return res;
   }
 }

@@ -216,13 +216,6 @@ function eulerToQuat(e: BoneEulerTuple, target: THREE.Quaternion): THREE.Quatern
   return target.setFromEuler(_eScratch).normalize();
 }
 
-function eulerToVrmQuat(e: BoneEulerTuple, metaVersion?: VrmMetaSpecVersion | string | null): QuatXYZW {
-  const c = toVrmBoneEuler(e.x, e.y, e.z, metaVersion);
-  _eScratch.set(c.x, c.y, c.z, 'XYZ');
-  _qTmp.setFromEuler(_eScratch).normalize();
-  return [_qTmp.x, _qTmp.y, _qTmp.z, _qTmp.w];
-}
-
 /** Clamps wrist Euler rotations into comfortable anatomical limits (prevents twisted wrists). */
 export function clampAnatomicalWristEuler(e: BoneEulerTuple): BoneEulerTuple {
   return {
@@ -612,40 +605,185 @@ function solveArmWithElbowGuard(
   }
 }
 
-function transformPivotByTorso(
+/** Fixed order of all 41 procedural normalized bones (avoids Object.keys allocations in rAF). */
+export const PROCEDURAL_VRM_BONE_NAMES: readonly ProceduralVrmBoneName[] = [
+  'hips',
+  'spine',
+  'chest',
+  'leftShoulder',
+  'rightShoulder',
+  'leftUpperArm',
+  'rightUpperArm',
+  'leftLowerArm',
+  'rightLowerArm',
+  'leftHand',
+  'rightHand',
+  'leftThumbMetacarpal',
+  'leftThumbProximal',
+  'leftThumbDistal',
+  'leftIndexProximal',
+  'leftIndexIntermediate',
+  'leftIndexDistal',
+  'leftMiddleProximal',
+  'leftMiddleIntermediate',
+  'leftMiddleDistal',
+  'leftRingProximal',
+  'leftRingIntermediate',
+  'leftRingDistal',
+  'leftLittleProximal',
+  'leftLittleIntermediate',
+  'leftLittleDistal',
+  'rightThumbMetacarpal',
+  'rightThumbProximal',
+  'rightThumbDistal',
+  'rightIndexProximal',
+  'rightIndexIntermediate',
+  'rightIndexDistal',
+  'rightMiddleProximal',
+  'rightMiddleIntermediate',
+  'rightMiddleDistal',
+  'rightRingProximal',
+  'rightRingIntermediate',
+  'rightRingDistal',
+  'rightLittleProximal',
+  'rightLittleIntermediate',
+  'rightLittleDistal',
+] as const;
+
+export function createEvaluatedBodyStance(): EvaluatedBodyStance {
+  const boneQuaternions = {} as Record<ProceduralVrmBoneName, QuatXYZW>;
+  for (let i = 0; i < PROCEDURAL_VRM_BONE_NAMES.length; i++) {
+    boneQuaternions[PROCEDURAL_VRM_BONE_NAMES[i]] = [0, 0, 0, 1];
+  }
+  return {
+    stanceId: 'relaxed_left_weight',
+    mirrored: false,
+    leftHandTarget: { x: 0, y: 0, z: 0 },
+    rightHandTarget: { x: 0, y: 0, z: 0 },
+    leftElbowPos: { x: 0, y: 0, z: 0 },
+    rightElbowPos: { x: 0, y: 0, z: 0 },
+    leftWristPos: { x: 0, y: 0, z: 0 },
+    rightWristPos: { x: 0, y: 0, z: 0 },
+    leftHandShape: 'rest',
+    rightHandShape: 'rest',
+    leftWristEuler: { x: 0, y: 0, z: 0 },
+    rightWristEuler: { x: 0, y: 0, z: 0 },
+    boneQuaternions,
+  };
+}
+
+function writeEulerQuatInPlace(
+  rx: number,
+  ry: number,
+  rz: number,
+  metaVersion: VrmMetaSpecVersion | string | null | undefined,
+  out: QuatXYZW,
+): void {
+  const xz = metaVersion === '0' ? -1 : 1;
+  _eScratch.set(rx * xz, ry, rz * xz, 'XYZ');
+  _qTmp.setFromEuler(_eScratch).normalize();
+  out[0] = _qTmp.x;
+  out[1] = _qTmp.y;
+  out[2] = _qTmp.z;
+  out[3] = _qTmp.w;
+}
+
+function writeFingerShapeQuaternionsInPlace(
+  shape: HandShapeId,
+  side: ArmSide,
+  metaVersion: VrmMetaSpecVersion | string | null | undefined,
+  targetBoneQuats: Record<ProceduralVrmBoneName, QuatXYZW>,
+  curlScale = 1.0,
+): void {
+  const s = side === 'left' ? 1 : -1;
+  const k = clampRange(curlScale, 0, 1.25);
+  const p = HAND_SHAPE_PROFILES[shape];
+  const prefix = side;
+  const set = (suffix: FingerBoneSuffix, rx: number, ry: number, rz: number) => {
+    writeEulerQuatInPlace(rx, ry, rz, metaVersion, targetBoneQuats[`${prefix}${suffix}` as ProceduralVrmBoneName]);
+  };
+
+  set('ThumbMetacarpal', p.thumbMeta[0] * k, s * p.thumbMeta[1] * k, -s * p.thumbMeta[2] * k);
+  set('ThumbProximal', 0.03 * k, s * p.thumbProx[0] * k, -s * p.thumbProx[1] * k);
+  set('ThumbDistal', 0, -s * 0.04 * k, -s * p.thumbDist * k);
+
+  set('IndexProximal', 0, 0, -s * p.index[0] * k);
+  set('IndexIntermediate', 0, 0, -s * p.index[1] * k);
+  set('IndexDistal', 0, 0, -s * p.index[2] * k);
+
+  set('MiddleProximal', 0, 0, -s * p.middle[0] * k);
+  set('MiddleIntermediate', 0, 0, -s * p.middle[1] * k);
+  set('MiddleDistal', 0, 0, -s * p.middle[2] * k);
+
+  set('RingProximal', 0, 0, -s * p.ring[0] * k);
+  set('RingIntermediate', 0, 0, -s * p.ring[1] * k);
+  set('RingDistal', 0, 0, -s * p.ring[2] * k);
+
+  set('LittleProximal', 0, 0, -s * p.little[0] * k);
+  set('LittleIntermediate', 0, 0, -s * p.little[1] * k);
+  set('LittleDistal', 0, 0, -s * p.little[2] * k);
+}
+
+function copyQuat(dst: QuatXYZW, src: QuatXYZW): void {
+  dst[0] = src[0];
+  dst[1] = src[1];
+  dst[2] = src[2];
+  dst[3] = src[3];
+}
+
+function writeClampedWristInPlace(src: BoneEulerTuple, dst: BoneEulerTuple): void {
+  dst.x = clampRange(src.x, WRIST_ANATOMICAL_LIMITS.minX, WRIST_ANATOMICAL_LIMITS.maxX);
+  dst.y = clampRange(src.y, WRIST_ANATOMICAL_LIMITS.minY, WRIST_ANATOMICAL_LIMITS.maxY);
+  dst.z = clampRange(src.z, WRIST_ANATOMICAL_LIMITS.minZ, WRIST_ANATOMICAL_LIMITS.maxZ);
+}
+
+const _lClavPivot: Vec3Like = { x: 0, y: 0, z: 0 };
+const _rClavPivot: Vec3Like = { x: 0, y: 0, z: 0 };
+const _lUpperPivot: Vec3Like = { x: 0, y: 0, z: 0 };
+const _rUpperPivot: Vec3Like = { x: 0, y: 0, z: 0 };
+const _parentQuatScratch: QuatXYZW = [0, 0, 0, 1];
+const _tmpQuatScratch: QuatXYZW = [0, 0, 0, 1];
+
+function transformPivotByTorsoInPlace(
   pos: Vec3Like,
   hipsPos: Vec3Like,
   chestWorldQuat: THREE.Quaternion,
-): Vec3Like {
+  out: Vec3Like,
+): void {
   _vTmp.set(pos.x - hipsPos.x, pos.y - hipsPos.y, pos.z - hipsPos.z).applyQuaternion(chestWorldQuat);
-  return { x: hipsPos.x + _vTmp.x, y: hipsPos.y + _vTmp.y, z: hipsPos.z + _vTmp.z };
+  out.x = hipsPos.x + _vTmp.x;
+  out.y = hipsPos.y + _vTmp.y;
+  out.z = hipsPos.z + _vTmp.z;
 }
 
 /**
- * Evaluates a full AutoRigMetrics-relative macro-stance (torso + clavicle/arm IK + safe wrists +
- * cascaded finger shapes), protected by the torso/head elliptical anti-clipping capsules.
+ * Zero-GC evaluator accepting a pre-filtered/smoothed `StanceTargetSpec` (e.g. post-SecondOrderVec3).
+ * Always projects hands and guards elbows against torso/head capsules AFTER dynamics.
  */
-export function evaluateBodyStance(
-  stanceId: BodyStanceId,
+export function evaluateBodyStanceFromSpec(
+  spec: StanceTargetSpec,
   metrics: VrmAutoRigMetrics,
-  options: EvaluateBodyStanceOptions = {},
+  options: { metaVersion?: VrmMetaSpecVersion | string | null; mirrored?: boolean; fingerCurlScale?: number } = {},
+  out?: EvaluatedBodyStance,
 ): EvaluatedBodyStance {
+  const res = out ?? createEvaluatedBodyStance();
   const metaVersion = options.metaVersion ?? '1';
-  const mirrored = Boolean(options.mirrored);
-  const spec = buildStanceTargetSpec(stanceId, metrics, options);
+  const curlScale = options.fingerCurlScale ?? 1.0;
 
-  // Build torso FK world orientation (hips -> spine -> chest) in canonical VRM 1.0 space.
   eulerToQuat(spec.hipsEuler, _qHips);
   eulerToQuat(spec.spineEuler, _qSpine);
   eulerToQuat(spec.chestEuler, _qChest);
   _qSpineWorld.multiplyQuaternions(_qHips, _qSpine).normalize();
   _qChestWorld.multiplyQuaternions(_qSpineWorld, _qChest).normalize();
-  const parentQuat: QuatXYZW = [_qChestWorld.x, _qChestWorld.y, _qChestWorld.z, _qChestWorld.w];
+  _parentQuatScratch[0] = _qChestWorld.x;
+  _parentQuatScratch[1] = _qChestWorld.y;
+  _parentQuatScratch[2] = _qChestWorld.z;
+  _parentQuatScratch[3] = _qChestWorld.w;
 
-  const lClavPos = transformPivotByTorso(metrics.leftShoulderPos, metrics.hipsPos, _qChestWorld);
-  const rClavPos = transformPivotByTorso(metrics.rightShoulderPos, metrics.hipsPos, _qChestWorld);
-  const lUpperPos = transformPivotByTorso(metrics.leftUpperArmPos, metrics.hipsPos, _qChestWorld);
-  const rUpperPos = transformPivotByTorso(metrics.rightUpperArmPos, metrics.hipsPos, _qChestWorld);
+  transformPivotByTorsoInPlace(metrics.leftShoulderPos, metrics.hipsPos, _qChestWorld, _lClavPivot);
+  transformPivotByTorsoInPlace(metrics.rightShoulderPos, metrics.hipsPos, _qChestWorld, _rClavPivot);
+  transformPivotByTorsoInPlace(metrics.leftUpperArmPos, metrics.hipsPos, _qChestWorld, _lUpperPivot);
+  transformPivotByTorsoInPlace(metrics.rightUpperArmPos, metrics.hipsPos, _qChestWorld, _rUpperPivot);
 
   _leftTargetOut.x = spec.leftHandTarget.x;
   _leftTargetOut.y = spec.leftHandTarget.y;
@@ -656,12 +794,12 @@ export function evaluateBodyStance(
 
   solveArmWithElbowGuard(
     'left',
-    lClavPos,
-    lUpperPos,
+    _lClavPivot,
+    _lUpperPivot,
     _leftTargetOut,
     spec.leftPoleDir,
     metrics,
-    parentQuat,
+    _parentQuatScratch,
     spec.clavicleCoupling,
     spec.clearance,
     metaVersion,
@@ -669,53 +807,93 @@ export function evaluateBodyStance(
   );
   solveArmWithElbowGuard(
     'right',
-    rClavPos,
-    rUpperPos,
+    _rClavPivot,
+    _rUpperPivot,
     _rightTargetOut,
     spec.rightPoleDir,
     metrics,
-    parentQuat,
+    _parentQuatScratch,
     spec.clavicleCoupling,
     spec.clearance,
     metaVersion,
     _rightIkScratch,
   );
 
-  const leftWristEuler = clampAnatomicalWristEuler(spec.leftWristEuler);
-  const rightWristEuler = clampAnatomicalWristEuler(spec.rightWristEuler);
+  writeClampedWristInPlace(spec.leftWristEuler, res.leftWristEuler);
+  writeClampedWristInPlace(spec.rightWristEuler, res.rightWristEuler);
 
-  const leftFingers = computeHandShapeQuaternions(spec.leftHandShape, 'left', metaVersion);
-  const rightFingers = computeHandShapeQuaternions(spec.rightHandShape, 'right', metaVersion);
+  const bq = res.boneQuaternions;
+  _tmpQuatScratch[0] = _qHips.x;
+  _tmpQuatScratch[1] = _qHips.y;
+  _tmpQuatScratch[2] = _qHips.z;
+  _tmpQuatScratch[3] = _qHips.w;
+  toVrmBoneQuaternion(_tmpQuatScratch, metaVersion, bq.hips);
 
-  const boneQuaternions: Record<ProceduralVrmBoneName, QuatXYZW> = {
-    hips: toVrmBoneQuaternion([_qHips.x, _qHips.y, _qHips.z, _qHips.w], metaVersion),
-    spine: toVrmBoneQuaternion([_qSpine.x, _qSpine.y, _qSpine.z, _qSpine.w], metaVersion),
-    chest: toVrmBoneQuaternion([_qChest.x, _qChest.y, _qChest.z, _qChest.w], metaVersion),
-    leftShoulder: [..._leftIkScratch.clavicleQuat],
-    rightShoulder: [..._rightIkScratch.clavicleQuat],
-    leftUpperArm: [..._leftIkScratch.upperArmQuat],
-    rightUpperArm: [..._rightIkScratch.upperArmQuat],
-    leftLowerArm: [..._leftIkScratch.lowerArmQuat],
-    rightLowerArm: [..._rightIkScratch.lowerArmQuat],
-    leftHand: eulerToVrmQuat(leftWristEuler, metaVersion),
-    rightHand: eulerToVrmQuat(rightWristEuler, metaVersion),
-    ...leftFingers,
-    ...rightFingers,
-  };
+  _tmpQuatScratch[0] = _qSpine.x;
+  _tmpQuatScratch[1] = _qSpine.y;
+  _tmpQuatScratch[2] = _qSpine.z;
+  _tmpQuatScratch[3] = _qSpine.w;
+  toVrmBoneQuaternion(_tmpQuatScratch, metaVersion, bq.spine);
 
-  return {
-    stanceId,
-    mirrored,
-    leftHandTarget: { x: _leftTargetOut.x, y: _leftTargetOut.y, z: _leftTargetOut.z },
-    rightHandTarget: { x: _rightTargetOut.x, y: _rightTargetOut.y, z: _rightTargetOut.z },
-    leftElbowPos: { ..._leftIkScratch.elbowPos },
-    rightElbowPos: { ..._rightIkScratch.elbowPos },
-    leftWristPos: { ..._leftIkScratch.wristPos },
-    rightWristPos: { ..._rightIkScratch.wristPos },
-    leftHandShape: spec.leftHandShape,
-    rightHandShape: spec.rightHandShape,
-    leftWristEuler,
-    rightWristEuler,
-    boneQuaternions,
-  };
+  _tmpQuatScratch[0] = _qChest.x;
+  _tmpQuatScratch[1] = _qChest.y;
+  _tmpQuatScratch[2] = _qChest.z;
+  _tmpQuatScratch[3] = _qChest.w;
+  toVrmBoneQuaternion(_tmpQuatScratch, metaVersion, bq.chest);
+
+  copyQuat(bq.leftShoulder, _leftIkScratch.clavicleQuat);
+  copyQuat(bq.rightShoulder, _rightIkScratch.clavicleQuat);
+  copyQuat(bq.leftUpperArm, _leftIkScratch.upperArmQuat);
+  copyQuat(bq.rightUpperArm, _rightIkScratch.upperArmQuat);
+  copyQuat(bq.leftLowerArm, _leftIkScratch.lowerArmQuat);
+  copyQuat(bq.rightLowerArm, _rightIkScratch.lowerArmQuat);
+
+  writeEulerQuatInPlace(res.leftWristEuler.x, res.leftWristEuler.y, res.leftWristEuler.z, metaVersion, bq.leftHand);
+  writeEulerQuatInPlace(res.rightWristEuler.x, res.rightWristEuler.y, res.rightWristEuler.z, metaVersion, bq.rightHand);
+
+  writeFingerShapeQuaternionsInPlace(spec.leftHandShape, 'left', metaVersion, bq, curlScale);
+  writeFingerShapeQuaternionsInPlace(spec.rightHandShape, 'right', metaVersion, bq, curlScale);
+
+  res.stanceId = spec.stanceId;
+  res.mirrored = Boolean(options.mirrored);
+  res.leftHandTarget.x = _leftTargetOut.x;
+  res.leftHandTarget.y = _leftTargetOut.y;
+  res.leftHandTarget.z = _leftTargetOut.z;
+  res.rightHandTarget.x = _rightTargetOut.x;
+  res.rightHandTarget.y = _rightTargetOut.y;
+  res.rightHandTarget.z = _rightTargetOut.z;
+  res.leftElbowPos.x = _leftIkScratch.elbowPos.x;
+  res.leftElbowPos.y = _leftIkScratch.elbowPos.y;
+  res.leftElbowPos.z = _leftIkScratch.elbowPos.z;
+  res.rightElbowPos.x = _rightIkScratch.elbowPos.x;
+  res.rightElbowPos.y = _rightIkScratch.elbowPos.y;
+  res.rightElbowPos.z = _rightIkScratch.elbowPos.z;
+  res.leftWristPos.x = _leftIkScratch.wristPos.x;
+  res.leftWristPos.y = _leftIkScratch.wristPos.y;
+  res.leftWristPos.z = _leftIkScratch.wristPos.z;
+  res.rightWristPos.x = _rightIkScratch.wristPos.x;
+  res.rightWristPos.y = _rightIkScratch.wristPos.y;
+  res.rightWristPos.z = _rightIkScratch.wristPos.z;
+  res.leftHandShape = spec.leftHandShape;
+  res.rightHandShape = spec.rightHandShape;
+  return res;
+}
+
+/**
+ * Evaluates a full AutoRigMetrics-relative macro-stance (torso + clavicle/arm IK + safe wrists +
+ * cascaded finger shapes), protected by the torso/head elliptical anti-clipping capsules.
+ */
+export function evaluateBodyStance(
+  stanceId: BodyStanceId,
+  metrics: VrmAutoRigMetrics,
+  options: EvaluateBodyStanceOptions = {},
+  out?: EvaluatedBodyStance,
+): EvaluatedBodyStance {
+  const spec = buildStanceTargetSpec(stanceId, metrics, options);
+  return evaluateBodyStanceFromSpec(
+    spec,
+    metrics,
+    { metaVersion: options.metaVersion ?? '1', mirrored: Boolean(options.mirrored) },
+    out,
+  );
 }

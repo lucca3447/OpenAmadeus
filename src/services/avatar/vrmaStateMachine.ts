@@ -17,12 +17,88 @@ export type VrmaSemanticState =
 
 export type VrmaPlaybackMode = 'vrma' | 'pinned_vrma' | 'procedural_fallback';
 
+export type VrmaBodyRegion = 'lowerBody' | 'torso' | 'leftArm' | 'rightArm' | 'hands' | 'oneShot';
+
+export interface VrmaRegionWeights {
+  lowerBody: number;
+  torso: number;
+  leftArm: number;
+  rightArm: number;
+  hands: number;
+}
+
+export const ZERO_VRMA_REGION_WEIGHTS: VrmaRegionWeights = {
+  lowerBody: 0,
+  torso: 0,
+  leftArm: 0,
+  rightArm: 0,
+  hands: 0,
+};
+
+const LOWER_BODY_CLIP_RE = /lower[_ -]?body|legs|footwork|hip[_ -]?sway|stand[_ -]?base/i;
+const HAND_BONE_RE = /Hand$|Thumb|Index|Middle|Ring|Little/;
+const LEFT_ARM_BONE_RE = /^left(?:Shoulder|UpperArm|LowerArm)$/;
+const RIGHT_ARM_BONE_RE = /^right(?:Shoulder|UpperArm|LowerArm)$/;
+const TORSO_BONE_RE = /^(?:spine|chest|upperChest|neck|head)$/;
+
+/** Maps a VRM humanoid bone name to its maskable region. */
+export function classifyVrmBoneRegion(boneName: string): keyof VrmaRegionWeights {
+  if (HAND_BONE_RE.test(boneName)) return 'hands';
+  if (LEFT_ARM_BONE_RE.test(boneName)) return 'leftArm';
+  if (RIGHT_ARM_BONE_RE.test(boneName)) return 'rightArm';
+  if (TORSO_BONE_RE.test(boneName)) return 'torso';
+  return 'lowerBody';
+}
+
+/** Deterministic per-bone `.vrma` blend weight in [0, 1]. */
+export function computeVrmaBoneBlendWeight(
+  boneName: string,
+  regionWeights: VrmaRegionWeights,
+): number {
+  return clampRange(regionWeights[classifyVrmBoneRegion(boneName)], 0, 1);
+}
+
+/** Infers regional mask from clip display name (full-body by default for backwards compatibility). */
+export function inferVrmaRegionMask(displayName: string, isOneShot = false): VrmaBodyRegion[] {
+  const clean = (displayName || '').trim();
+  if (LOWER_BODY_CLIP_RE.test(clean)) return ['lowerBody'];
+  if (isOneShot || ONESHOT_POSE_RE.test(clean)) return ['oneShot'];
+  return ['lowerBody', 'torso', 'leftArm', 'rightArm', 'hands'];
+}
+
+/** Converts a regional mask list and optional one-shot envelope into numeric bone region weights. */
+export function resolveRegionWeights(
+  mask: readonly VrmaBodyRegion[],
+  oneShotEnvelope = 1,
+): VrmaRegionWeights {
+  const e = clampRange(oneShotEnvelope, 0, 1);
+  if (mask.length === 0) return { ...ZERO_VRMA_REGION_WEIGHTS };
+  if (mask.includes('oneShot')) {
+    return {
+      lowerBody: 0.35 * e,
+      torso: 0.7 * e,
+      leftArm: 1.0 * e,
+      rightArm: 1.0 * e,
+      hands: 1.0 * e,
+    };
+  }
+  return {
+    lowerBody: mask.includes('lowerBody') ? e : 0,
+    torso: mask.includes('torso') ? e : 0,
+    leftArm: mask.includes('leftArm') ? e : 0,
+    rightArm: mask.includes('rightArm') ? e : 0,
+    hands: mask.includes('hands') ? e : 0,
+  };
+}
+
 export interface VrmaClipDescriptor {
   id: string;
   displayName: string;
   url: string;
   /** Optional explicit state tag (used when user/Studio assigns a slot explicitly). */
   tag?: VrmaSemanticState | null;
+  /** Optional regional mask (`lowerBody`, `torso`, `leftArm`, `rightArm`, `hands`, `oneShot`). */
+  mask?: readonly VrmaBodyRegion[] | null;
 }
 
 export interface VrmaStateMachineInput {
@@ -43,6 +119,8 @@ export interface VrmaStateMachineStep {
   clip: VrmaClipDescriptor | null;
   crossfadeSec: number;
   changed: boolean;
+  regionWeights: VrmaRegionWeights;
+  oneShotActive: boolean;
 }
 
 export interface VrmaStateMachineOptions {
@@ -179,6 +257,12 @@ export class VrmaStateMachine {
   private activeClipId: string | null = null;
   private poolElapsedSec = 0;
   private nextPoolRotateSec = 11.0;
+  private activeOneShot: {
+    clipId: string;
+    elapsedSec: number;
+    durationSec: number;
+    mask: readonly VrmaBodyRegion[];
+  } | null = null;
 
   constructor(options: VrmaStateMachineOptions = {}) {
     this.crossfadeSec = clampRange(
@@ -258,6 +342,28 @@ export class VrmaStateMachine {
     this.activeClipId = null;
     this.poolElapsedSec = 0;
     this.nextPoolRotateSec = this.sampleRotateDuration();
+    this.activeOneShot = null;
+  }
+
+  /** Triggers a masked one-shot `.vrma` (e.g. wave/bow) that crossfades in and releases cleanly back to IK. */
+  triggerOneShot(
+    clipId: string,
+    durationSec: number,
+    mask?: readonly VrmaBodyRegion[],
+  ): boolean {
+    const clip = this.clipsById.get(clipId);
+    if (!clip || !Number.isFinite(durationSec) || durationSec <= 0.1) return false;
+    this.activeOneShot = {
+      clipId,
+      elapsedSec: 0,
+      durationSec,
+      mask: mask && mask.length > 0 ? mask : (clip.mask ?? inferVrmaRegionMask(clip.displayName, true)),
+    };
+    return true;
+  }
+
+  clearOneShot(): void {
+    this.activeOneShot = null;
   }
 
   private pickFromPool(pool: readonly VrmaClipDescriptor[], avoidId: string | null): VrmaClipDescriptor | null {
@@ -284,6 +390,10 @@ export class VrmaStateMachine {
         this.committedDesiredState = rawDesired;
         this.pendingState = null;
         this.pendingElapsedSec = 0;
+        const mask = pinned.mask ?? inferVrmaRegionMask(pinned.displayName, false);
+        const weights = mask.includes('oneShot')
+          ? { lowerBody: 1, torso: 1, leftArm: 1, rightArm: 1, hands: 1 }
+          : resolveRegionWeights(mask, 1);
         return {
           mode: 'pinned_vrma',
           desiredState: rawDesired,
@@ -291,6 +401,37 @@ export class VrmaStateMachine {
           clip: pinned,
           crossfadeSec: this.crossfadeSec,
           changed,
+          regionWeights: weights,
+          oneShotActive: false,
+        };
+      }
+    }
+
+    // 1a. Active masked one-shot overlay (e.g. wave/bow) takes arms smoothly & releases back to IK
+    if (this.activeOneShot) {
+      const os = this.activeOneShot;
+      const clip = this.clipsById.get(os.clipId) ?? null;
+      os.elapsedSec += dt;
+      if (!clip || os.elapsedSec >= os.durationSec) {
+        this.activeOneShot = null;
+      } else {
+        const fade = Math.min(this.crossfadeSec, os.durationSec * 0.25);
+        const envIn = fade > 1e-4 ? clampRange(os.elapsedSec / fade, 0, 1) : 1;
+        const envOut = fade > 1e-4 ? clampRange((os.durationSec - os.elapsedSec) / fade, 0, 1) : 1;
+        const env = Math.min(envIn, envOut);
+        const changed = this.activeMode !== 'vrma' || this.activeClipId !== clip.id;
+        this.activeMode = 'vrma';
+        this.activeResolvedState = rawDesired;
+        this.activeClipId = clip.id;
+        return {
+          mode: 'vrma',
+          desiredState: rawDesired,
+          resolvedState: rawDesired,
+          clip,
+          crossfadeSec: this.crossfadeSec,
+          changed,
+          regionWeights: resolveRegionWeights(os.mask, env),
+          oneShotActive: true,
         };
       }
     }
@@ -311,6 +452,8 @@ export class VrmaStateMachine {
         clip: null,
         crossfadeSec: this.crossfadeSec,
         changed,
+        regionWeights: { ...ZERO_VRMA_REGION_WEIGHTS },
+        oneShotActive: false,
       };
     }
 
@@ -359,6 +502,8 @@ export class VrmaStateMachine {
           clip: null,
           crossfadeSec: this.crossfadeSec,
           changed,
+          regionWeights: { ...ZERO_VRMA_REGION_WEIGHTS },
+          oneShotActive: false,
         };
       }
       if (this.pools.idle.length > 0) {
@@ -378,6 +523,8 @@ export class VrmaStateMachine {
           clip: null,
           crossfadeSec: this.crossfadeSec,
           changed,
+          regionWeights: { ...ZERO_VRMA_REGION_WEIGHTS },
+          oneShotActive: false,
         };
       }
     }
@@ -415,6 +562,10 @@ export class VrmaStateMachine {
     this.activeResolvedState = resolvedState;
     this.activeClipId = nextId;
 
+    const clipMask = nextClip
+      ? (nextClip.mask ?? inferVrmaRegionMask(nextClip.displayName, false))
+      : [];
+
     return {
       mode: 'vrma',
       desiredState,
@@ -422,6 +573,8 @@ export class VrmaStateMachine {
       clip: nextClip,
       crossfadeSec: this.crossfadeSec,
       changed,
+      regionWeights: resolveRegionWeights(clipMask, 1),
+      oneShotActive: false,
     };
   }
 }
